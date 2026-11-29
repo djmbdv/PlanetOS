@@ -334,8 +334,28 @@ namespace Cairo {
         private int32 clip_y1 = 0;
         private bool clip_on = false;
 
-        private const int SAVE_MAX = 16;
+        private const int SAVE_MAX = 32;
+        // Overflow ring: a widget tree deeper than the stack still has to
+        // restore cleanly, so a save that finds the stack full keeps its state
+        // here instead of dropping it.
+        private const int OVERFLOW_MAX = 8;
         private uint8 saved_sp = 0;
+        private int ov_sp = 0;
+        // Saves dropped even by the overflow ring. They are counted so a
+        // restore never pops a real entry: a desynchronised stack leaks a clip
+        // into every later widget, which shows up as progressive smearing.
+        private int save_bare = 0;
+        private int32[] ov_cx0 = new int32[OVERFLOW_MAX];
+        private int32[] ov_cy0 = new int32[OVERFLOW_MAX];
+        private int32[] ov_cx1 = new int32[OVERFLOW_MAX];
+        private int32[] ov_cy1 = new int32[OVERFLOW_MAX];
+        private bool[] ov_con = new bool[OVERFLOW_MAX];
+        private uint8[] ov_sr = new uint8[OVERFLOW_MAX];
+        private uint8[] ov_sg = new uint8[OVERFLOW_MAX];
+        private uint8[] ov_sb = new uint8[OVERFLOW_MAX];
+        private uint8[] ov_sa = new uint8[OVERFLOW_MAX];
+        private uint8[] ov_fs = new uint8[OVERFLOW_MAX];
+        private int16[] ov_lw = new int16[OVERFLOW_MAX];
         private int32[] sv_cx0 = new int32[SAVE_MAX];
         private int32[] sv_cy0 = new int32[SAVE_MAX];
         private int32[] sv_cx1 = new int32[SAVE_MAX];
@@ -689,9 +709,44 @@ namespace Cairo {
             return __c_peek32 (surf.buf_addr + (y * surf.width + x) * 4);
         }
 
+        private void push_overflow_state () {
+            ov_cx0[ov_sp] = clip_x0;
+            ov_cy0[ov_sp] = clip_y0;
+            ov_cx1[ov_sp] = clip_x1;
+            ov_cy1[ov_sp] = clip_y1;
+            ov_con[ov_sp] = clip_on;
+            ov_sr[ov_sp] = src_r;
+            ov_sg[ov_sp] = src_g;
+            ov_sb[ov_sp] = src_b;
+            ov_sa[ov_sp] = src_a;
+            ov_fs[ov_sp] = font_scale;
+            ov_lw[ov_sp] = line_w;
+            ov_sp = ov_sp + 1;
+        }
+
+        private void pop_overflow_state () {
+            ov_sp = ov_sp - 1;
+            clip_x0 = ov_cx0[ov_sp];
+            clip_y0 = ov_cy0[ov_sp];
+            clip_x1 = ov_cx1[ov_sp];
+            clip_y1 = ov_cy1[ov_sp];
+            clip_on = ov_con[ov_sp];
+            src_r = ov_sr[ov_sp];
+            src_g = ov_sg[ov_sp];
+            src_b = ov_sb[ov_sp];
+            src_a = ov_sa[ov_sp];
+            font_scale = ov_fs[ov_sp];
+            line_w = ov_lw[ov_sp];
+        }
+
         public void save () {
-            if (saved_sp >= SAVE_MAX)
+            if (saved_sp >= SAVE_MAX) {
+                if (ov_sp < OVERFLOW_MAX)
+                    push_overflow_state ();
+                else
+                    save_bare = save_bare + 1;
                 return;
+            }
             sv_cx0[saved_sp] = clip_x0;
             sv_cy0[saved_sp] = clip_y0;
             sv_cx1[saved_sp] = clip_x1;
@@ -707,6 +762,14 @@ namespace Cairo {
         }
 
         public void restore () {
+            if (save_bare > 0) {
+                save_bare = save_bare - 1;
+                return;
+            }
+            if (ov_sp > 0) {
+                pop_overflow_state ();
+                return;
+            }
             if (saved_sp <= 0)
                 return;
             saved_sp--;
