@@ -339,7 +339,12 @@ namespace PlanetShell {
                     if (!is_var_char (k[ki])) { ok_k = false; break; }
                 }
                 if (ok_k) {
-                    set_var (k, args[arg_off].substring (eq + 1));
+                    string v = args[arg_off].substring (eq + 1);
+                    set_var (k, v);
+                    // Also publish to the kernel environment: lookups of keys
+                    // built at run time only resolve through Sys.getenv (see
+                    // get_var), while env_map lookups miss.
+                    Sys.setenv (k, v);
                     arg_off = arg_off + 1;
                     continue;
                 }
