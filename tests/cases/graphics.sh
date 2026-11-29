@@ -5,3 +5,4 @@ vk_demo --once
 compositor --self-test
 compositor --vulkan --self-test
 compositor --animate --self-test
+compositor --scale 2 --self-test

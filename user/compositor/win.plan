@@ -56,6 +56,17 @@ namespace Wm {
         // the process to exit before killing it (close_deadline is a frame count).
         public bool closing = false;
         public int close_deadline = 0;
+        // Device pixels per logical pixel of the client surface, and the
+        // logical content size the client was told to lay out.
+        public int scale = 1;
+        public int ext_logical_w = 0;
+        public int ext_logical_h = 0;
+        // Transient/modal state published by the client (logical ids).
+        public int parent_id = 0;
+        public bool modal = false;
+        public int client_type = 0;
+        public int seen_parent = 0;
+        public bool seen_modal = false;
         // Client-advertised limits (0 = no limit) and title serial.
         public int min_w = 0;
         public int min_h = 0;
@@ -333,6 +344,9 @@ namespace Wm {
                     Unsafe.poke32 (prev + 8, p2);
                     Unsafe.poke32 (prev + 12, p3);
                     Unsafe.mfence ();
+                    // Rewriting a slot leaves the sequence alone, so the waiter
+                    // watches the separate wake word.
+                    bump_wake ();
                     return;
                 }
             }
@@ -350,6 +364,7 @@ namespace Wm {
                     Unsafe.poke32 (slot_off + 8, p2);
                     Unsafe.poke32 (slot_off + 12, p3);
                     Unsafe.mfence ();
+                    bump_wake ();
                     return;
                 }
             }
@@ -361,6 +376,21 @@ namespace Wm {
             Unsafe.poke32 (off + 12, p3);
             Unsafe.mfence ();
             Unsafe.poke32 (ext_shm + o_seq, seq);
+            // Wake the client if it parked in Gdk.Window.wait_events. One
+            // syscall per input event replaces the client's polling loop.
+            bump_wake ();
+        }
+
+        // Bumps the wake word the client sleeps on and wakes one waiter. It is
+        // separate from OFF_EV_SEQ because coalesced motion updates a slot
+        // without advancing the sequence, and a coalesced drag must still wake
+        // the client.
+        private void bump_wake () {
+            int o_wake = SharedSurface.OFF_EV_WAKE;
+            int wv = Unsafe.peek32 (ext_shm + o_wake) + 1;
+            Unsafe.mfence ();
+            Unsafe.poke32 (ext_shm + o_wake, wv);
+            Sys.wake_addr_at (ext_shm + o_wake, 1);
         }
     }
 

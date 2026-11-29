@@ -51,6 +51,8 @@ namespace Wm {
         private int ztop = 0;
         private int focused_id = 0;
         private int hover_id = 0;
+        // Device pixels per logical pixel for client surfaces (HiDPI).
+        private int screen_scale = 1;
         private bool dragging = false;
         private int drag_id = 0;
         private bool resizing = false;
@@ -861,12 +863,68 @@ namespace Wm {
             return best;
         }
 
+        // ---- transient / modal windows -------------------------------------
+
+        /** Topmost alive modal window, or 0 when nothing is modal. */
+        [NoAlloc]
+        public int active_modal () {
+            int best = 0;
+            int bestz = -1;
+            for (int i = 0; i < wins.length; i++) {
+                var w = wins[i];
+                if (!w.alive || !w.modal)
+                    continue;
+                if (w.z > bestz) {
+                    bestz = w.z;
+                    best = w.id;
+                }
+            }
+            return best;
+        }
+
+        // True when `id` is the modal window or one of its transient children,
+        // which is the only part of the tree allowed to take input while a
+        // modal is up.
+        public bool in_modal_chain (int id) {
+            int root = active_modal ();
+            if (root == 0)
+                return true;
+            int cur = id;
+            for (int guard = 0; guard < 16 && cur != 0; guard++) {
+                if (cur == root)
+                    return true;
+                var w = find (cur);
+                if (w == null)
+                    return false;
+                cur = w.parent_id;
+            }
+            return false;
+        }
+
+        // Keeps transient windows above the window they belong to: raising a
+        // parent raises its children too, and a new child is stacked last.
+        private void raise_children (int id) {
+            for (int i = 0; i < wins.length; i++) {
+                var c = wins[i];
+                if (!c.alive || c.parent_id != id || c.id == id)
+                    continue;
+                ztop = ztop + 1;
+                c.z = ztop;
+                raise_children (c.id);
+            }
+        }
+
         [NoAlloc]
         public Win? top_at (int px, int py) {
             Win? best = null;
             int bestz = -1;
+            int modal_root = active_modal ();
             inverse_foreach (var w in wins) {
                 if (!w.alive)
+                    continue;
+                // A modal window swallows everything outside its own chain, so a
+                // click on the parent behind it is not routed at all.
+                if (modal_root != 0 && w.id != modal_root && w.parent_id != modal_root)
                     continue;
                 if (!w.contains (px, py))
                     continue;
@@ -911,12 +969,21 @@ namespace Wm {
                 return;
             ztop = ztop + 1;
             w.z = ztop;
+            raise_children (id);
             damage_full ();
         }
 
         public void focus (int id) {
             if (find (id) == null)
                 return;
+            // While a modal is up nothing outside its chain can take focus.
+            if (!in_modal_chain (id)) {
+                int root = active_modal ();
+                if (root != 0)
+                    id = root;
+                else
+                    return;
+            }
             if (focused_id != id) {
                 var prev = find (focused_id);
                 if (prev != null && prev.alive && prev.kind == Kind.EXT)
@@ -933,6 +1000,9 @@ namespace Wm {
             var w = find (id);
             if (w == null)
                 return;
+            // A window owns its transients: closing it closes its dialogs, so a
+            // modal cannot outlive the button that opened it.
+            close_children (id);
             if (w.kind == Kind.TERMINAL && w.term != null)
                 w.term.cancel_proc ();
             if (w.kind == Kind.EXT) {
@@ -956,6 +1026,17 @@ namespace Wm {
             damage_full ();
         }
 
+        private void close_children (int parent) {
+            for (int i = 0; i < wins.length; i++) {
+                var c = wins[i];
+                if (!c.alive || c.parent_id != parent || c.id == parent)
+                    continue;
+                close_children (c.id);
+                c.alive = false;
+                c.modal = false;
+            }
+        }
+
         public void cycle () {
             int curz = -1;
             var cur = find (focused_id);
@@ -968,6 +1049,8 @@ namespace Wm {
             for (int i = 0; i < wins.length; i++) {
                 var w = wins[i];
                 if (!w.alive || w.id == focused_id)
+                    continue;
+                if (!in_modal_chain (w.id))
                     continue;
                 if (lowz < 0 || w.z < lowz) {
                     lowz = w.z;
@@ -1106,6 +1189,7 @@ namespace Wm {
                 if (ch < 64) ch = 64;
                 Sys.setenv ("PLANET_WIN_W", @"$cw");
                 Sys.setenv ("PLANET_WIN_H", @"$ch");
+                Sys.setenv ("PLANET_WIN_SCALE", @"$(effective_scale (cw, ch))");
                 if (!attach_shared_surface (id, cw, ch)) {
                     // The shared block is the only transport; without it the
                     // window would never paint, so drop it instead of spawning a
@@ -1127,21 +1211,26 @@ namespace Wm {
 
         // Allocates the block a client draws into: one 4 KiB header page plus
         // one or two w*h*4 pixel planes, identity mapped so the client can
-        // attach it with SYS_MAP_USER_AT.
+        // attach it with SYS_MAP_USER_AT. `w`/`h` are the logical content size;
+        // with HiDPI the planes are scale times bigger and the compositor
+        // downsamples them when it composites.
         public bool attach_shared_surface (int id, int w, int h)
             requires (id > 0 && w >= 64 && h >= 64)
         {
             var win = find (id);
             if (win == null || w < 64 || h < 64)
                 return false;
+            int sc = effective_scale (w, h);
+            int dw = w * sc;
+            int dh = h * sc;
             // Two planes give the client a frame it can draw while the
             // compositor reads the other one; a block too big for two planes
             // falls back to one and the client then never flips.
-            int planes = SharedSurface.max_planes (w, h);
+            int planes = SharedSurface.max_planes (dw, dh);
             if (planes <= 0)
                 return false;
-            int bytes = SharedSurface.bytes_for_planes (w, h, planes);
-            int pages = SharedSurface.pages_for_planes (w, h, planes);
+            int bytes = SharedSurface.bytes_for_planes (dw, dh, planes);
+            int pages = SharedSurface.pages_for_planes (dw, dh, planes);
             if (bytes <= 0 || pages <= 0)
                 return false;
             int shm = Sys.alloc_pages (pages);
@@ -1149,16 +1238,21 @@ namespace Wm {
                 return false;
             int px = shm + SharedSurface.pixel_offset ();
             Unsafe.poke32 (shm + SharedSurface.OFF_MAGIC, SharedSurface.MAGIC);
-            Unsafe.poke32 (shm + SharedSurface.OFF_WIDTH, w);
-            Unsafe.poke32 (shm + SharedSurface.OFF_HEIGHT, h);
+            Unsafe.poke32 (shm + SharedSurface.OFF_WIDTH, dw);
+            Unsafe.poke32 (shm + SharedSurface.OFF_HEIGHT, dh);
+            Unsafe.poke32 (shm + SharedSurface.OFF_SCALE, sc);
+            Unsafe.poke32 (shm + SharedSurface.OFF_WIN_ID, id);
+            Unsafe.poke32 (shm + SharedSurface.OFF_PARENT, 0);
+            Unsafe.poke32 (shm + SharedSurface.OFF_MODAL, 0);
+            Unsafe.poke32 (shm + SharedSurface.OFF_TYPE, 0);
             Unsafe.poke32 (shm + SharedSurface.OFF_SEQ, 0);
             Unsafe.poke32 (shm + SharedSurface.OFF_FB_ACK, 0);
             Unsafe.poke32 (shm + SharedSurface.OFF_PLANES, planes);
             Unsafe.poke32 (shm + SharedSurface.OFF_PLANE, 0);
             Unsafe.poke32 (shm + SharedSurface.OFF_DX, 0);
             Unsafe.poke32 (shm + SharedSurface.OFF_DY, 0);
-            Unsafe.poke32 (shm + SharedSurface.OFF_DW, w);
-            Unsafe.poke32 (shm + SharedSurface.OFF_DH, h);
+            Unsafe.poke32 (shm + SharedSurface.OFF_DW, dw);
+            Unsafe.poke32 (shm + SharedSurface.OFF_DH, dh);
             Unsafe.poke32 (shm + SharedSurface.OFF_DCOUNT, 1);
             Unsafe.poke32 (shm + SharedSurface.OFF_TITLE_SEQ, 0);
             Unsafe.poke32 (shm + SharedSurface.OFF_TITLE_LEN, 0);
@@ -1169,6 +1263,7 @@ namespace Wm {
             Unsafe.poke32 (shm + SharedSurface.OFF_FLAGS, 0);
             Unsafe.poke32 (shm + SharedSurface.OFF_EV_SEQ, 0);
             Unsafe.poke32 (shm + SharedSurface.OFF_EV_ACK, 0);
+            Unsafe.poke32 (shm + SharedSurface.OFF_EV_WAKE, 0);
             win.ext_shm = shm;
             win.ext_shm_px = px;
             win.ext_shm_pages = pages;
@@ -1181,12 +1276,15 @@ namespace Wm {
             win.ext_grant = Sys.grant (shm, bytes);
             if (win.ext_grant > 0 && win.ext_tid > 0)
                 Sys.grant_share (win.ext_grant, win.ext_tid);
-            win.ext_shm_surf0 = new ImageSurface.wrap (px, w, h);
+            win.scale = sc;
+            win.ext_logical_w = w;
+            win.ext_logical_h = h;
+            win.ext_shm_surf0 = new ImageSurface.wrap (px, dw, dh);
             win.ext_shm_surf1 = null;
             win.ext_shm_surf = win.ext_shm_surf0;
             if (planes > 1)
                 win.ext_shm_surf1 = new ImageSurface.wrap (
-                    px + w * h * 4, w, h);
+                    px + dw * dh * 4, dw, dh);
             win.ext_seq = 0;
             return true;
         }
@@ -1225,6 +1323,9 @@ namespace Wm {
                     continue;
                 Unsafe.mfence ();
                 Unsafe.poke32 (w.ext_shm + SharedSurface.OFF_FB_ACK, w.ext_seq_sampled);
+                // The client may be parked in begin_frame waiting for this
+                // plane; wake it instead of letting it time out.
+                Sys.wake_addr_at (w.ext_shm + SharedSurface.OFF_FB_ACK, 1);
             }
         }
 
@@ -1259,7 +1360,13 @@ namespace Wm {
         private void damage_content (Win w, int dx, int dy, int dw, int dh)
             requires (dw > 0 && dh > 0)
         {
-            damage (w.x + BORDER + dx, w.content_y () + dy, dw, dh);
+            // The client publishes in device pixels; the screen is logical.
+            int sc = (w.scale > 0) ? w.scale : 1;
+            int lx = dx / sc;
+            int ly = dy / sc;
+            int lw = (dw + sc - 1) / sc;
+            int lh = (dh + sc - 1) / sc;
+            damage (w.x + BORDER + lx, w.content_y () + ly, lw, lh);
         }
 
         // Every word below is written by the client, so nothing is trusted:
@@ -1294,7 +1401,12 @@ namespace Wm {
             Unsafe.mfence ();
             int sw = surf.width;
             int sh = surf.height;
-            if (sw < 64 || sh < 64 || sw > SCREEN_W || sh > SCREEN_H)
+            // The plane is the device-pixel surface, so it may be bigger than
+            // the screen when HiDPI doubles it; the logical size still has to
+            // fit on screen.
+            if (sw < 64 || sh < 64 || sw > SCREEN_W * 3 || sh > SCREEN_H * 3)
+                return;
+            if (sw / w.scale != w.ext_logical_w || sh / w.scale != w.ext_logical_h)
                 return;
             if (Unsafe.peek32 (shm + o_width) != sw
                     || Unsafe.peek32 (shm + o_height) != sh)
@@ -1404,6 +1516,25 @@ namespace Wm {
                     w.title = sb.str;
                     damage_window (w.id);
                 }
+            }
+            // Transient/modal state: the client publishes it after it attaches,
+            // so the first frames may still say 0.
+            int par = Unsafe.peek32 (shm + SharedSurface.OFF_PARENT);
+            int mod = Unsafe.peek32 (shm + SharedSurface.OFF_MODAL);
+            if (par != w.seen_parent || (mod != 0) != w.seen_modal) {
+                bool was_modal = w.modal;
+                w.seen_parent = par;
+                w.seen_modal = (mod != 0);
+                w.parent_id = (par > 0 && par != w.id && find (par) != null) ? par : 0;
+                w.modal = w.seen_modal;
+                w.client_type = Unsafe.peek32 (shm + SharedSurface.OFF_TYPE);
+                if (w.modal && !was_modal) {
+                    // A new modal takes focus and stacks above everything.
+                    raise (w.id);
+                    focused_id = w.id;
+                    w.push_ext_event (SharedSurface.EV_FOCUS_IN, 0, 0, 0);
+                }
+                damage_full ();
             }
             w.min_w = Unsafe.peek32 (shm + SharedSurface.OFF_MIN_W);
             w.min_h = Unsafe.peek32 (shm + SharedSurface.OFF_MIN_H);
@@ -1778,6 +1909,26 @@ namespace Wm {
         // --- shader ---------------------------------------------------
 
         public int backend () { return backend_id; }
+
+        /** Display scale: 1, or 2/3 for a HiDPI client surface. */
+        public void set_screen_scale (int s) {
+            screen_scale = (s < 1) ? 1 : ((s > 3) ? 3 : s);
+        }
+
+        public int scale () { return screen_scale; }
+
+        /**
+         * Largest scale a window of `w` x `h` logical pixels can actually use.
+         * A client block is capped at 1024 pages (4 MiB) by the kernel, so a
+         * large window at 2x would not fit even one plane; it degrades to 1
+         * instead of failing to attach.
+         */
+        public int effective_scale (int w, int h) {
+            int sc = screen_scale;
+            while (sc > 1 && SharedSurface.max_planes (w * sc, h * sc) <= 0)
+                sc = sc - 1;
+            return sc;
+        }
 
         public string gsk_backend () {
             return (gsk_renderer != null) ? gsk_renderer.backend_name () : "none";
@@ -2295,7 +2446,7 @@ namespace Wm {
                 cr.rectangle (cx, cy, cw, ch);
                 cr.fill ();
                 if (w.ext_shm_surf != null) {
-                    cr.blit_surface (w.ext_shm_surf, cx, cy, cw, ch);
+                    cr.blit_surface_scaled (w.ext_shm_surf, cx, cy, cw, ch, w.scale);
                 } else {
                     // Titanium Mist (#8B9BB0)
                     cr.set_source_rgb (0.600, 0.600, 0.615);

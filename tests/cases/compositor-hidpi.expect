@@ -1,0 +1,15 @@
+# HiDPI end to end: the display scale reaches the compositor, the client surface
+# is allocated at 2x (two 1440x920 planes, ~10.6 MiB, above the old 4 MiB
+# per-call and 8 MiB mapping ceilings) and the client keeps its logical layout
+# while publishing device-pixel damage.
+~compositor: scale=2
+~compositor: ext=\S+ launched=1 scale=2
+
+# Full first frame plus the edits typed through the shared input ring: more than
+# one rectangle and well over a megabyte of device pixels damaged.
+~compositor: ext rects=[3-9][0-9]* damaged_px=1[0-9]{6}
+
+# No temp files: frames and input stay in the shared block.
+!_comp_
+
+!compositor: FAIL

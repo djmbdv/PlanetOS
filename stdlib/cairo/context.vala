@@ -1153,5 +1153,72 @@ namespace Cairo {
                 __c_blit32 (dst_row, src_row, cw);
             }
         }
+
+        /**
+         * Blits `src` into the rectangle at 1/scale, one destination pixel per
+         * scale x scale source block. Used to composite a HiDPI client surface
+         * into a logical-size window: scale 1 is a plain blit, scale 2 averages
+         * each 2x2 block so downsampled text keeps its antialiasing.
+         */
+        public void blit_surface_scaled (ImageSurface src, int dx, int dy, int w, int h, int scale) {
+            if (scale <= 1) {
+                blit_surface (src, dx, dy, w, h);
+                return;
+            }
+            if (surf == null || src == null || surf.buf_addr == 0 || src.buf_addr == 0 || w <= 0 || h <= 0)
+                return;
+            int bw = (w < src.width / scale) ? w : src.width / scale;
+            int bh = (h < src.height / scale) ? h : src.height / scale;
+            int x0 = dx;
+            int y0 = dy;
+            int x1 = dx + bw;
+            int y1 = dy + bh;
+            if (x0 < 0) x0 = 0;
+            if (y0 < 0) y0 = 0;
+            if (x1 > surf.width) x1 = surf.width;
+            if (y1 > surf.height) y1 = surf.height;
+            if (clip_on) {
+                if (x0 < clip_x0) x0 = clip_x0;
+                if (y0 < clip_y0) y0 = clip_y0;
+                if (x1 > clip_x1) x1 = clip_x1;
+                if (y1 > clip_y1) y1 = clip_y1;
+            }
+            if (x1 <= x0 || y1 <= y0)
+                return;
+            int n = scale * scale;
+            int half = n / 2;
+            for (int ry = y0; ry < y1; ry++) {
+                int sy = (ry - dy) * scale;
+                if (sy < 0 || sy + scale > src.height)
+                    continue;
+                for (int rx = x0; rx < x1; rx++) {
+                    int sx = (rx - dx) * scale;
+                    if (sx < 0 || sx + scale > src.width)
+                        continue;
+                    // Box filter: average the block, alpha weighted not needed
+                    // because a client surface is opaque where it matters.
+                    int ab = 0;
+                    int ag = 0;
+                    int ar = 0;
+                    int aa = 0;
+                    for (int by = 0; by < scale; by++) {
+                        int srow = src.buf_addr + ((sy + by) * src.width + sx) * 4;
+                        for (int bx = 0; bx < scale; bx++) {
+                            int px = __c_peek32 (srow + bx * 4);
+                            ab += px & 0xFF;
+                            ag += (px >> 8) & 0xFF;
+                            ar += (px >> 16) & 0xFF;
+                            aa += (px >> 24) & 0xFF;
+                        }
+                    }
+                    int b8 = (ab + half) / n;
+                    int g8 = (ag + half) / n;
+                    int r8 = (ar + half) / n;
+                    int a8 = (aa + half) / n;
+                    __c_poke32 (surf.buf_addr + (ry * surf.width + rx) * 4,
+                                (a8 << 24) | (r8 << 16) | (g8 << 8) | b8);
+                }
+            }
+        }
     }
 }

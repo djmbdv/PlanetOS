@@ -47,8 +47,8 @@ namespace Gdk {
     public class SharedSurface : Object {
         public const int MAGIC = 0x4D48534F; // "OSHM"
         public const int HDR_BYTES = 4096;
-        // 4 MiB is the kernel's per-call frame budget (1024 pages).
-        public const int MAX_PAGES = 1024;
+        // 16 MiB is the kernel's per-call frame budget (SYS_ALLOC_PAGE).
+        public const int MAX_PAGES = 4096;
 
         public const int OFF_MAGIC = 0;
         public const int OFF_WIDTH = 4;
@@ -90,6 +90,24 @@ namespace Gdk {
         public const int OFF_EV_SLOT = 196;
         public const int EV_SLOTS = 128;
         public const int EV_WORDS = 4;      // type, p1, p2, p3
+        // HiDPI and window identity. The compositor writes OFF_SCALE and
+        // OFF_WIN_ID when it maps the window; the client publishes its parent
+        // (0 = none) and whether it is modal, which the compositor reads in
+        // sync_client_state before it routes input.
+        // These live after the event ring (196 + 128 * 16 = 2244) so they can
+        // never alias a slot payload; the header page has room up to 4096.
+        public const int OFF_SCALE = 2248;     // device pixels per logical pixel
+        public const int OFF_WIN_ID = 2252;    // this window's compositor id
+        public const int OFF_PARENT = 2256;    // transient parent id, 0 = none
+        public const int OFF_MODAL = 2260;     // 1 = modal dialog
+        public const int OFF_TYPE = 2264;      // 0 normal, 1 dialog, 2 menu
+        // Bumped on every queued event, including motion coalesced into an
+        // existing slot. The client sleeps on this word: it changes exactly when
+        // there is something new to read.
+        public const int OFF_EV_WAKE = 2268;
+        // Futex words the client parks on: OFF_EV_SEQ for input and OFF_FB_ACK
+        // for the double-buffer flip. SYS_WAIT_ADDR/SYS_WAKE_ADDR in the kernel
+        // make those waits real sleeps instead of polls.
 
         // Client -> compositor request bits (OFF_FLAGS).
         public const int FLAG_CLOSE = 1;
@@ -180,6 +198,9 @@ namespace Gdk {
         public int height { get; private set; }
         public ImageSurface surface { get; private set; }
         public int comp_shm = 0;
+        // Device pixels per logical pixel. 1 for the framebuffer and for an
+        // unscaled compositor block; the compositor writes it into the header.
+        public int scale = 1;
         public bool closed { get; private set; }
         private int comp_shm_seq = 0;
         private int shm_px = 0;
@@ -212,6 +233,7 @@ namespace Gdk {
         }
 
         public Window (int w, int h) {
+            scale = 1;
             width = clamp_dim (w);
             height = clamp_dim (h);
             closed = false;
@@ -225,16 +247,42 @@ namespace Gdk {
          * that is not an OSHM block leaves the window invalid.
          */
         public Window.compositor_shared (int w, int h, int shm_base) {
-            width = clamp_dim (w);
-            height = clamp_dim (h);
+            int logical_w = clamp_dim (w);
+            int logical_h = clamp_dim (h);
             closed = false;
             ev_q = new int32[SharedSurface.EV_SLOTS * 4];
+            // The scale is needed to size the mapping, and the header cannot be
+            // read before it is mapped, so the compositor also exports it.
+            int env_scale = 1;
+            string ss = Sys.getenv ("PLANET_WIN_SCALE");
+            if (ss.length > 0) {
+                int v = 0;
+                for (int i = 0; i < ss.length; i++) {
+                    int c = (int) ss[i];
+                    if (c < '0' || c > '9') {
+                        v = 0;
+                        break;
+                    }
+                    v = v * 10 + (c - '0');
+                }
+                if (v >= 1 && v <= 4)
+                    env_scale = v;
+            }
+            scale = env_scale;
+            int dev_w = logical_w * scale;
+            int dev_h = logical_h * scale;
             int px = 0;
             // The block may hold one or two planes; map only what it declares.
-            int want = SharedSurface.max_planes (width, height);
-            int bytes = SharedSurface.bytes_for_planes (width, height, (want > 0) ? want : 1);
+            int want = SharedSurface.max_planes (dev_w, dev_h);
+            int bytes = SharedSurface.bytes_for_planes (dev_w, dev_h, (want > 0) ? want : 1);
             if (shm_base > 0 && bytes > 0 && Sys.map_user_at (shm_base, bytes) == 0) {
                 if (Unsafe.peek32 (shm_base + SharedSurface.OFF_MAGIC) == SharedSurface.MAGIC) {
+                    // The header is authoritative once the block is readable.
+                    int hs = Unsafe.peek32 (shm_base + SharedSurface.OFF_SCALE);
+                    if (hs >= 1 && hs <= 4)
+                        scale = hs;
+                    dev_w = logical_w * scale;
+                    dev_h = logical_h * scale;
                     int p = Unsafe.peek32 (shm_base + SharedSurface.OFF_PLANES);
                     planes = (p >= 2) ? 2 : 1;
                     plane = 0;
@@ -247,7 +295,12 @@ namespace Gdk {
                     Unsafe.poke32 (shm_base + SharedSurface.OFF_PLANE, 0);
                 }
             }
-            surface = new ImageSurface.wrap (px, width, height);
+            // `width`/`height` are the device size, which is what the toolkit
+            // lays out and paints into; `logical_w/h` is what the compositor
+            // shows, `scale` times smaller.
+            width = dev_w;
+            height = dev_h;
+            surface = new ImageSurface.wrap (px, dev_w, dev_h);
         }
 
         ~Window () {
@@ -266,6 +319,75 @@ namespace Gdk {
 
         public Context create_cairo_context () {
             return new Context (surface);
+        }
+
+        public int logical_w () { return width / scale; }
+        public int logical_h () { return height / scale; }
+
+        /** Compositor window id, 0 for a standalone framebuffer window. */
+        public int window_id () {
+            if (comp_shm == 0)
+                return 0;
+            return Unsafe.peek32 (comp_shm + SharedSurface.OFF_WIN_ID);
+        }
+
+        /**
+         * Marks the window transient for `parent` and optionally modal. A modal
+         * window takes all input until it closes: the compositor refuses to
+         * focus or click anything outside its chain. Sizes are logical pixels.
+         */
+        public void set_transient_for (int parent, bool modal) {
+            if (comp_shm == 0)
+                return;
+            Unsafe.poke32 (comp_shm + SharedSurface.OFF_PARENT, parent);
+            Unsafe.poke32 (comp_shm + SharedSurface.OFF_MODAL, modal ? 1 : 0);
+            Unsafe.mfence ();
+        }
+
+        /** Window kind hint used by the compositor's frame drawing. */
+        public void set_window_type (int t) {
+            if (comp_shm == 0)
+                return;
+            Unsafe.poke32 (comp_shm + SharedSurface.OFF_TYPE, t);
+        }
+
+        /**
+         * Parks the process until the compositor writes an input event (or
+         * `timeout_ms` elapses). Uses SYS_WAIT_ADDR on the ring sequence word,
+         * so an idle client sleeps instead of spinning; the compositor wakes it
+         * with SYS_WAKE_ADDR in push_ext_event. Passing the value just observed
+         * closes the lost-wakeup window: if an event arrived in between, the
+         * kernel returns at once because the word changed.
+         */
+        public void wait_events (int timeout_ms) {
+            if (comp_shm == 0) {
+                // Nothing to sleep on without a compositor: do not turn the
+                // caller's idle path into a busy loop.
+                Sys.sleep_ms (timeout_ms);
+                return;
+            }
+            int addr = comp_shm + SharedSurface.OFF_EV_WAKE;
+            Sys.wait_addr_at (addr, Unsafe.peek32 (addr), timeout_ms);
+        }
+
+        /**
+         * The wake word value to remember before draining the input ring. Pass
+         * it to wait_events_since(): if the compositor queued an event while
+         * the ring was being read, the word already differs and the wait
+         * returns at once instead of sleeping through it.
+         */
+        public int event_wake () {
+            if (comp_shm == 0)
+                return 0;
+            return Unsafe.peek32 (comp_shm + SharedSurface.OFF_EV_WAKE);
+        }
+
+        public void wait_events_since (int seen_wake, int timeout_ms) {
+            if (comp_shm == 0) {
+                Sys.sleep_ms (timeout_ms);
+                return;
+            }
+            Sys.wait_addr_at (comp_shm + SharedSurface.OFF_EV_WAKE, seen_wake, timeout_ms);
         }
 
         /**
@@ -287,17 +409,19 @@ namespace Gdk {
             if (planes < 2)
                 return false;
             int seq = Unsafe.peek32 (comp_shm + SharedSurface.OFF_SEQ);
-            if (seq > 1) {
-                int want_ack = seq - 1;
-                // Bounded spin: the compositor samples the block every frame. If
-                // it stalls (window fully occluded, compositor paused) give up
-                // and reuse the plane rather than freezing the client.
-                int spins = 0;
-                while (Unsafe.peek32 (comp_shm + SharedSurface.OFF_FB_ACK) < want_ack) {
-                    if (spins++ > 20000)
+            if (seq > 0) {
+                // Wait until the compositor has drawn the last published frame
+                // before publishing the next one. The header carries only one
+                // frame's damage, so letting two frames be in flight would drop
+                // the older frame's rectangles; it is also what frees the plane.
+                // Bounded, so a paused or fully occluded compositor costs
+                // latency and never a freeze.
+                int ack_addr = comp_shm + SharedSurface.OFF_FB_ACK;
+                int guard = 0;
+                while (Unsafe.peek32 (ack_addr) < seq) {
+                    if (guard++ >= 50)
                         break;
-                    if ((spins & 0x3F) == 0)
-                        Sys.yield_cpu ();
+                    Sys.wait_addr_at (ack_addr, Unsafe.peek32 (ack_addr), 16);
                 }
             }
             // Frame N is drawn into plane (N - 1) & 1, i.e. the plane of the
@@ -371,18 +495,21 @@ namespace Gdk {
         public void set_size_limits (int min_w, int min_h, int max_w, int max_h) {
             if (comp_shm == 0)
                 return;
-            Unsafe.poke32 (comp_shm + SharedSurface.OFF_MIN_W, min_w);
-            Unsafe.poke32 (comp_shm + SharedSurface.OFF_MIN_H, min_h);
-            Unsafe.poke32 (comp_shm + SharedSurface.OFF_MAX_W, max_w);
-            Unsafe.poke32 (comp_shm + SharedSurface.OFF_MAX_H, max_h);
+            // The compositor lays out in logical pixels, the toolkit measures in
+            // device pixels.
+            int s = scale;
+            Unsafe.poke32 (comp_shm + SharedSurface.OFF_MIN_W, min_w / s);
+            Unsafe.poke32 (comp_shm + SharedSurface.OFF_MIN_H, min_h / s);
+            Unsafe.poke32 (comp_shm + SharedSurface.OFF_MAX_W, max_w / s);
+            Unsafe.poke32 (comp_shm + SharedSurface.OFF_MAX_H, max_h / s);
         }
 
         /** Asks the compositor for a new surface size (pixels, window-local). */
         public void request_resize (int w, int h) {
             if (comp_shm == 0)
                 return;
-            Unsafe.poke32 (comp_shm + SharedSurface.OFF_REQ_W, clamp_dim (w));
-            Unsafe.poke32 (comp_shm + SharedSurface.OFF_REQ_H, clamp_dim (h));
+            Unsafe.poke32 (comp_shm + SharedSurface.OFF_REQ_W, clamp_dim (w) / scale);
+            Unsafe.poke32 (comp_shm + SharedSurface.OFF_REQ_H, clamp_dim (h) / scale);
             Unsafe.mfence ();
             Unsafe.poke32 (comp_shm + SharedSurface.OFF_FLAGS,
                            Unsafe.peek32 (comp_shm + SharedSurface.OFF_FLAGS)
@@ -620,6 +747,11 @@ namespace Gdk {
                 ev.keyval = p1;
                 ev.state = (uint8) p2;
             } else if (etype == SharedSurface.EV_PRESS) {
+                // Positions arrive in logical pixels; the surface and the widget
+                // tree are in device pixels, so this is the only place they are
+                // scaled.
+                p1 = p1 * scale;
+                p2 = p2 * scale;
                 ev.type = EventType.BUTTON_PRESS;
                 ev.x = p1;
                 ev.y = p2;
@@ -629,6 +761,8 @@ namespace Gdk {
                 cur_y = (int) p2;
                 cur_mask = (int) p3;
             } else if (etype == SharedSurface.EV_RELEASE) {
+                p1 = p1 * scale;
+                p2 = p2 * scale;
                 ev.type = EventType.BUTTON_RELEASE;
                 ev.x = p1;
                 ev.y = p2;
@@ -638,6 +772,8 @@ namespace Gdk {
                 cur_y = (int) p2;
                 cur_mask = 0;
             } else if (etype == SharedSurface.EV_MOTION) {
+                p1 = p1 * scale;
+                p2 = p2 * scale;
                 ev.type = EventType.MOTION_NOTIFY;
                 ev.x = p1;
                 ev.y = p2;
@@ -645,6 +781,8 @@ namespace Gdk {
                 cur_x = (int) p1;
                 cur_y = (int) p2;
             } else if (etype == SharedSurface.EV_SCROLL) {
+                p1 = p1 * scale;
+                p2 = p2 * scale;
                 int packed = (int) p3;
                 int dx = (packed >> 16) & 0xFFFF;
                 int dy = packed & 0xFFFF;
@@ -658,11 +796,15 @@ namespace Gdk {
                 ev.button = (int8) ((dy < 0) ? 4 : 5);
                 ev.state = (uint8) cur_mask;
             } else if (etype == SharedSurface.EV_ENTER) {
+                p1 = p1 * scale;
+                p2 = p2 * scale;
                 ev.type = EventType.ENTER_NOTIFY;
                 ev.x = p1;
                 ev.y = p2;
                 ev.state = (uint8) cur_mask;
             } else if (etype == SharedSurface.EV_LEAVE) {
+                p1 = p1 * scale;
+                p2 = p2 * scale;
                 ev.type = EventType.LEAVE_NOTIFY;
                 ev.x = p1;
                 ev.y = p2;

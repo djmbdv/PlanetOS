@@ -401,7 +401,16 @@ pixel planes (`Gdk.SharedSurface`):
 | `+180` / `+184` | req w / req h | requested content size |
 | `+188` | ev seq | last input event the compositor wrote |
 | `+192` | ev ack | last input event the client consumed |
-| `+196` | ev slots | 128 slots x `type, p1, p2, p3` (16 bytes each) |
+| `+196`..`+2243` | ev slots | 128 slots x `type, p1, p2, p3` (16 bytes each) |
+| `+2248` | scale | device pixels per logical pixel (1..3) |
+| `+2252` | win id | this window's compositor id |
+| `+2256` | parent | transient parent id, 0 = none |
+| `+2260` | modal | 1 = modal dialog |
+| `+2264` | type | 0 normal, 1 dialog, 2 menu |
+| `+2268` | ev wake | futex word bumped on every queued event |
+
+The metadata words live **after** the ring (which ends at 2244), so a slot can
+never alias one of them.
 
 **Double buffering.** When the block fits two planes within the kernel's
 1024-page allocation budget (`SharedSurface.max_planes`), the client draws frame
@@ -426,6 +435,33 @@ sacrificed, so key and button events are never dropped. The compositor also
 reports `enter`/`leave` for the window under the pointer and `focus in`/`focus
 out` on activation, and `EV_CLOSE` asks the client to run its own close path.
 The client can request a close or a new content size through the `flags` word.
+
+**Wake-up without polling.** `GtkWindow.run` does not spin on the CPU when it
+has nothing to draw: it calls `Gdk.Window.wait_events_since`, which parks the
+task with `SYS_WAIT_ADDR` on `ev wake`, a word the compositor bumps in
+`push_ext_event` and then wakes with `SYS_WAKE_ADDR`. The client samples the word
+*before* draining the ring, so an event queued during the drain makes the
+predicate stale and the wait returns immediately: no lost wakeup and no
+polling. The wait has a 16 ms timeout, which bounds timer-driven work (a
+non-composited framebuffer window sleeps instead). The double-buffer ack uses
+the same primitive on `fb ack`.
+
+**HiDPI.** The compositor exports `scale` and multiplies the surface by it: a
+client with a 720x460 logical window gets two 1440x920 planes and lays out in
+logical pixels, while events arrive in logical coordinates and the client scales
+them once when it turns them into device-pixel positions. The compositor
+downsamples each plane with a 2x2 box filter (`Context.blit_surface_scaled`)
+when it composites. The per-call frame budget is 16 MiB (`SYS_ALLOC_PAGE`,
+`SharedSurface.MAX_PAGES`), which a 2x double buffer no longer fit in the old
+4 MiB; a window too large even for that degrades to the next scale down
+(`effective_scale`) instead of failing to attach.
+
+**Transient and modal windows.** The client publishes `parent` and `modal` after
+it attaches. While any modal is up the compositor routes input only to that
+window and its transient children (`top_at`), refuses focus outside that chain
+(`focus`, `cycle`), keeps children stacked above their parent (`raise`), and
+closes a window's dialogs with it (`close_win`). `GtkWindow.set_transient_for
+(parent, modal)` is the toolkit side of it.
 
 **Window metadata.** The client publishes its title, its minimum and maximum
 size, and its resize/close requests in the header. The compositor only copies

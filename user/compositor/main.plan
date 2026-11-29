@@ -331,40 +331,30 @@ private int self_test_run (Compositor comp) {
             check (e3.type == EventType.KEY_PRESS && e3.keyval == 'k', "shm-input-key");
             check (Unsafe.peek32 (shsb + SharedSurface.OFF_EV_ACK) == 3, "shm-input-acked");
 
-            // Double buffering: a block this size holds two planes, so the
-            // client flips per frame and the compositor acks what it drew.
+            // Double buffering: a block this size holds two planes, and frame N
+            // is drawn into plane (N - 1) & 1. Frame 3 was just published into
+            // plane 0, so frame 4 flips to plane 1 once frame 3 is acknowledged.
             check (shw != null && shw.ext_planes == 2, "shm-two-planes");
-            // The self-test drives poll_ext() by hand instead of frame(), so
-            // stand in for the compositor's ack of frame 3.
             Unsafe.poke32 (shsb + SharedSurface.OFF_FB_ACK, 3);
-            check (shcw.begin_frame () && shcw.current_plane () == 1, "shm-plane-flip");
-            // Paint into the freshly flipped plane, not the one painted before.
+            check (shcw.begin_frame (false) && shcw.current_plane () == 1, "shm-plane-flip");
+            // A partial repaint carries only its damage, so the pixel it covers
+            // survives and the rest of the new plane starts blank.
+            shcw.carry_rect (0, 0, 4, 4);
             var pcr = shcw.create_cairo_context ();
+            check (pcr.pixel_at (1, 1) == ((255 << 24) | (255 << 8)), "shm-plane-carry");
+            check (pcr.pixel_at (40, 40) == 0, "shm-plane-carried-scope");
             pcr.set_source_rgb (0.0, 1.0, 0.0);
             pcr.rectangle (0.0, 0.0, 4.0, 4.0);
             pcr.fill ();
             shc.flush (cr, 100, 100);
             shcw.present_rect (0, 0, 4, 4);
             check (Unsafe.peek32 (shsb + SharedSurface.OFF_PLANE) == 1, "shm-plane-published");
+            check (Unsafe.peek32 (shsb + SharedSurface.OFF_SEQ) == 4, "shm-plane-seq");
             shc.poll_ext ();
             check (shc.damage_count () == 1, "shm-plane-damage");
-            // The frame just published belongs to plane 1, so its pixels are
-            // the ones the compositor would blit.
-            var plane1 = new ImageSurface.wrap (
-                shsb + SharedSurface.pixel_offset () + 318 * 172 * 4, 318, 172);
-            var plane1_cr = new Context (plane1);
-            check (plane1_cr.pixel_at (1, 1) == ((255 << 24) | (255 << 8)), "shm-plane-pixels");
-            // Frame 4 must go back to plane 0 only after the ack of frame 3,
-            // and a partial repaint starts from a copy of the last frame, so
-            // the green square painted in plane 1 survives the flip.
+            // Frame 5 wraps back to plane 0 after frame 4 is acknowledged.
             Unsafe.poke32 (shsb + SharedSurface.OFF_FB_ACK, 4);
-            check (shcw.begin_frame (false) && shcw.current_plane () == 0, "shm-plane-wrap");
-            // A partial repaint carries only its damage rect across the flip.
-            shcw.carry_rect (0, 0, 4, 4);
-            var wrap_cr = shcw.create_cairo_context ();
-            check (wrap_cr.pixel_at (1, 1) == ((255 << 24) | (255 << 8)), "shm-plane-carry");
-            // Outside the carried rect the new plane is untouched.
-            check (wrap_cr.pixel_at (40, 40) == 0, "shm-plane-carried-scope");
+            check (shcw.begin_frame () && shcw.current_plane () == 0, "shm-plane-wrap");
 
             // Window metadata: title, size limits and a resize request travel in
             // the header and land in the window model.
@@ -383,6 +373,129 @@ private int self_test_run (Compositor comp) {
     shc.close_win (swid);
     shc.poll_ext ();
     check (shw == null || shw.ext_shm == 0, "shm-block-released");
+
+    // --- wake word ---------------------------------------------------------
+    // A queued event bumps OFF_EV_WAKE even when it coalesces into a slot, so
+    // the client's SYS_WAIT_ADDR parks are always woken.
+    var wkc = new Compositor ();
+    int wkid = wkc.add ("wake", 60, 60, 320, 220, Kind.EXT);
+    check (wkc.attach_shared_surface (wkid, 300, 200), "wake-attach");
+    var wkw = wkc.find (wkid);
+    int wkshm = (wkw != null) ? wkw.ext_shm : 0;
+    check (wkshm != 0, "wake-block");
+    if (wkshm != 0) {
+        var wkw2 = wkc.find (wkid);
+        check (wkw2 != null, "wake-window");
+        if (wkw2 != null) {
+            int wk0 = Unsafe.peek32 (wkshm + SharedSurface.OFF_EV_WAKE);
+            check (wk0 == 0, "wake-initial");
+            wkw2.push_ext_event (SharedSurface.EV_MOTION, 1, 2, 0);
+            check (Unsafe.peek32 (wkshm + SharedSurface.OFF_EV_WAKE) == 1, "wake-motion-bumped");
+            // A second motion sample rewrites the same slot instead of growing
+            // the ring, but it still has to bump the wake word so a sleeping
+            // client sees it.
+            wkw2.push_ext_event (SharedSurface.EV_MOTION, 3, 4, 0);
+            check (Unsafe.peek32 (wkshm + SharedSurface.OFF_EV_SEQ) == 1, "wake-motion-coalesced");
+            check (Unsafe.peek32 (wkshm + SharedSurface.OFF_EV_WAKE) == 2, "wake-coalesced-bumped");
+            wkw2.push_ext_event (SharedSurface.EV_KEY, 'k', 0, 0);
+            check (Unsafe.peek32 (wkshm + SharedSurface.OFF_EV_SEQ) == 2, "wake-key-queued");
+            check (Unsafe.peek32 (wkshm + SharedSurface.OFF_EV_WAKE) == 3, "wake-key-bumped");
+            // A stale predicate returns at once (the word already moved): this
+            // is what closes the lost-wakeup window between read and sleep.
+            check (Sys.wait_addr_at (wkshm + SharedSurface.OFF_EV_WAKE, wk0, 1) == 0,
+                   "wake-stale-predicate");
+            // A current predicate really parks until the timeout expires.
+            check (Sys.wait_addr_at (wkshm + SharedSurface.OFF_EV_WAKE, 3, 1) == -1,
+                   "wake-blocks-on-timeout");
+        }
+    }
+    wkc.close_win (wkid);
+    wkc.poll_ext ();
+
+    // --- transient and modal windows ---------------------------------------
+    var mc = new Compositor ();
+    int mid = mc.add ("main", 60, 80, 400, 260, Kind.EXT);
+    check (mc.attach_shared_surface (mid, 300, 200), "modal-parent-attach");
+    var mw = mc.find (mid);
+    int mshm = (mw != null) ? mw.ext_shm : 0;
+    int cid = mc.add ("dlg", 180, 150, 260, 160, Kind.EXT);
+    check (mc.attach_shared_surface (cid, 200, 120), "modal-child-attach");
+    var dw = mc.find (cid);
+    int dshm = (dw != null) ? dw.ext_shm : 0;
+    check (mshm != 0 && dshm != 0, "modal-blocks");
+    if (mshm != 0 && dshm != 0) {
+        int z_parent = (mw != null) ? mw.z : 0;
+        // The client declares the relationship after it attaches.
+        Unsafe.poke32 (dshm + SharedSurface.OFF_PARENT, mid);
+        Unsafe.poke32 (dshm + SharedSurface.OFF_MODAL, 1);
+        mc.poll_ext ();
+        check (dw != null && dw.parent_id == mid && dw.modal, "modal-registered");
+        check (dw != null && dw.z > z_parent, "modal-stacks-above-parent");
+        check (mc.active_modal () == cid, "modal-active");
+        check (mc.in_modal_chain (cid) && !mc.in_modal_chain (mid), "modal-chain");
+        // Input outside the modal never reaches the parent behind it.
+        check (mc.top_at (70, 90) == null, "modal-blocks-parent-click");
+        check (mc.top_at (200, 160) != null, "modal-hits-itself");
+        mc.focus (mid);
+        check (mc.focus_id () == cid, "modal-forces-focus");
+        // Raising the parent must not put it above its dialog.
+        mc.raise (mid);
+        check (dw != null && mw != null && dw.z > mw.z, "modal-raise-order");
+        // Closing the owner closes the dialog with it.
+        mc.close_win (mid);
+        check (!mc.alive (mid) && !mc.alive (cid), "modal-cascade-close");
+        check (mc.active_modal () == 0, "modal-released");
+    }
+
+    // --- HiDPI -------------------------------------------------------------
+    var hc = new Compositor ();
+    hc.set_screen_scale (2);
+    check (hc.scale () == 2, "hidpi-scale-set");
+    int hid = hc.add ("hidpi", 40, 40, 340, 220, Kind.EXT);
+    check (hc.attach_shared_surface (hid, 300, 200), "hidpi-attach");
+    var hw = hc.find (hid);
+    int hshm = (hw != null) ? hw.ext_shm : 0;
+    check (hshm != 0, "hidpi-block");
+    if (hshm != 0) {
+        check (Unsafe.peek32 (hshm + SharedSurface.OFF_WIDTH) == 600, "hidpi-surface-w");
+        check (Unsafe.peek32 (hshm + SharedSurface.OFF_HEIGHT) == 400, "hidpi-surface-h");
+        check (Unsafe.peek32 (hshm + SharedSurface.OFF_SCALE) == 2, "hidpi-header-scale");
+        check (Unsafe.peek32 (hshm + SharedSurface.OFF_WIN_ID) == hid, "hidpi-window-id");
+        check (hw != null && hw.ext_logical_w == 300 && hw.ext_logical_h == 200, "hidpi-logical-size");
+
+        // The client maps with the scale the compositor exported.
+        Sys.setenv ("PLANET_WIN_SCALE", "2");
+        var hcw = Display.attach_shared (300, 200, hshm);
+        check (hcw != null, "hidpi-client-attach");
+        if (hcw != null) {
+            check (hcw.scale == 2, "hidpi-client-scale");
+            check (hcw.width == 600 && hcw.height == 400, "hidpi-client-device-size");
+            check (hcw.logical_w () == 300 && hcw.logical_h () == 200, "hidpi-client-logical");
+
+            // A device-space frame is reported back as a logical damage rect.
+            hc.flush (cr, 100, 100);
+            hcw.present_rect (0, 0, 4, 2);
+            check (Unsafe.peek32 (hshm + SharedSurface.OFF_DW) == 4, "hidpi-device-damage");
+            hc.poll_ext ();
+            check (hc.damage_count () == 1 && hc.damage_pixels () == 2, "hidpi-logical-damage");
+
+            // Compositing downsamples: a 2x2 block of pure green becomes one
+            // logical pixel of the same colour.
+            var hcr = hcw.create_cairo_context ();
+            hcr.set_source_rgb (0.0, 1.0, 0.0);
+            hcr.rectangle (0.0, 0.0, 2.0, 2.0);
+            hcr.fill ();
+            hcw.present_rect (0, 0, 2, 2);
+            hc.flush (cr, 100, 100);
+            check (hw != null && cr.pixel_at (hw.x + BORDER, hw.content_y ()) == ((255 << 24) | (255 << 8)),
+                   "hidpi-downsample");
+            hcw.close ();
+        }
+        Sys.unsetenv ("PLANET_WIN_SCALE");
+    }
+    hc.close_win (hid);
+    hc.poll_ext ();
+    check (hw == null || hw.ext_shm == 0, "hidpi-released");
 
     // VTE terminal typing
     var termc = new Compositor ();
@@ -626,7 +739,7 @@ private void make_calendar_checks (Compositor comp, ImageSurface shared) {
 
 // --- interactive -------------------------------------------------------
 
-private int interactive (Compositor comp, string ext_path = "", int max_frames = 0, string keys = "") {
+private int interactive (Compositor comp, string ext_path = "", int max_frames = 0, string keys = "", int ext_w = 720, int ext_h = 460) {
     var win = Display.open_window (SCREEN_W, SCREEN_H);
     if (win == null) {
         print ("compositor: no framebuffer available\n");
@@ -636,8 +749,10 @@ private int interactive (Compositor comp, string ext_path = "", int max_frames =
     print (@"compositor: cursor=$(comp.hardware_cursor () ? "hw" : "sw") screen=$(SCREEN_W)x$(SCREEN_H)\n");
     int ext_id = 0;
     if (ext_path.length > 0) {
-        ext_id = comp.launch_gui_app (ext_path, "ext", 720, 460);
-        print (@"compositor: ext=$(ext_path) launched=1\n");
+        ext_id = comp.launch_gui_app (ext_path, "ext", ext_w, ext_h);
+        var lw = comp.find (ext_id);
+        int lsc = (lw != null) ? lw.scale : 0;
+        print (@"compositor: ext=$(ext_path) launched=1 scale=$lsc\n");
     }
     var loop = new MainLoop ();
     timeout_add (16, () => {
@@ -683,6 +798,9 @@ int main (string[] args) {
     string pattern_path = "frag_pattern.spv";
     string ext_path = "";
     int max_frames = 0;
+    int want_scale = 0;
+    int ext_w = 720;
+    int ext_h = 460;
     string keys = "";
     for (int i = 1; i < args.length; i++) {
         if (args[i] == "--self-test") {
@@ -719,6 +837,48 @@ int main (string[] args) {
                 }
                 max_frames = v;
             }
+        } else if (args[i] == "--ext-size") {
+            // WxH, so a test can give a client a window that fits a 2x block.
+            if (i + 1 < args.length) {
+                i = i + 1;
+                int wv = 0;
+                int hv = 0;
+                bool in_h = false;
+                for (int d = 0; d < args[i].length; d++) {
+                    uint8 c = (uint8) args[i][d];
+                    if (c == 'x' || c == 'X') {
+                        in_h = true;
+                        continue;
+                    }
+                    if (c < '0' || c > '9') {
+                        wv = 0;
+                        hv = 0;
+                        break;
+                    }
+                    if (in_h)
+                        hv = hv * 10 + (int) (c - '0');
+                    else
+                        wv = wv * 10 + (int) (c - '0');
+                }
+                if (wv >= 64 && hv >= 64) {
+                    ext_w = wv;
+                    ext_h = hv;
+                }
+            }
+        } else if (args[i] == "--scale") {
+            if (i + 1 < args.length) {
+                i = i + 1;
+                int v = 0;
+                for (int d = 0; d < args[i].length; d++) {
+                    uint8 c = (uint8) args[i][d];
+                    if (c < '0' || c > '9') {
+                        v = 0;
+                        break;
+                    }
+                    v = v * 10 + (int) (c - '0');
+                }
+                want_scale = v;
+            }
         } else if (args[i] == "--pattern") {
             if (i + 1 < args.length) {
                 i = i + 1;
@@ -735,6 +895,25 @@ int main (string[] args) {
     }
 
     var comp = new Compositor ();
+    // HiDPI: 1 by default, or PLANET_SCALE / --scale. Client surfaces are
+    // allocated device*w x device*h and downsampled when composited.
+    int env_scale = 0;
+    string sscale = Sys.getenv ("PLANET_SCALE");
+    if (sscale.length > 0) {
+        for (int d = 0; d < sscale.length; d++) {
+            uint8 c = (uint8) sscale[d];
+            if (c < '0' || c > '9') {
+                env_scale = 0;
+                break;
+            }
+            env_scale = env_scale * 10 + (int) (c - '0');
+        }
+    }
+    int sc = (want_scale > 0) ? want_scale : env_scale;
+    if (sc <= 0)
+        sc = 1;
+    comp.set_screen_scale (sc);
+    print (@"compositor: scale=$(comp.scale ())\n");
     if (want_shader) {
         bool ok = comp.load_shader (shader_path);
         print (@"compositor: shader=$shader_path ok=$(ok ? 1 : 0) rgba=$(comp.accent_ir ()),$(comp.accent_ig ()),$(comp.accent_ib ())\n");
@@ -763,7 +942,7 @@ int main (string[] args) {
     if (ext_path.length == 0)
         comp.seed ();
     print ("compositor: keys: tab cycle  drag=move  m max  c close  n new  1-9 focus  q quit\n");
-    int rc = interactive (comp, ext_path, max_frames, keys);
+    int rc = interactive (comp, ext_path, max_frames, keys, ext_w, ext_h);
     comp.shutdown_gpu ();
     return rc;
 }

@@ -63,7 +63,7 @@ namespace Gtk {
             title = nt;
             if (gdk_win != null)
                 gdk_win.set_title (title);
-            damage_box (0, 0, width, 38);
+            damage_box (0, 0, width, ui_px (38));
         }
 
         public string get_title () {
@@ -125,6 +125,41 @@ namespace Gtk {
             show_all ();
         }
 
+        // ---- transient and modal windows ----------------------------------
+
+        private weak GtkWindow? trans_parent = null;
+        private bool modal_flag = false;
+
+        /**
+         * Makes this window a modal dialog owned by `parent`. The compositor
+         * keeps it above the parent, routes all input to it until it closes and
+         * refuses to focus anything outside the chain, so a dialog behaves like
+         * a real GTK modal without a second protocol round trip per click.
+         */
+        public void set_transient_for (GtkWindow? parent, bool modal = true) {
+            trans_parent = parent;
+            modal_flag = modal;
+            publish_transiency ();
+        }
+
+        public void set_modal (bool modal) {
+            modal_flag = modal;
+            publish_transiency ();
+        }
+
+        public bool is_modal () {
+            return modal_flag;
+        }
+
+        private void publish_transiency () {
+            if (gdk_win == null)
+                return;
+            int pid = 0;
+            if (trans_parent != null && trans_parent.gdk_win != null)
+                pid = trans_parent.gdk_win.window_id ();
+            gdk_win.set_transient_for (pid, modal_flag);
+        }
+
         public void close () {
             if (close_request ())
                 return;
@@ -180,13 +215,17 @@ namespace Gtk {
         }
 
         private void allocate_children () {
-            int top_y = decorated ? 56 : 16;
+            // The window chrome scales with the display so a 2x client does not
+            // get a 1x title bar padded into a 2x surface.
+            int pad = ui_px (20);
+            int bar_h = ui_px (38);
+            int top_y = decorated ? (bar_h + ui_px (18)) : ui_px (16);
             if (titlebar != null)
-                titlebar.allocate (0, 0, width, 38);
+                titlebar.allocate (0, 0, width, bar_h);
             if (child != null) {
-                int cw = (width > 40) ? (width - 40) : 0;
-                int ch = (height > top_y + 20) ? (height - top_y - 20) : 0;
-                child.allocate (20, top_y, cw, ch);
+                int cw = (width > pad * 2) ? (width - pad * 2) : 0;
+                int ch = (height > top_y + pad) ? (height - top_y - pad) : 0;
+                child.allocate (pad, top_y, cw, ch);
             }
         }
 
@@ -200,9 +239,13 @@ namespace Gtk {
                 }
                 width = gdk_win.width;
                 height = gdk_win.height;
+                // Device size is the layout size; the text layer scales by the
+                // same factor so the UI is genuinely 2x, not a 1x UI in a 2x box.
+                ui_scale = (gdk_win.scale >= 1 && gdk_win.scale <= MAX_UI_SCALE) ? gdk_win.scale : 1;
                 cr = gdk_win.create_cairo_context ();
                 gdk_win.set_title (title);
                 gdk_win.set_size_limits (min_width, min_height, max_width, max_height);
+                publish_transiency ();
             }
             allocate_children ();
             redraw ();
@@ -302,14 +345,15 @@ namespace Gtk {
                     titlebar.render (cr);
                 } else {
                     // Minimalist headerbar (Elevated Surface #212B36 -> Slate Atmosphere #182028)
-                    cr.fill_gradient_v (0.0, 0.0, (double) width, 38.0, 0.175, 0.175, 0.182, 0.130, 0.130, 0.135);
+                    int bar_h = ui_px (38);
+                    cr.fill_gradient_v (0.0, 0.0, (double) width, (double) bar_h, 0.175, 0.175, 0.182, 0.130, 0.130, 0.135);
                     // Stratosphere Line (#26323F)
                     Theme.use (cr, Slot.LINE);
-                    cr.rectangle (0.0, 38.0, (double) width, 1.0);
+                    cr.rectangle (0.0, (double) bar_h, (double) width, (double) ui_px (1));
                     cr.fill ();
                     // Lunar White (#F0F4F8)
                     Theme.use (cr, Slot.TEXT);
-                    TextHelper.draw_text (cr, title, 14, 10, 16.0);
+                    TextHelper.draw_text (cr, title, ui_px (14), ui_px (10), 16.0);
                 }
             }
 
@@ -340,6 +384,10 @@ namespace Gtk {
             }
             var main_ctx = MainContext.default_ ();
             while (gtk_running && gdk_win != null) {
+                // Sample the wake word before draining the ring: an event queued
+                // during the drain changes it, so the idle wait below cannot
+                // sleep through input that has not been read yet.
+                int wake_seen = gdk_win.event_wake ();
                 bool dirty = false;
                 bool had_motion = false;
                 int mot_x = 0;
@@ -452,7 +500,10 @@ namespace Gtk {
                 else if (dirty)
                     redraw ();
                 else
-                    Sys.yield_cpu ();
+                    // Nothing to do: sleep on the input ring instead of burning
+                    // the CPU polling. The compositor wakes this process from
+                    // push_ext_event; the timeout bounds timer-driven work.
+                    gdk_win.wait_events_since (wake_seen, 16);
             }
             if (gdk_win != null) {
                 gdk_win.close ();

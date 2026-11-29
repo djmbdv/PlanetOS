@@ -187,9 +187,12 @@ namespace Planet {
 
         // --- memory --------------------------------------------------------
 
+        // 4096 pages = 16 MiB: enough for a HiDPI (2x) double-buffered client
+        // block, which no longer fits the old 4 MiB ceiling.
+        public const int MAX_ALLOC_PAGES = 4096;
+
         public static int alloc_pages (int pages) {
-            // 1024 pages = 4 MiB, enough for an 800x600x4 framebuffer (469 pages).
-            if (pages <= 0 || pages > 1024)
+            if (pages <= 0 || pages > MAX_ALLOC_PAGES)
                 return -1;
             return __sys4 (3, pages, 0, 0, 0);
         }
@@ -397,6 +400,21 @@ namespace Planet {
             return __sys4 (58, __iarr_data (word), count, 0, 0);
         }
 
+        // Same futex, on an address the caller already holds (a word inside a
+        // shared compositor block). Allocates nothing, so the frame path and the
+        // event wait can use it.
+        public static int wait_addr_at (int addr, int expected, int timeout_ms) {
+            if (addr < USER_MIN_ADDR)
+                return -1;
+            return __sys4 (57, addr, expected, timeout_ms, 0);
+        }
+
+        public static int wake_addr_at (int addr, int count) {
+            if (addr < USER_MIN_ADDR)
+                return 0;
+            return __sys4 (58, addr, (count > 0) ? count : 1, 0, 0);
+        }
+
         public static int sleep_ms (int ms) {
             return __sys4 (60, ms, 0, 0, 0);
         }
@@ -491,7 +509,7 @@ namespace Planet {
             // The kernel owns the real floor (the first frame the Pmm can hand
             // out) because this call is also how a client attaches a surface the
             // compositor allocated, which often lands below 16 MiB.
-            if (vaddr < USER_MIN_ADDR || size <= 0 || size > 0x800000 || vaddr + size > USER_MAX_ADDR)
+            if (vaddr < USER_MIN_ADDR || size <= 0 || size > MAX_ALLOC_PAGES * 4096 || vaddr + size > USER_MAX_ADDR)
                 return -1;
             return __sys4 (50, vaddr, size, 0, 0);
         }
