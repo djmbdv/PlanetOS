@@ -452,6 +452,11 @@ The block is one 4 KiB header page followed by *one or two* ARGB pixel planes
 | `+2260` | modal | 1 = modal dialog |
 | `+2264` | type | 0 normal, 1 dialog, 2 menu |
 | `+2268` | ev wake | futex word bumped on every queued event |
+| `+2272` | cursor | pointer shape this window wants (`Gdk.Cursor`) |
+| `+2276` | notify seq | bumped by the client after it rewrites a notification |
+| `+2280` | notify len | UTF-8 bytes in the notification buffer (<= 120) |
+| `+2284` | notify text | NUL-terminated UTF-8 one-line toast |
+| `+2408` / `+2412` | app id len / app id | GApplication id (<= 64 bytes) |
 
 The metadata words live **after** the ring (which ends at 2244), so a slot can
 never alias one of them.
@@ -513,6 +518,55 @@ the title when `title seq` changes (never in the frame path) and never reallocat
 the shared block on a resize request: it fits the window chrome around the size
 the client asked for, and the client's surface is clipped 1:1 into the content
 area.
+
+**Cursor.** Each window publishes the shape it wants while the pointer is over
+it (`Gdk.Cursor.SHAPE_ARROW`, `IBEAM`, `HAND`, `CROSSHAIR`, `MOVE`, `WAIT`,
+`FORBIDDEN`). The compositor switches at the window boundary, so a text view
+shows an I-beam without an event per pointer sample, and an unknown value falls
+back to the arrow instead of being drawn. Shapes are vector paths: only the
+arrow uses the `cursor.svg` bitmap, and the hardware cursor path keeps using the
+bitmap it was initialised with.
+
+**Clipboard.** The compositor allocates one *selection block* per process and
+exports it as `PLANET_SEL_SHM`, granting it to every client it spawns. The
+client maps it with `SYS_MAP_SHARED` and copies text in and out, so a copy or a
+paste is a `memcpy` and no message:
+
+| Offset | Word | Meaning |
+|---|---|---|
+| `+0` | magic | `0x4C43534F` ("OSCL") |
+| `+4` | owner | window id that wrote the text, 0 = none |
+| `+8` | seq | bumped after every write, the publication point |
+| `+12` | len | UTF-8 bytes (<= 64 KiB) |
+| `+4096` | text | the text, with a NUL terminator |
+
+The model is the "one clipboard buffer" one (Windows-like) rather than X11's
+owner-answers-protocol: the text is copied in when it is set, so it survives the
+copying application exiting. The text area ends exactly on a page boundary and
+readers load whole words, so a bad `len` cannot read outside the mapping.
+`GtkWindow` maps Ctrl+C/X/V over the focused widget (`Widget.get_selected_text`,
+`delete_selection`, `insert_text`; `Gtk.Entry` implements all three).
+
+**Drag and drop.** A client starts a text drag with `Gdk.Window.begin_drag`,
+which writes the payload into the clipboard block and sets `FLAG_DRAG_BEGIN`
+(bit 2 of `flags`). The compositor then tracks the pointer, draws a ghost with
+the payload's first characters, and on release delivers `EV_DROP` to the window
+under the pointer (p1/p2 = window-local logical coordinates). The receiving
+client reads the text from the clipboard block, so a drop costs one event and no
+copy. `GtkWindow` exposes it as the `drop_received (x, y)` signal.
+
+**Notifications.** The client writes a one-line text and bumps `notify seq`; the
+compositor shows a toast under the top bar for four seconds. The client never
+waits for it, so a busy or paused display server costs a dropped toast and never
+a frozen application. `Gio.Notification` + `Gio.Application.send_notification`
+are the toolkit side, and `GtkApplication` routes them through the active window.
+
+**Application id.** A client publishes its `GApplication` id, which is what lets
+the compositor and the launcher group windows by application instead of matching
+titles (`Compositor.app_id_of`, `count_app`). `pcm4` exports
+`X-PlanetOS-AppId` from a `.desktop` entry (deriving `org.planetos.<stem>` from
+`Exec` when the key is absent) as `PLANET_APP_ID`, and a GTK client that did not
+set an id picks it up at first show.
 
 There is **one** transport: if the block cannot be allocated the window is not
 created, instead of silently falling back to a file-proxy protocol. The old
