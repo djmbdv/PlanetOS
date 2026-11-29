@@ -5389,6 +5389,24 @@ namespace Planc {
         }
 
         // string* __planc_double_to_str(double xmm0) -> rax
+        // 10^(2^k) as a double, k = 0..8. Used to scale a value into [1, 10)
+        // in O(log |exp|) steps; multiplying by 10 one at a time rounds about
+        // 300 times for 1e-308 and destroys the last digits.
+        private static int64 pow10_bits (int k) {
+            switch (k) {
+            case 0: return 0x4024000000000000; // 1e1
+            case 1: return 0x4059000000000000; // 1e2
+            case 2: return 0x40C3880000000000; // 1e4
+            case 3: return 0x4197D78400000000; // 1e8
+            case 4: return 0x4341C37937E08000; // 1e16
+            case 5: return 0x4693B8B5B5056E17; // 1e32
+            case 6: return 0x4D384F03E93FF9F5; // 1e64
+            case 7: return 0x5A827748F9301D32; // 1e128
+            case 8: return 0x75154FDD7F73BF3C; // 1e256
+            }
+            return 0;
+        }
+
         public void emit_rt_double_to_str () {
             push_rbp ();
             mov_rsp_to_rbp ();
@@ -5407,7 +5425,6 @@ namespace Planc {
             var l_inf = new_label ();
             var l_zero = new_label ();
             var l_scale_up = new_label ();
-            var l_scale_down = new_label ();
             var l_digits = new_label ();
             var l_digit_loop = new_label ();
             var l_round_done = new_label ();
@@ -5437,27 +5454,64 @@ namespace Planc {
             test_rax_rax ();
             branch (BranchKind.JE, l_zero);
 
-            // Scale xmm0 into [1.0, 10.0) with r12d = exp10
+            // Scale xmm0 into [1.0, 10.0) with r12d = exp10.
+            //
+            // Dividing or multiplying by 10 one step at a time drifts: 1e-290
+            // needs 290 multiplications, each of which rounds, so the 15th
+            // digit came out as 9.99999999999999e-291, and subnormals lost
+            // every significant digit. Scaling by 10^(2^k) takes O(log |exp|)
+            // steps instead, which keeps the error at a couple of ulp.
             code.u8 (0x45); code.u8 (0x31); code.u8 (0xE4); // xor r12d, r12d
             mov_rax_imm (0x4024000000000000); // 10.0 in xmm1
             movq_xmm_rax (1);
             mov_rax_imm (0x3FF0000000000000); // 1.0 in xmm2
             movq_xmm_rax (2);
 
+            // Down: while x >= 10^(2^k), divide it out.
+            for (int k = 8; k >= 0; k--) {
+                var l_down = new_label ();
+                var l_down_done = new_label ();
+                mov_rax_imm (pow10_bits (k));
+                movq_xmm_rax (3);
+                bind (l_down);
+                code.u8 (0x66); code.u8 (0x0F); code.u8 (0x2E); code.u8 (0xC3); // ucomisd xmm0, xmm3
+                branch (BranchKind.JB, l_down_done);
+                code.u8 (0xF2); code.u8 (0x0F); code.u8 (0x5E); code.u8 (0xC3); // divsd xmm0, xmm3
+                code.u8 (0x41); code.u8 (0x81); code.u8 (0xC4); code.u32le (1u << k); // add r12d, 2^k
+                branch (BranchKind.JMP, l_down);
+                bind (l_down_done);
+            }
+            // Up: apply 10^(2^k) only while the product stays below 10.
+            for (int k = 8; k >= 0; k--) {
+                var l_up = new_label ();
+                var l_up_done = new_label ();
+                mov_rax_imm (pow10_bits (k));
+                movq_xmm_rax (3);
+                bind (l_up);
+                code.u8 (0xF2); code.u8 (0x0F); code.u8 (0x10); code.u8 (0xE8); // movsd xmm5, xmm0
+                code.u8 (0xF2); code.u8 (0x0F); code.u8 (0x59); code.u8 (0xEB); // mulsd xmm5, xmm3
+                code.u8 (0x66); code.u8 (0x0F); code.u8 (0x2E); code.u8 (0xE9); // ucomisd xmm5, xmm1
+                branch (BranchKind.JAE, l_up_done);
+                code.u8 (0xF2); code.u8 (0x0F); code.u8 (0x59); code.u8 (0xC3); // mulsd xmm0, xmm3
+                code.u8 (0x41); code.u8 (0x81); code.u8 (0xEC); code.u32le (1u << k); // sub r12d, 2^k
+                branch (BranchKind.JMP, l_up);
+                bind (l_up_done);
+            }
+            // The table can land one step off because of rounding.
+            var l_fix_up = new_label ();
             bind (l_scale_up);
             ucomisd_xmm0_xmm1 ();
-            branch (BranchKind.JB, l_scale_down);
+            branch (BranchKind.JB, l_fix_up);
             divsd_xmm0_xmm1 ();
             code.u8 (0x41); code.u8 (0xFF); code.u8 (0xC4); // inc r12d
             branch (BranchKind.JMP, l_scale_up);
-
-            bind (l_scale_down);
+            bind (l_fix_up);
             // ucomisd xmm0, xmm2 (1.0)
             code.u8 (0x66); code.u8 (0x0F); code.u8 (0x2E); code.u8 (0xC2);
             branch (BranchKind.JAE, l_digits);
             mulsd_xmm0_xmm1 ();
             code.u8 (0x41); code.u8 (0xFF); code.u8 (0xCC); // dec r12d
-            branch (BranchKind.JMP, l_scale_down);
+            branch (BranchKind.JMP, l_fix_up);
 
             bind (l_digits);
             // Extract 15 digits into [r13 + 0..14]
@@ -5610,7 +5664,8 @@ namespace Planc {
             branch (BranchKind.JBE, l_sci_exp);
             code.u8 (0x41); code.u8 (0xC6); code.u8 (0x06); code.u8 (0x2E); // '.'
             code.u8 (0x49); code.u8 (0xFF); code.u8 (0xC6);
-            code.u8 (0x4D); code.u8 (0x8D); code.u8 (0x75); code.u8 (0x01); // lea rsi, [r13 + 1]
+            // lea rsi, [r13 + 1]  (REX.WB only: REX.R here would target r14)
+            code.u8 (0x49); code.u8 (0x8D); code.u8 (0x75); code.u8 (0x01);
             code.u8 (0x4C); code.u8 (0x89); code.u8 (0xF7);
             code.u8 (0x48); code.u8 (0x8D); code.u8 (0x4B); code.u8 (0xFF); // lea rcx, [rbx - 1]
             code.u8 (0x49); code.u8 (0x01); code.u8 (0xCE); // add r14, rcx (before rep movsb clobbers rcx)
