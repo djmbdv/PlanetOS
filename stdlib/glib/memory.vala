@@ -4,6 +4,128 @@ using Planet;
 namespace GLib {
 
     [AsmBody(@"
+        # __cpu_has_avx2() -> eax = 1 when the CPU and the OS enable YMM state
+        push %rbx
+        xor %eax, %eax
+        cpuid
+        cmp $7, %eax
+        jb _ca_no
+        mov $1, %eax
+        xor %ecx, %ecx
+        cpuid
+        and $0x18000000, %ecx
+        cmp $0x18000000, %ecx
+        jne _ca_no
+        xor %ecx, %ecx
+        .byte 0x0f, 0x01, 0xd0
+        and $6, %eax
+        cmp $6, %eax
+        jne _ca_no
+        mov $7, %eax
+        xor %ecx, %ecx
+        cpuid
+        mov %ebx, %eax
+        shr $5, %eax
+        and $1, %eax
+        pop %rbx
+        ret
+    _ca_no:
+        xor %eax, %eax
+        pop %rbx
+        ret
+    ")]
+    private extern int __cpu_has_avx2 ();
+
+    [AsmBody(@"
+        # __mem_copy_scalar(dst in rdi, src in rsi, n in rdx)
+        test %rdx, %rdx
+        jz _cs_done
+        cmp $8, %rdx
+        jb _cs_tail
+    _cs_qword:
+        mov (%rsi), %rax
+        mov %rax, (%rdi)
+        add $8, %rsi
+        add $8, %rdi
+        sub $8, %rdx
+        cmp $8, %rdx
+        jae _cs_qword
+    _cs_tail:
+        test %rdx, %rdx
+        jz _cs_done
+    _cs_byte:
+        mov (%rsi), %al
+        mov %al, (%rdi)
+        inc %rsi
+        inc %rdi
+        dec %rdx
+        jnz _cs_byte
+    _cs_done:
+        ret
+    ")]
+    private extern void __mem_copy_scalar (int dst, int src, size_t n);
+
+    [AsmBody(@"
+        # __mem_copy_back_scalar(dst in rdi, src in rsi, n in rdx)
+        test %rdx, %rdx
+        jz _cb_done
+        add %rdx, %rdi
+        add %rdx, %rsi
+        cmp $8, %rdx
+        jb _cb_tail
+    _cb_qword:
+        sub $8, %rsi
+        sub $8, %rdi
+        mov (%rsi), %rax
+        mov %rax, (%rdi)
+        sub $8, %rdx
+        cmp $8, %rdx
+        jae _cb_qword
+    _cb_tail:
+        test %rdx, %rdx
+        jz _cb_done
+    _cb_byte:
+        dec %rdi
+        dec %rsi
+        mov (%rsi), %al
+        mov %al, (%rdi)
+        dec %rdx
+        jnz _cb_byte
+    _cb_done:
+        ret
+    ")]
+    private extern void __mem_copy_back_scalar (int dst, int src, size_t n);
+
+    [AsmBody(@"
+        # __mem_set_scalar(dst in rdi, val in rsi, n in rdx)
+        mov %esi, %eax
+        and $0xff, %eax
+        .byte 0x69, 0xc0, 0x01, 0x01, 0x01, 0x01
+        mov %rax, %rcx
+        shl $32, %rcx
+        or %rcx, %rax
+        cmp $8, %rdx
+        jb _ss_tail
+    _ss_qword:
+        mov %rax, (%rdi)
+        add $8, %rdi
+        sub $8, %rdx
+        cmp $8, %rdx
+        jae _ss_qword
+    _ss_tail:
+        test %rdx, %rdx
+        jz _ss_done
+    _ss_byte:
+        mov %al, (%rdi)
+        inc %rdi
+        dec %rdx
+        jnz _ss_byte
+    _ss_done:
+        ret
+    ")]
+    private extern void __mem_set_scalar (int dst, int val, size_t n);
+
+    [AsmBody(@"
         # __mem_copy_avx2(dst in rdi, src in rsi, n in rdx)
         cmp $32, %rdx
         jb _mc_tail
@@ -161,6 +283,21 @@ namespace GLib {
         private const int ALLOC_MAGIC = 0x4D454D50; // "MEMP"
         // 32 bytes keeps every returned block aligned for AVX2 loads.
         private const int HDR_BYTES = 32;
+        // 0 = not probed yet, 1 = AVX2 usable, 2 = scalar only.
+        private static int avx2_state = 0;
+
+#if PLANC
+        [NoAlloc]
+#endif
+        private static bool avx2_available () {
+            if (avx2_state == 0) {
+                if (__cpu_has_avx2 () == 1)
+                    avx2_state = 1;
+                else
+                    avx2_state = 2;
+            }
+            return avx2_state == 1;
+        }
 
 #if PLANC
         [NoAlloc]
@@ -168,7 +305,10 @@ namespace GLib {
         public static void copy (int dest, int src, size_t n) {
             if (dest == 0 || src == 0 || n == 0 || dest == src)
                 return;
-            __mem_copy_avx2 (dest, src, n);
+            if (avx2_available ())
+                __mem_copy_avx2 (dest, src, n);
+            else
+                __mem_copy_scalar (dest, src, n);
         }
 
 #if PLANC
@@ -177,10 +317,18 @@ namespace GLib {
         public static void move (int dest, int src, size_t n) {
             if (dest == 0 || src == 0 || n == 0 || dest == src)
                 return;
-            if (dest > src && (uint64) dest < (uint64) src + (uint64) n)
-                __mem_copy_back (dest, src, n);
-            else
-                __mem_copy_avx2 (dest, src, n);
+            bool up = dest > src && (uint64) dest < (uint64) src + (uint64) n;
+            if (avx2_available ()) {
+                if (up)
+                    __mem_copy_back (dest, src, n);
+                else
+                    __mem_copy_avx2 (dest, src, n);
+            } else {
+                if (up)
+                    __mem_copy_back_scalar (dest, src, n);
+                else
+                    __mem_copy_scalar (dest, src, n);
+            }
         }
 
         // Raw 64-bit helpers used by Aligned and other allocators.
@@ -206,7 +354,10 @@ namespace GLib {
         public static void set (int dest, int val, size_t n) {
             if (dest == 0 || n == 0)
                 return;
-            __mem_set_avx2 (dest, val, n);
+            if (avx2_available ())
+                __mem_set_avx2 (dest, val, n);
+            else
+                __mem_set_scalar (dest, val, n);
         }
 
 #if PLANC
