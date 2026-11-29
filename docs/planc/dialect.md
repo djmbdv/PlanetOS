@@ -109,7 +109,7 @@ Tests: `if_else`, `while_loop`, `do_while`, `for_break_continue`, `foreach_array
 | `[Compact]` | clase sin vtable ni destructor, `free ()` manual | `compact_manual`, `compact_nested` |
 | `struct` | valor: copia en asignación, paso y retorno; campos anidados; campos `string`; dentro de `[Compact]` | `struct_type` |
 | Arrays de `struct` (`P[]`, slab contiguo con stride) | un solo bloque de `n * stride` bytes, cero-inicializado; `arr[i].campo` es un *lvalue*, `P a = arr[i]` copia, `ref arr[i]` alcanza el slab, `foreach` copia el elemento; solo structs **POD** | `struct_array`, `bounds/struct_array_oob`, `invalid/struct_array_ref_field`, `invalid/struct_array_resize` |
-| `union` | se parsea; el caso con arrays de delegates **falla** (test rojo conocido) | `struct_union_delegate_arrays` |
+| `union` | se parsea; los arrays de delegates se rechazan con diagnóstico | `struct_union_delegate_arrays`, `invalid/delegate_array_unsupported` |
 | `enum` (+ conversión con `int`) | soportado | `enum_type` |
 | Delegates y lambdas | capturas, `weak`, tipos anidados; la captura de un local es **por copia** (sección 7) | `delegates_and_lambdas`, `nullable_delegate`, `invalid/lambda_writes_captured_local` |
 | Genéricos: clases, métodos, funciones, interfaces | monomorfización por lista de argumentos; inferencia desde `T`/`T[]`; tope anti-DoS | `generics_and_array`, `generic_methods`, `generic_interfaces` |
@@ -401,9 +401,12 @@ Reglas del traductor que importan al portar C:
    inicializadores de tablas de structs (`state_t states[] = {{...}}`) cuando el
    struct contiene una unión de punteros a función: el literal elige un delegado
    de 0 parámetros y las acciones de DOOM llevan 2.
-2. **Array literal con elementos delegate** (`Op[] ops = { f, g }`): test rojo
-   conocido (`struct_union_delegate_arrays`). Los structs y uniones de ese caso
-   ya funcionan.
+2. **Arrays de delegates** (`Op[] ops = { f, g }`): no soportados. Un delegate
+   guarda a la vez el código y el entorno de la clausura, que es una referencia:
+   los elementos de un array no la retienen todavía, así que el compilador
+   rechaza el array en vez de compilar una copia que se liberaría dos veces
+   (`invalid/delegate_array_unsupported`). Los structs y uniones de
+   `struct_union_delegate_arrays` sí funcionan, y los delegates sueltos también.
 3. **Campos array de tamaño fijo** dentro de un struct: no hay sintaxis; `c2vala`
    los emite como `T[]` y los asigna en el constructor por defecto (con
    `this.campo`, porque un campo no ensombrece a un global homónimo dentro de un

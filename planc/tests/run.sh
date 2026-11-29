@@ -453,7 +453,8 @@ for src in "$HERE"/bounds/*.vala; do
         ko "$name" "exit $code, expected 134"
         continue
     fi
-    if ! grep -q '^planc: panic: index out of bounds$' "$WORK/$name.runerr"; then
+    # The diagnostic carries the source position after the message.
+    if ! grep -q '^planc: panic: index out of bounds' "$WORK/$name.runerr"; then
         ko "$name" "missing panic diagnostic on stderr"
         continue
     fi
@@ -1012,7 +1013,9 @@ b_shell = 6
 b_planc = b_shell + blk(sh_bytes)
 b_t1 = b_planc + blk(pl_bytes)
 b_t2 = b_t1 + blk(t1_bytes)
-need_blocks = max(1024, b_t2 + blk(t2_bytes))
+# Leave room for the outputs the guest compiles and writes back (planc.elf
+# keeps growing, and a short write fails the case).
+need_blocks = max(2048, (b_t2 + blk(t2_bytes)) * 2)
 # agblklog (bytes 124) must cover the whole allocation group, so round the
 # image up to a power of two instead of letting blocks past 2^agblklog vanish.
 agblklog = 10

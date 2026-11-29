@@ -26,10 +26,15 @@ int main () {
     vals[1] = Val () { i = 8 };
     int vsum = vals[0].i + vals[1].i;
 
-    Op[] ops = { add_op, mul_op, (a, b) => a - b };
-    int r0 = ops[0] (6, 7);
-    int r1 = ops[1] (6, 7);
-    int r2 = ops[2] (10, 3);
+    // An array of delegates is still unsupported (a delegate carries a closure
+    // environment reference, and array elements cannot retain it yet); the
+    // rejection is pinned by invalid/delegate_array_unsupported.
+    Op add = add_op;
+    Op mul = mul_op;
+    Op sub = (a, b) => a - b;
+    int r0 = add (6, 7);
+    int r1 = mul (6, 7);
+    int r2 = sub (10, 3);
 
     print (@"$psum $vsum $r0 $r1 $r2\n");
     return 0;
