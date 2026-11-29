@@ -5,6 +5,7 @@ using Gee;
 using Gio;
 using Cairo;
 using Planet;
+using Gdk;
 using Gtk;
 
 namespace SaturnIDE {
@@ -182,6 +183,11 @@ namespace SaturnIDE {
             if (key == 11 || (ctrl && (key == 'k' || key == 'K'))) {
                 cut_buf = buffer.get_line (cur);
                 has_cut = true;
+                // The yanked line also goes to the desktop clipboard, so it can
+                // be pasted into another application.
+                var ycb = Clipboard.get_default ();
+                if (ycb != null)
+                    ((!) ycb).set_text (cut_buf);
                 if (buffer.get_line_count () > 1) {
                     if (cur + 1 < buffer.get_line_count ())
                         buffer.replace_range (cur, 0, cur + 1, 0, "");
@@ -193,8 +199,19 @@ namespace SaturnIDE {
                 return true;
             }
             if (key == 21 || (ctrl && (key == 'u' || key == 'U'))) {
-                if (has_cut) {
-                    buffer.replace_range (cur, buffer.get_line (cur).length, cur, buffer.get_line (cur).length, "\n" + cut_buf);
+                // Prefer the local yank (a line move) and fall back to the
+                // desktop clipboard, so a line cut in another app can land here.
+                string paste = has_cut ? cut_buf : "";
+                if (paste.length == 0) {
+                    var pcb = Clipboard.get_default ();
+                    if (pcb != null) {
+                        var t = ((!) pcb).get_text ();
+                        if (t != null)
+                            paste = (!) t;
+                    }
+                }
+                if (paste.length > 0) {
+                    buffer.replace_range (cur, buffer.get_line (cur).length, cur, buffer.get_line (cur).length, "\n" + paste);
                     move_to (cur + 1, 0, false);
                 }
                 return true;
@@ -707,6 +724,12 @@ private int lt_checks = 0;
 
         var win = new GtkWindow (1280, 720);
         win.set_title ("Saturn IDE (Geany-style)");
+        // The application id is what lets the compositor and the dock group
+        // this window with its `.desktop` entry instead of matching a title.
+        win.set_application_id ("org.planetos.saturn");
+        // An editor is a text surface: the pointer says so as soon as it is
+        // inside, without an event per sample.
+        win.set_cursor (Cursor.SHAPE_IBEAM);
 
         var root = new Box (Orientation.VERTICAL, 6);
         var toolbar = new Box (Orientation.HORIZONTAL, 8);
@@ -786,6 +809,7 @@ private int lt_checks = 0;
             if (target.length == 0) target = editor.filename;
             int w = editor.save_file (target);
             msg_lbl.set_text ((w >= 0) ? @"Saved $w bytes to $target" : @"Error saving $target");
+            win.send_notification ((w >= 0) ? @"Saved $target ($w bytes)" : @"Could not save $target");
             refresh_symbols (st);
         });
 
@@ -816,6 +840,7 @@ private int lt_checks = 0;
                     Process.spawn_sync (null, argv, null, SpawnFlags.SEARCH_PATH, null, out so, out se, out ws);
                     int rc = Process.if_exited (ws) ? Process.exit_status (ws) : -1;
                     msg_lbl.set_text (@"planc $target -> $out_bin (exit=$rc)");
+                    win.send_notification ((rc == 0) ? @"Built $out_bin" : @"Build failed (exit=$rc)");
                 } catch (SpawnError e) {
                     msg_lbl.set_text (@"planc $target failed: $(e.message)");
                 }
@@ -839,6 +864,21 @@ private int lt_checks = 0;
                 refresh_symbols (st);
                 msg_lbl.set_text (@"Opened $target");
             }
+        });
+
+        // Text dropped from another window lands in the editor: the payload is
+        // already in the shared clipboard block, so this is a read, not a
+        // message exchange.
+        win.drop_received.connect ((sender, dx, dy) => {
+            var cb = Clipboard.get_default ();
+            if (cb == null)
+                return;
+            var t = ((!) cb).get_text ();
+            if (t == null)
+                return;
+            editor.buffer.set_text ((!) t);
+            msg_lbl.set_text (@"Dropped $((!) t).length chars at $dx,$dy");
+            win.send_notification ("Dropped text into the editor");
         });
 
         files_lv.activate.connect ((sender, idx) => {
