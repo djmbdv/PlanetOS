@@ -2147,7 +2147,7 @@ namespace Planc {
             code.u8 (0x49); code.u8 (0x8B); code.u8 (0x10);                   // mov rdx, [r8]
             code.u8 (0x48); code.u8 (0x85); code.u8 (0xD2);                   // test rdx, rdx
             branch (BranchKind.JE, l_large_alloc);
-            code.u8 (0x44); code.u8 (0x3B); code.u8 (0x5A); code.u8 (0x0C);   // cmp r11d, [rdx + 12]
+            code.u8 (0x44); code.u8 (0x3B); code.u8 (0x9A); code.u32le (0xFFFFF000u); // cmp r11d, [rdx - 4096]
             branch (BranchKind.JBE, l_large_reuse);
             code.u8 (0x48); code.u8 (0x8D); code.u8 (0x42); code.u8 (0x08);   // lea r8, [rdx + 8]
             code.u8 (0x41); code.u8 (0xFF); code.u8 (0xC9);                   // dec r9d
@@ -2170,26 +2170,33 @@ namespace Planc {
 
             bind (l_large_alloc);
             if (target_planetos) {
-                // rdi = (r14 + 4095) >> 12 (num_pages)
+                // rdi = (r14 + 4095) >> 12 (num_pages), plus one page that only
+                // holds the count: the header's spare bytes belong to the
+                // payload on the planetos (string length, array count, vtable),
+                // so a recycled block would lose it. See l_large_reuse.
                 code.u8 (0x4C); code.u8 (0x89); code.u8 (0xF7); // mov rdi, r14
                 code.u8 (0x48); code.u8 (0x81); code.u8 (0xC7); code.u32le (4095);
                 code.u8 (0x48); code.u8 (0xC1); code.u8 (0xEF); code.u8 (0x0C); // shr rdi, 12
+                code.u8 (0x48); code.u8 (0xFF); code.u8 (0xC7);                 // inc rdi
                 mov_eax (3);
                 int80 ();
                 test_rax_rax ();
                 branch (BranchKind.JE, oom_lbl);
-                // Remember the block's page count so `free` can hand it back.
-                // mov rdi, rax; mov rax, r14; add rax, 4095; shr rax, 12
-                code.u8 (0x48); code.u8 (0x89); code.u8 (0xC7);
-                code.u8 (0x4C); code.u8 (0x89); code.u8 (0xF0);
-                code.u8 (0x48); code.u8 (0x05); code.u32le (4095);
-                code.u8 (0x48); code.u8 (0xC1); code.u8 (0xE8); code.u8 (0x0C);
-                code.u8 (0x89); code.u8 (0x47); code.u8 (0x0C);               // mov [rdi + 12], eax
-                code.u8 (0x48); code.u8 (0x89); code.u8 (0xF8);               // mov rax, rdi
+                // mov r8, r14; add r8, 4095; shr r8, 12; mov [rax], r8d
+                code.u8 (0x4D); code.u8 (0x89); code.u8 (0xF0);
+                code.u8 (0x49); code.u8 (0x81); code.u8 (0xC0); code.u32le (4095);
+                code.u8 (0x49); code.u8 (0xC1); code.u8 (0xE8); code.u8 (0x0C);
+                code.u8 (0x44); code.u8 (0x89); code.u8 (0x00);
+                // lea rdi, [rax + 4096]; mov rax, rdi
+                code.u8 (0x48); code.u8 (0x8D); code.u8 (0xB8); code.u32le (4096);
+                code.u8 (0x48); code.u8 (0x89); code.u8 (0xF8);
                 code.u8 (0xB1); code.u8 (0xFF); // mov cl, 255
                 branch (BranchKind.JMP, l_init_header);
             } else {
-            // Large allocation (> 4096): mmap(align4k(total) + 4096) + PROT_NONE guard
+            // Large allocation (> 4096): one page that holds only the block's
+            // page count, the block itself, and a PROT_NONE guard page. The
+            // count cannot live in the block header: its spare bytes are used
+            // by the payload, so a recycled block would carry garbage there.
             // mov rdi, r14                    4C 89 F7
             code.u8 (0x4C); code.u8 (0x89); code.u8 (0xF7);
             // add rdi, 4095                   48 81 C7 FF 0F 00 00
@@ -2198,27 +2205,32 @@ namespace Planc {
             code.u8 (0x48); code.u8 (0x81); code.u8 (0xE7); code.u32le (0xFFFFF000u);
             // mov r14, rdi                    49 89 FE
             code.u8 (0x49); code.u8 (0x89); code.u8 (0xFE);
-            // mov rsi, rdi; add rsi, 4096
+            // mov rsi, rdi; add rsi, 8192     (metadata page + guard page)
             code.u8 (0x48); code.u8 (0x89); code.u8 (0xFE);
-            code.u8 (0x48); code.u8 (0x81); code.u8 (0xC6); code.u32le (4096);
+            code.u8 (0x48); code.u8 (0x81); code.u8 (0xC6); code.u32le (8192);
             emit_mmap_anon_rw ();
             test_rax_rax ();
             branch (BranchKind.JS, oom_lbl);
+            // mov r8, r14; shr r8, 12; mov [rax], r8d   (page count in the metadata page)
+            code.u8 (0x4D); code.u8 (0x89); code.u8 (0xF0);
+            code.u8 (0x49); code.u8 (0xC1); code.u8 (0xE8); code.u8 (0x0C);
+            code.u8 (0x44); code.u8 (0x89); code.u8 (0x00);
             // mov r12, rax                    49 89 C4
             code.u8 (0x49); code.u8 (0x89); code.u8 (0xC4);
             if (!target_windows) {
-                // mprotect(r12 + r14, 4096, PROT_NONE)
-                // mov rdi, r12; add rdi, r14
+                // mprotect(r12 + 4096 + r14, 4096, PROT_NONE)
+                // mov rdi, r12; add rdi, r14; add rdi, 4096
                 code.u8 (0x4C); code.u8 (0x89); code.u8 (0xE7);
                 code.u8 (0x4C); code.u8 (0x01); code.u8 (0xF7);
+                code.u8 (0x48); code.u8 (0x81); code.u8 (0xC7); code.u32le (4096);
                 mov_esi_imm (4096);
                 // xor edx, edx; mov eax, 10; syscall
                 code.u8 (0x31); code.u8 (0xD2);
                 mov_eax (10);
                 syscall ();
             }
-            // mov rax, r12; mov cl, 255; jmp l_init_header
-            code.u8 (0x4C); code.u8 (0x89); code.u8 (0xE0);
+            // lea rax, [r12 + 4096]; mov cl, 255; jmp l_init_header
+            code.u8 (0x49); code.u8 (0x8D); code.u8 (0x84); code.u8 (0x24); code.u32le (4096);
             code.u8 (0xB1); code.u8 (0xFF);
             branch (BranchKind.JMP, l_init_header);
             }
