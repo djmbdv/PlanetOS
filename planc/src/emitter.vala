@@ -1484,10 +1484,14 @@ namespace Planc {
         public void emit_hash_str () {
             var loop_lbl = new Label ();
             var done_lbl = new Label ();
-            mov_rcx_rax ();
-            mov_eax (216613626u);
-            code.u8 (0x48); code.u8 (0x85); code.u8 (0xC9);               // test rcx, rcx
+            // A string points at its header ([0]=refcount, [8]=length); the
+            // characters start 16 bytes in. Hashing from the pointer itself
+            // hashed the refcount, so equal strings with different reference
+            // counts produced different hashes.
+            code.u8 (0x48); code.u8 (0x85); code.u8 (0xC0);               // test rax, rax
             branch (BranchKind.JE, done_lbl);
+            code.u8 (0x48); code.u8 (0x8D); code.u8 (0x48); code.u8 (0x10); // lea rcx, [rax + 16]
+            mov_eax (216613626u);
             bind (loop_lbl);
             code.u8 (0x0F); code.u8 (0xB6); code.u8 (0x11);               // movzx edx, byte [rcx]
             code.u8 (0x85); code.u8 (0xD2);                               // test edx, edx
