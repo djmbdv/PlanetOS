@@ -1452,16 +1452,24 @@ namespace Planc {
         }
 
         private int64 parse_const_atom (string msg, string owner_type = "") throws ParseError, LexError {
-            if (is_tok_kw (current, "sizeof")) {
+            if (is_tok_kw (current, "sizeof") || is_tok_kw (current, "packed_size")) {
+                bool is_ps = is_tok_kw (current, "packed_size");
                 advance ();
                 expect (TokenKind.LPAREN, "'('");
                 ValaType tt = ValaType.VOID;
                 string tn = "";
                 if (!parse_type_with_ns (out tt, out tn))
                     throw new ParseError.UNEXPECTED_TOKEN (
-                        @"expected a type in constant sizeof at $(current.line):$(current.column)");
+                        @"expected a type in constant $(is_ps ? "packed_size" : "sizeof") at $(current.line):$(current.column)");
                 parse_type_suffix (ref tt, ref tn);
                 expect (TokenKind.RPAREN, "')'");
+                if (is_ps) {
+                    var tl = types_prog.type_layout (tt, tn);
+                    if (tl.has_refs)
+                        throw new ParseError.UNEXPECTED_TOKEN (
+                            @"packed_size is only valid for POD types without references at $(current.line):$(current.column)");
+                    return tl.packed_bytes;
+                }
                 return types_prog.sizeof_bytes (tt, tn);
             }
             if (current.kind == TokenKind.LPAREN) {
@@ -5827,35 +5835,44 @@ namespace Planc {
                         return vr;
                     }
                 }
-                if (is_tok_kw (current, "sizeof")) {
-                    advance (); // 'sizeof'
-                    expect (TokenKind.LPAREN, "'('");
-                    var se = new SizeofExpr ();
-                    se.line = l;
-                    se.column = c;
-                    var saved_lx = lexer.clone_state ();
-                    var saved_cur = current;
-                    ValaType tt = ValaType.VOID;
-                    string tn = "";
-                    if (current.kind == TokenKind.IDENTIFIER && parse_type_with_ns (out tt, out tn)) {
-                        parse_type_suffix (ref tt, ref tn);
-                        parse_generic_type_args (ref tt, ref tn);
-                        if (current.kind == TokenKind.RPAREN) {
-                            se.target_type = tt;
-                            se.type_name = tn;
-                            se.is_type_form = true;
+                if (is_tok_kw (current, "sizeof") || is_tok_kw (current, "packed_size")) {
+                    bool is_ps = is_tok_kw (current, "packed_size");
+                    var ps_lx = lexer.clone_state ();
+                    var ps_cur = current;
+                    advance (); // 'sizeof' or 'packed_size'
+                    if (is_ps && current.kind != TokenKind.LPAREN) {
+                        lexer = ps_lx;
+                        current = ps_cur;
+                    } else {
+                        expect (TokenKind.LPAREN, "'('");
+                        var se = new SizeofExpr ();
+                        se.is_packed_size = is_ps;
+                        se.line = l;
+                        se.column = c;
+                        var saved_lx = lexer.clone_state ();
+                        var saved_cur = current;
+                        ValaType tt = ValaType.VOID;
+                        string tn = "";
+                        if (current.kind == TokenKind.IDENTIFIER && parse_type_with_ns (out tt, out tn)) {
+                            parse_type_suffix (ref tt, ref tn);
+                            parse_generic_type_args (ref tt, ref tn);
+                            if (current.kind == TokenKind.RPAREN) {
+                                se.target_type = tt;
+                                se.type_name = tn;
+                                se.is_type_form = true;
+                            } else {
+                                lexer = saved_lx;
+                                current = saved_cur;
+                                se.operand = parse_expr ();
+                                se.is_type_form = false;
+                            }
                         } else {
-                            lexer = saved_lx;
-                            current = saved_cur;
                             se.operand = parse_expr ();
                             se.is_type_form = false;
                         }
-                    } else {
-                        se.operand = parse_expr ();
-                        se.is_type_form = false;
+                        expect (TokenKind.RPAREN, "')'");
+                        return se;
                     }
-                    expect (TokenKind.RPAREN, "')'");
-                    return se;
                 }
                 if (is_tok_reserved (current))
                     throw new ParseError.UNEXPECTED_TOKEN (

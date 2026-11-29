@@ -224,14 +224,14 @@ try {
 ```
 
 ### `[Packed]` Struct Layout
-`[Packed]` lays out struct fields with natural byte packing (`uint8` = 1, `uint16` = 2, `uint32`/`float` = 4, `int`/`uint64`/refs = 8) without 8-byte slot padding, reflected in `sizeof(...)`, struct literals, reads, and writes:
+`[Packed]` lays out POD struct fields with natural byte packing (`uint8` = 1, `uint16` = 2, `uint32`/`float` = 4, `int`/`uint64` = 8) without 8-byte slot padding, reflected in `packed_size(...)`, struct literals, reads, and writes, while `sizeof(...)` reports the 8-byte-aligned storage size (`align8 (packed_size)`):
 ```plan
 [Packed]
 struct PackedHdr {
     public uint8 magic
     public uint16 kind
     public uint32 size
-} // sizeof (PackedHdr) == 7
+} // packed_size (PackedHdr) == 7, sizeof (PackedHdr) == 8
 ```
 
 ### Portable SIMD Vectors (`Simd`)

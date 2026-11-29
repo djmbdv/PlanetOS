@@ -1485,9 +1485,17 @@ namespace Planc {
                     @"cyclic struct definition '$(sd.name)' at $(sd.line):$(sd.column)");
             }
 
-            // Now that the struct graph is a verified DAG, check union ref-counted transitively.
+            // Now that the struct graph is a verified DAG, check union and [Packed] ref-counted transitively.
             for (int i = 0; i < n; i++) {
                 var sd = active[i];
+                if (sd.is_packed) {
+                    foreach (var fld in sd.fields) {
+                        if (program.type_layout (fld.field_type, fld.type_name).has_refs) {
+                            throw new SemanticError.TYPE_MISMATCH (
+                                @"[Packed] struct '$(sd.name)' cannot contain reference field '$(fld.name)' at $(fld.line):$(fld.column)");
+                        }
+                    }
+                }
                 if (!sd.is_union)
                     continue;
                 foreach (var fld in sd.fields) {
@@ -1500,6 +1508,7 @@ namespace Planc {
                     }
                 }
             }
+            program.verify_type_layouts ();
         }
 
         private int type_slots (ValaType t, string tname) {
@@ -1511,47 +1520,31 @@ namespace Planc {
         }
 
         private int struct_field_byte_offset (StructDecl sd, string fname, out unowned StructField? found) {
-            if (!sd.is_packed) {
-                int s = struct_field_offset_slots (sd, fname, out found);
-                return (s >= 0) ? 8 * s : -1;
-            }
-            int byte_off = 0;
-            foreach (unowned var fld in sd.fields) {
-                if (fld.name == fname) {
-                    found = fld;
-                    return sd.is_union ? 0 : byte_off;
+            var tl = program.type_layout (ValaType.STRUCT, sd.name);
+            for (int i = 0; i < sd.fields.length; i++) {
+                if (sd.fields[i].name == fname) {
+                    found = sd.fields[i];
+                    return tl.field_byte_offsets[i];
                 }
-                byte_off += (fld.field_type == ValaType.STRUCT)
-                    ? program.sizeof_bytes (ValaType.STRUCT, fld.type_name)
-                    : Program.packed_field_bytes (fld.field_type, fld.type_name);
             }
             found = null;
             return -1;
         }
 
-        private int struct_field_offset_slots (StructDecl sd, string fname, out unowned StructField? found) {            int slot_off = 0;
-            foreach (unowned var fld in sd.fields) {
-                if (fld.name == fname) {
-                    found = fld;
-                    return sd.is_union ? 0 : slot_off;
+        private int struct_field_offset_slots (StructDecl sd, string fname, out unowned StructField? found) {
+            var tl = program.type_layout (ValaType.STRUCT, sd.name);
+            for (int i = 0; i < sd.fields.length; i++) {
+                if (sd.fields[i].name == fname) {
+                    found = sd.fields[i];
+                    return tl.field_slot_offsets[i];
                 }
-                slot_off += type_slots (fld.field_type, fld.type_name);
             }
             found = null;
             return -1;
         }
 
         private bool struct_has_string (StructDecl sd) {
-            foreach (var fld in sd.fields) {
-                if (is_ref_type (fld.field_type))
-                    return true;
-                if (fld.field_type == ValaType.STRUCT) {
-                    unowned var sub = program.find_struct (fld.type_name);
-                    if (sub != null && struct_has_string (sub))
-                        return true;
-                }
-            }
-            return false;
+            return program.type_layout (ValaType.STRUCT, sd.name).has_refs;
         }
 
         private bool struct_has_ref_name (string sname) {
@@ -8652,7 +8645,7 @@ namespace Planc {
             if (et == ValaType.STRUCT) {
                 unowned var sd = program.find_struct (strip_null (et_name));
                 if (sd != null)
-                    return 8 * type_slots (ValaType.STRUCT, sd.name);
+                    return program.type_layout (ValaType.STRUCT, sd.name).storage_bytes;
             }
             return 8;
         }
@@ -11201,6 +11194,13 @@ namespace Planc {
         // ------------------------------------------------------------------
 
         private void init_struct_at_rcx (StructDecl sd, int byte_offset) {
+            if (sd.is_packed) {
+                int nslots = program.type_layout (ValaType.STRUCT, sd.name).slots;
+                emitter.xor_eax ();
+                for (int k = 0; k < nslots; k++)
+                    emitter.store_rcx_disp_rax (byte_offset + 8 * k);
+                return;
+            }
             int off = byte_offset;
             foreach (var fld in sd.fields) {
                 if (fld.field_type == ValaType.STRUCT) {
@@ -11222,6 +11222,8 @@ namespace Planc {
 
         // Calls __planc_ref on every reference field of a struct whose base is in `rcx`.
         private void ref_struct_at_rcx (StructDecl sd, int byte_offset) {
+            if (sd.is_packed)
+                return;
             int off = byte_offset;
             foreach (var fld in sd.fields) {
                 if (fld.field_type == ValaType.STRUCT) {
@@ -11246,6 +11248,8 @@ namespace Planc {
 
         // Calls __planc_unref on every reference field of a struct whose base is in `rcx`.
         private void unref_struct_at_rcx (StructDecl sd, int byte_offset) {
+            if (sd.is_packed)
+                return;
             int off = byte_offset;
             foreach (var fld in sd.fields) {
                 if (fld.field_type == ValaType.STRUCT) {
@@ -11274,6 +11278,24 @@ namespace Planc {
                 emitter.load_rdx_disp (8 * k);
                 emitter.store_rcx_disp_rax (8 * k);
             }
+        }
+
+        private void copy_struct_bytes_rax_to_rcx (int nbytes) {
+            if (nbytes <= 0)
+                return;
+            if (nbytes % 8 == 0) {
+                copy_struct_rax_to_rcx (nbytes / 8);
+                return;
+            }
+            // Save rsi/rdi across `rep movsb` without disturbing call alignment.
+            emitter.code.u8 (0x56); // push rsi
+            emitter.code.u8 (0x57); // push rdi
+            emitter.code.u8 (0x48); emitter.code.u8 (0x89); emitter.code.u8 (0xC6); // mov rsi, rax
+            emitter.code.u8 (0x48); emitter.code.u8 (0x89); emitter.code.u8 (0xCF); // mov rdi, rcx
+            emitter.code.u8 (0xB9); emitter.code.u32le ((uint32) nbytes); // mov ecx, nbytes
+            emitter.code.u8 (0xF3); emitter.code.u8 (0xA4); // rep movsb
+            emitter.code.u8 (0x5F); // pop rdi
+            emitter.code.u8 (0x5E); // pop rsi
         }
 
         // Option B software null guard: emits zero instructions when `tt` is statically non-null.
@@ -11849,7 +11871,10 @@ namespace Planc {
                     if (fslot >= 0 && sf != null) {
                         var n = type_slots (ValaType.STRUCT, current_struct.name);
                         emitter.lea_rax_rbp_disp (struct_base_disp (local_slots[0], n));
-                        emitter.add_rax_imm (8 * fslot);
+                        int byte_off = current_struct.is_packed
+                            ? struct_field_byte_offset (current_struct, vr.name, out sf)
+                            : 8 * fslot;
+                        emitter.add_rax_imm (byte_off);
                         ltype = sf.field_type;
                         ltname = sf.type_name;
                         return;
@@ -11899,7 +11924,10 @@ namespace Planc {
                 if (off_slots < 0 || fld == null)
                     throw new SemanticError.UNKNOWN_MEMBER (
                         @"struct '$(base_name)' has no field '$(ma.member)' at $(ma.line):$(ma.column)");
-                emitter.add_rax_imm (8 * off_slots);
+                int byte_off = (sd != null && sd.is_packed)
+                    ? struct_field_byte_offset ((!) sd, ma.member, out fld)
+                    : 8 * off_slots;
+                emitter.add_rax_imm (byte_off);
                 ltype = fld.field_type;
                 ltname = fld.type_name;
                 return;
@@ -12074,7 +12102,7 @@ namespace Planc {
             }
         }
 
-        private void emit_field_store (ValaType ft, string ft_name, string op, Expr val, bool is_weak = false)
+        private void emit_field_store (ValaType ft, string ft_name, string op, Expr val, bool is_weak = false, bool in_packed_struct = false)
                 throws SemanticError {
             emitter.push_rax ();
             push_depth++;
@@ -12153,6 +12181,8 @@ namespace Planc {
                         emitter.pop_rax ();
                         push_depth--;
                         copy_struct_rax_to_rcx (fslots);
+                    } else if (in_packed_struct) {
+                        copy_struct_bytes_rax_to_rcx (program.type_layout (ValaType.STRUCT, ft_name).packed_bytes);
                     } else {
                         copy_struct_rax_to_rcx (fslots);
                     }
@@ -13074,19 +13104,23 @@ namespace Planc {
                 }
 
                 bool used_packed_store = false;
+                bool in_packed = false;
                 if (fa_is_field) {
                     unowned var psd = program.find_struct (owner_label);
-                    if (psd != null && psd.is_packed && ft != ValaType.STRUCT) {
-                        int fb = Program.packed_field_bytes (ft, ft_name);
-                        if (fb == 1 || fb == 2 || fb == 4) {
-                            int ek = (fb == 1) ? ElemLayout.U8 : ((fb == 2) ? ElemLayout.U16 : ElemLayout.U32);
-                            emit_packed_elem_store (ek, fa.op, fa.value);
-                            used_packed_store = true;
+                    if (psd != null && psd.is_packed) {
+                        in_packed = true;
+                        if (ft != ValaType.STRUCT) {
+                            int fb = Program.packed_field_bytes (ft, ft_name);
+                            if (fb == 1 || fb == 2 || fb == 4) {
+                                int ek = (fb == 1) ? ElemLayout.U8 : ((fb == 2) ? ElemLayout.U16 : ElemLayout.U32);
+                                emit_packed_elem_store (ek, fa.op, fa.value);
+                                used_packed_store = true;
+                            }
                         }
                     }
                 }
                 if (!used_packed_store)
-                    emit_field_store (ft, ft_name, fa.op, fa.value, fa_is_weak);
+                    emit_field_store (ft, ft_name, fa.op, fa.value, fa_is_weak, in_packed);
                 cleanup_expr_temps (fa.target);
                 cleanup_expr_temps (fa.value);
                 if (fa_is_field && fa.op == "=" && fa.target is VarRef) {
@@ -14765,12 +14799,20 @@ namespace Planc {
                 if (!sz.is_type_form) {
                     if (sz.operand == null)
                         throw new SemanticError.TYPE_MISMATCH (
-                            @"sizeof requires a type or an expression at $(sz.line):$(sz.column)");
+                            @"$(sz.is_packed_size ? "packed_size" : "sizeof") requires a type or an expression at $(sz.line):$(sz.column)");
                     string on = "";
                     st = expr_type_full (sz.operand, out on);
                     st_name = on;
                 }
-                emitter.mov_rax_imm (sizeof_bytes (st, st_name));
+                if (sz.is_packed_size) {
+                    var tl = program.type_layout (st, st_name);
+                    if (tl.has_refs)
+                        throw new SemanticError.TYPE_MISMATCH (
+                            @"packed_size is only valid for POD types without references, got $(type_label (st, st_name)) at $(sz.line):$(sz.column)");
+                    emitter.mov_rax_imm (tl.packed_bytes);
+                } else {
+                    emitter.mov_rax_imm (sizeof_bytes (st, st_name));
+                }
             } else if (e is VaArgExpr) {
                 var va = (VaArgExpr) e;
                 gen_expr (va.target);
@@ -16031,9 +16073,13 @@ namespace Planc {
                     gen_expr (lit.field_values[i]);
                     if (fld.field_type == ValaType.STRUCT) {
                         if (expr_type (lit.field_values[i]) != ValaType.NULL) {
-                            var fslots = type_slots (ValaType.STRUCT, fld.type_name);
                             emitter.lea_rcx_rbp_disp (base_disp + byte_off);
-                            copy_struct_rax_to_rcx (fslots);
+                            if (sd.is_packed) {
+                                copy_struct_bytes_rax_to_rcx (program.type_layout (ValaType.STRUCT, fld.type_name).packed_bytes);
+                            } else {
+                                var fslots = type_slots (ValaType.STRUCT, fld.type_name);
+                                copy_struct_rax_to_rcx (fslots);
+                            }
                         }
                     } else {
                         if (fld.field_type == ValaType.INT)
@@ -18232,11 +18278,38 @@ namespace Planc {
                                 m, mc.args, mc.temp_slot, mc.ref_temp_slot);
         }
 
+        private bool is_narrow_packed_struct_field (Expr arg, ValaType lt, string lt_name) throws SemanticError {
+            if (program.type_layout (lt, lt_name).packed_bytes >= 8)
+                return false;
+            if (arg is MemberAccessExpr) {
+                var ma = (MemberAccessExpr) arg;
+                string base_tn = "";
+                var base_t = expr_type_full (ma.target, out base_tn);
+                if (base_t == ValaType.STRUCT) {
+                    unowned var sd = program.find_struct (strip_null (base_tn));
+                    if (sd != null && sd.is_packed)
+                        return true;
+                }
+            } else if (arg is VarRef) {
+                var vr = (VarRef) arg;
+                if (current_struct != null && !current.is_static && current_struct.is_packed
+                    && lookup (vr.name) < 0 && lookup_global (vr.name) < 0) {
+                    unowned StructField? sf = null;
+                    if (struct_field_offset_slots (current_struct, vr.name, out sf) >= 0)
+                        return true;
+                }
+            }
+            return false;
+        }
+
         private void emit_call_arg_param (Param p, Expr arg) throws SemanticError {
             if (p.is_ref || p.is_out) {
                 ValaType lt;
                 string lt_name;
                 gen_lvalue_addr (arg, out lt, out lt_name);
+                if (is_narrow_packed_struct_field (arg, lt, lt_name))
+                    throw new SemanticError.TYPE_MISMATCH (
+                        @"cannot pass a packed struct field ($(strip_null (lt_name))) by ref or out at $(arg.line):$(arg.column)");
                 if (arg is VarRef && is_nullable_type (p.param_type, p.type_name))
                     remove_non_null (((VarRef) arg).name);
             } else if (is_fp_type (p.param_type)) {

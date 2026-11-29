@@ -206,12 +206,13 @@ namespace Planc {
     public class NullLiteral : Expr {
     }
 
-    // `sizeof (T)` or `sizeof (expr)`.
+    // `sizeof (T)` / `sizeof (expr)` and `packed_size (T)` / `packed_size (expr)`.
     public class SizeofExpr : Expr {
         public ValaType target_type { get; set; default = ValaType.VOID; }
         public string type_name { get; set; default = ""; }
         public Expr? operand { get; set; default = null; }
         public bool is_type_form { get; set; default = true; }
+        public bool is_packed_size { get; set; default = false; }
     }
 
     public class VaArgExpr : Expr {
@@ -989,6 +990,17 @@ namespace Planc {
         }
     }
 
+    public class TypeLayout : Object {
+        public int slots;
+        public int storage_bytes;
+        public int packed_bytes;
+        public int[] field_bytes;
+        public int[] field_byte_offsets;
+        public int[] field_slot_offsets;
+        public bool has_refs;
+        public bool is_pod;
+    }
+
     public sealed class Program : Object {
         private StrIndexMap fn_idx = new StrIndexMap ();
         private int fn_idx_len = 0;
@@ -1127,26 +1139,126 @@ namespace Planc {
             return (i >= 0) ? structs[i] : null;
         }
 
-        public int type_slots (ValaType t, string tname) {
+        public static bool is_ref_type (ValaType t) {
+            return t == ValaType.STRING || t == ValaType.ARRAY
+                || t == ValaType.CLASS || t == ValaType.INTERFACE || t == ValaType.ERROR
+                || t == ValaType.POINTER;
+        }
+
+        public TypeLayout type_layout (ValaType t, string tname) {
+            var tl = new TypeLayout ();
+            if (t == ValaType.VOID) {
+                tl.slots = 0;
+                tl.storage_bytes = 0;
+                tl.packed_bytes = 0;
+                tl.field_bytes = new int[0];
+                tl.field_byte_offsets = new int[0];
+                tl.field_slot_offsets = new int[0];
+                tl.has_refs = false;
+                tl.is_pod = false;
+                return tl;
+            }
             if (t == ValaType.STRUCT) {
                 unowned var sd = find_struct (tname);
-                if (sd == null)
-                    return 1;
-                if (sd.is_union) {
-                    int max_s = 1;
-                    foreach (var fld in sd.fields) {
-                        int fs = type_slots (fld.field_type, fld.type_name);
-                        if (fs > max_s)
-                            max_s = fs;
-                    }
-                    return max_s;
+                if (sd == null) {
+                    var key = tname.has_suffix ("?") ? tname.substring (0, tname.length - 1) : tname;
+                    bool is_del = (find_delegate (key) != null);
+                    tl.slots = 1;
+                    tl.storage_bytes = 8;
+                    tl.packed_bytes = 8;
+                    tl.field_bytes = new int[0];
+                    tl.field_byte_offsets = new int[0];
+                    tl.field_slot_offsets = new int[0];
+                    tl.has_refs = is_del;
+                    tl.is_pod = !is_del;
+                    return tl;
                 }
-                int total = 0;
-                foreach (var fld in sd.fields)
-                    total += type_slots (fld.field_type, fld.type_name);
-                return total > 0 ? total : 1;
+                int nf = sd.fields.length;
+                tl.field_bytes = new int[nf];
+                tl.field_byte_offsets = new int[nf];
+                tl.field_slot_offsets = new int[nf];
+                int slot_off = 0;
+                int max_slots = 0;
+                int byte_off = 0;
+                int max_bytes = 0;
+                bool refs = false;
+                bool pod = true;
+                for (int i = 0; i < nf; i++) {
+                    var fld = sd.fields[i];
+                    var fl = type_layout (fld.field_type, fld.type_name);
+                    tl.field_slot_offsets[i] = sd.is_union ? 0 : slot_off;
+                    if (sd.is_union) {
+                        if (fl.slots > max_slots)
+                            max_slots = fl.slots;
+                    } else {
+                        slot_off += fl.slots;
+                    }
+                    int fb = sd.is_packed
+                        ? ((fld.field_type == ValaType.STRUCT && find_struct (fld.type_name) != null)
+                            ? fl.packed_bytes
+                            : packed_field_bytes (fld.field_type, fld.type_name))
+                        : fl.storage_bytes;
+                    tl.field_bytes[i] = fb;
+                    tl.field_byte_offsets[i] = sd.is_union ? 0 : byte_off;
+                    if (sd.is_union) {
+                        if (fb > max_bytes)
+                            max_bytes = fb;
+                    } else {
+                        byte_off += fb;
+                    }
+                    if (fl.has_refs)
+                        refs = true;
+                    if (!fl.is_pod)
+                        pod = false;
+                }
+                tl.packed_bytes = sd.is_packed ? (sd.is_union ? max_bytes : byte_off) : 0;
+                if (sd.is_packed) {
+                    tl.slots = (tl.packed_bytes > 0) ? (tl.packed_bytes + 7) / 8 : 1;
+                } else {
+                    tl.slots = sd.is_union ? (max_slots > 0 ? max_slots : 1) : (slot_off > 0 ? slot_off : 1);
+                }
+                tl.storage_bytes = 8 * tl.slots;
+                if (!sd.is_packed)
+                    tl.packed_bytes = tl.storage_bytes;
+                tl.has_refs = refs;
+                tl.is_pod = pod;
+                return tl;
             }
-            return 1;
+            tl.slots = 1;
+            tl.storage_bytes = 8;
+            tl.packed_bytes = packed_field_bytes (t, tname);
+            tl.field_bytes = new int[0];
+            tl.field_byte_offsets = new int[0];
+            tl.field_slot_offsets = new int[0];
+            tl.has_refs = is_ref_type (t);
+            tl.is_pod = !tl.has_refs;
+            return tl;
+        }
+
+        public void verify_type_layouts () {
+            foreach (var sd in structs) {
+                if (sd.is_generic_template)
+                    continue;
+                var tl = type_layout (ValaType.STRUCT, sd.name);
+                assert (8 * tl.slots == tl.storage_bytes);
+                int sum_fb = 0;
+                for (int i = 0; i < tl.field_bytes.length; i++) {
+                    if (sd.is_union) {
+                        if (tl.field_bytes[i] > sum_fb)
+                            sum_fb = tl.field_bytes[i];
+                    } else {
+                        sum_fb += tl.field_bytes[i];
+                    }
+                }
+                assert (tl.storage_bytes >= tl.packed_bytes);
+                assert (tl.packed_bytes >= sum_fb);
+            }
+        }
+
+        public int type_slots (ValaType t, string tname) {
+            if (t == ValaType.VOID)
+                return 1;
+            return type_layout (t, tname).slots;
         }
 
         // sizeof: every scalar and reference occupies one 8-byte slot in this
@@ -1168,27 +1280,7 @@ namespace Planc {
         }
 
         public int sizeof_bytes (ValaType t, string tname) {
-            if (t == ValaType.VOID)
-                return 0;
-            if (t == ValaType.STRUCT) {
-                unowned var sd = find_struct (tname);
-                if (sd != null && sd.is_packed) {
-                    int total = 0;
-                    foreach (var fld in sd.fields) {
-                        int fb = (fld.field_type == ValaType.STRUCT)
-                            ? sizeof_bytes (ValaType.STRUCT, fld.type_name)
-                            : packed_field_bytes (fld.field_type, fld.type_name);
-                        if (sd.is_union) {
-                            if (fb > total) total = fb;
-                        } else {
-                            total += fb;
-                        }
-                    }
-                    return total;
-                }
-                return 8 * type_slots (ValaType.STRUCT, tname);
-            }
-            return 8;
+            return type_layout (t, tname).storage_bytes;
         }
 
         public unowned ClassDecl? find_class (string name) {
@@ -1611,12 +1703,14 @@ namespace Planc {
                         target_type = tt,
                         type_name = tn,
                         is_type_form = true,
+                        is_packed_size = o.is_packed_size,
                         line = o.line, column = o.column
                     };
                 }
                 return new SizeofExpr () {
                     operand = (o.operand != null) ? clone_expr (o.operand, tparams, targs, targ_names) : null,
                     is_type_form = false,
+                    is_packed_size = o.is_packed_size,
                     line = o.line, column = o.column
                 };
             }

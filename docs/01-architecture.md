@@ -101,17 +101,17 @@ Since there is no C, the calling convention is a design decision. It is defined 
 
 | Type | Representation |
 |---|---|
-| `bool` | 1 byte, 0 or 1 |
-| `char` | 1 byte |
-| integers | natural width, little-endian |
-| `float` / `double` | IEEE-754 binary32 / binary64 |
+| `bool` | 1 slot (8 bytes) in registers, stack, and unpacked structs; 1 byte in `[Packed]` structs |
+| `char` / `uint8` / `int8` | 1 slot (8 bytes) in registers/stack/unpacked structs; 1 byte in `T[]` and `[Packed]` structs |
+| integers | 1 slot (8 bytes) in registers/stack/unpacked structs; `uint16`/`int16` = 2 B and `uint32`/`int32` = 4 B in `T[]` and `[Packed]` structs |
+| `float` / `double` | 1 slot (8 bytes) in XMM registers/stack/unpacked structs; `float` = 4 B in `[Packed]` structs |
 | `string` | pointer to `{ refcount: uint32, hash: uint32, length: size_t, bytes… }`, trailing NUL |
 | `T[]` | pointer to `{ refcount: uint32, length: size_t, elements… }` |
 | class | pointer to `{ vtable, refcount, …data }` |
 | `[Compact] class` | pointer to `{ …data }`, no vtable |
-| `struct` | value; natural alignment |
+| `struct` | value; `8 * slots` bytes (unpacked: 1+ slots per field; `[Packed]`: POD fields packed to natural byte width, storage rounded up to 8-byte slots) |
 | delegate | `{ code, environment, destructor }` |
-| enum | integer of the smallest width that fits |
+| enum | 1 slot (8 bytes) |
 | `weak` | pointer without refcount, cleared on free |
 
 `string` preserves Vala's semantics: UTF-8, trailing NUL, immutable. Arrays carry length and refcount in their **own** header; the `valac` layout is not imitated because there is no C that consumes it.

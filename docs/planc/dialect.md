@@ -20,8 +20,9 @@ las divergencias deliberadas están listadas en la sección 5.
 | `int`, `uint`, `int64`, `bool`, `char`, punteros, referencias | 1 slot (8 B) |
 | `float`/`double` | 1 slot, en registro XMM |
 | `enum` | 1 slot; admite conversión a/desde `int` |
-| `struct` | `8 * slots` bytes, campos en orden de declaración |
-| `sizeof (T)` / `sizeof (expr)` | devuelve el tamaño **en este ABI** (`sizeof (int)` = 8, no 4) |
+| `struct` | `8 * slots` bytes, campos en orden de declaración (`[Packed]`: POD empaquetado a ancho natural, almacenamiento redondeado a múltiplos de 8 B) |
+| `sizeof (T)` / `sizeof (expr)` | devuelve el tamaño de **almacenamiento** en este ABI (`sizeof (int)` = 8, `sizeof (uint8)` = 8; para `[Packed]` es `align8 (packed_size (T))`) |
+| `packed_size (T)` / `packed_size (expr)` | devuelve el tamaño de la **imagen empaquetada** para tipos POD (`packed_size (uint8)` = 1, `packed_size (PackedHdr)` = 7); error de compilación en tipos con referencias. Nota: `sizeof (uint8)` es 8, pero un campo `uint8` dentro de `[Packed]` ocupa 1 B (`packed_size`) |
 | `uint8`/`int8` | arrays *byte-view*: 1 byte por elemento |
 | `uint16`/`int16` | arrays empaquetados: 2 bytes por elemento |
 
@@ -189,6 +190,7 @@ AST, que implementa el empaquetado completo.
 | Regla | Motivo | Alternativa |
 |---|---|---|
 | `&local` es error duro ("use `ref` or a class/array slot") | una dirección de pila muere con el frame y el frame se reutiliza: sería corrupción silenciosa | `ref`/`out`, campo de clase, elemento de array, o dejar ese struct como objeto de heap |
+| `[Packed]` exige POD estricto (sin `string`, clase, array, delegate ni `Error`) y rechaza `ref`/`out` sobre campos `< 8` B | evita ARC roto con offsets no alineados y punteros a campos estrechos | struct normal para campos con dueño; paso por valor o campo de 8 B para `ref`/`out` |
 | `[AsmBody]` solo en `stdlib/`, `kernel/`, `planetrt/` y `.hlib` | el asm no se puede auditar en código de usuario | helpers en la stdlib (`Planet.Unsafe`, `Simd`, kernels de `mathlib`) |
 | `--strict-ownership`: `unowned` no puede nacer de un temporal ni rebindearse a uno; los `ref`/`out` no pueden recibir valores prestados; un préstamo muerto es error | elimina UAF y dobles `free` evadibles desde código normal | copia con ownership propio |
 | `--debug-memory`: bloques que nunca se reciclan, relleno `0xDD` y `__planc_check_ref` en cada desreferencia | convierte UAF silencioso en panic localizado | — |
