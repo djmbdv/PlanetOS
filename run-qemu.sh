@@ -97,7 +97,7 @@ run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --format=dlib --image-base="$
 # packed into one file because the guest shell line buffer is only 480 bytes.
 run_job python3 "$ROOT/tools/make_sdk.py" "$OUT/c2plan_sdk.plan"
 run_job "$PLANC" $OPT --target=planetos --nostdlib "$ROOT/user/init.vala" -o "$OUT/init.elf"
-run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --image-base=0x900000 "$ROOT/user/worker.vala" -o "$OUT/worker.elf"
+run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/user/worker.vala" -o "$OUT/worker.elf"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/user/banner.vala" -o "$OUT/banner.elf"
 # `--format=dlib` defaults to image base 0x1800000, which is glib's; a dlib
 # loaded at runtime (GModule.open) must sit above the packed library window
@@ -110,7 +110,7 @@ run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/user/jsmn_demo.vala" "
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/planc/src/buffer.vala" "$ROOT/planc/src/host_planetos.vala" \
     "$ROOT/tools/c2plan/ast.vala" "$ROOT/tools/c2plan/preproc.vala" "$ROOT/tools/c2plan/lexer.vala" \
     "$ROOT/tools/c2plan/parser.vala" "$ROOT/tools/c2plan/ptr_analyzer.vala" "$ROOT/tools/c2plan/translator_models.vala" "$ROOT/tools/c2plan/translator.vala" "$ROOT/tools/c2plan/main.vala" -o "$OUT/c2plan.elf"
-run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --image-base=0xC00000 \
+run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS \
     "$ROOT/planc/src/buffer.vala" \
     "$ROOT/planc/src/host_planetos.vala" \
     "$ROOT/planc/src/ast.vala" \
@@ -168,8 +168,8 @@ run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe --format=
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gee "$ROOT/user/wc.plan" -o "$OUT/wc.elf"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gobject "$ROOT/user/gobject_demo.vala" -o "$OUT/gobject_demo.elf"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe "$ROOT/user/sys_demo.vala" -o "$OUT/sys_demo.elf"
-run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --image-base=0xA00000 --import-lib=gee "$ROOT/user/shell.plan" -o "$OUT/shell.elf"
-run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --image-base=0xB00000 --import-lib=gee "$ROOT/user/shell.plan" -o "$OUT/vte_sh.elf"
+run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gee "$ROOT/user/shell.plan" -o "$OUT/shell.elf"
+run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gee "$ROOT/user/shell.plan" -o "$OUT/vte_sh.elf"
 wait_wave
 
 # Wave 4: gsk + binaries using Wave 3 libs
@@ -191,7 +191,7 @@ run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=spirv --import-l
 wait_wave
 
 # Wave 6: gtk apps
-run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --image-base=0xE00000 --import-lib=unsafe --import-lib=gio --import-lib=cairo --import-lib=gdk --import-lib=pango --import-lib=spirv --import-lib=venus --import-lib=gsk --import-lib=gtk "${COMPOSITOR_SRCS[@]}" -o "$OUT/compositor.elf"
+run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe --import-lib=gio --import-lib=cairo --import-lib=gdk --import-lib=pango --import-lib=spirv --import-lib=venus --import-lib=gsk --import-lib=gtk "${COMPOSITOR_SRCS[@]}" -o "$OUT/compositor.elf"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gee --import-lib=gio --import-lib=spirv --import-lib=venus --import-lib=cairo --import-lib=gdk --import-lib=gsk --import-lib=pango --import-lib=gtk "$ROOT/user/pcm4.plan" -o "$OUT/pcm4.elf"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe --import-lib=gee --import-lib=gio --import-lib=spirv --import-lib=venus --import-lib=cairo --import-lib=gdk --import-lib=gsk --import-lib=pango --import-lib=gtk "$ROOT/user/saturn.plan" -o "$OUT/saturn.elf"
 wait_wave

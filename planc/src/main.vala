@@ -661,6 +661,17 @@ namespace Planc {
         var layout = Elf.compute (text.length, rodata.length, data.length,
                                   codegen.emitter.bss_size, codegen.symbols, base_addr,
                                   used_imp_idx.length > 0);
+        // PlanetOS runs every executable from the same window (0x800000) and
+        // loads .dlib files just above it. An image that grows into that window
+        // would only fail at load time inside the kernel, so catch it here.
+        if (target_planetos && !target_windows && emit_format != 2) {
+            uint64 img_end = base_addr + (uint64) layout.data_offset
+                             + (uint64) data.length + (uint64) codegen.emitter.bss_size;
+            if (base_addr < (uint64) 0x800000 || img_end > (uint64) 0x1800000) {
+                Host.eprintln (@"planc: image needs [$((uint64) base_addr), $img_end) which does not fit the PlanetOS executable window [0x800000, 0x1800000); lower --image-base or split the program");
+                return 1;
+            }
+        }
         var pe_layout = PeLayout ();
         if (target_windows) {
             pe_layout = Pe.compute (text.length, rodata.length, data.length,

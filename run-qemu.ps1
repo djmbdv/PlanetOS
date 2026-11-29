@@ -435,7 +435,7 @@ if (-not $NoBuild) {
     }
 
     Invoke-Planc @('--target=planetos', $Opt, '--nostdlib', (Join-Path $UserDir 'init.vala'), '-o', (Out-Path 'init.elf'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--image-base=0x900000', (Join-Path $UserDir 'worker.vala'), '-o', (Out-Path 'worker.elf'))
+    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, (Join-Path $UserDir 'worker.vala'), '-o', (Out-Path 'worker.elf'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, (Join-Path $UserDir 'banner.vala'), '-o', (Out-Path 'banner.elf'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gee', (Join-Path $UserDir 'wc.plan'), '-o', (Out-Path 'wc.elf'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gio', (Join-Path $UserDir 'gio_demo.vala'), '-o', (Out-Path 'gio_demo.elf'))
@@ -452,7 +452,7 @@ if (-not $NoBuild) {
     Invoke-Planc @('--target=spirv', (Join-Path $UserDir 'frag_pattern.vala'), '-o', (Out-Path 'frag_pattern.spv'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=spirv', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=unsafe', (Join-Path $UserDir 'spv_demo.vala'), '-o', (Out-Path 'spv_demo.elf'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=spirv', '--import-lib=venus', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=gsk', (Join-Path $UserDir 'vk_demo.vala'), '-o', (Out-Path 'vk_demo.elf'))
-    Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--image-base=0xE00000', '--import-lib=unsafe', '--import-lib=gio', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=pango', '--import-lib=spirv', '--import-lib=venus', '--import-lib=gsk', '--import-lib=gtk') + $CompositorSrcs + @('-o', (Out-Path 'compositor.elf')))
+    Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--import-lib=gio', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=pango', '--import-lib=spirv', '--import-lib=venus', '--import-lib=gsk', '--import-lib=gtk') + $CompositorSrcs + @('-o', (Out-Path 'compositor.elf')))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=cairo', '--import-lib=pango', (Join-Path $UserDir 'pango_demo.vala'), '-o', (Out-Path 'pango_demo.elf'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gee', '--import-lib=gio', '--import-lib=spirv', '--import-lib=venus', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=gsk', '--import-lib=pango', '--import-lib=gtk', (Join-Path $UserDir 'pcm4.plan'), '-o', (Out-Path 'pcm4.elf'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, (Join-Path $UserDir 'pluto.vala'), '-o', (Out-Path 'pluto.elf'))
@@ -479,11 +479,11 @@ if (-not $NoBuild) {
         '-o', (Out-Path 'c2plan.elf')
     ))
 
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--image-base=0xA00000', '--import-lib=gee', (Join-Path $UserDir 'shell.plan'), '-o', (Out-Path 'shell.elf'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--image-base=0xB00000', '--import-lib=gee', (Join-Path $UserDir 'shell.plan'), '-o', (Out-Path 'vte_sh.elf'))
+    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gee', (Join-Path $UserDir 'shell.plan'), '-o', (Out-Path 'shell.elf'))
+    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gee', (Join-Path $UserDir 'shell.plan'), '-o', (Out-Path 'vte_sh.elf'))
 
     Invoke-Planc @(
-        '--target=planetos', $Opt, $LibFlags, '--image-base=0xC00000',
+        '--target=planetos', $Opt, $LibFlags,
         (Join-Path $SrcDir 'buffer.vala'),
         (Join-Path $SrcDir 'host_planetos.vala'),
         (Join-Path $SrcDir 'ast.vala'),
