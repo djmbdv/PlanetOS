@@ -163,6 +163,10 @@ namespace Gdk {
         // coordinates). The text itself is in the shared clipboard block, so a
         // drop costs one event and no copy.
         public const int EV_DROP = 11;
+        // The compositor re-allocated this window's surface: p1 = the new
+        // block, p2/p3 = its device width/height. The client maps the new block
+        // and repaints in full; the scale is in the new block's own header.
+        public const int EV_CONFIGURE = 12;
 
         public static int pixel_offset () {
             return HDR_BYTES;
@@ -247,6 +251,10 @@ namespace Gdk {
         private int plane = 0;
         private bool frame_open = false;
         private int last_title_seq = 0;
+        // Set when the compositor handed this window a new surface, so the
+        // toolkit knows to rebuild its context and repaint everything.
+        private bool reconfigured = false;
+        private int shm_bytes = 0;
 
         private int mouse_buf = 0;
         private int last_mx = -1;
@@ -261,6 +269,26 @@ namespace Gdk {
         private int cur_y = 0;
         private int cur_mask = 0;
         private int cur_wheel = 0;
+
+        // Plane count for a block: what the compositor said, or the best the
+        // budget allows when it said nothing (an older compositor).
+        private static int parse_planes (string s, int dev_w, int dev_h) {
+            int v = 0;
+            if (s.length > 0) {
+                for (int i = 0; i < s.length; i++) {
+                    int c = (int) s[i];
+                    if (c < '0' || c > '9') {
+                        v = 0;
+                        break;
+                    }
+                    v = v * 10 + (c - '0');
+                }
+            }
+            if (v >= 1 && v <= 2)
+                return v;
+            int m = SharedSurface.max_planes (dev_w, dev_h);
+            return (m > 0) ? m : 1;
+        }
 
         private static int clamp_dim (int d) {
             if (d < MIN_DIM) return MIN_DIM;
@@ -308,9 +336,11 @@ namespace Gdk {
             int dev_w = logical_w * scale;
             int dev_h = logical_h * scale;
             int px = 0;
-            // The block may hold one or two planes; map only what it declares.
-            int want = SharedSurface.max_planes (dev_w, dev_h);
-            int bytes = SharedSurface.bytes_for_planes (dev_w, dev_h, (want > 0) ? want : 1);
+            // The compositor allocates two planes when it can and one when the
+            // frame pool cannot serve that much contiguously, so it exports the
+            // count instead of letting the client guess and map past its block.
+            int want = parse_planes (Sys.getenv ("PLANET_WIN_PLANES"), dev_w, dev_h);
+            int bytes = SharedSurface.bytes_for_planes (dev_w, dev_h, want);
             // The block lives wherever the compositor allocated it, which is
             // nothing the client can predict: ask the kernel for a client-side
             // address instead of mapping the compositor's own address.
@@ -319,6 +349,8 @@ namespace Gdk {
                 mapped_base = Sys.map_shared (shm_base, bytes);
                 if (mapped_base <= 0 && Sys.map_user_at (shm_base, bytes) == 0)
                     mapped_base = shm_base;
+                if (mapped_base > 0)
+                    shm_bytes = bytes;
             }
             if (mapped_base > 0 && Unsafe.peek32 (mapped_base + SharedSurface.OFF_MAGIC) == SharedSurface.MAGIC) {
                 // The header is authoritative once the block is readable.
@@ -594,6 +626,74 @@ namespace Gdk {
 
         public int current_plane () { return plane; }
         public int plane_count () { return planes; }
+
+        /**
+         * True once after the compositor replaced this window's surface (a
+         * maximize, a restore or a negotiated resize). The caller must rebuild
+         * its Cairo context from `surface` and repaint the whole window.
+         */
+        public bool take_reconfigure () {
+            bool r = reconfigured;
+            reconfigured = false;
+            return r;
+        }
+
+        /**
+         * Maps the surface the compositor handed over in EV_CONFIGURE and
+         * switches this window to it. The old view is unmapped, so the frames
+         * can be reused without leaving a stale alias behind. Returns false
+         * when the new block cannot be mapped, in which case the window keeps
+         * drawing into the old one.
+         */
+        private bool apply_configure (int new_base, int dev_w, int dev_h) {
+            if (new_base <= 0 || dev_w <= 0 || dev_h <= 0
+                || dev_w > MAX_DIM || dev_h > MAX_DIM)
+                return false;
+            // Bit 30 of the address word carries the plane count the compositor
+            // actually allocated, so the client maps exactly that block.
+            int want = ((new_base >> 30) & 3);
+            new_base = new_base & 0x3FFFFFFF;
+            if (want < 1 || want > 2) {
+                int m = SharedSurface.max_planes (dev_w, dev_h);
+                want = (m > 0) ? m : 1;
+            }
+            int bytes = SharedSurface.bytes_for_planes (dev_w, dev_h, want);
+            if (bytes <= 0)
+                return false;
+            int mapped = Sys.map_shared (new_base, bytes);
+            if (mapped <= 0 && Sys.map_user_at (new_base, bytes) == 0)
+                mapped = new_base;
+            if (mapped <= 0)
+                return false;
+            if (Unsafe.peek32 (mapped + SharedSurface.OFF_MAGIC) != SharedSurface.MAGIC) {
+                Sys.unmap_shared (mapped, bytes);
+                return false;
+            }
+            int old_shm = comp_shm;
+            int old_bytes = shm_bytes;
+            int hs = Unsafe.peek32 (mapped + SharedSurface.OFF_SCALE);
+            scale = (hs >= 1 && hs <= 4) ? hs : 1;
+            width = dev_w;
+            height = dev_h;
+            int p = Unsafe.peek32 (mapped + SharedSurface.OFF_PLANES);
+            planes = (p >= 2) ? 2 : 1;
+            plane = 0;
+            comp_shm = mapped;
+            shm_bytes = bytes;
+            shm_px = mapped + SharedSurface.pixel_offset ();
+            comp_shm_seq = 0;
+            prev_px = 0;
+            frame_open = false;
+            ev_q_len = 0;
+            ev_q_pos = 0;
+            surface = new ImageSurface.wrap (shm_px, dev_w, dev_h);
+            // The old block belongs to the compositor; only this process's
+            // view of it is dropped, and only after the new one is usable.
+            if (old_shm > 0 && old_bytes > 0)
+                Sys.unmap_shared (old_shm, old_bytes);
+            reconfigured = true;
+            return true;
+        }
 
         /** Window title shown by the compositor's title bar. */
         public void set_title (string t) {
@@ -978,10 +1078,22 @@ namespace Gdk {
             ev_q_len = 0;
             ev_q_pos = 0;
             int mask = SharedSurface.EV_SLOTS - 1;
+            // A reconfigure replaces the ring itself, so it is applied after the
+            // slots before it were copied and it never becomes a client event.
+            int cfg_shm = 0;
+            int cfg_w = 0;
+            int cfg_h = 0;
             for (int s = ack + 1; s <= written && ev_q_len < SharedSurface.EV_SLOTS; s++) {
                 int off = shm + SharedSurface.ev_slot (s & mask);
+                int etype = Unsafe.peek32 (off + 0);
+                if (etype == SharedSurface.EV_CONFIGURE) {
+                    cfg_shm = Unsafe.peek32 (off + 4);
+                    cfg_w = Unsafe.peek32 (off + 8);
+                    cfg_h = Unsafe.peek32 (off + 12);
+                    continue;
+                }
                 int dst = (int) ev_q_len * 4;
-                ev_q[dst + 0] = Unsafe.peek32 (off + 0);
+                ev_q[dst + 0] = etype;
                 ev_q[dst + 1] = Unsafe.peek32 (off + 4);
                 ev_q[dst + 2] = Unsafe.peek32 (off + 8);
                 ev_q[dst + 3] = Unsafe.peek32 (off + 12);
@@ -989,6 +1101,12 @@ namespace Gdk {
             }
             Unsafe.mfence ();
             Unsafe.poke32 (shm + SharedSurface.OFF_EV_ACK, written);
+            if (cfg_shm > 0) {
+                // A failed remap keeps the old surface: the window still draws,
+                // just clipped to what the compositor can show.
+                if (apply_configure (cfg_shm, cfg_w, cfg_h))
+                    return new Event ();
+            }
             if (ev_q_pos < ev_q_len)
                 return pop_comp_event ();
             return new Event ();
