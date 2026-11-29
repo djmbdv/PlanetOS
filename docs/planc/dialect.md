@@ -233,7 +233,7 @@ planc <fuentes.vala>… -o <salida> [flags]
 | `--target=spirv` | compilador de shaders determinista (`frag_color`) |
 | `--format=elf\|plan\|dlib` | binario, formato intermedio `plan`, o librería |
 | `--import-lib=NAME`, `--import-dlib=PATH`, `--library-dir=DIR` | enlazar `.dlib`/`.hlib` |
-| `--image-base=ADDR` | base de carga del ELF |
+| `--image-base=ADDR` | base de carga del ELF (en `--target=planetos` el ejecutable debe caber en `[0x800000, 0x1800000)`; `planc` lo rechaza si no) |
 | `--freestanding`, `--nostdlib` | sin libc/host: kernel y `planetrt` |
 | `--no-bounds-check`, `--no-null-check` | desactivan las comprobaciones (solo para benchmarks/tests del compilador) |
 | `--check-leaks`, `--check-overflow` | instrumentación de fugas y de desbordamiento aritmético |

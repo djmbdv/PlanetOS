@@ -13,6 +13,24 @@
 | Identity | a single user, `uid=1000`; no `setuid` |
 | Libraries | static; there is no dynamic linker and no `dlopen` |
 
+### 1.1 Load window
+
+Every executable links at `0x800000` and must end below `0x1800000`, the window
+the shared `.dlib` modules are packed into. `planc` refuses an image that does
+not fit instead of letting the kernel fail the load. There is **one** base for
+all programs: a binary built once runs from `shell.elf`, from `pcm4` and from
+the compositor, and nothing in userland may assume where its own code or its
+heap landed.
+
+Two consequences follow:
+
+- Surfaces and grants are attached with `SYS_MAP_SHARED` (74), which returns the
+  client-side address; see [§12.1](#121-shared-window-surfaces-implemented). No
+  program is built for, or passes around, the physical address of a block.
+- The physical frames in `0x800000..0x1000000` and `0x1800000..0x2000000` stay
+  out of the frame pool, because an identity-mapped allocation (`SYS_ALLOC_PAGE`)
+  would otherwise alias the window. `Pmm.init` reserves them.
+
 ## 2. Syscall ABI
 
 | Resource | Convention |
@@ -399,10 +417,13 @@ Outside the scope of the current specification, but with the decisions that must
 ### 12.1 Shared window surfaces (implemented)
 
 The compositor allocates one block per external window and exports its base
-address as `PLANET_WIN_SHM`; the kernel identity-maps user frames, so the client
-attaches the very same address with `SYS_MAP_USER_AT` and both processes see the
-same bytes. The block is one 4 KiB header page followed by *one or two* ARGB
-pixel planes (`Gdk.SharedSurface`):
+address as `PLANET_WIN_SHM`. The client does not attach that address: it calls
+`SYS_MAP_SHARED (74)` and the kernel maps the same frames at a virtual address
+of its choosing (inside `0x30000000..0x34000000`), so a surface can never land
+on top of the client's own image and one binary runs unmodified from the shell,
+from `pcm4` or from the compositor. `SYS_MAP_USER_AT` remains as a fallback.
+The block is one 4 KiB header page followed by *one or two* ARGB pixel planes
+(`Gdk.SharedSurface`):
 
 | Offset | Word | Meaning |
 |---|---|---|

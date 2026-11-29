@@ -108,7 +108,7 @@ serial output against `<case>.expect`.
 
 | Case | What it proves |
 |---|---|
-| `system` | the kernel contract behind the process API: the errno table, `readdir`, the kernel log, `Cond`, `poll`, `sleep`, `wait`; handle guards (`fdguard`, `rights`, `stale`) and recoverable user copies (`guard`); threads and the pool (`thread`, `pool`); devfs plus `Gio` polling (`dev`); frame ownership and grants (`memguard`); the validated descriptor ring (`ring`); and four virtio-blk reads, each completed by an MSI-X interrupt (`blk:irq=4/4`, `blk:late=0`, `blk=ok`) |
+| `system` | the kernel contract behind the process API: the errno table, `readdir`, the kernel log, `Cond`, `poll`, `sleep`, `wait`; handle guards (`fdguard`, `rights`, `stale`) and recoverable user copies (`guard`); threads and the pool (`thread`, `pool`); devfs plus `Gio` polling (`dev`); frame ownership and grants (`memguard`); the kernel-chosen mapping a client uses to attach a surface (`mapshared`); the validated descriptor ring (`ring`); and four virtio-blk reads, each completed by an MSI-X interrupt (`blk:irq=4/4`, `blk:late=0`, `blk=ok`) |
 | `fault` | a page fault in a user task is reported with tid, vector, error code, rip and cr2; the task exits 142 and the shell keeps running (`shell:alive=1`) |
 | `debug` | the kernel logger: level filter, per-category toggles, `dmesg` empty after a clear, PS/2 mouse resync counters, and the boot records (window verified, mouse on IRQ12, GPU fallback) |
 | `env` | `env`/`getenv` round-trip between parent and child plus the compiler demo values (`gcd=21`, `collatz(6)=8`) |
