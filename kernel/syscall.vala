@@ -1747,6 +1747,24 @@ namespace Planet.Kernel {
                     sh_dst = sh_dst + 0x1000;
                 }
                 return sh_va + (a0 & 0xFFF);
+            case 75: // SYS_UNMAP_SHARED(addr, size) -> 0 or -1
+                // Undoes SYS_MAP_SHARED for the caller. Restricted to the
+                // shared window so it can never unmap the program's own image
+                // or another task's frames; a client frees its stale view of a
+                // surface before the compositor hands those frames out again.
+                if (a1 <= 0 || a1 > ALLOC_MAX_PAGES * 4096)
+                    return fail (E_INVAL);
+                int un_first = a0 & ~0xFFF;
+                int un_last = (a0 + a1 - 1) & ~0xFFF;
+                if (un_first < KernelLayout.SHARED_WINDOW_BASE
+                    || un_last + 0x1000 > KernelLayout.SHARED_WINDOW_END)
+                    return fail (E_INVAL);
+                int un_cr3 = Sched.current_cr3 ();
+                if (un_cr3 == 0)
+                    return fail (E_INVAL);
+                Vmm.unmap_user_range (un_cr3, a0, a1);
+                ok ();
+                return 0;
             default:
                 return -1;
         }

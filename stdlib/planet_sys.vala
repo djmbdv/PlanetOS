@@ -523,6 +523,14 @@ namespace Planet {
             return __sys4 (74, vaddr, size, 0, 0);
         }
 
+        // Drops a SYS_MAP_SHARED mapping. Only the shared window can be
+        // unmapped this way, so the program's own image is never at risk.
+        public static int unmap_shared (int vaddr, int size) {
+            if (vaddr <= 0 || size <= 0 || size > MAX_ALLOC_PAGES * 4096)
+                return -1;
+            return __sys4 (75, vaddr, size, 0, 0);
+        }
+
         // A2: turns a block this task owns into a capability, and lets another
         // task map it without owning the frames.
         public static int grant (int addr, int len) {
