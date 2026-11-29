@@ -278,7 +278,10 @@ namespace Planet.Kernel {
         public static int wake_word (int addr, int count) {            if (wait_word == null || addr == 0)
                 return 0;
             int woken = 0;
-            for (int t = 1; t < MAX_TASKS && woken < count; t++) {
+            // Tid 0 is a real task (the boot context hands the shell to it), so
+            // the sweep has to start there: skipping it left anything parked
+            // from tid 0 -- the `system` condvar test, for one -- asleep.
+            for (int t = 0; t < MAX_TASKS && woken < count; t++) {
                 int tcb = KernelLayout.TCB_TABLE + t * TCB_SIZE;
                 if (mmio_read64 (tcb) != TASK_BLOCKED || wait_word[t] != addr)
                     continue;
@@ -339,13 +342,16 @@ namespace Planet.Kernel {
 
         public static int spawn_thread (int entry, int arg) {
             int stack_base = Pmm.alloc_contiguous (16);
-            if (stack_base == 0)
+            if (stack_base == 0) {
+                print ("sys:thread_spawn_nomem\n");
                 return -1;
+            }
             int arg_sp = stack_base + 16 * 4096 - 16;
             int ucr3 = current_cr3 ();
             int tid = -1;
             if (ucr3 != 0 && ucr3 != KernelLayout.PAGE_TABLES) {
                 if (Vmm.map_user_range_checked (ucr3, stack_base, 16 * 4096) == 0) {
+                    print (@"sys:thread_spawn_mapfail base=$stack_base\n");
                     Vmm.map_supervisor_range (ucr3, stack_base, 16 * 4096);
                     for (int p = 0; p < 16; p++)
                         Pmm.free_frame (stack_base + p * 4096);

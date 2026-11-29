@@ -1707,6 +1707,46 @@ namespace Planet.Kernel {
             case 73: // SYS_MEM_FREE() -> free 4 KiB frames left in the user pool
                 ok ();
                 return Pmm.free_frames ();
+            case 74: // SYS_MAP_SHARED(start, size) -> client virtual address | -1
+                // Same owning/grant checks as SYS_MAP_USER_AT, but the caller
+                // does not need to know where the block lives: the kernel picks
+                // the client-side address inside SHARED_WINDOW_BASE, so a
+                // surface can never land on top of the program's own image.
+                // That is what lets a client run from the shell or from the
+                // compositor with one build and no baked-in addresses.
+                if (a0 < KernelLayout.RESERVED_END || a1 <= 0 || a1 > ALLOC_MAX_PAGES * 4096)
+                    return fail (E_INVAL);
+                int sh_off = (a0 & ~0xFFF) - KernelLayout.RESERVED_END;
+                int sh_va = KernelLayout.SHARED_WINDOW_BASE + sh_off;
+                int sh_len = ((a0 + a1 + 0xFFF) & ~0xFFF) - (a0 & ~0xFFF);
+                if (sh_off < 0 || sh_va + sh_len > KernelLayout.SHARED_WINDOW_END)
+                    return fail (E_INVAL);
+                if (!range_owned (a0, a1)) {
+                    if (!range_granted_to_me (a0, a1)) {
+                        int sh_p = a0;
+                        while (sh_p < a0 + a1) {
+                            if (page_owned_by_other (sh_p) != 0)
+                                return fail (E_ACCES);
+                            sh_p = sh_p + 0x1000;
+                        }
+                        if (range_in_live_grant (a0, a1))
+                            return fail (E_ACCES);
+                    }
+                }
+                int sh_cr3 = Sched.current_cr3 ();
+                if (sh_cr3 == 0)
+                    return fail (E_INVAL);
+                // The frames are the ones the caller already owns, so this only
+                // adds user mappings for them in the caller's own tables.
+                int sh_end = (a0 & ~0xFFF) + sh_len;
+                int sh_src = a0 & ~0xFFF;
+                int sh_dst = sh_va;
+                while (sh_src < sh_end) {
+                    Vmm.map_user_4k_phys (sh_cr3, sh_dst, sh_src, 0x07);
+                    sh_src = sh_src + 0x1000;
+                    sh_dst = sh_dst + 0x1000;
+                }
+                return sh_va + (a0 & 0xFFF);
             default:
                 return -1;
         }

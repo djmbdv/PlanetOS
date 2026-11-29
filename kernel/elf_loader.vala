@@ -550,7 +550,7 @@ namespace Planet.Kernel {
                 int p_filesz = mmio_read64 (ph + 32);
                 int p_memsz = mmio_read64 (ph + 40);
 
-                if (p_vaddr < 0x800000 || p_memsz < 0 || p_vaddr + p_memsz > 0x40000000) {
+                if (p_vaddr < KernelLayout.USER_IMAGE_BASE || p_memsz < 0 || p_vaddr + p_memsz > 0x40000000) {
                     print ("elf: invalid vaddr (not a PlanetOS binary)\n");
                     return 0;
                 }

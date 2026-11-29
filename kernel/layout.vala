@@ -40,6 +40,21 @@ namespace Planet.Kernel {
         // from everything in the window.
         public const int IMAGE_BASE = 0x400000;
 
+        // Shared-memory window: SYS_MAP_SHARED mirrors a block a task already
+        // owns to a kernel-chosen virtual address in here, so no program has to
+        // know (or be compiled for) the physical address of its surfaces. The
+        // offset inside the window is the block's own offset above the frame
+        // pool, which keeps the mapping injective without any bookkeeping.
+        public const int SHARED_WINDOW_BASE = 0x30000000;
+        public const int SHARED_WINDOW_SIZE = 0x04000000; // 64 MiB
+        public const int SHARED_WINDOW_END = SHARED_WINDOW_BASE + SHARED_WINDOW_SIZE;
+
+        // Every user image is linked here, so a program builds once and runs
+        // from the shell or from the compositor without a per-binary base.
+        // planc keeps the image below the .dlib window (0x1800000); the kernel
+        // only has to know the floor.
+        public const int USER_IMAGE_BASE = 0x800000;
+
         // --- boot asm owns these (addresses appear as literals) ------------
         public const int PAGE_TABLES = WINDOW_BASE;   // PML4 / PDPT / PD / PD3
         public const int PAGE_TABLES_SIZE = 0x4000;
