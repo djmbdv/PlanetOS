@@ -200,9 +200,7 @@ namespace Gee {
         }
 
         private void swap_idx (int a, int b) {
-            G tmp = inner[a];
-            inner[a] = inner[b];
-            inner[b] = tmp;
+            swap (inner[a], inner[b]);
         }
 
         private void sift_down (int lo, int start, int count, Comparator<G> cmp) {

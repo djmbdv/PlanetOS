@@ -3487,6 +3487,331 @@ namespace Planc {
             return stmts;
         }
 
+        // ---- swap (a, b) -----------------------------------------------------
+        //
+        // Lowered to `{ var t = a; a = b; b = t; }` so every backend and pass
+        // that already knows blocks and assignments handles it. That is the
+        // classic shape, with one temporary, and it is what the optimizer
+        // already saw before the statement existed: no extra spills.
+        //
+        // Two adjustments keep it correct when the operands interact:
+        //  - when one operand's value reads the variable the other operand
+        //    overwrites (`swap (i, arr[i])`), both values are read first and
+        //    stored from two temporaries, because storing into `i` before
+        //    reading `arr[i]` would index with the new value;
+        //  - address parts that would be re-evaluated after a store and could
+        //    see it (an index that reads memory, a base that is the overwritten
+        //    variable) are frozen into temporaries first.
+        //
+        // Overlapping operands such as `swap (p.next, p.next.next)` are not
+        // given simultaneous-update semantics.
+
+        private int swap_counter = 0;
+
+        private bool swap_is_pure (Expr e) {
+            if (e is VarRef || e is IntLiteral || e is BoolLiteral || e is StringLiteral
+                || e is NullLiteral || e is FloatLiteral)
+                return true;
+            if (e is MemberAccessExpr) {
+                var m = (MemberAccessExpr) e;
+                return !m.is_null_cond && swap_is_pure (m.target);
+            }
+            if (e is IndexExpr)
+                return swap_is_pure (((IndexExpr) e).target) && swap_is_pure (((IndexExpr) e).index);
+            if (e is DerefExpr)
+                return swap_is_pure (((DerefExpr) e).target);
+            if (e is UnaryExpr)
+                return swap_is_pure (((UnaryExpr) e).operand);
+            if (e is BinaryExpr) {
+                var b = (BinaryExpr) e;
+                return b.op != "in" && swap_is_pure (b.left) && swap_is_pure (b.right);
+            }
+            return false;
+        }
+
+        // The variable whose value a VarRef operand replaces, or "" when the
+        // operand stores through a field, element or pointer instead.
+        private static string swap_assigned_var (Expr e) {
+            if (e is VarRef && ((VarRef) e).name != "this")
+                return ((VarRef) e).name;
+            return "";
+        }
+
+        // Conservative: an unknown node counts as a read, because freezing an
+        // extra component only costs a temp, while missing one breaks the swap.
+        private static bool swap_reads_var (Expr e, string name) {
+            if (name == "")
+                return false;
+            if (e is VarRef)
+                return ((VarRef) e).name == name;
+            if (e is MemberAccessExpr)
+                return swap_reads_var (((MemberAccessExpr) e).target, name);
+            if (e is IndexExpr)
+                return swap_reads_var (((IndexExpr) e).target, name)
+                    || swap_reads_var (((IndexExpr) e).index, name);
+            if (e is DerefExpr)
+                return swap_reads_var (((DerefExpr) e).target, name);
+            if (e is AddrOfExpr)
+                return swap_reads_var (((AddrOfExpr) e).target, name);
+            if (e is UnaryExpr)
+                return swap_reads_var (((UnaryExpr) e).operand, name);
+            if (e is IncDecExpr)
+                return swap_reads_var (((IncDecExpr) e).target, name);
+            if (e is BinaryExpr)
+                return swap_reads_var (((BinaryExpr) e).left, name)
+                    || swap_reads_var (((BinaryExpr) e).right, name);
+            if (e is CoalesceExpr)
+                return swap_reads_var (((CoalesceExpr) e).left, name)
+                    || swap_reads_var (((CoalesceExpr) e).right, name);
+            if (e is TernaryExpr)
+                return swap_reads_var (((TernaryExpr) e).condition, name)
+                    || swap_reads_var (((TernaryExpr) e).then_expr, name)
+                    || swap_reads_var (((TernaryExpr) e).else_expr, name);
+            if (e is TypeCheckExpr)
+                return swap_reads_var (((TypeCheckExpr) e).operand, name);
+            if (e is SliceExpr)
+                return swap_reads_var (((SliceExpr) e).target, name)
+                    || swap_reads_var (((SliceExpr) e).start, name)
+                    || swap_reads_var (((SliceExpr) e).end, name);
+            if (e is CallExpr) {
+                var call = (CallExpr) e;
+                foreach (var arg in call.args)
+                    if (swap_reads_var (arg, name))
+                        return true;
+                return false;
+            }
+            if (e is MethodCallExpr) {
+                var mc = (MethodCallExpr) e;
+                if (mc.target != null && swap_reads_var ((!) mc.target, name))
+                    return true;
+                foreach (var arg in mc.args)
+                    if (swap_reads_var (arg, name))
+                        return true;
+                return false;
+            }
+            if (e is ClassNewExpr) {
+                var cn = (ClassNewExpr) e;
+                foreach (var arg in cn.args)
+                    if (swap_reads_var (arg, name))
+                        return true;
+                foreach (var init in cn.init_values)
+                    if (swap_reads_var (init, name))
+                        return true;
+                return false;
+            }
+            if (e is ArrayNewExpr)
+                return swap_reads_var (((ArrayNewExpr) e).length_expr, name);
+            if (e is ArrayLiteralExpr) {
+                foreach (var item in ((ArrayLiteralExpr) e).elements)
+                    if (swap_reads_var (item, name))
+                        return true;
+                return false;
+            }
+            if (e is StructLiteral) {
+                foreach (var value in ((StructLiteral) e).field_values)
+                    if (swap_reads_var (value, name))
+                        return true;
+                return false;
+            }
+            if (e is TupleExpr) {
+                foreach (var item in ((TupleExpr) e).elements)
+                    if (swap_reads_var (item, name))
+                        return true;
+                return false;
+            }
+            if (e is TemplateExpr) {
+                foreach (var part in ((TemplateExpr) e).parts)
+                    if (swap_reads_var (part, name))
+                        return true;
+                return false;
+            }
+            return true;
+        }
+
+        private Expr swap_hoist_into (Expr e, BlockStatement blk, int l, int c, bool always) {
+            if (!always && swap_is_pure (e))
+                return e;
+            string tn = @"__plan_swap_h_$(swap_counter++)";
+            blk.statements.add (new VarDeclStatement () {
+                infer_type = true, name = tn, init = e, line = l, column = c
+            });
+            var r = new VarRef () { name = tn };
+            r.line = l;
+            r.column = c;
+            return r;
+        }
+
+        // Freezes the expression used as an array/call receiver or as the base
+        // of `.member`, so a later store cannot change what it refers to.
+        //
+        // `assigned_var` is the variable the *other* operand overwrites and
+        // whose store runs before this address is evaluated. Only the second
+        // operand needs it: `a`'s address is evaluated before any store.
+        private Expr swap_prepare_base (Expr e, BlockStatement blk, int l, int c,
+                                        string assigned_var) throws ParseError {
+            if (e is VarRef) {
+                if (((VarRef) e).name == assigned_var)
+                    return swap_hoist_into (e, blk, l, c, true);
+                return e;
+            }
+            // A chained base is kept in place: freezing a struct-valued chain
+            // (`h.p`) would make the store write into a copy. Overlapping
+            // operands that reach through such a chain are not supported.
+            if (e is MemberAccessExpr && !((MemberAccessExpr) e).is_null_cond)
+                return swap_prepare (e, blk, l, c, "");
+            if (e is IndexExpr || e is DerefExpr)
+                return swap_prepare (e, blk, l, c, "");
+            // Anything else is a value expression. Calls and ++ must run once,
+            // and a pure expression is only frozen when it reads a variable the
+            // other operand overwrites.
+            return swap_hoist_into (e, blk, l, c, swap_reads_var (e, assigned_var));
+        }
+
+        // An index that reads no memory and has no side effect yields the same
+        // value whenever it is evaluated, so `swap (v[j], v[j + 1])` keeps
+        // `j + 1` inline instead of spending a temporary on it.
+        private static bool swap_index_is_stable (Expr e) {
+            if (e is IntLiteral || e is BoolLiteral || e is StringLiteral
+                || e is NullLiteral || e is FloatLiteral || e is SizeofExpr)
+                return true;
+            if (e is VarRef)
+                return true;
+            if (e is UnaryExpr)
+                return swap_index_is_stable (((UnaryExpr) e).operand);
+            if (e is BinaryExpr)
+                return swap_index_is_stable (((BinaryExpr) e).left)
+                    && swap_index_is_stable (((BinaryExpr) e).right);
+            if (e is TernaryExpr) {
+                var t = (TernaryExpr) e;
+                return swap_index_is_stable (t.condition) && swap_index_is_stable (t.then_expr)
+                    && swap_index_is_stable (t.else_expr);
+            }
+            return false;
+        }
+
+        private Expr swap_prepare_index (Expr e, BlockStatement blk, int l, int c,
+                                         string assigned_var) {
+            // A stable index is still unsafe when it reads the variable the
+            // other operand stores into: `swap (i, arr[i])` must index with the
+            // old `i`, because that store runs first.
+            if (swap_index_is_stable (e) && !swap_reads_var (e, assigned_var))
+                return e;
+            // An index that reads memory can see the other store as well: in
+            // `swap (a[0], a[a[0]])` the second index uses the old a[0].
+            return swap_hoist_into (e, blk, l, c, true);
+        }
+
+        private Expr swap_prepare (Expr e, BlockStatement blk, int l, int c,
+                                   string assigned_var) throws ParseError {
+            if (e is VarRef && ((VarRef) e).name != "this")
+                return e;
+            if (e is MemberAccessExpr && !((MemberAccessExpr) e).is_null_cond) {
+                var m = (MemberAccessExpr) e;
+                m.target = swap_prepare_base (m.target, blk, l, c, assigned_var);
+                return m;
+            }
+            if (e is IndexExpr) {
+                var ix = (IndexExpr) e;
+                ix.target = swap_prepare_base (ix.target, blk, l, c, assigned_var);
+                ix.index = swap_prepare_index (ix.index, blk, l, c, assigned_var);
+                return ix;
+            }
+            if (e is DerefExpr) {
+                var d = (DerefExpr) e;
+                // `*p` stores through the pointer's current value; keep it
+                // inline unless the other operand overwrites it.
+                d.target = swap_prepare_index (d.target, blk, l, c, assigned_var);
+                return d;
+            }
+            throw new ParseError.UNEXPECTED_TOKEN (
+                @"swap operands must be a variable, field, element or dereference at $(e.line):$(e.column)");
+        }
+
+        // `target = value` for an lvalue that swap_prepare accepted.
+        private Statement swap_store (Expr target, Expr value, int l, int c) {
+            if (target is VarRef) {
+                var a = new AssignStatement () { name = ((VarRef) target).name, value = value };
+                a.line = l;
+                a.column = c;
+                return a;
+            }
+            if (target is MemberAccessExpr) {
+                var m = (MemberAccessExpr) target;
+                var fa = new FieldAssignStatement () {
+                    target = m.target, field_name = m.member, op = "=", value = value
+                };
+                fa.line = l;
+                fa.column = c;
+                return fa;
+            }
+            if (target is IndexExpr) {
+                var ix = (IndexExpr) target;
+                var ia = new IndexAssignStatement () {
+                    target = ix.target, index = ix.index, op = "=", value = value
+                };
+                ia.line = l;
+                ia.column = c;
+                return ia;
+            }
+            var d = (DerefExpr) target;
+            var da = new DerefAssignStatement () { target = d.target, op = "=", value = value };
+            da.line = l;
+            da.column = c;
+            return da;
+        }
+
+        private Statement parse_swap_statement (int l, int c) throws ParseError, LexError {
+            advance ();
+            expect (TokenKind.LPAREN, "'('");
+            var ea = parse_expr ();
+            expect (TokenKind.COMMA, "','");
+            var eb = parse_expr ();
+            expect (TokenKind.RPAREN, "')'");
+            expect_semi ();
+            var blk = new BlockStatement () { line = l, column = c };
+            string assigned_a = swap_assigned_var (ea);
+            string assigned_b = swap_assigned_var (eb);
+            // A second temporary is only needed when one operand's *value*
+            // expression reads the variable the other operand overwrites:
+            // `swap (i, i + 1)` is not an lvalue, but `swap (i, arr[i])` is,
+            // and `arr[i]` must be read before `i` changes. Every other swap
+            // keeps the classic single-temporary shape, which costs no extra
+            // register pressure in hot loops.
+            bool aliasing = swap_reads_var (eb, assigned_a) || swap_reads_var (ea, assigned_b);
+            // Only the second operand's address is evaluated after a store, so
+            // only it ever needs a variable frozen there.
+            var a = swap_prepare (ea, blk, l, c, "");
+            var b = swap_prepare (eb, blk, l, c, assigned_a);
+            string van = @"__plan_swap_a_$(swap_counter++)";
+            blk.statements.add (new VarDeclStatement () {
+                infer_type = true, name = van, init = types_prog.clone_expr_plain (a), line = l, column = c
+            });
+            string vbn = aliasing ? @"__plan_swap_b_$(swap_counter++)" : "";
+            if (aliasing) {
+                blk.statements.add (new VarDeclStatement () {
+                    infer_type = true, name = vbn, init = types_prog.clone_expr_plain (b), line = l, column = c
+                });
+            }
+            blk.swap_a = types_prog.clone_expr_plain (a);
+            blk.swap_b = types_prog.clone_expr_plain (b);
+            blk.swap_check_idx = blk.statements.length;
+            var aref = new VarRef () { name = van };
+            aref.line = l;
+            aref.column = c;
+            if (aliasing) {
+                var bref = new VarRef () { name = vbn };
+                bref.line = l;
+                bref.column = c;
+                blk.statements.add (swap_store (a, bref, l, c));
+                blk.statements.add (swap_store (types_prog.clone_expr_plain (b),
+                                                types_prog.clone_expr_plain (aref), l, c));
+            } else {
+                blk.statements.add (swap_store (a, types_prog.clone_expr_plain (b), l, c));
+                blk.statements.add (swap_store (types_prog.clone_expr_plain (b), aref, l, c));
+            }
+            return blk;
+        }
+
         private Statement parse_statement () throws ParseError, LexError {
             if (current.kind == TokenKind.LBRACE) {
                 var b = new BlockStatement ();
@@ -3678,6 +4003,11 @@ namespace Planc {
                     fs.line = l;
                     fs.column = c;
                     return fs;
+                }
+                if (name == "swap") {
+                    var swlook = lexer.clone_state ();
+                    if (swlook.next ().kind == TokenKind.LPAREN)
+                        return parse_swap_statement (l, c);
                 }
                 bool is_loop_stmt = false;
                 if (name == "loop") {

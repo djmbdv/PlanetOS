@@ -262,9 +262,7 @@ namespace Gee {
             while (idx > 0) {
                 int p = (idx - 1) >> 1;
                 if (do_cmp (heap[idx], heap[p]) < 0) {
-                    G tmp = heap[p];
-                    heap[p] = heap[idx];
-                    heap[idx] = tmp;
+                    swap (heap[p], heap[idx]);
                     idx = p;
                 } else {
                     break;
@@ -278,9 +276,7 @@ namespace Gee {
                 if (r < n && do_cmp (heap[r], heap[sm]) < 0) sm = r;
                 if (sm == idx)
                     break;
-                G tmp = heap[idx];
-                heap[idx] = heap[sm];
-                heap[sm] = tmp;
+                swap (heap[idx], heap[sm]);
                 idx = sm;
             }
             return true;
@@ -311,9 +307,7 @@ namespace Gee {
             while (i > 0) {
                 int p = (i - 1) >> 1;
                 if (do_cmp (heap[i], heap[p]) < 0) {
-                    G tmp = heap[p];
-                    heap[p] = heap[i];
-                    heap[i] = tmp;
+                    swap (heap[p], heap[i]);
                     i = p;
                 } else {
                     break;
@@ -346,9 +340,7 @@ namespace Gee {
                 if (r < n && do_cmp (heap[r], heap[sm]) < 0) sm = r;
                 if (sm == idx)
                     break;
-                G tmp = heap[idx];
-                heap[idx] = heap[sm];
-                heap[sm] = tmp;
+                swap (heap[idx], heap[sm]);
                 idx = sm;
             }
             return top;

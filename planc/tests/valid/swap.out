@@ -1,0 +1,12 @@
+locals 7 3 1 1 right left 0 1
+array 40 20 30 10
+fields 2 1 q p
+refs 2 1
+once calls=2 seq=200,100,300
+alias-index 11 0 22
+alias-nest 10 1 20
+alias-mirror 40 0 50
+alias-member 2 1 0
+generic two one
+deref 6 5
+reverse 5 4 3 2 1

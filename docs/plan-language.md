@@ -14,7 +14,7 @@ planc -O2 module.plan helper.vala -o app
 ```
 
 ### Stage-0 Translator (`tools/plan2vala`)
-`plan2vala` translates Plan-specific syntax (`loop`, `loop (n)`, `inverse_foreach`, `view<T>`, `[Packed]`, etc.) into standard Vala backed by `tools/plan2vala/plan_stage0_rt.vala`, allowing Stage-0 bootstrap builds with `valac`:
+`plan2vala` translates Plan-specific syntax (`loop`, `loop (n)`, `inverse_foreach`, `swap`, `view<T>`, `[Packed]`, etc.) into standard Vala backed by `tools/plan2vala/plan_stage0_rt.vala`, allowing Stage-0 bootstrap builds with `valac`:
 ```sh
 plan2vala app.plan -o app.stage0.vala
 ```
@@ -156,6 +156,31 @@ inverse_foreach (var v in arr) {
     // visits 4, 3, 2, 1
 }
 ```
+
+### `swap (a, b)`
+Exchanges two lvalues of the same type without spelling out a temporary. Both operands may be a variable, a field, an array element or a dereference:
+```plan
+int a = 3
+int b = 7
+swap (a, b)                       // a == 7, b == 3
+
+int[] arr = { 1, 2, 3, 4, 5 }
+int lo = 0
+int hi = arr.length - 1
+while (lo < hi) {
+    swap (arr[lo], arr[hi])
+    lo++
+    hi--
+}
+```
+- **Identical types only.** `swap` rejects mixed integer widths (`int` vs `int64`) and unrelated classes, so neither side can be silently truncated or retyped.
+- **It costs what the hand-written idiom costs.** The default lowering is `{ var t = a; a = b; b = t; }`, one temporary, so the optimizer sees exactly the code it saw before the statement existed.
+- **Operands that share a variable switch to two temporaries.** In `swap (i, arr[i])` both values are read before either store, so the element is indexed with the old `i`. Operands with side effects (calls, `i++`) still run exactly once and in source order.
+- **Address parts are frozen when they would be re-evaluated after a store:** `swap (p, p.next)` stores through the old `p`, and `swap (arr[0], arr[arr[0]])` uses the old `arr[0]`. Indices that only read variables and literals (`j + 1`) stay inline.
+- **Overlapping operands** such as `swap (p.next, p.next.next)` do not get simultaneous-update semantics; use a temporary in that case.
+- It is a contextual statement keyword: only an identifier `swap` that starts a statement and is followed by `(` is special. `swap` may still name a variable or field elsewhere, but a method or delegate with that name cannot be called bare (without a receiver) in statement position.
+
+`planc` lowers each swap to a block of declarations and assignments, so every backend and optimization pass already handles it. The stage-0 translator (`plan2vala`) lowers it to the same single-temporary shape and accepts optional semicolons, but does not freeze address parts; code shared with stage 0 should therefore avoid overlapping swap operands and side-effectful address expressions.
 
 ### Tuples & Destructuring
 Functions can return tuples `(T1, T2, ...)` and callers can unpack them with `var (a, b) = ...`:

@@ -38,7 +38,7 @@ Both consume the same SSA IR. A shader is written in the Vala dialect, compiled 
 |---|---|
 | Types | `class`, `[Compact] class`, `interface`, `struct`, `[SimpleType] struct`, `enum`, `[Flags] enum`, `delegate`, `errordomain`, `namespace`, generics with type parameters (classes, structs and **functions**). Every class without a declared base derives from `Object`, the implicit root ([slice-52](planc/slice-52-object-and-compact.md)) |
 | Members | fields (**including `static` fields, one global per class**), constants, properties (`get`, `set`, `construct`, `default`), **indexers** (`T this[I i]`, a `planc` extension), methods, signals, constructors with `this()` and `base()` |
-| Control | `if`, `while`, `do`, `for`, `foreach`, `switch` (**with `case a, b:` lists**), `break`/`continue` with a label, `return`, `throw`, `try`/`catch`/`finally`, `using` |
+| Control | `if`, `while`, `do`, `for`, `foreach`, `switch` (**with `case a, b:` lists**), `break`/`continue` with a label, `return`, `throw`, `try`/`catch`/`finally`, `using`, `swap (a, b)` (same-type lvalues, **`planc` extension**) |
 | Expressions | `@"…"` templates, `is`, `as`, `??`, `in`, `out`, `ref`, lambdas `(a) => expr`, method references, `new`, array literals, indexers, property access, `sizeof`, `typeof` |
 | Preprocessing | `#if` with the dialect version macros |
 | Modifiers | `public`, `private`, `internal`, `protected`, `static`, `abstract`, `virtual`, `override`, `sealed`, `owned`, `unowned`, `weak`, `async` |

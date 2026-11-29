@@ -385,6 +385,11 @@ namespace Planc {
     public class BlockStatement : Statement {
         public GenericArray<Statement> statements { get; private set; }
         public bool scoped { get; set; default = true; }
+        // `swap (a, b)` lowers to a block; these keep the two operands so the
+        // type check can require identical types before the stores run.
+        public Expr? swap_a { get; set; default = null; }
+        public Expr? swap_b { get; set; default = null; }
+        public int swap_check_idx { get; set; default = -1; }
 
         public BlockStatement () {
             statements = new GenericArray<Statement> ();
@@ -1532,6 +1537,20 @@ namespace Planc {
                     line = o.line, column = o.column
                 };
             }
+            if (e is DerefExpr) {
+                var o = (DerefExpr) e;
+                return new DerefExpr () {
+                    target = clone_expr (o.target, tparams, targs, targ_names),
+                    line = o.line, column = o.column
+                };
+            }
+            if (e is AddrOfExpr) {
+                var o = (AddrOfExpr) e;
+                return new AddrOfExpr () {
+                    target = clone_expr (o.target, tparams, targs, targ_names),
+                    line = o.line, column = o.column
+                };
+            }
             if (e is ArrayNewExpr) {
                 var o = (ArrayNewExpr) e;
                 var et = o.elem_type;
@@ -1803,6 +1822,13 @@ namespace Planc {
                 var n = new BlockStatement () { scoped = o.scoped, line = o.line, column = o.column };
                 foreach (var st in o.statements)
                     n.statements.add (clone_stmt (st, tparams, targs, targ_names));
+                // A swap block carries its operands for the same-type check;
+                // a generic instantiation must keep them with substituted types.
+                if (o.swap_a != null)
+                    n.swap_a = clone_expr (o.swap_a, tparams, targs, targ_names);
+                if (o.swap_b != null)
+                    n.swap_b = clone_expr (o.swap_b, tparams, targs, targ_names);
+                n.swap_check_idx = o.swap_check_idx;
                 return n;
             }
             if (s is IfStatement) {

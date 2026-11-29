@@ -348,6 +348,52 @@ namespace Plan2Vala {
                     continue;
                 }
 
+                // Rewrite statement `swap (a, b);` -> `{ var va = a; var vb = b; a = vb; b = va; }`.
+                // This runs before tuple-return detection, which would
+                // otherwise read `swap (a, b)` as a tuple type named `swap`.
+                // Stage 0 does not freeze address parts (planc does), so keep
+                // overlapping operands out of code shared with it.
+                if (t.kind == TokenKind.IDENTIFIER && t.text == "swap"
+                    && i + 1 < to && toks[i + 1].kind == TokenKind.LPAREN
+                    && (i == 0 || toks[i - 1].kind != TokenKind.DOT)
+                    && (i == 0 || toks[i - 1].kind == TokenKind.SEMICOLON
+                        || toks[i - 1].kind == TokenKind.LBRACE
+                        || toks[i - 1].kind == TokenKind.RBRACE
+                        || toks[i].line > toks[i - 1].line)) {
+                    int rp = find_matching (i + 1, TokenKind.LPAREN, TokenKind.RPAREN);
+                    int comma = -1;
+                    int commas = 0;
+                    int depth = 0;
+                    for (int k = i + 2; k < rp; k++) {
+                        var kk = toks[k].kind;
+                        if (kk == TokenKind.LPAREN || kk == TokenKind.LBRACKET || kk == TokenKind.LBRACE) depth++;
+                        else if (kk == TokenKind.RPAREN || kk == TokenKind.RBRACKET || kk == TokenKind.RBRACE) depth--;
+                        else if (kk == TokenKind.COMMA && depth == 0) {
+                            commas++;
+                            if (comma < 0) comma = k;
+                        }
+                    }
+                    bool has_semi = rp + 1 < to && toks[rp + 1].kind == TokenKind.SEMICOLON;
+                    bool ends = has_semi || rp + 1 >= to
+                        || toks[rp + 1].kind == TokenKind.RBRACE
+                        || toks[rp + 1].line > toks[rp].line;
+                    if (commas == 1 && ends) {
+                        string va = @"_p2v_swap_a_$(tmp_id++)";
+                        string vb = @"_p2v_swap_b_$(tmp_id++)";
+                        sb.append (@"{ var $va = ");
+                        emit_range (sb, i + 2, comma);
+                        sb.append (@"; var $vb = ");
+                        emit_range (sb, comma + 1, rp);
+                        sb.append ("; ");
+                        emit_range (sb, i + 2, comma);
+                        sb.append (@" = $vb; ");
+                        emit_range (sb, comma + 1, rp);
+                        sb.append (@" = $va; }\n");
+                        i = has_semi ? rp + 2 : rp + 1;
+                        continue;
+                    }
+                }
+
                 // Tuple return type `(T0, T1, ...) name[!]` before `(`
                 if (t.kind == TokenKind.LPAREN && pd == 1 && bd == 0) {
                     int rp = find_matching (i, TokenKind.LPAREN, TokenKind.RPAREN);

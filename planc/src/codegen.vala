@@ -12281,6 +12281,27 @@ namespace Planc {
             emit_packed_elem_store (is_signed ? ElemLayout.I8 : ElemLayout.U8, op, val);
         }
 
+        // `swap (a, b)`: both operands must have exactly the same type. The
+        // assignments it lowers to would accept a widening on one side and
+        // silently truncate on the other, so the check is made explicitly.
+        private void check_swap_operands (BlockStatement blk) throws SemanticError {
+            string an = "";
+            string bn = "";
+            var at = expr_type_full ((!) blk.swap_a, out an);
+            var bt = expr_type_full ((!) blk.swap_b, out bn);
+            if (at != bt || an != bn)
+                throw new SemanticError.TYPE_MISMATCH (
+                    @"swap requires operands of the same type, got $(swap_type_label (at, an)) and $(swap_type_label (bt, bn)) at $(blk.line):$(blk.column)");
+        }
+
+        // type_label () collapses every integer spelling to "int", which would
+        // turn a rejected `swap (int, int64)` into the useless "int and int".
+        private static string swap_type_label (ValaType t, string tname) {
+            if (t == ValaType.INT && tname != "" && tname != "int")
+                return tname;
+            return type_label (t, tname);
+        }
+
         private void gen_statement (Statement s) throws SemanticError {
             if (Diagnostics.is_full ())
                 return;
@@ -13234,8 +13255,17 @@ namespace Planc {
                 var blk = (BlockStatement) s;
                 var saved = locals.length;
                 int saved_defer = defer_bodies.length;
+                int blk_idx = -1;
+                bool swap_failed = false;
                 foreach (var inner in blk.statements) {
+                    blk_idx++;
+                    // A rejected swap must not also report the assignment its
+                    // own lowering would perform; the block holds nothing else.
+                    if (swap_failed)
+                        break;
                     try {
+                        if (blk.swap_a != null && blk_idx == blk.swap_check_idx)
+                            check_swap_operands (blk);
                         gen_statement (inner);
                     } catch (SemanticError e) {
                         if (!Diagnostics.recover)
@@ -13243,6 +13273,8 @@ namespace Planc {
                         Diagnostics.add (current_file, inner.line, inner.column, "semantic error", e.message);
                         if (Diagnostics.is_full ())
                             break;
+                        if (blk.swap_a != null && blk_idx == blk.swap_check_idx)
+                            swap_failed = true;
                     }
                 }
                 emit_defers_down_to (saved_defer, false);
