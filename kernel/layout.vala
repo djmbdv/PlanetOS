@@ -46,8 +46,16 @@ namespace Planet.Kernel {
         // offset inside the window is the block's own offset above the frame
         // pool, which keeps the mapping injective without any bookkeeping.
         public const int SHARED_WINDOW_BASE = 0x30000000;
-        public const int SHARED_WINDOW_SIZE = 0x04000000; // 64 MiB
+        public const int SHARED_WINDOW_SIZE = 0x04000000; // 64 MiB per task
         public const int SHARED_WINDOW_END = SHARED_WINDOW_BASE + SHARED_WINDOW_SIZE;
+        public const int SHARED_WINDOW_PAGES = SHARED_WINDOW_SIZE / 0x1000;
+        // One bit per window page, per task: each task has its own page tables,
+        // so two tasks can mirror different blocks at the same address. Without
+        // the bitmap the window had to be indexed by the block's own offset in
+        // the frame pool, which left every block above ~70 MiB with nowhere to
+        // go, so SYS_MAP_SHARED failed for them.
+        public const int SHARED_MIRROR_TASKS = 16;      // matches TCB_TABLE
+        public const int SHARED_MIRROR_WORDS = SHARED_WINDOW_PAGES / 32;
 
         // Every user image is linked here, so a program builds once and runs
         // from the shell or from the compositor without a per-binary base.
@@ -134,9 +142,12 @@ namespace Planet.Kernel {
         // bitmap covers 128 MiB of arena, which is more than the RAM cap.
         public const int SURFACE_ARENA_BITS = GRANT_ACL + GRANT_ACL_SIZE;
         public const int SURFACE_ARENA_BITS_SIZE = 0x1000;
+        // Mirror bitmap for SYS_MAP_SHARED, one word per 32 window pages.
+        public const int SHARED_MIRROR_BITS = SURFACE_ARENA_BITS + SURFACE_ARENA_BITS_SIZE;
+        public const int SHARED_MIRROR_BITS_SIZE = SHARED_MIRROR_TASKS * SHARED_MIRROR_WORDS * 4;
         // The PMM metadata is the largest fixed structure (one 16-bit word per
         // 4 KiB frame), so it is placed last: it grows with the RAM cap.
-        public const int PMM_BITMAP = SURFACE_ARENA_BITS + SURFACE_ARENA_BITS_SIZE;
+        public const int PMM_BITMAP = SHARED_MIRROR_BITS + SHARED_MIRROR_BITS_SIZE;
         public const int PMM_BITMAP_SIZE = 0x80200;
         public const int WINDOW_END = PMM_BITMAP + PMM_BITMAP_SIZE;
 
@@ -169,6 +180,7 @@ namespace Planet.Kernel {
         private const int R_ALLOC_TABLE = 21;
         private const int R_GRANT_ACL = 22;
         private const int R_SURFACE_ARENA_BITS = 23;
+        private const int R_SHARED_MIRROR_BITS = 24;
 
         private static int step (int id, int addr, int size) {
             if (size <= 0 || addr < layout_cursor)
@@ -227,6 +239,8 @@ namespace Planet.Kernel {
             r = step (R_GRANT_ACL, GRANT_ACL, GRANT_ACL_SIZE);
             if (r != 0) return r;
             r = step (R_SURFACE_ARENA_BITS, SURFACE_ARENA_BITS, SURFACE_ARENA_BITS_SIZE);
+            if (r != 0) return r;
+            r = step (R_SHARED_MIRROR_BITS, SHARED_MIRROR_BITS, SHARED_MIRROR_BITS_SIZE);
             if (r != 0) return r;
             r = step (R_PMM_BITMAP, PMM_BITMAP, PMM_BITMAP_SIZE);
             if (r != 0) return r;

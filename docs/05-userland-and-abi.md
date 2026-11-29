@@ -104,7 +104,7 @@ The running kernel dispatches through `SYS_*` numbers in [kernel/syscall.vala](.
 | 71 | `SYS_HANDLE_RECV()` | receives a handle sent to the caller |
 | 72 | `SYS_HANDLE_INFO(handle, out16)` | kind plus rights of a handle the caller owns |
 | 73 | `SYS_MEM_FREE()` | free 4 KiB frames left in the user pool (`Sys.free_pages ()`), for watching a program's footprint |
-| 74 | `SYS_MAP_SHARED(start, size)` | mirrors a block the caller owns (or a live grant over it) at a kernel-chosen address in `0x30000000..0x34000000`; returns that address |
+| 74 | `SYS_MAP_SHARED(start, size)` | mirrors a block the caller owns (or a live grant over it) at a kernel-chosen address in `0x30000000..0x34000000`; returns that address. The slot comes from a per-task bitmap over the window, so any block in the frame pool can be mirrored and unmapping returns the slot |
 | 75 | `SYS_UNMAP_SHARED(addr, size)` | drops a `SYS_MAP_SHARED` mapping; refused outside the shared window, so it cannot unmap the caller's own image |
 
 Failures still return `-1` (the existing `== -1` checks keep working); the cause is read with `SYS_ERRNO` and mirrors Linux numbering (`ENOENT = 2`, `EACCES = 13`, `EISDIR = 21`, `ETIMEDOUT = 110`, …). `Planet.Sys` exposes them as `Sys.ENOENT`, `Sys.errno_code ()` and `Sys.strerror ()`.

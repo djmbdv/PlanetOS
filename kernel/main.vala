@@ -188,6 +188,10 @@ int main () {
                 invoke_syscall (8, efd, 0, 0);
                 if (got == esz) {
                     Sched.init ();
+                    // The mirror window is not part of the kernel image, so its
+                    // bitmaps have to be cleared explicitly before any task can
+                    // ask for a shared mapping.
+                    mirror_init ();
                     ElfLoader.load_and_run (ebuf, esz);
                 }
             }

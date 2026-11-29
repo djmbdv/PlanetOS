@@ -767,6 +767,67 @@ namespace Planet.Kernel {
         return len;
     }
 
+    // --- SYS_MAP_SHARED mirror slots --------------------------------------
+    // One bitmap per task over the shared window. The window is 64 MiB per
+    // task (the page tables are per task, so the addresses may repeat), which
+    // is what lets a block anywhere in the frame pool be mirrored: the old
+    // scheme used the block's offset in the pool as the address, so a block
+    // past the window size had nowhere to go.
+
+    [NoAlloc]
+    private static int mirror_bits_of (int tid) {
+        return KernelLayout.SHARED_MIRROR_BITS + tid * (KernelLayout.SHARED_MIRROR_WORDS * 4);
+    }
+
+    [NoAlloc]
+    private static bool mirror_test (int bits, int page) {
+        uint32 w = mmio_read32 (bits + (page >> 5) * 4);
+        return ((w >> (page & 31)) & 1u) != 0;
+    }
+
+    [NoAlloc]
+    private static void mirror_mark (int bits, int page, bool used) {
+        int addr = bits + (page >> 5) * 4;
+        uint32 w = mmio_read32 (addr);
+        uint32 bit = (uint32) 1 << (page & 31);
+        if (used)
+            w = w | bit;
+        else
+            w = w & (~bit);
+        mmio_write32 (addr, w);
+    }
+
+    // First page index where `pages` consecutive bits are free, or -1.
+    [NoAlloc]
+    private static int mirror_find_run (int bits, int pages) {
+        int run = 0;
+        for (int p = 0; p < KernelLayout.SHARED_WINDOW_PAGES; p++) {
+            if (mirror_test (bits, p)) {
+                run = 0;
+                continue;
+            }
+            run = run + 1;
+            if (run >= pages)
+                return p - pages + 1;
+        }
+        return -1;
+    }
+
+    // A new image starts with no mirrors: the old page tables are gone.
+    [NoAlloc]
+    private static void mirror_reset_task (int tid) {
+        if (tid < 0 || tid >= KernelLayout.SHARED_MIRROR_TASKS)
+            return;
+        int bits = mirror_bits_of (tid);
+        for (int w = 0; w < KernelLayout.SHARED_MIRROR_WORDS; w++)
+            mmio_write32 (bits + w * 4, 0);
+    }
+
+    public static void mirror_init () {
+        for (int t = 0; t < KernelLayout.SHARED_MIRROR_TASKS; t++)
+            mirror_reset_task (t);
+    }
+
     public int syscall_dispatch (int num, int a0, int a1, int a2, int a3) {
         switch (num) {
             case 1: // SYS_CONSOLE_WRITE(buf, len)
@@ -1005,6 +1066,9 @@ namespace Planet.Kernel {
                 int kp13 = copy_path (a0, a1, 0);
                 if (kp13 < 0)
                     return fail (E_INVAL);
+                // The new image gets new page tables, so the old mirrors are
+                // gone with them; the slots have to come back for reuse.
+                mirror_reset_task (Sched.current_tid ());
                 return ElfLoader.exec_from_xfs (kp13, a1, a2);
             case 14: // SYS_CREATE(path_ptr, path_len) -> fd
                 if (!path_ok (a0, a1))
@@ -1716,11 +1780,16 @@ namespace Planet.Kernel {
                 // compositor with one build and no baked-in addresses.
                 if (a0 < KernelLayout.RESERVED_END || a1 <= 0 || a1 > ALLOC_MAX_PAGES * 4096)
                     return fail (E_INVAL);
-                int sh_off = (a0 & ~0xFFF) - KernelLayout.RESERVED_END;
-                int sh_va = KernelLayout.SHARED_WINDOW_BASE + sh_off;
                 int sh_len = ((a0 + a1 + 0xFFF) & ~0xFFF) - (a0 & ~0xFFF);
-                if (sh_off < 0 || sh_va + sh_len > KernelLayout.SHARED_WINDOW_END)
+                int sh_pages = sh_len / 0x1000;
+                int sh_tid = Sched.current_tid ();
+                if (sh_tid < 0 || sh_tid >= KernelLayout.SHARED_MIRROR_TASKS)
                     return fail (E_INVAL);
+                int sh_bits = mirror_bits_of (sh_tid);
+                int sh_slot = mirror_find_run (sh_bits, sh_pages);
+                if (sh_slot < 0)
+                    return fail (E_NOSPC);
+                int sh_va = KernelLayout.SHARED_WINDOW_BASE + sh_slot * 0x1000;
                 if (!range_owned (a0, a1)) {
                     if (!range_granted_to_me (a0, a1)) {
                         int sh_p = a0;
@@ -1741,10 +1810,13 @@ namespace Planet.Kernel {
                 int sh_end = (a0 & ~0xFFF) + sh_len;
                 int sh_src = a0 & ~0xFFF;
                 int sh_dst = sh_va;
+                int sh_slot_i = sh_slot;
                 while (sh_src < sh_end) {
                     Vmm.map_user_4k_phys (sh_cr3, sh_dst, sh_src, 0x07);
+                    mirror_mark (sh_bits, sh_slot_i, true);
                     sh_src = sh_src + 0x1000;
                     sh_dst = sh_dst + 0x1000;
+                    sh_slot_i = sh_slot_i + 1;
                 }
                 return sh_va + (a0 & 0xFFF);
             case 75: // SYS_UNMAP_SHARED(addr, size) -> 0 or -1
@@ -1762,6 +1834,14 @@ namespace Planet.Kernel {
                 int un_cr3 = Sched.current_cr3 ();
                 if (un_cr3 == 0)
                     return fail (E_INVAL);
+                int un_tid = Sched.current_tid ();
+                if (un_tid >= 0 && un_tid < KernelLayout.SHARED_MIRROR_TASKS) {
+                    int un_bits = mirror_bits_of (un_tid);
+                    int un_slot = (un_first - KernelLayout.SHARED_WINDOW_BASE) / 0x1000;
+                    int un_pages = (un_last - un_first) / 0x1000 + 1;
+                    for (int i = 0; i < un_pages; i++)
+                        mirror_mark (un_bits, un_slot + i, false);
+                }
                 Vmm.unmap_user_range (un_cr3, a0, a1);
                 ok ();
                 return 0;

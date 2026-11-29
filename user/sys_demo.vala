@@ -325,6 +325,67 @@ int main (string[] args) {
         fails++;
     }
 
+    // 15c. Several mirrors at once, and their slots come back after unmap. The
+    // window is a per-task allocator, so a client that replaces a surface (a
+    // resize) must not leak slots, and two live blocks must not alias.
+    bool sh_multi_ok = true;
+    int[] sh_v = new int[4];
+    int[] sh_b = new int[4];
+    for (int i = 0; i < 4; i++) {
+        sh_b[i] = Sys.alloc_pages (1);
+        if (sh_b[i] <= 0) {
+            sh_multi_ok = false;
+            break;
+        }
+        Unsafe.poke32 (sh_b[i], 0x1000 + i);
+        sh_v[i] = Sys.map_shared (sh_b[i], 4096);
+        if (sh_v[i] <= 0 || Unsafe.peek32 (sh_v[i]) != 0x1000 + i)
+            sh_multi_ok = false;
+    }
+    // Every mirror is a different address, or two blocks would overlap.
+    for (int i = 0; i < 4; i++) {
+        for (int j = i + 1; j < 4; j++) {
+            if (sh_v[i] == sh_v[j] && sh_v[i] > 0)
+                sh_multi_ok = false;
+        }
+    }
+    // Replace a surface 2600 times: 8 pages each is 20800 window pages, more
+    // than the 16384 the window has, so this only finishes if unmap returns the
+    // slots. (A resize does exactly this: map the new block, drop the old one.)
+    for (int round = 0; round < 2600; round++) {
+        int b = Sys.alloc_pages (8);
+        if (b <= 0) {
+            sh_multi_ok = false;
+            break;
+        }
+        int v = Sys.map_shared (b, 8 * 4096);
+        if (v <= 0) {
+            sh_multi_ok = false;
+            for (int k = 0; k < 8; k++)
+                Sys.free_page (b + k * 4096);
+            break;
+        }
+        Unsafe.poke32 (v + 7 * 4096, 0xABCD0000 + round);
+        if (Unsafe.peek32 (b + 7 * 4096) != 0xABCD0000 + round)
+            sh_multi_ok = false;
+        if (Sys.unmap_shared (v, 8 * 4096) != 0)
+            sh_multi_ok = false;
+        for (int k = 0; k < 8; k++)
+            Sys.free_page (b + k * 4096);
+    }
+    for (int i = 0; i < 4; i++) {
+        if (sh_v[i] > 0)
+            Sys.unmap_shared (sh_v[i], 4096);
+        if (sh_b[i] > 0)
+            Sys.free_page (sh_b[i]);
+    }
+    if (sh_multi_ok)
+        print ("mapshared-multi=ok\n");
+    else {
+        print ("mapshared-multi FAIL\n");
+        fails++;
+    }
+
     // 16. B: a descriptor ring the kernel validates before it touches anything.
     int ring_block = Sys.alloc_pages (1);
     Unsafe.poke32 (ring_block + 0, 0x524E4C50); // magic "PLNR"
