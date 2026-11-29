@@ -104,6 +104,8 @@ The running kernel dispatches through `SYS_*` numbers in [kernel/syscall.vala](.
 | 71 | `SYS_HANDLE_RECV()` | receives a handle sent to the caller |
 | 72 | `SYS_HANDLE_INFO(handle, out16)` | kind plus rights of a handle the caller owns |
 | 73 | `SYS_MEM_FREE()` | free 4 KiB frames left in the user pool (`Sys.free_pages ()`), for watching a program's footprint |
+| 74 | `SYS_MAP_SHARED(start, size)` | mirrors a block the caller owns (or a live grant over it) at a kernel-chosen address in `0x30000000..0x34000000`; returns that address |
+| 75 | `SYS_UNMAP_SHARED(addr, size)` | drops a `SYS_MAP_SHARED` mapping; refused outside the shared window, so it cannot unmap the caller's own image |
 
 Failures still return `-1` (the existing `== -1` checks keep working); the cause is read with `SYS_ERRNO` and mirrors Linux numbering (`ENOENT = 2`, `EACCES = 13`, `EISDIR = 21`, `ETIMEDOUT = 110`, …). `Planet.Sys` exposes them as `Sys.ENOENT`, `Sys.errno_code ()` and `Sys.strerror ()`.
 
@@ -462,7 +464,8 @@ The metadata words live **after** the ring (which ends at 2244), so a slot can
 never alias one of them.
 
 **Double buffering.** When the block fits two planes within the kernel's
-1024-page allocation budget (`SharedSurface.max_planes`), the client draws frame
+page budget and the contiguous arena (`SharedSurface.max_planes` and
+`Compositor.alloc_surface_block`), the client draws frame
 `N` into plane `(N - 1) & 1` (frame 1 goes to plane 0, as the header says) and
 publishes `seq`, `plane` and its damage rectangles.
 The compositor blits that plane and then writes `fb ack = seq`. Before starting
@@ -518,6 +521,33 @@ the title when `title seq` changes (never in the frame path) and never reallocat
 the shared block on a resize request: it fits the window chrome around the size
 the client asked for, and the client's surface is clipped 1:1 into the content
 area.
+
+**Negotiated resize.** A client can only lay out for the size it was told, so the
+surface follows the frame: a maximize, a restore, a tiling, a resize drag or a
+client `request_resize` re-allocates the block at the new content size and the
+compositor announces it with `EV_CONFIGURE` on the *old* ring. `p1` is the new
+block with the plane count in bit 30 (a user address never reaches it), `p2`/`p3`
+are its device width and height; the scale comes from the new block's own header.
+The client maps exactly that many planes (`SYS_MAP_SHARED`), drops its view of the
+old block (`SYS_UNMAP_SHARED`, restricted to the shared window), rebuilds its
+context and repaints in full. The title, size limits, application id, cursor
+shape and transiency are copied into the new header, so a resize loses no
+metadata. Until the client publishes its first frame in the new block, the old
+frames stay reserved (released on that first `seq`, or after a 120-frame grace if
+the client is gone). If even a single plane cannot be allocated the old surface
+stays and the window is merely clipped, which is the only failure mode left.
+
+Because the plane count is exported (`PLANET_WIN_PLANES` at launch, bit 30 of
+`EV_CONFIGURE` afterwards) rather than predicted, a surface the frame allocator
+could only serve with one plane is mapped as one plane instead of reading past
+its own block.
+
+**Server-side decoration.** A composited GTK client does not draw its own title
+bar: the compositor already draws one, and a client drawing another shows two
+headers and lays its content out inside a rectangle the WM had reserved. A
+`GtkWindow` therefore starts undecorated when its `Gdk.Window` is composited,
+unless the application called `set_decorated`. On the bare framebuffer it keeps
+its header, because there is no window manager there.
 
 **Cursor.** Each window publishes the shape it wants while the pointer is over
 it (`Gdk.Cursor.SHAPE_ARROW`, `IBEAM`, `HAND`, `CROSSHAIR`, `MOVE`, `WAIT`,
