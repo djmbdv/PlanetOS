@@ -21,6 +21,31 @@ namespace Gtk {
         return TextHelper.load_ttf (path);
     }
 
+    /**
+     * How the next frame gets painted.
+     *
+     * A relayout can move a widget into pixels that no damage rectangle names:
+     * a label that grows with its text only damages the box it had, so the new
+     * characters would be clipped away by a partial repaint and stay missing
+     * until something else happened to redraw that area. A relayout therefore
+     * always costs a full repaint.
+     */
+    public enum RepaintMode {
+        NONE,
+        DAMAGE,
+        FULL
+    }
+
+    public static RepaintMode decide_repaint (bool relayout, bool dirty, int damage_count) {
+        if (relayout)
+            return RepaintMode.FULL;
+        if (damage_count > 0)
+            return RepaintMode.DAMAGE;
+        if (dirty)
+            return RepaintMode.FULL;
+        return RepaintMode.NONE;
+    }
+
     public class GtkWindow : Widget {
         public string title = "PlanetOS";
         public Widget? child = null;
@@ -348,7 +373,7 @@ namespace Gtk {
                 height = gdk_win.height;
                 // Device size is the layout size; the text layer scales by the
                 // same factor so the UI is genuinely 2x, not a 1x UI in a 2x box.
-                ui_scale = (gdk_win.scale >= 1 && gdk_win.scale <= MAX_UI_SCALE) ? gdk_win.scale : 1;
+                set_ui_scale (gdk_win.scale);
                 // The compositor draws its own title bar, so a client that draws
                 // another one would show two headers and, worse, lay its content
                 // out inside a rectangle the WM already reserved: that is the
@@ -480,13 +505,35 @@ namespace Gtk {
 
             if (!gdk_win.composited () && cur_mx >= 0 && cur_my >= 0) {
                 Theme.use (cr, Slot.TEXT);
-                cr.rectangle ((double) cur_mx, (double) cur_my, 8.0, 12.0);
+                cr.rectangle ((double) cur_mx, (double) cur_my, (double) CURSOR_W, (double) CURSOR_H);
                 cr.fill ();
                 Theme.use (cr, Slot.BASE);
                 cr.set_line_width (1.0);
-                cr.rectangle ((double) cur_mx, (double) cur_my, 8.0, 12.0);
+                cr.rectangle ((double) cur_mx, (double) cur_my, (double) CURSOR_W, (double) CURSOR_H);
                 cr.stroke ();
             }
+        }
+
+        // Size the software cursor is painted at, plus its 1 px outline.
+        private const int CURSOR_W = 8;
+        private const int CURSOR_H = 12;
+
+        /**
+         * Moves the pointer position and invalidates the pixels the software
+         * cursor occupies. Without the damage the pointer would stay frozen on
+         * a window that draws it itself (no compositor), because nothing else
+         * changes when it moves over a static widget.
+         */
+        private void set_pointer_position (int nx, int ny) {
+            if (nx == cur_mx && ny == cur_my)
+                return;
+            if (gdk_win != null && !gdk_win.composited ()) {
+                if (cur_mx >= 0 && cur_my >= 0)
+                    damage_box (cur_mx - 1, cur_my - 1, CURSOR_W + 3, CURSOR_H + 3);
+                damage_box (nx - 1, ny - 1, CURSOR_W + 3, CURSOR_H + 3);
+            }
+            cur_mx = nx;
+            cur_my = ny;
         }
 
         public void run (bool once = false) {
@@ -526,8 +573,7 @@ namespace Gtk {
                         continue;
                     }
                     if (had_motion) {
-                        cur_mx = mot_x;
-                        cur_my = mot_y;
+                        set_pointer_position (mot_x, mot_y);
                         if (titlebar != null && titlebar.on_pointer_motion (mot_x, mot_y))
                             dirty = true;
                         if (child != null && child.on_pointer_motion (mot_x, mot_y))
@@ -539,8 +585,7 @@ namespace Gtk {
                         break;
                     }
                     if (ev.type == EventType.DROP) {
-                        cur_mx = ev.x;
-                        cur_my = ev.y;
+                        set_pointer_position (ev.x, ev.y);
                         drop_received (ev.x, ev.y);
                         dirty = true;
                         continue;
@@ -564,8 +609,7 @@ namespace Gtk {
                         if (child != null && child.handle_key (ev.keyval))
                             dirty = true;
                     } else if (ev.type == EventType.BUTTON_PRESS) {
-                        cur_mx = ev.x;
-                        cur_my = ev.y;
+                        set_pointer_position (ev.x, ev.y);
                         if (titlebar != null) {
                             if (titlebar.on_pointer_motion (ev.x, ev.y))
                                 dirty = true;
@@ -579,8 +623,7 @@ namespace Gtk {
                                 dirty = true;
                         }
                     } else if (ev.type == EventType.SCROLL) {
-                        cur_mx = ev.x;
-                        cur_my = ev.y;
+                        set_pointer_position (ev.x, ev.y);
                         if (child != null) {
                             if (child.on_scroll (ev.x, ev.y, ev.scroll_dx, ev.scroll_dy))
                                 dirty = true;
@@ -588,8 +631,7 @@ namespace Gtk {
                                 dirty = true;
                         }
                     } else if (ev.type == EventType.BUTTON_RELEASE) {
-                        cur_mx = ev.x;
-                        cur_my = ev.y;
+                        set_pointer_position (ev.x, ev.y);
                         if (titlebar != null) {
                             if (titlebar.on_pointer_motion (ev.x, ev.y))
                                 dirty = true;
@@ -605,8 +647,7 @@ namespace Gtk {
                     }
                 }
                 if (had_motion && gtk_running) {
-                    cur_mx = mot_x;
-                    cur_my = mot_y;
+                    set_pointer_position (mot_x, mot_y);
                     if (titlebar != null && titlebar.on_pointer_motion (mot_x, mot_y))
                         dirty = true;
                     if (child != null && child.on_pointer_motion (mot_x, mot_y))
@@ -621,33 +662,44 @@ namespace Gtk {
                 if (gdk_win.take_reconfigure ()) {
                     width = gdk_win.width;
                     height = gdk_win.height;
-                    ui_scale = (gdk_win.scale >= 1 && gdk_win.scale <= MAX_UI_SCALE) ? gdk_win.scale : 1;
+                    set_ui_scale (gdk_win.scale);
                     cr = gdk_win.create_cairo_context ();
                     allocate_children ();
                     redraw ();
                     continue;
                 }
+                bool relayout = false;
                 if (gdk_win.width != width || gdk_win.height != height) {
                     width = gdk_win.width;
                     height = gdk_win.height;
                     allocate_children ();
                     dirty = true;
+                    relayout = true;
                 }
                 if (take_layout_dirty ()) {
                     allocate_children ();
                     dirty = true;
+                    relayout = true;
                 }
                 gather_damage ();
-                int dn = damage_rect_count ();
-                if (dn > 0)
+                switch (decide_repaint (relayout, dirty, damage_rect_count ())) {
+                case RepaintMode.DAMAGE:
                     redraw_damage ();
-                else if (dirty)
+                    break;
+                case RepaintMode.FULL:
+                    // A full repaint already covers whatever the widgets queued
+                    // while they changed, so the pending rectangles are dropped
+                    // instead of being painted a second time.
+                    clear_damage ();
                     redraw ();
-                else
+                    break;
+                default:
                     // Nothing to do: sleep on the input ring instead of burning
                     // the CPU polling. The compositor wakes this process from
                     // push_ext_event; the timeout bounds timer-driven work.
                     gdk_win.wait_events_since (wake_seen, 16);
+                    break;
+                }
             }
             if (gdk_win != null) {
                 gdk_win.close ();

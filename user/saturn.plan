@@ -571,6 +571,77 @@ private int lt_checks = 0;
         sb.pop ();
         lt_check (sb.has_damage (), "statusbar-damaged");
     
+        // ---- repaint path -------------------------------------------------
+        // Text metrics: the tuple and the out-parameter helpers are the same
+        // measurement, so they must agree at every display scale. They used to
+        // disagree at scale > 1 (the tuple form forgot to scale), which laid a
+        // label out at half the width its glyphs render at.
+        int saved_scale = get_ui_scale ();
+        for (int scale = 1; scale <= 2; scale++) {
+            set_ui_scale (scale);
+            int mw = 0;
+            int mh = 0;
+            TextHelper.measure_text ("PlanetOS", 14.0, out mw, out mh);
+            var (tw, th) = TextHelper.measure_text_size ("PlanetOS", 14.0);
+            lt_check (mw == tw && mh == th, @"text-measure-agrees-at-@" + scale.to_string ());
+        }
+        set_ui_scale (saved_scale);
+
+        // Clip stack: a save must always have a matching restore, even past the
+        // depth limit. A dropped save used to let restore consume an older
+        // entry, so the clip stayed where the deep level left it and every
+        // later widget was drawn clipped to it.
+        //
+        // Each level clips 2 px tighter, so the state after every restore is
+        // distinguishable: a desynchronised stack shows up in the middle of the
+        // unwind, not just at the end. 40 = the stack plus its overflow ring.
+        var clip_surf = new ImageSurface (Format.ARGB32, 200, 150);
+        var clip_cr = new Context (clip_surf);
+        int clip_depth = 40;
+        for (int i = 0; i < clip_depth; i++) {
+            clip_cr.save ();
+            clip_cr.rectangle ((double) (2 * i), (double) (2 * i),
+                               (double) (200 - 4 * i), (double) (150 - 4 * i));
+            clip_cr.clip ();
+        }
+        lt_check (clip_cr.clip_left () == 2 * (clip_depth - 1), "clip-deep-nest-applied");
+        bool clip_chain_ok = true;
+        for (int k = 1; k <= clip_depth; k++) {
+            clip_cr.restore ();
+            int want = (k < clip_depth) ? (2 * (clip_depth - 1 - k)) : 0;
+            if (clip_cr.clip_left () != want || clip_cr.clip_top () != want) {
+                clip_chain_ok = false;
+                print (@"saturn: clip chain broke at restore $k: left=$(clip_cr.clip_left ()) want=$want\n");
+            }
+        }
+        lt_check (clip_chain_ok, "clip-restore-chain-balanced");
+        lt_check (clip_cr.clip_left () == 0 && clip_cr.clip_top () == 0
+                  && clip_cr.clip_right () == 200 && clip_cr.clip_bottom () == 150, "clip-unclipped-after-chain");
+        // Nested clips intersect, and restoring one widens the clip back.
+        clip_cr.save ();
+        clip_cr.rectangle (0.0, 0.0, 100.0, 80.0);
+        clip_cr.clip ();
+        clip_cr.save ();
+        clip_cr.rectangle (20.0, 10.0, 50.0, 30.0);
+        clip_cr.clip ();
+        lt_check (clip_cr.clip_left () == 20 && clip_cr.clip_right () == 70
+                  && clip_cr.clip_top () == 10 && clip_cr.clip_bottom () == 40, "clip-intersects");
+        clip_cr.restore ();
+        lt_check (clip_cr.clip_left () == 0 && clip_cr.clip_right () == 100, "clip-restore-widens");
+        clip_cr.restore ();
+        clip_cr.restore ();   // unbalanced: must not walk off the stack
+        lt_check (clip_cr.clip_left () == 0 && clip_cr.clip_right () == 200, "clip-extra-restore-safe");
+        clip_cr.restore ();
+        clip_surf.destroy ();
+
+        // A relayout can move a widget outside every damage rectangle, so it
+        // must win over the damage path instead of being downgraded to `dirty`.
+        lt_check (decide_repaint (true, false, 3) == RepaintMode.FULL, "repaint-layout-beats-damage");
+        lt_check (decide_repaint (true, true, 0) == RepaintMode.FULL, "repaint-layout-full");
+        lt_check (decide_repaint (false, true, 0) == RepaintMode.FULL, "repaint-dirty-full");
+        lt_check (decide_repaint (false, false, 2) == RepaintMode.DAMAGE, "repaint-damage");
+        lt_check (decide_repaint (false, false, 0) == RepaintMode.NONE, "repaint-idle");
+
         print (@"saturn:layout checks=$lt_checks failures=$lt_fails\n");
         return (lt_fails == 0) ? 0 : 1;
     }
