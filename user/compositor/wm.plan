@@ -127,6 +127,21 @@ namespace Wm {
         private int drag_src = 0;
         private Renderer gsk_renderer;
 
+        // Blocks a resize replaced. The client still maps the old one until it
+        // processes EV_CONFIGURE, so the frames stay reserved for a grace
+        // period instead of being handed to the next allocation under it.
+        private const int RETIRE_SLOTS = 8;
+        private const int RETIRE_GRACE = 120; // frames, about two seconds
+        private int[] ret_shm;
+        private int[] ret_pages;
+        private int[] ret_grant;
+        private int[] ret_until;
+        // Newest block of the window that owned the retired one: as soon as the
+        // client publishes a frame there it is provably off the old block, so
+        // the frames can go back to the pool without waiting out the grace.
+        private int[] ret_ack;
+        private int ret_pos = 0;
+
         // Calendar and places state. The zone comes from TZ/PLANET_TZ, and the
         // place list is read once at start-up (GLib.BookmarkFile + GLib.Uri),
         // with an HMAC-SHA256 sidecar proving it was not edited by hand.
@@ -145,6 +160,11 @@ namespace Wm {
             gsk_renderer = new VulkanRenderer (1);
             dmg = new int[DMG_RECTS * 4];
             last = new int[DMG_RECTS * 4];
+            ret_shm = new int[RETIRE_SLOTS];
+            ret_pages = new int[RETIRE_SLOTS];
+            ret_grant = new int[RETIRE_SLOTS];
+            ret_until = new int[RETIRE_SLOTS];
+            ret_ack = new int[RETIRE_SLOTS];
             pctx = new PangoContext ();
             title_lay = new Layout (pctx);
             dock_lay = new Layout (pctx);
@@ -592,6 +612,7 @@ namespace Wm {
                 }
                 release_shared (w);
             }
+            release_all_retired ();
             frame_cr = null;
             if (attached)
                 screen.close ();
@@ -877,7 +898,7 @@ namespace Wm {
             if (toast_until != 0 && (int) Sys.ticks () >= toast_until) {
                 toast_until = 0;
                 toast_text = "";
-                damage (TOAST_X, TOAST_Y, TOAST_W, TOAST_H);
+                damage (toast_x (), toast_y (), TOAST_W, TOAST_H);
             }
         }
 
@@ -910,6 +931,21 @@ namespace Wm {
         // --- model ----------------------------------------------------
 
         [NoAlloc]
+        /**
+         * Advances the frame counter and runs the reapers without drawing. The
+         * self-test uses it to expire resize grace periods; a real frame()
+         * calls the same code every tick.
+         */
+        public void tick_once () {
+            frames = frames + 1;
+            reap_retired ();
+        }
+
+        /** Slots in the window model, dead ones included; a leak makes it grow. */
+        public int window_slots () { return wins.length; }
+
+        public int retire_grace () { return RETIRE_GRACE; }
+
         public int count () {
             int n = 0;
             for (int i = 0; i < wins.length; i++) {
@@ -1049,6 +1085,27 @@ namespace Wm {
         public bool maximized (int id) { var w = find (id); return (w != null) ? w.maximized : false; }
 
         public int add (string title, int x, int y, int w, int h, Kind kind) {
+            // A window is created inside the work area: the top bar and the dock
+            // stay usable and a client that asks for a screen-sized frame still
+            // gets a content rectangle it can see all of.
+            int max_w = SCREEN_W - 2 * SHADOW;
+            int max_h = WORK_H - 2 * SHADOW;
+            if (w > max_w)
+                w = max_w;
+            if (h > max_h)
+                h = max_h;
+            if (x < SHADOW)
+                x = SHADOW;
+            if (y < TOP_H)
+                y = TOP_H;
+            if (x + w > SCREEN_W - SHADOW)
+                x = SCREEN_W - SHADOW - w;
+            if (y + h > SCREEN_H - DOCK_H - SHADOW)
+                y = SCREEN_H - DOCK_H - SHADOW - h;
+            if (x < 0)
+                x = 0;
+            if (y < 0)
+                y = 0;
             var win = new Win (next_id, title, x, y, w, h, kind);
             next_id = next_id + 1;
             ztop = ztop + 1;
@@ -1189,6 +1246,9 @@ namespace Wm {
             w.h = WORK_H;
             w.maximized = true;
             w.layout_state = LAYOUT_MAX;
+            // A client can only lay out for the size it was told, so the surface
+            // has to follow the frame instead of being stretched.
+            refit_surface (w);
             damage_full ();
         }
 
@@ -1215,6 +1275,7 @@ namespace Wm {
             w.x = (side == LAYOUT_RIGHT) ? SCREEN_W / 2 : 0;
             w.maximized = true;
             w.layout_state = side;
+            refit_surface (w);
             damage_full ();
         }
 
@@ -1230,12 +1291,18 @@ namespace Wm {
             w.h = w.rh;
             w.maximized = false;
             w.layout_state = LAYOUT_NORMAL;
+            refit_surface (w);
             damage_full ();
         }
 
         public int layout_of (int id) {
             var w = find (id);
             return (w != null) ? w.layout_state : LAYOUT_NORMAL;
+        }
+
+        [NoAlloc]
+        private static int abs_i (int v) {
+            return (v < 0) ? -v : v;
         }
 
         [NoAlloc]
@@ -1279,8 +1346,10 @@ namespace Wm {
             if (win != null) {
                 Sys.mkdir ("/tmp");
                 win.ext_seq = 0;
-                int cw = w - BORDER * 2;
-                int ch = h - BORDER * 2 - TITLE_H;
+                // add () may have clamped the frame, so the content size comes
+                // from the window that actually exists.
+                int cw = content_w (win);
+                int ch = content_h (win);
                 if (cw < 64) cw = 64;
                 if (ch < 64) ch = 64;
                 Sys.setenv ("PLANET_WIN_W", @"$cw");
@@ -1296,6 +1365,10 @@ namespace Wm {
                 // The client draws straight into the shared block and the input
                 // ring lives in the same header: no file, no syscall per frame.
                 Sys.setenv ("PLANET_WIN_SHM", @"$(win.ext_shm)");
+                // The plane count is exported rather than predicted: a block the
+                // allocator could only serve with one plane must be mapped as
+                // one, or the client would map past its own frames.
+                Sys.setenv ("PLANET_WIN_PLANES", @"$(win.ext_planes)");
                 win.ext_tid = Sys.spawn (exec_path, "");
                 // A2: the client may map the surface only because this grant
                 // lists it; the address in PLANET_WIN_SHM is just a hint.
@@ -1309,9 +1382,236 @@ namespace Wm {
             return id;
         }
 
+        // Writes the full header of a fresh block. A resize calls it with
+        // `preserve` set, which carries over the metadata the client already
+        // published (title, limits, application id, cursor shape, transiency) so
+        // a maximize does not lose them.
+        private static void init_shared_header (Win w, int shm, int dw, int dh,
+                                                int sc, int planes, bool preserve) {
+            Unsafe.poke32 (shm + SharedSurface.OFF_MAGIC, SharedSurface.MAGIC);
+            Unsafe.poke32 (shm + SharedSurface.OFF_WIDTH, dw);
+            Unsafe.poke32 (shm + SharedSurface.OFF_HEIGHT, dh);
+            Unsafe.poke32 (shm + SharedSurface.OFF_SCALE, sc);
+            Unsafe.poke32 (shm + SharedSurface.OFF_WIN_ID, w.id);
+            Unsafe.poke32 (shm + SharedSurface.OFF_PARENT, preserve ? w.parent_id : 0);
+            Unsafe.poke32 (shm + SharedSurface.OFF_MODAL, (preserve && w.modal) ? 1 : 0);
+            Unsafe.poke32 (shm + SharedSurface.OFF_TYPE, preserve ? w.client_type : 0);
+            Unsafe.poke32 (shm + SharedSurface.OFF_SEQ, 0);
+            Unsafe.poke32 (shm + SharedSurface.OFF_FB_ACK, 0);
+            Unsafe.poke32 (shm + SharedSurface.OFF_PLANES, planes);
+            Unsafe.poke32 (shm + SharedSurface.OFF_PLANE, 0);
+            Unsafe.poke32 (shm + SharedSurface.OFF_DX, 0);
+            Unsafe.poke32 (shm + SharedSurface.OFF_DY, 0);
+            Unsafe.poke32 (shm + SharedSurface.OFF_DW, dw);
+            Unsafe.poke32 (shm + SharedSurface.OFF_DH, dh);
+            Unsafe.poke32 (shm + SharedSurface.OFF_DCOUNT, 1);
+            Unsafe.poke32 (shm + SharedSurface.OFF_MIN_W, preserve ? w.min_w : 0);
+            Unsafe.poke32 (shm + SharedSurface.OFF_MIN_H, preserve ? w.min_h : 0);
+            Unsafe.poke32 (shm + SharedSurface.OFF_MAX_W, preserve ? w.max_w : 0);
+            Unsafe.poke32 (shm + SharedSurface.OFF_MAX_H, preserve ? w.max_h : 0);
+            Unsafe.poke32 (shm + SharedSurface.OFF_FLAGS, 0);
+            Unsafe.poke32 (shm + SharedSurface.OFF_EV_SEQ, 0);
+            Unsafe.poke32 (shm + SharedSurface.OFF_EV_ACK, 0);
+            Unsafe.poke32 (shm + SharedSurface.OFF_EV_WAKE, 0);
+            Unsafe.poke32 (shm + SharedSurface.OFF_NOTIFY_SEQ, 0);
+            Unsafe.poke32 (shm + SharedSurface.OFF_NOTIFY_LEN, 0);
+            Unsafe.poke32 (shm + SharedSurface.OFF_CURSOR, preserve ? w.cursor_shape : 0);
+            // Title: copied in with its serial so sync_client_state does not
+            // treat it as a new one.
+            int tseq = preserve ? w.title_seq : 0;
+            int tlen = 0;
+            if (preserve && w.title.length > 0) {
+                tlen = w.title.length;
+                if (tlen > SharedSurface.TITLE_BYTES)
+                    tlen = SharedSurface.TITLE_BYTES;
+                for (int i = 0; i < tlen; i++)
+                    Unsafe.poke8 (shm + SharedSurface.OFF_TITLE + i, (int) w.title[i]);
+                Unsafe.poke8 (shm + SharedSurface.OFF_TITLE + tlen, 0);
+            }
+            Unsafe.poke32 (shm + SharedSurface.OFF_TITLE_LEN, tlen);
+            Unsafe.poke32 (shm + SharedSurface.OFF_TITLE_SEQ, tseq);
+            // Application id: likewise, so the dock keeps the grouping.
+            int alen = 0;
+            if (preserve && w.app_id.length > 0) {
+                alen = w.app_id.length;
+                if (alen > SharedSurface.APP_ID_BYTES)
+                    alen = SharedSurface.APP_ID_BYTES;
+                for (int i = 0; i < alen; i++)
+                    Unsafe.poke8 (shm + SharedSurface.OFF_APP_ID + i, (int) w.app_id[i]);
+                Unsafe.poke8 (shm + SharedSurface.OFF_APP_ID + alen, 0);
+            }
+            Unsafe.poke32 (shm + SharedSurface.OFF_APP_LEN, alen);
+            Unsafe.mfence ();
+        }
+
+        /**
+         * Allocates the pixel block for a surface, preferring two planes and
+         * falling back to one. A maximized window asks for ~6.5 MiB of
+         * contiguous frames and the frame allocator cannot always serve that
+         * after a while; a single plane of the same surface is half of it and
+         * still drawable (the client just never flips). The plane count is
+         * handed to the client explicitly, so both sides map exactly the same
+         * bytes instead of predicting it.
+         */
+        private static int alloc_surface_block (int dw, int dh,
+                                                out int planes, out int pages, out int bytes) {
+            planes = SharedSurface.max_planes (dw, dh);
+            while (planes > 0) {
+                bytes = SharedSurface.bytes_for_planes (dw, dh, planes);
+                pages = SharedSurface.pages_for_planes (dw, dh, planes);
+                if (bytes > 0 && pages > 0) {
+                    int shm = Sys.alloc_pages (pages);
+                    if (shm > 0)
+                        return shm;
+                }
+                planes = planes - 1;
+            }
+            bytes = 0;
+            pages = 0;
+            return 0;
+        }
+
+        // Frees a block a resize replaced, once no client can still be reading
+        // it. The grant goes first: the kernel refuses to free frames a live
+        // capability covers.
+        private void release_retired_at (int i) {
+            if (ret_shm[i] == 0)
+                return;
+            if (ret_grant[i] > 0)
+                Sys.close (ret_grant[i]);
+            for (int p = 0; p < ret_pages[i]; p++)
+                Sys.free_page (ret_shm[i] + p * 4096);
+            ret_shm[i] = 0;
+            ret_pages[i] = 0;
+            ret_grant[i] = 0;
+            ret_until[i] = 0;
+            ret_ack[i] = 0;
+        }
+
+        private void retire_block (int shm, int pages, int grant, int ack_shm) {
+            if (shm == 0)
+                return;
+            int i = ret_pos % RETIRE_SLOTS;
+            release_retired_at (i);
+            ret_shm[i] = shm;
+            ret_pages[i] = pages;
+            ret_grant[i] = grant;
+            ret_until[i] = frames + RETIRE_GRACE;
+            ret_ack[i] = ack_shm;
+            ret_pos = ret_pos + 1;
+        }
+
+        private void reap_retired () {
+            for (int i = 0; i < RETIRE_SLOTS; i++) {
+                if (ret_shm[i] == 0)
+                    continue;
+                if (ret_ack[i] != 0
+                    && Unsafe.peek32 (ret_ack[i] + SharedSurface.OFF_SEQ) > 0) {
+                    release_retired_at (i);
+                    continue;
+                }
+                if (frames >= ret_until[i])
+                    release_retired_at (i);
+            }
+        }
+
+        private void release_all_retired () {
+            for (int i = 0; i < RETIRE_SLOTS; i++)
+                release_retired_at (i);
+        }
+
+        /**
+         * Gives an external window a surface of exactly its content size.
+         *
+         * Called whenever the frame changes without the client asking
+         * (maximize, restore, tiling, a resize drag), because a client can only
+         * lay out for the size it was given: leaving the old block in place
+         * meant the WM showed a stretched or clipped copy forever. The client
+         * learns about it through EV_CONFIGURE on the old ring and repaints in
+         * full from the new block.
+         */
+        private bool reconfig_surface (Win w, int cw, int ch) {
+            if (w.ext_shm == 0 || w.ext_tid <= 0)
+                return false;
+            if (cw < 64)
+                cw = 64;
+            if (ch < 64)
+                ch = 64;
+            int sc = effective_scale (cw, ch);
+            int dw = cw * sc;
+            int dh = ch * sc;
+            if (dw == w.ext_logical_w * w.scale && dh == w.ext_logical_h * w.scale && sc == w.scale)
+                return true;
+            int planes = 0;
+            int bytes = 0;
+            int pages = 0;
+            int shm = alloc_surface_block (dw, dh, out planes, out pages, out bytes);
+            if (shm <= 0)
+                return false;
+            int grant = Sys.grant (shm, bytes);
+            if (grant <= 0) {
+                for (int p = 0; p < pages; p++)
+                    Sys.free_page (shm + p * 4096);
+                return false;
+            }
+            if (w.ext_tid > 0)
+                Sys.grant_share (grant, w.ext_tid);
+            init_shared_header (w, shm, dw, dh, sc, planes, true);
+            // Announce on the old ring before the swap: the client maps the new
+            // block from the event, and the old one stays readable until it does.
+            // The plane count travels in bit 30 of the address word (a user
+            // address never reaches it), so the client maps exactly this block.
+            w.push_ext_event (SharedSurface.EV_CONFIGURE, shm | (planes << 30), dw, dh);
+            int old_shm = w.ext_shm;
+            int old_pages = w.ext_shm_pages;
+            int old_grant = w.ext_grant;
+            int px = shm + SharedSurface.pixel_offset ();
+            w.ext_shm = shm;
+            w.ext_shm_px = px;
+            w.ext_shm_pages = pages;
+            w.ext_grant = grant;
+            w.ext_planes = planes;
+            w.ext_sampled_plane = 0;
+            w.ext_seq_sampled = 0;
+            w.ext_seq = 0;
+            w.seen_cursor = w.cursor_shape;
+            w.seen_parent = w.parent_id;
+            w.seen_modal = w.modal;
+            w.notify_seq = 0;
+            w.scale = sc;
+            w.ext_logical_w = cw;
+            w.ext_logical_h = ch;
+            w.ext_shm_surf0 = new ImageSurface.wrap (px, dw, dh);
+            w.ext_shm_surf1 = null;
+            w.ext_shm_surf = w.ext_shm_surf0;
+            if (planes > 1)
+                w.ext_shm_surf1 = new ImageSurface.wrap (px + dw * dh * 4, dw, dh);
+            retire_block (old_shm, old_pages, old_grant, shm);
+            w.ext_confs = w.ext_confs + 1;
+            return true;
+        }
+
+        // Content size a frame implies for an external window.
+        private static int content_w (Win w) { return w.w - 2 * BORDER; }
+        private static int content_h (Win w) { return w.h - TITLE_H - 2 * BORDER; }
+
+        // Fits the client surface to the window's current content area. Called
+        // after anything that changes w.w/w.h, so the client never draws for a
+        // size the window no longer has.
+        private void refit_surface (Win w) {
+            if (w.kind != Kind.EXT || w.ext_shm == 0)
+                return;
+            int cw = content_w (w);
+            int ch = content_h (w);
+            if (cw == w.ext_logical_w && ch == w.ext_logical_h)
+                return;
+            damage_window (w.id);
+            reconfig_surface (w, cw, ch);
+            damage_window (w.id);
+        }
+
         // Allocates the block a client draws into: one 4 KiB header page plus
-        // one or two w*h*4 pixel planes, identity mapped so the client can
-        // attach it with SYS_MAP_USER_AT. `w`/`h` are the logical content size;
+        // one or two w*h*4 pixel planes. `w`/`h` are the logical content size;
         // with HiDPI the planes are scale times bigger and the compositor
         // downsamples them when it composites.
         public bool attach_shared_surface (int id, int w, int h)
@@ -1326,56 +1626,36 @@ namespace Wm {
             // Two planes give the client a frame it can draw while the
             // compositor reads the other one; a block too big for two planes
             // falls back to one and the client then never flips.
-            int planes = SharedSurface.max_planes (dw, dh);
-            if (planes <= 0)
-                return false;
-            int bytes = SharedSurface.bytes_for_planes (dw, dh, planes);
-            int pages = SharedSurface.pages_for_planes (dw, dh, planes);
-            if (bytes <= 0 || pages <= 0)
-                return false;
-            int shm = Sys.alloc_pages (pages);
+            int planes = 0;
+            int bytes = 0;
+            int pages = 0;
+            int shm = alloc_surface_block (dw, dh, out planes, out pages, out bytes);
             if (shm <= 0)
                 return false;
+            // A2: the frames are ours, so they can be granted. The client maps
+            // them through the ACL instead of naming a physical address.
+            int grant = Sys.grant (shm, bytes);
+            if (grant <= 0) {
+                for (int p = 0; p < pages; p++)
+                    Sys.free_page (shm + p * 4096);
+                return false;
+            }
+            init_shared_header (win, shm, dw, dh, sc, planes, false);
             int px = shm + SharedSurface.pixel_offset ();
-            Unsafe.poke32 (shm + SharedSurface.OFF_MAGIC, SharedSurface.MAGIC);
-            Unsafe.poke32 (shm + SharedSurface.OFF_WIDTH, dw);
-            Unsafe.poke32 (shm + SharedSurface.OFF_HEIGHT, dh);
-            Unsafe.poke32 (shm + SharedSurface.OFF_SCALE, sc);
-            Unsafe.poke32 (shm + SharedSurface.OFF_WIN_ID, id);
-            Unsafe.poke32 (shm + SharedSurface.OFF_PARENT, 0);
-            Unsafe.poke32 (shm + SharedSurface.OFF_MODAL, 0);
-            Unsafe.poke32 (shm + SharedSurface.OFF_TYPE, 0);
-            Unsafe.poke32 (shm + SharedSurface.OFF_SEQ, 0);
-            Unsafe.poke32 (shm + SharedSurface.OFF_FB_ACK, 0);
-            Unsafe.poke32 (shm + SharedSurface.OFF_PLANES, planes);
-            Unsafe.poke32 (shm + SharedSurface.OFF_PLANE, 0);
-            Unsafe.poke32 (shm + SharedSurface.OFF_DX, 0);
-            Unsafe.poke32 (shm + SharedSurface.OFF_DY, 0);
-            Unsafe.poke32 (shm + SharedSurface.OFF_DW, dw);
-            Unsafe.poke32 (shm + SharedSurface.OFF_DH, dh);
-            Unsafe.poke32 (shm + SharedSurface.OFF_DCOUNT, 1);
-            Unsafe.poke32 (shm + SharedSurface.OFF_TITLE_SEQ, 0);
-            Unsafe.poke32 (shm + SharedSurface.OFF_TITLE_LEN, 0);
-            Unsafe.poke32 (shm + SharedSurface.OFF_MIN_W, 0);
-            Unsafe.poke32 (shm + SharedSurface.OFF_MIN_H, 0);
-            Unsafe.poke32 (shm + SharedSurface.OFF_MAX_W, 0);
-            Unsafe.poke32 (shm + SharedSurface.OFF_MAX_H, 0);
-            Unsafe.poke32 (shm + SharedSurface.OFF_FLAGS, 0);
-            Unsafe.poke32 (shm + SharedSurface.OFF_EV_SEQ, 0);
-            Unsafe.poke32 (shm + SharedSurface.OFF_EV_ACK, 0);
-            Unsafe.poke32 (shm + SharedSurface.OFF_EV_WAKE, 0);
             win.ext_shm = shm;
             win.ext_shm_px = px;
             win.ext_shm_pages = pages;
+            win.ext_grant = grant;
             win.ext_planes = planes;
             win.ext_sampled_plane = 0;
             win.ext_seq_sampled = 0;
             win.title_seq = 0;
-            // A2: the frames are ours, so they can be granted. The client maps
-            // them through the ACL instead of naming a physical address.
-            win.ext_grant = Sys.grant (shm, bytes);
-            if (win.ext_grant > 0 && win.ext_tid > 0)
-                Sys.grant_share (win.ext_grant, win.ext_tid);
+            win.seen_cursor = 0;
+            win.seen_parent = 0;
+            win.seen_modal = false;
+            win.notify_seq = 0;
+            if (grant > 0 && win.ext_tid > 0)
+                Sys.grant_share (grant, win.ext_tid);
             win.scale = sc;
             win.ext_logical_w = w;
             win.ext_logical_h = h;
@@ -1429,12 +1709,20 @@ namespace Wm {
             }
         }
 
-        // Reclaims blocks whose window is closed once the child stopped running.
+        // Reclaims blocks whose window is closed once the child stopped running,
+        // and then drops the window itself. A closed window used to stay in the
+        // model forever, so the compositor kept one Win (title, app id, qdata,
+        // wrapped surfaces) per window ever opened and every frame walked them.
         private void reap_shared_surfaces () {
             for (int i = 0; i < wins.length; i++) {
                 var w = wins[i];
-                if (w.alive || w.ext_shm == 0)
+                if (w.alive)
                     continue;
+                if (w.ext_shm == 0) {
+                    forget_window (i);
+                    i = i - 1;
+                    continue;
+                }
                 if (w.ext_tid > 0) {
                     if (Sys.wait_nb (w.ext_tid) == -2) {
                         // Still running: a polite EV_CLOSE gets a grace period,
@@ -1451,7 +1739,29 @@ namespace Wm {
                     }
                 }
                 release_shared (w);
+                forget_window (i);
+                i = i - 1;
             }
+        }
+
+        // Drops a window from the model once nothing can refer to it any more.
+        // Focus, hover and modal bookkeeping are cleared first so no id points
+        // at a slot that is gone.
+        private void forget_window (int idx) {
+            if (idx < 0 || idx >= wins.length)
+                return;
+            var w = wins[idx];
+            if (focused_id == w.id)
+                focused_id = 0;
+            if (hover_id == w.id)
+                hover_id = 0;
+            if (drag_id == w.id)
+                drag_id = 0;
+            if (resize_id == w.id)
+                resize_id = 0;
+            if (drag_src == w.id)
+                drag_src = 0;
+            wins.remove_index (idx);
         }
 
         // Damages only the rectangle the client published, so a keystroke
@@ -1564,6 +1874,7 @@ namespace Wm {
         public void poll_ext () {
             poll_ext_surfaces ();
             reap_shared_surfaces ();
+            reap_retired ();
         }
 
         private void poll_ext_surfaces () {
@@ -1713,18 +2024,23 @@ namespace Wm {
         }
 
         // Toast geometry: under the top bar, on the right, clear of the dock.
+        // Derived from the screen rather than compiled in, and computed at use:
+        // a class constant cannot reliably name a namespace constant that is
+        // declared in another file of the same program.
         public const int TOAST_W = 320;
         public const int TOAST_H = 54;
-        public const int TOAST_X = SCREEN_W - TOAST_W - 16;
-        public const int TOAST_Y = TOP_H + 12;
+        [NoAlloc]
+        public static int toast_x () { return SCREEN_W - TOAST_W - 16; }
+        [NoAlloc]
+        public static int toast_y () { return TOP_H + 12; }
         // 4 s at 100 ms per tick.
         private const int TOAST_TICKS = 40;
 
         private void show_toast (string text) {
-            damage (TOAST_X, TOAST_Y, TOAST_W, TOAST_H);
+            damage (toast_x (), toast_y (), TOAST_W, TOAST_H);
             toast_text = text;
             toast_until = (int) Sys.ticks () + TOAST_TICKS;
-            damage (TOAST_X, TOAST_Y, TOAST_W, TOAST_H);
+            damage (toast_x (), toast_y (), TOAST_W, TOAST_H);
         }
 
         /** Hides the toast without waiting for its deadline (self-test hook). */
@@ -1733,7 +2049,7 @@ namespace Wm {
                 return;
             toast_until = 0;
             toast_text = "";
-            damage (TOAST_X, TOAST_Y, TOAST_W, TOAST_H);
+            damage (toast_x (), toast_y (), TOAST_W, TOAST_H);
         }
 
         // Client-requested content size: the surface is not reallocated, the
@@ -1758,6 +2074,11 @@ namespace Wm {
             damage_window (w.id);
             w.w = nw;
             w.h = nh;
+            // The client asked for this size, so give it a surface that size:
+            // fitting only the chrome left it drawing for the size it already
+            // had, which is what a resize looked like from the inside.
+            if (w.kind == Kind.EXT)
+                reconfig_surface (w, content_w (w), content_h (w));
             damage_window (w.id);
         }
 
@@ -1879,6 +2200,13 @@ namespace Wm {
                     if (rw.y + nh > SCREEN_H - DOCK_H) nh = SCREEN_H - DOCK_H - rw.y;
                     rw.w = nw;
                     rw.h = nh;
+                    // Reallocating a surface is not free, so a drag only follows
+                    // once it moved a visible amount; the release always lands
+                    // the exact size.
+                    int dcw = content_w (rw);
+                    int dch = content_h (rw);
+                    if (abs_i (dcw - rw.ext_logical_w) >= 24 || abs_i (dch - rw.ext_logical_h) >= 24)
+                        reconfig_surface (rw, dcw, dch);
                     damage_window (resize_id);
                 }
                 return;
@@ -1930,6 +2258,11 @@ namespace Wm {
         }
 
         public void pointer_release () {
+            if (resize_id != 0) {
+                var rwin = find (resize_id);
+                if (rwin != null && rwin.kind == Kind.EXT)
+                    refit_surface (rwin);
+            }
             dragging = false;
             drag_id = 0;
             resizing = false;
@@ -2300,20 +2633,20 @@ namespace Wm {
         private void draw_toast (Context cr) {
             if (toast_until == 0 || toast_text.length == 0)
                 return;
-            if (!rect_hits (cr, TOAST_X, TOAST_Y, TOAST_W, TOAST_H))
+            if (!rect_hits (cr, toast_x (), toast_y (), TOAST_W, TOAST_H))
                 return;
             cr.save ();
             cr.set_source_rgba (0.0, 0.0, 0.0, 0.35);
-            cr.rounded_rectangle (TOAST_X + 2, TOAST_Y + 3, TOAST_W, TOAST_H, 8);
+            cr.rounded_rectangle (toast_x () + 2, toast_y () + 3, TOAST_W, TOAST_H, 8);
             cr.fill ();
             cr.set_source_rgb (0.129, 0.169, 0.212);
-            cr.rounded_rectangle (TOAST_X, TOAST_Y, TOAST_W, TOAST_H, 8);
+            cr.rounded_rectangle (toast_x (), toast_y (), TOAST_W, TOAST_H, 8);
             cr.fill ();
             cr.set_source_rgb (acc_r, acc_g, acc_b);
-            cr.rounded_rectangle (TOAST_X, TOAST_Y, 4, TOAST_H, 2);
+            cr.rounded_rectangle (toast_x (), toast_y (), 4, TOAST_H, 2);
             cr.fill ();
             cr.set_source_rgb (0.941, 0.957, 0.973);
-            TextHelper.draw_text (cr, toast_text, TOAST_X + 16, TOAST_Y + 18, 14.0);
+            TextHelper.draw_text (cr, toast_text, toast_x () + 16, toast_y () + 18, 14.0);
             cr.restore ();
         }
 

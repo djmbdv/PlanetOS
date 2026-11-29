@@ -38,7 +38,10 @@ namespace Wm {
     public const int DOCK_BTN_W = 132;
     public const int DOCK_BTN_GAP = 6;
     public const int MOVE_STEP = 8;
-    public const int WORK_H = 540; // SCREEN_H - TOP_H - DOCK_H
+    // Work area: everything between the top bar and the dock. Deriving it from
+    // the screen keeps a maximized window from leaving a strip the dock does
+    // not cover (it was a stale 540 while the screen affords 660).
+    public const int WORK_H = SCREEN_H - TOP_H - DOCK_H;
 
     public const int ACT_NONE = 0;
     public const int ACT_FOCUS = 1;

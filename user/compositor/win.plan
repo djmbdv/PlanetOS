@@ -90,6 +90,9 @@ namespace Wm {
         public int ext_last_dh = 0;
         public int ext_seq = 0;
         public int ext_tid = -1;
+        // Surfaces this window was given after the first one (a maximize, a
+        // restore or a negotiated resize), exposed for the tests.
+        public int ext_confs = 0;
         // Per-window data attached by the WM (GLib.Datalist / g_object_set_data).
         private Datalist? qdata = null;
 
