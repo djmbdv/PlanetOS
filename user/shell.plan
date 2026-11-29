@@ -395,18 +395,33 @@ namespace PlanetShell {
         return rc;
     }
 
-    // Windows-style command resolution: a bare name gets the .elf extension and
-    // matching is case-insensitive against the flat root (XFS + RAMFS).
+    // Command resolution: a bare name is tried as-is, then with the canonical
+    // PlanetOS binary extension `.b`, then with the legacy `.elf`, and matching
+    // is case-insensitive against the flat root (XFS + RAMFS).
     private uint8 ascii_fold (uint8 c) {
         return (c >= 'A' && c <= 'Z') ? c + 32 : c;
     }
 
+    // The canonical PlanetOS binary extension (see docs/05-userland-and-abi.md).
+    private bool ends_with_b_ci (string s) {
+        if (s.length < 2)
+            return false;
+        int off = s.length - 2;
+        return ascii_fold (s[off]) == '.' && ascii_fold (s[off + 1]) == 'b';
+    }
+
+    // Legacy binary extension, still produced by most targets during the
+    // rename to `.b`.
     private bool ends_with_elf_ci (string s) {
         if (s.length < 4)
             return false;
         int off = s.length - 4;
         return ascii_fold (s[off]) == '.' && ascii_fold (s[off + 1]) == 'e'
             && ascii_fold (s[off + 2]) == 'l' && ascii_fold (s[off + 3]) == 'f';
+    }
+
+    private bool ends_with_bin_ci (string s) {
+        return ends_with_b_ci (s) || ends_with_elf_ci (s);
     }
 
     private string strip_cmd_prefix (string s) {
@@ -437,14 +452,19 @@ namespace PlanetShell {
         int n = Sys.readdir_path (dir, buf, 3584);
         if (n <= 0)
             return "";
+        // Preference order for a bare name: `name.b`, then the legacy
+        // `name.elf`, then the exact name.
+        string want_b = want + ".b";
         string want_elf = want + ".elf";
         int start = 0;
         for (int i = 0; i <= n; i++) {
             if (i == n || buf[i] == '\n') {
                 int len = i - start;
                 if (len > 0) {
-                    bool match = root_entry_equals_ci (buf, start, len, want_elf);
-                    if (!match && (any_name || ends_with_elf_ci (want)))
+                    bool match = root_entry_equals_ci (buf, start, len, want_b);
+                    if (!match)
+                        match = root_entry_equals_ci (buf, start, len, want_elf);
+                    if (!match && (any_name || ends_with_bin_ci (want)))
                         match = root_entry_equals_ci (buf, start, len, want);
                     if (match)
                         return root_entry_str (buf, start, len);
@@ -465,10 +485,14 @@ namespace PlanetShell {
         string full = canonical_path (abs_path (name));
         if (any_name && FileUtils.test (full, FileTest.EXISTS))
             return full;
-        if (ends_with_elf_ci (full) && FileUtils.test (full, FileTest.EXISTS))
+        if (ends_with_bin_ci (full) && FileUtils.test (full, FileTest.EXISTS))
             return full;
-        if (!ends_with_elf_ci (full) && FileUtils.test (full + ".elf", FileTest.EXISTS))
-            return full + ".elf";
+        if (!ends_with_bin_ci (full)) {
+            if (FileUtils.test (full + ".b", FileTest.EXISTS))
+                return full + ".b";
+            if (FileUtils.test (full + ".elf", FileTest.EXISTS))
+                return full + ".elf";
+        }
         int slash = -1;
         for (int i = full.length - 1; i >= 0; i--) {
             if (full[i] == '/') {

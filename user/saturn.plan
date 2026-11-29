@@ -807,15 +807,15 @@ private int lt_checks = 0;
             if (target.length == 0) target = editor.filename;
             editor.save_file (target);
             if (target.has_suffix (".vala") || target.has_suffix (".plan")) {
-                string out_elf = "_saturn_out.elf";
+                string out_bin = "_saturn_out.b";
                 try {
                     string so = "";
                     string se = "";
                     int ws = 0;
-                    string[] argv = { "planc.elf", "--target=planetos", target, "-o", out_elf };
+                    string[] argv = { "planc.elf", "--target=planetos", target, "-o", out_bin };
                     Process.spawn_sync (null, argv, null, SpawnFlags.SEARCH_PATH, null, out so, out se, out ws);
                     int rc = Process.if_exited (ws) ? Process.exit_status (ws) : -1;
-                    msg_lbl.set_text (@"planc $target -> $out_elf (exit=$rc)");
+                    msg_lbl.set_text (@"planc $target -> $out_bin (exit=$rc)");
                 } catch (SpawnError e) {
                     msg_lbl.set_text (@"planc $target failed: $(e.message)");
                 }

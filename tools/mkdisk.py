@@ -120,7 +120,7 @@ def main():
         (b"cursor.svg", open(pos_args[24], "rb").read(), 0x81A4),
         (b"pcm4.elf", open(pos_args[25], "rb").read(), 0x81ED),
         (b"mathlib.dlib", open(pos_args[26], "rb").read(), 0x81A4),
-        (b"plan_demo.plan", open(pos_args[27], "rb").read(), 0x81ED),
+        (b"plan_demo.b", open(pos_args[27], "rb").read(), 0x81ED),
         (b"vte_sh.elf", open(pos_args[28], "rb").read(), 0x81ED),
         (b"pluto.elf", open(pos_args[29], "rb").read(), 0x81ED),
         (b"saturn.elf", open(pos_args[30], "rb").read(), 0x81ED),
@@ -136,7 +136,7 @@ def main():
     # files), so the launchers can put them in the image without editing
     # this list.
     for nm, ap in extra_files:
-        mode = 0x81ED if nm.endswith(b".elf") else 0x81A4
+        mode = 0x81ED if (nm.endswith(b".elf") or nm.endswith(b".b")) else 0x81A4
         root_specs.append((nm, open(ap, "rb").read(), mode))
 
     stdlib_specs = []

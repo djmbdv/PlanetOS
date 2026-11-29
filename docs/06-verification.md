@@ -120,6 +120,7 @@ serial output against `<case>.expect`.
 | `directories` | `mkdir`/`cd`/`pwd`, `ls -l`, path-relative `write`/`cat`/`mv`/`rm`, empty-directory deletion |
 | `gio` | the Gio layer runs twice in one boot at 126/126 (streams, converters, sockets, `PlanetIoArena` leases, `PlanetConnection` IPC) |
 | `exec` | bare, case-insensitive and `exec` command resolution |
+| `binary-ext` | `.b` is the canonical executable extension: a bare `plan_demo` resolves to `plan_demo.b`, `exec plan_demo.b` runs it (`plan:summary checks=15 failures=0`), and `ls /` shows the artifact; `.elf` still resolves for artifacts not yet renamed |
 | `errors` | the unlink/mkdir/cat error paths run inside `test/errors` (a RAMFS tree that disappears at the next boot), so the shared XFS root is untouched and later cases still see `hello.txt`; the syscall guard rejects bad pointers (`sysguard:ok=1`) |
 | `compiler` | `planc.elf` compiles and runs programs inside the guest |
 | `objects` | `gobject_demo` and `gmodule_demo` report 19/19 and 14/14 |

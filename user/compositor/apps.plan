@@ -63,15 +63,32 @@ namespace Wm {
 
     public enum Kind { TERMINAL, CLOCK, SHADER, NOTES, GTK, FILES, EXT, CALENDAR, PLACES }
 
+    // True for the canonical PlanetOS binary extension and the legacy one.
+    public static bool is_binary_name (string nm) {
+        return nm.has_suffix (".b") || nm.has_suffix (".elf");
+    }
+
+    // Removes `.b`/`.elf`, so a caller can compare a stem without caring which
+    // extension the artifact happens to use.
+    public static string binary_stem (string nm) {
+        if (nm.has_suffix (".elf"))
+            return nm.substring (0, nm.length - 4);
+        if (nm.has_suffix (".b"))
+            return nm.substring (0, nm.length - 2);
+        return nm;
+    }
+
+    // Maps a stem (with either binary extension, or none) to the executable the
+    // image ships. The GUI clients still build as `.elf`; only new artifacts use
+    // the canonical `.b`, so the mapping stays explicit instead of guessing.
     public static string resolve_gui_binary (string nm) {
-        if (nm == "gtk_demo" || nm == "gtk_demo.elf") return "gtk_demo.elf";
-        if (nm == "pcm4" || nm == "pcm4.elf") return "pcm4.elf";
-        if (nm == "cairo_demo" || nm == "cairo_demo.elf") return "cairo_demo.elf";
-        if (nm == "spv_demo" || nm == "spv_demo.elf") return "spv_demo.elf";
-        if (nm == "vk_demo" || nm == "vk_demo.elf") return "vk_demo.elf";
-        if (nm == "pango_demo" || nm == "pango_demo.elf") return "pango_demo.elf";
-        if (nm == "compositor" || nm == "compositor.elf") return "compositor.elf";
-        if (nm == "saturn" || nm == "saturn.elf") return "saturn.elf";
+        string stem = binary_stem (nm);
+        string[] gui = { "gtk_demo", "pcm4", "cairo_demo", "spv_demo", "vk_demo",
+                         "pango_demo", "compositor", "saturn" };
+        foreach (var g in gui) {
+            if (stem == g)
+                return g + ".elf";
+        }
         return "";
     }
 
@@ -306,7 +323,7 @@ namespace Wm {
             }
             if (cmd == "help") {
                 push_line ("vte: builtins: help clear cd pwd history pcm4");
-                push_line ("vte: shell.elf -c runs ls cat echo wc exec .elf/.plan pipes");
+                push_line ("vte: shell.elf -c runs ls cat echo wc exec .b/.elf pipes");
                 return;
             }
             if (cmd == "history") {
@@ -568,7 +585,7 @@ namespace Wm {
                             icons.add ("folder");
                         } else {
                             items.add (nm);
-                            if (nm.has_suffix (".elf") || nm.has_suffix (".plan") || nm.has_suffix (".desktop"))
+                            if (is_binary_name (nm) || nm.has_suffix (".desktop"))
                                 icons.add ("application-x-executable");
                             else if (nm.has_suffix (".txt") || nm.has_suffix (".vala") || nm.has_suffix (".c"))
                                 icons.add ("text-x-generic");
@@ -672,12 +689,13 @@ namespace Wm {
                     return;
                 }
             }
-            if (nm.has_suffix (".elf") || nm.has_suffix (".plan")) {
+            if (is_binary_name (nm)) {
                 if (is_gui_app (nm)) {
                     want_gui_exec = fp;
                     want_gui_title = nm;
-                    want_gui_w = (nm == "saturn.elf") ? 720 : 560;
-                    want_gui_h = (nm == "saturn.elf") ? 460 : 380;
+                    bool big = binary_stem (nm) == "saturn";
+                    want_gui_w = big ? 720 : 560;
+                    want_gui_h = big ? 460 : 380;
                     if (status != null)
                         status.set_text (@"Opening window: $nm");
                 } else {

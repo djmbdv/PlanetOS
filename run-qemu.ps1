@@ -442,8 +442,10 @@ if (-not $NoBuild) {
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gee', '--import-lib=gio', (Join-Path $UserDir 'curl.vala'), '-o', (Out-Path 'curl.elf'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gobject', (Join-Path $UserDir 'gobject_demo.vala'), '-o', (Out-Path 'gobject_demo.elf'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gmodule', (Join-Path $UserDir 'gmodule_demo.vala'), '-o', (Out-Path 'gmodule_demo.elf'))
-    Invoke-Planc @('--target=planetos', $Opt, '--nostdlib', (Join-Path $StdDir 'planet_math_kernels.vala'), (Join-Path $UserDir 'mathlib.plan'), '-o', (Out-Path 'mathlib.dlib'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--import-lib=gmodule', (Join-Path $UserDir 'plan_demo.plan'), '-o', (Out-Path 'plan_demo.plan'))
+    # --format=dlib defaults to image base 0x1800000 (glib's); a dlib loaded at
+    # runtime must sit above the packed library window instead.
+    Invoke-Planc @('--target=planetos', $Opt, '--nostdlib', '--image-base=0x1C00000', (Join-Path $StdDir 'planet_math_kernels.vala'), (Join-Path $UserDir 'mathlib.plan'), '-o', (Out-Path 'mathlib.dlib'))
+    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--import-lib=gmodule', (Join-Path $UserDir 'plan_demo.plan'), '-o', (Out-Path 'plan_demo.b'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gio', (Join-Path $UserDir 'mainloop_demo.vala'), '-o', (Out-Path 'mainloop_demo.elf'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=cairo', '--import-lib=gdk', (Join-Path $UserDir 'cairo_demo.vala'), '-o', (Out-Path 'cairo_demo.elf'))
     Invoke-Planc @('--target=spirv', (Join-Path $UserDir 'frag_planet.vala'), '-o', (Out-Path 'frag.spv'))
@@ -587,7 +589,7 @@ foreach ($addFile in $Add) {
         (Join-Path $Root 'cursor.svg') `
         (Out-Path 'pcm4.elf') `
         (Out-Path 'mathlib.dlib') `
-        (Out-Path 'plan_demo.plan') `
+        (Out-Path 'plan_demo.b') `
         (Out-Path 'vte_sh.elf') `
         (Out-Path 'pluto.elf') `
         (Out-Path 'saturn.elf') `

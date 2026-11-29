@@ -115,6 +115,29 @@ namespace Planet.Sistema.Arranque {
 
 ## 4. ELF loader
 
+### 4.0 Binary extension: `.b`
+
+Every compiled PlanetOS executable is identified by the extension **`.b`**
+(`shell.b`, `saturn.b`, `plan_demo.b`). It is a container-agnostic marker — the
+file inside is an ELF64 `ET_EXEC` — and `.dlib` keeps its own extension for
+shared modules. `.plan`/`.vala` are **source** extensions and never name an
+executable; the old `plan_demo.plan` was exactly that mistake.
+
+The extension is a convention enforced by the tools, not by the loader (which
+reads the ELF header):
+
+| Place | Behaviour |
+|---|---|
+| `run-qemu.sh` / `run-qemu.ps1` | new artifacts build as `*.b`; the existing `*.elf` targets are being renamed gradually |
+| `tools/mkdisk.py` | `*.b` and `*.elf` image members are made executable (`0x81ED`); everything else is a data file |
+| shell | a bare name resolves as `name.b`, then `name.elf`, then `name` (case-insensitive) |
+| `pcm4` | lists and runs both `.b` and `.elf`; the icon is chosen from either |
+
+Diagnostics and docs should say `.b`; `.elf` remains accepted so an older image
+or a port built before the rename still runs.
+
+### 4.1 Header validation
+
 ```
 1. Read the ELF64 header. Verify ET_EXEC, EM_X86_64, absence of PT_INTERP.
 2. Create a PML4 by copying the kernel's upper half.

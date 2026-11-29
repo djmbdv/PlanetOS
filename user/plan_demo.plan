@@ -1,4 +1,4 @@
-// PlanetOS native .plan executable loading and calling mathlib.dlib dynamically.
+// PlanetOS native .b executable loading and calling mathlib.dlib dynamically.
 using Planet;
 using GModule;
 
@@ -18,7 +18,7 @@ namespace PlanDemo {
     }
 
     int main (string[] args) {
-        print ("plan:demo running native .plan executable\n");
+        print ("plan:demo running native .b executable\n");
         try {
             var h = Module.open ("mathlib.dlib");
             check ("dlib-open", !h.is_static ());

@@ -1,0 +1,4 @@
+~plan:demo running native \.b executable
+~plan:summary checks=[0-9]+ failures=0
+plan_demo.b
+!command not found
