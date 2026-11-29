@@ -1,9 +1,9 @@
 # DOOM on PlanetOS
 
-[doomgeneric](https://github.com/ozkl/doomgeneric) translated to Vala with
-`c2vala` and compiled with `planc`. It boots on the stock PlanetOS image, loads
-a WAD from XFS, renders with the software renderer and presents through
-virtio-gpu.
+[doomgeneric](https://github.com/ozkl/doomgeneric) translated to Plan with
+`c2vala` and then maintained by hand; it compiles with `planc`. It boots on the
+stock PlanetOS image, loads a WAD from XFS, renders with the software renderer
+and presents through virtio-gpu.
 
 ```
 [doom] init
@@ -18,11 +18,10 @@ I_InitGraphics: framebuffer: RGBA: 8888, red_off: 16, green_off: 8, blue_off: 0
 | File | What it is |
 | --- | --- |
 | `upstream/` | doomgeneric sources (GPL-2.0, see `upstream/LICENSE`), unmodified |
-| `doom_combined2.vala` | c2vala output for `upstream/*.c`, post-fixed (committed) |
-| `doom_platform.vala` | hand-written backend: window, present, keys, zone stubs |
-| `fix_doom_vala.py` | post-fixes applied to the generated Vala |
-| `exclude.txt` | C files c2vala skips (other backends, sound, zone, wipes) |
-| `build.ps1`, `build.sh` | regenerate (optional) + compile to `doom.elf` |
+| `doom.plan` | the port itself (c2vala output, ported and maintained by hand) |
+| `doom_platform.plan` | hand-written backend: window, present, keys, zone stubs |
+| `exclude.txt` | C files c2vala skipped in the original translation |
+| `build.ps1`, `build.sh` | compile to `doom.elf` |
 
 ## Build
 
@@ -31,12 +30,10 @@ I_InitGraphics: framebuffer: RGBA: 8888, red_off: 16, green_off: 8, blue_off: 0
 .\ports\doom\build.ps1         # -> <msys64>\tmp\planetos-qemu\doom.elf
 ```
 
-`build.ps1` compiles the committed Vala, so it does not need `c2vala`. Use
-`-Regenerate` after changing `upstream/` or `fix_doom_vala.py`:
-
-```powershell
-.\ports\doom\build.ps1 -Regenerate   # needs tools\c2vala\build\c2vala.exe
-```
+`build.ps1` compiles `doom.plan` directly, so it does not need `c2vala`.
+`-Regenerate` is rejected: the port no longer matches c2vala's output, so
+re-translating `upstream/` would discard the fixes. To take a new upstream file,
+translate it with `c2vala` and port the result into `doom.plan` by hand.
 
 ## Run
 
@@ -66,21 +63,23 @@ Without `-Run`, boot normally, put the WAD in the image with `-Add`, and type
 ## How the port works
 
 `doomgeneric` asks the backend for a frame buffer, a present call, a clock and
-key events; `doom_platform.vala` provides those and stubs the rest:
+key events; `doom_platform.plan` provides those and stubs the rest:
 
-* **Frames** — `DG_ScreenBuffer` (640x400 ARGB) is wrapped by Cairo's
-  `ImageSurface.wrap`, so `DG_DrawFrame` only blits and presents. No copy.
+* **Frames** — `I_VideoBuffer` (320x200 indices) is expanded into
+  `DG_ScreenBuffer` (640x400 ARGB) by building one 640-pixel scanline per source
+  row and copying it twice, and then handed to the window with
+  `present_argb32`. When the window content is exactly 640x400 (the compositor
+  sizes the doom window that way) the hand-off is a single linear blit.
 * **Zone** — `Z_Malloc` returns a planc array; `Z_Free` is a no-op because the
   runtime frees by refcount, and `W_CacheLumpNum` caches each lump once.
 * **Sound/music/joystick/wipes** — built with `-D PLANETOS_NOSOUND` and stubbed.
 * **Keys** — `DG_GetKey` maps GDK keyvals to Doom key codes (arrows, use, fire,
   run, enter, escape).
 
-## What `fix_doom_vala.py` covers
+## Port notes
 
-The translator emits valid Vala, but doomgeneric relies on C idioms that have
-to be expressed differently. Each rule in the script has a comment; the ones
-that matter for correctness:
+The translator emits valid Plan, but doomgeneric relies on C idioms that have
+to be expressed differently. The ones that matter for correctness:
 
 * byte views of structs (`patch_t`, `post_t`) are `T.at (buf, off)` objects, so
   advancing through a picture is `(post_t *)((byte *)p + n)` re-based on the
@@ -94,7 +93,40 @@ that matter for correctness:
 * `R_GetColumn` returns the texture buffer and hands the offset back in
   `_off_rget`;
 * a few constructs c2vala cannot express yet (a table of pointers to globals,
-  `sha1sum` arrays, savegame-only initialisers) are rewritten locally.
+  `sha1sum` arrays, savegame-only initialisers) are rewritten locally;
+* loops that rely on a C `char *` terminator (`messageString[start] != '\0'`,
+  the savegame description scan) test the string/array length instead, because
+  planc strings and arrays are bounds-checked and have no trailing NUL slot to
+  read;
+* **text is `string`, bytes are `uint8[]`.** Wherever the C original only moves
+  text around the port keeps a `string` and uses its methods (`has_suffix`,
+  `has_prefix`, `strip`, `substring`, `index_of`, `last_index_of`, `printf`)
+  instead of a heap `char *`. So the command line (`myargv`), IWAD discovery,
+  config/savegame paths, the message/chat strings, the window title and the
+  banner are all `string`; `c_str_to_bytes` is confined to the lump-name
+  parameters that are genuinely fixed-size byte fields (`W_CacheLumpName`,
+  `R_FlatNumForName`, ...), which keep the `*Str` string variants where they
+  exist;
+* formatting is `"fmt".printf (...)` rather than `M_snprintf`: planc checks the
+  format against the arguments at compile time, and the translated
+  `M_vsnprintf` was a stub that produced empty strings, so every `M_snprintf`
+  site was silently broken before;
+* copies keep their semantics explicit: `M_StringCopy` puts a `string` into a
+  byte buffer, `M_BufCopy` copies one byte buffer into another
+  (lump names, chat lines, save slots) and `M_BufToStr` reads a NUL-terminated
+  field out of a byte buffer. None of them cast a buffer view to `string`;
+* no redundant `(int)` casts: an identifier that is already `int` (or an
+  integer literal) is used directly; the remaining casts are enum-to-index
+  conversions inside array subscripts, which planc requires;
+* `thinker.owner_mobj` holds the `mobj_s` of a mobj thinker, and
+  `thinker.owner` the special thinker object, so `P_RunThinkers` does not need
+  an invalid cast;
+* the lookup tables that ship as data in `upstream/tables.c` (64 KiB of
+  `.rodata`) are generated in `R_InitTables()` instead. `finesine` and
+  `finetangent` come out bit-identical to the C tables (six near-integer
+  entries are pinned where a 1993 libm differs from a modern one), and
+  `tantoangle` differs by at most 16 units of 2^32, below every consumer's
+  quantization.
 
 ## Performance notes
 

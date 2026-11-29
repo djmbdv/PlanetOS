@@ -13,6 +13,12 @@ private const int MAX_HELD_KEYS = 16;
 private Window? _doom_win = null;
 private int _doom_src_addr = 0;
 private uint32[]? _doom_pal = null;
+// One 640-pixel scanline (two pixels per uint64) built from the palette, then
+// copied into both destination rows. Filling 320 uint64 per source row is ~8x
+// cheaper than 1280 scattered uint32 stores, which is what made a full-frame
+// present starve the compositor under TCG.
+private uint64[]? _doom_row64 = null;
+private int _doom_row64_addr = 0;
 private int _doom_t0 = 0;
 private int _last_present_tick = -10;
 private uint8[]? _held_keys = null;
@@ -54,6 +60,8 @@ public void DG_Init () {
     // planc arrays keep their elements at +16.
     _doom_src_addr = (int) (uintptr.from_pointer ((void*) DG_ScreenBuffer) + (uintptr) 16);
     _doom_pal = new uint32[256];
+    _doom_row64 = new uint64[320];
+    _doom_row64_addr = (int) (uintptr.from_pointer ((void*) _doom_row64) + (uintptr) 16);
 }
 
 public void DG_Shutdown () {
@@ -91,19 +99,17 @@ public void DG_FinishUpdate () {
         pal[i] = ((uint32) 0xFF << 24) | (c.r << 16) | (c.g << 8) | c.b;
     }
     var src = I_VideoBuffer;
-    var dst = DG_ScreenBuffer;
+    var row = (!) _doom_row64;
+    int row_bytes = 640 * 4;
     for (int y = 0; y < 200; y++) {
         int sr = y * 320;
-        int dr0 = y * 1280;
-        int dr1 = dr0 + 640;
         for (int x = 0; x < 320; x++) {
             uint32 col = pal[src[sr + x]];
-            int dx = x << 1;
-            dst[dr0 + dx] = col;
-            dst[dr0 + dx + 1] = col;
-            dst[dr1 + dx] = col;
-            dst[dr1 + dx + 1] = col;
+            row[x] = ((uint64) col << 32) | (uint64) col;
         }
+        int dr = _doom_src_addr + y * 2 * row_bytes;
+        GLib.Memory.copy (dr, _doom_row64_addr, (size_t) row_bytes);
+        GLib.Memory.copy (dr + row_bytes, _doom_row64_addr, (size_t) row_bytes);
     }
     ((!) _doom_win).present_argb32 (_doom_src_addr, 640, 400);
 }
@@ -224,7 +230,7 @@ public int DG_GetMouse (int[] buttons, int[] dx, int[] dy) {
     return 1;
 }
 
-public void DG_SetWindowTitle (uint8[]? title) {
+public void DG_SetWindowTitle (string? title) {
 }
 
 public void I_InitJoystick () {}
