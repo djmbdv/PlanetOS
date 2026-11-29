@@ -41,42 +41,6 @@ namespace Planc {
     private static int mt_src_next = 0;
     private static int[] mt_src_lock;
 
-    private static GenericArray<ParseChunk> mt_parse_chunks;
-    private static GenericArray<string> mt_parse_sources;
-    private static GenericArray<string> mt_parse_paths;
-    private static Program mt_parse_types_prog;
-    private static bool mt_parse_recover = true;
-    private static int mt_parse_next = 0;
-    private static int[] mt_parse_lock;
-
-    private static void mt_parse_worker (int wid) {
-        int n = mt_parse_chunks.length;
-        while (true) {
-            Host.spin_lock (mt_parse_lock);
-            int ci = mt_parse_next++;
-            Host.spin_unlock (mt_parse_lock);
-            if (ci >= n)
-                break;
-            var ch = mt_parse_chunks[ci];
-            var out_prog = new Program ();
-            var parser = new Parser.for_chunk (
-                mt_parse_sources[ch.file_idx],
-                ch.start_pos, ch.end_pos, ch.start_line, ch.start_col,
-                mt_parse_types_prog, out_prog);
-            parser.recover = mt_parse_recover;
-            try {
-                parser.parse_unit ();
-            } catch (LexError e) {
-                ch.err_kind = "lexical error";
-                ch.err_msg = e.message;
-            } catch (ParseError e) {
-                ch.err_kind = "syntax error";
-                ch.err_msg = e.message;
-            }
-            ch.result = out_prog;
-        }
-    }
-
     private static void mt_preproc_worker (int wid) {
         int n = mt_src_paths.length;
         while (true) {
@@ -445,44 +409,13 @@ namespace Planc {
             for (int i = 0; i < sources.length; i++) {
                 current_parse_file = source_paths[i];
                 Diagnostics.current_file = source_paths[i];
-                if (ncpus > 1 && sources[i].length >= 131072) {
-                    var chunks = new GenericArray<ParseChunk> ();
-                    Parser.split_chunks (sources[i], i, 65536, chunks);
-                    if (chunks.length >= 2) {
-                        int nw = (ncpus < chunks.length) ? ncpus : chunks.length;
-                        mt_parse_chunks = chunks;
-                        mt_parse_sources = sources;
-                        mt_parse_paths = source_paths;
-                        mt_parse_types_prog = program;
-                        mt_parse_recover = error_recovery;
-                        mt_parse_next = 0;
-                        mt_parse_lock = new int[1];
-                        int64[] handles = new int64[nw];
-                        for (int wi = 1; wi < nw; wi++)
-                            handles[wi] = Host.thread_spawn (mt_parse_worker, wi);
-                        mt_parse_worker (0);
-                        for (int wi = 1; wi < nw; wi++)
-                            Host.thread_join (handles[wi]);
-
-                        for (int ci = 0; ci < chunks.length; ci++) {
-                            var ch = chunks[ci];
-                            if (ch.err_msg != "") {
-                                if (!error_recovery) {
-                                    if (ch.err_kind == "lexical error")
-                                        throw new LexError.UNEXPECTED_CHARACTER (ch.err_msg);
-                                    else
-                                        throw new ParseError.UNEXPECTED_TOKEN (ch.err_msg);
-                                }
-                                Diagnostics.add (source_paths[i], Diagnostics.pos_line (ch.err_msg),
-                                                 Diagnostics.pos_column (ch.err_msg), ch.err_kind, ch.err_msg);
-                            } else if (ch.result != null) {
-                                program.merge_from ((!) ch.result, source_paths[i]);
-                            }
-                        }
-                        program.sync_indexes ();
-                        continue;
-                    }
-                }
+                // One file is one parse. Chunking was an optimisation that
+                // silently changed the language: each chunk got a private Program,
+                // so a class constant could not see a namespace constant declared
+                // in another chunk, and a file bigger than the split threshold
+                // failed with "unknown constant" while the same code in a small
+                // file compiled. Files are compiled concurrently anyway, so the
+                // win was a fraction of a second.
                 int pf = program.functions.length;
                 int pg = program.globals.length;
                 int pco = program.consts.length;
