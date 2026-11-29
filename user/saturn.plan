@@ -722,8 +722,14 @@ private int lt_checks = 0;
         if (self_test)
             return saturn_self_test ();
 
-        var win = new GtkWindow (1280, 720);
+        // A 1280x720 window does not fit a 1280x720 screen once the desktop
+        // reserves its top bar and dock, and the shell clamps it anyway; asking
+        // for the size that actually fits keeps the initial layout honest.
+        var win = new GtkWindow (1120, 620);
         win.set_title ("Saturn IDE (Geany-style)");
+        // The panes are proportional to the window, so a maximize or a resize
+        // distributes the extra space instead of leaving a fixed gutter.
+        win.resizable = true;
         // The application id is what lets the compositor and the dock group
         // this window with its `.desktop` entry instead of matching a title.
         win.set_application_id ("org.planetos.saturn");
@@ -749,6 +755,14 @@ private int lt_checks = 0;
 
         var hpaned = new Paned (Orientation.HORIZONTAL);
         hpaned.set_position (230);
+        // Proportional split: the sidebar keeps its share of the width when the
+        // window grows, and the message pane keeps its share of the height.
+        win.size_allocate.connect ((_sender, w, h) => {
+            int side = w * 22 / 100;
+            if (side < 170) side = 170;
+            if (side > w - 240) side = (w > 420) ? (w - 240) : 170;
+            hpaned.set_position (side);
+        });
 
         var side_nb = new Notebook ();
         var sc_files = new ScrolledWindow ();
@@ -764,6 +778,12 @@ private int lt_checks = 0;
 
         var vpaned = new Paned (Orientation.VERTICAL);
         vpaned.set_position (280);
+        win.size_allocate.connect ((_sender, w, h) => {
+            int top = h * 62 / 100;
+            if (top < 180) top = 180;
+            if (top > h - 120) top = (h > 300) ? (h - 120) : 180;
+            vpaned.set_position (top);
+        });
 
         var ed_nb = new Notebook ();
         var sc_editor = new ScrolledWindow ();

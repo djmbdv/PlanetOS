@@ -36,6 +36,9 @@ namespace Gtk {
         private string app_id = "";
         private int default_w = 640;
         private int default_h = 420;
+        // True once the application chose a decoration policy, so the automatic
+        // "the compositor draws the frame" rule does not override it.
+        private bool decorated_set = false;
         private Window? gdk_win = null;
         private Context? cr = null;
         private int cur_mx = -1;
@@ -45,6 +48,9 @@ namespace Gtk {
         private bool frame_full = true;
 
         public signal bool close_request ();
+        // Emitted when the surface size changes, so an application can
+        // redistribute its panes instead of leaving them at a fixed position.
+        public signal void size_allocate (int w, int h);
         // A text drag payload was released over this window; the text is
         // already in the shared clipboard block, so the handler only decides
         // what to do with it.
@@ -126,6 +132,7 @@ namespace Gtk {
         public void set_resizable (bool r) { resizable = r; }
         public bool get_resizable () { return resizable; }
         public void set_decorated (bool d) {
+            decorated_set = true;
             if (decorated != d) {
                 decorated = d;
                 damage_self ();
@@ -305,12 +312,21 @@ namespace Gtk {
             cr = null;
         }
 
+        private int last_size_w = -1;
+        private int last_size_h = -1;
+
         private void allocate_children () {
+            if (width != last_size_w || height != last_size_h) {
+                last_size_w = width;
+                last_size_h = height;
+                if (width > 0 && height > 0)
+                    size_allocate (width, height);
+            }
             // The window chrome scales with the display so a 2x client does not
             // get a 1x title bar padded into a 2x surface.
             int pad = ui_px (20);
-            int bar_h = ui_px (38);
-            int top_y = decorated ? (bar_h + ui_px (18)) : ui_px (16);
+            int bar_h = ui_px (decorated ? 38 : 0);
+            int top_y = decorated ? (bar_h + ui_px (18)) : ui_px (12);
             if (titlebar != null)
                 titlebar.allocate (0, 0, width, bar_h);
             if (child != null) {
@@ -333,6 +349,13 @@ namespace Gtk {
                 // Device size is the layout size; the text layer scales by the
                 // same factor so the UI is genuinely 2x, not a 1x UI in a 2x box.
                 ui_scale = (gdk_win.scale >= 1 && gdk_win.scale <= MAX_UI_SCALE) ? gdk_win.scale : 1;
+                // The compositor draws its own title bar, so a client that draws
+                // another one would show two headers and, worse, lay its content
+                // out inside a rectangle the WM already reserved: that is the
+                // "everything is 56 px too low and too narrow" look. A window on
+                // the bare framebuffer keeps its header, there is no WM there.
+                if (!decorated_set)
+                    decorated = !gdk_win.composited ();
                 cr = gdk_win.create_cairo_context ();
                 gdk_win.set_title (title);
                 gdk_win.set_size_limits (min_width, min_height, max_width, max_height);
@@ -591,6 +614,19 @@ namespace Gtk {
                 }
                 if (!gtk_running)
                     break;
+                // The compositor replaced the surface (maximize, restore, a
+                // negotiated resize): the pixels, the scale and the Cairo
+                // context all belong to the old block, so rebuild them and
+                // repaint everything instead of drawing into a stale plane.
+                if (gdk_win.take_reconfigure ()) {
+                    width = gdk_win.width;
+                    height = gdk_win.height;
+                    ui_scale = (gdk_win.scale >= 1 && gdk_win.scale <= MAX_UI_SCALE) ? gdk_win.scale : 1;
+                    cr = gdk_win.create_cairo_context ();
+                    allocate_children ();
+                    redraw ();
+                    continue;
+                }
                 if (gdk_win.width != width || gdk_win.height != height) {
                     width = gdk_win.width;
                     height = gdk_win.height;
