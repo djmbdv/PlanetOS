@@ -1225,9 +1225,13 @@ namespace Planc {
             return -1;
         }
 
-        // True for a namespace-level `const` whose type cannot hold a string.
+        // True for a `const` whose type cannot hold a string. Looks at namespace
+        // scope, then the class being scanned (the one owning the function under
+        // analysis), then whatever class happens to be current.
         private bool const_is_non_string (string cname) {
             unowned ConstDecl? cd = program.find_const ("", cname);
+            if (cd == null && noalloc_scan_fn != null && noalloc_scan_fn.owner_class != "")
+                cd = program.find_const (noalloc_scan_fn.owner_class, cname);
             if (cd == null && current_class != null)
                 cd = program.find_const (current_class.name, cname);
             return cd != null && cd.const_type != ValaType.STRING;
@@ -1237,8 +1241,14 @@ namespace Planc {
             if (e is IntLiteral || e is FloatLiteral || e is BoolLiteral) return true;
             if (e is MemberAccessExpr) {
                 var ma = (MemberAccessExpr) e;
-                if (ma.target is VarRef && ((VarRef) ma.target).name == "this")
-                    return field_non_string_in_fn (f, ma.member) == 1;
+                if (ma.target is VarRef) {
+                    string owner = ((VarRef) ma.target).name;
+                    if (owner == "this")
+                        return field_non_string_in_fn (f, ma.member) == 1;
+                    unowned ConstDecl? own_cd = program.find_const (owner, ma.member);
+                    if (own_cd != null)
+                        return own_cd.const_type != ValaType.STRING;
+                }
                 return false;
             }
             if (e is UnaryExpr) return is_known_non_string_in_fn (f, ((UnaryExpr) e).operand);
@@ -10623,23 +10633,22 @@ namespace Planc {
                 var tup = (TupleExpr) e;
                 var ftypes = new GenericArray<ValaType> ();
                 var ftnames = new GenericArray<string> ();
-                var sb = new StringBuilder ("__tuple");
+                string sname = "__tuple";
                 for (int i = 0; i < tup.elements.length; i++) {
                     string etn = "";
                     var et = expr_type_full (tup.elements[i], out etn);
                     ftypes.add (et);
                     ftnames.add (etn);
-                    if (i > 0) sb.append ("__");
+                    if (i > 0) sname = sname + "__";
                     string lbl = (etn != "") ? etn : et.label ();
                     for (int k = 0; k < lbl.length; k++) {
                         char ch = lbl[k];
                         if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9'))
-                            sb.append_c (ch);
+                            sname = sname + ch.to_string ();
                         else
-                            sb.append_c ('_');
+                            sname = sname + "_";
                     }
                 }
-                string sname = sb.str;
                 if (program.find_struct (sname) == null) {
                     var sd = new StructDecl () { name = sname, line = tup.line, column = tup.column };
                     for (int fi = 0; fi < ftypes.length; fi++) {
