@@ -33,9 +33,10 @@ namespace Gdk {
      *
      * One 4 KiB header page followed by one or two ARGB pixel planes. The
      * compositor owns the memory: it allocates the frames and exports the base
-     * address, and because the kernel identity-maps user pages the client
-     * attaches the very same address with Sys.map_user_at. The client writes
-     * the pixels straight into a plane, so a frame costs no copy.
+     * address, and the client asks the kernel (Sys.map_shared) for its own
+     * address for those frames, so nothing depends on where the compositor
+     * allocated them. The client writes the pixels straight into a plane, so a
+     * frame costs no copy.
      *
      * Double buffering: when the block is big enough for two planes the client
      * alternates planes per frame and waits for OFF_FB_ACK before reusing one,
@@ -275,25 +276,32 @@ namespace Gdk {
             // The block may hold one or two planes; map only what it declares.
             int want = SharedSurface.max_planes (dev_w, dev_h);
             int bytes = SharedSurface.bytes_for_planes (dev_w, dev_h, (want > 0) ? want : 1);
-            if (shm_base > 0 && bytes > 0 && Sys.map_user_at (shm_base, bytes) == 0) {
-                if (Unsafe.peek32 (shm_base + SharedSurface.OFF_MAGIC) == SharedSurface.MAGIC) {
-                    // The header is authoritative once the block is readable.
-                    int hs = Unsafe.peek32 (shm_base + SharedSurface.OFF_SCALE);
-                    if (hs >= 1 && hs <= 4)
-                        scale = hs;
-                    dev_w = logical_w * scale;
-                    dev_h = logical_h * scale;
-                    int p = Unsafe.peek32 (shm_base + SharedSurface.OFF_PLANES);
-                    planes = (p >= 2) ? 2 : 1;
-                    plane = 0;
-                    shm_px = shm_base + SharedSurface.pixel_offset ();
-                    px = shm_px;
-                    comp_shm = shm_base;
-                    comp_shm_seq = Unsafe.peek32 (shm_base + SharedSurface.OFF_SEQ);
-                    // Frame 1 is drawn into plane 0, so record that now: the
-                    // compositor reads OFF_PLANE for every published frame.
-                    Unsafe.poke32 (shm_base + SharedSurface.OFF_PLANE, 0);
-                }
+            // The block lives wherever the compositor allocated it, which is
+            // nothing the client can predict: ask the kernel for a client-side
+            // address instead of mapping the compositor's own address.
+            int mapped_base = 0;
+            if (shm_base > 0 && bytes > 0) {
+                mapped_base = Sys.map_shared (shm_base, bytes);
+                if (mapped_base <= 0 && Sys.map_user_at (shm_base, bytes) == 0)
+                    mapped_base = shm_base;
+            }
+            if (mapped_base > 0 && Unsafe.peek32 (mapped_base + SharedSurface.OFF_MAGIC) == SharedSurface.MAGIC) {
+                // The header is authoritative once the block is readable.
+                int hs = Unsafe.peek32 (mapped_base + SharedSurface.OFF_SCALE);
+                if (hs >= 1 && hs <= 4)
+                    scale = hs;
+                dev_w = logical_w * scale;
+                dev_h = logical_h * scale;
+                int p = Unsafe.peek32 (mapped_base + SharedSurface.OFF_PLANES);
+                planes = (p >= 2) ? 2 : 1;
+                plane = 0;
+                shm_px = mapped_base + SharedSurface.pixel_offset ();
+                px = shm_px;
+                comp_shm = mapped_base;
+                comp_shm_seq = Unsafe.peek32 (mapped_base + SharedSurface.OFF_SEQ);
+                // Frame 1 is drawn into plane 0, so record that now: the
+                // compositor reads OFF_PLANE for every published frame.
+                Unsafe.poke32 (mapped_base + SharedSurface.OFF_PLANE, 0);
             }
             // `width`/`height` are the device size, which is what the toolkit
             // lays out and paints into; `logical_w/h` is what the compositor

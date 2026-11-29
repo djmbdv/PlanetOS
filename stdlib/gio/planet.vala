@@ -208,9 +208,16 @@ namespace Gio {
             int kind = Sys.handle_info (handle, out addr, out len);
             if (kind <= 0 || addr <= 0 || len <= 0)
                 throw_io_error ("PlanetGrant.from_received(handle_info)");
-            if (Sys.map_user_at (addr, len) < 0)
-                throw_io_error ("PlanetGrant.from_received(map_user_at)");
-            return new PlanetGrant (addr, len, handle, false);
+            // Map it at an address the kernel chooses instead of inheriting the
+            // sender's: the receiver's own image may sit where the sender put
+            // the block.
+            int mapped = Sys.map_shared (addr, len);
+            if (mapped <= 0) {
+                if (Sys.map_user_at (addr, len) < 0)
+                    throw_io_error ("PlanetGrant.from_received(map_shared)");
+                mapped = addr;
+            }
+            return new PlanetGrant (mapped, len, handle, false);
         }
 
         public void share_with (int tid) throws IOError {

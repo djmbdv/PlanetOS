@@ -514,6 +514,15 @@ namespace Planet {
             return __sys4 (50, vaddr, size, 0, 0);
         }
 
+        // Mirrors a block this task owns at a kernel-chosen address and returns
+        // it: clients never need the compositor's addresses, so the same binary
+        // runs from the shell and from the compositor.
+        public static int map_shared (int vaddr, int size) {
+            if (vaddr < USER_MIN_ADDR || size <= 0 || size > MAX_ALLOC_PAGES * 4096)
+                return -1;
+            return __sys4 (74, vaddr, size, 0, 0);
+        }
+
         // A2: turns a block this task owns into a capability, and lets another
         // task map it without owning the frames.
         public static int grant (int addr, int len) {

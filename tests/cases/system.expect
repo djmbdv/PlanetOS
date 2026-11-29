@@ -13,6 +13,7 @@
 =pool=ok
 =dev=ok
 =memguard=ok
+=mapshared=ok
 =ring=ok
 blk:irq=4/4
 blk:late=0

@@ -299,11 +299,13 @@ namespace GLib {
         public ThreadPool (ThreadPoolFunc func, int max_threads = 4, bool exclusive = false) {
             this.func = func;
             int count = (max_threads <= 0) ? 1 : max_threads;
-            weak ThreadPool? self_weak = this;
+            // Strong capture on purpose: a weak self let the workers see a
+            // cleared pool and fault on `queue.pop` (see docs/06-verification).
+            // The cycle pool -> workers -> Thread -> closure is broken by
+            // stop (), which drops the worker array.
+            ThreadPool self_keep = this;
             ThreadFunc body = () => {
-                var p = self_weak;
-                if (p != null)
-                    ((!) p).worker ();
+                self_keep.worker ();
                 return null;
             };
             for (int i = 0; i < count; i++)

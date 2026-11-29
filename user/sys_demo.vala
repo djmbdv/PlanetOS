@@ -103,8 +103,11 @@ int main (string[] args) {
     // 4. Mutex/Cond park and wake a real thread instead of polling
     var t = new Thread ("demo-worker", demo_worker);
     demo_mutex.@lock ();
-    while (shared_word != 42)
-        demo_cond.wait (demo_mutex);
+    // Bounded on purpose: a lost wake-up has to fail the check instead of
+    // parking the boot until the harness timeout.
+    int64 cond_end = (int64) Sys.ticks () * 10000 + 5000000;
+    while (shared_word != 42 && !demo_cond.wait_until (demo_mutex, cond_end)) {
+    }
     demo_mutex.unlock ();
     t.join ();
     if (shared_word == 42)
@@ -298,6 +301,27 @@ int main (string[] args) {
     else {
         print (@"memdbg tid=$(Sys.tid()) block=$mem_block foreign=$mem_foreign/$mem_foreign_err grant=$mem_grant/$mem_grant_err live=$mem_free_live/$mem_free_live_err map=$mem_map_own after=$mem_free_after\n");
         print ("memguard=FAIL\n");
+    }
+
+    // 15b. SYS_MAP_SHARED: the kernel picks the client address, so a program
+    // never has to be built for (or told) where a block lives. Both addresses
+    // reach the same frames, and the mapping is nowhere near the image.
+    int sh_block = Sys.alloc_pages (1);
+    int sh_va = -1;
+    bool sh_ok = false;
+    if (sh_block > 0) {
+        Unsafe.poke32 (sh_block, 0x5EED1234);
+        sh_va = Sys.map_shared (sh_block, 4096);
+        if (sh_va > 0 && sh_va != sh_block && Unsafe.peek32 (sh_va) == 0x5EED1234) {
+            Unsafe.poke32 (sh_va + 4, 0x0BADF00D);
+            sh_ok = Unsafe.peek32 (sh_block + 4) == 0x0BADF00D;
+        }
+        Sys.free_page (sh_block);
+    }
+    if (sh_ok)
+        print ("mapshared=ok\n");
+    else {
+        print (@"mapshared dbg block=$sh_block va=$sh_va\n");
         fails++;
     }
 
