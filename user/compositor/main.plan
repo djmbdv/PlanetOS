@@ -597,10 +597,10 @@ private int self_test_run (Compositor comp) {
         check (curc.notification_text () == "toast", "notify-text");
         check (cuw != null && cuw.notify_seq == 1, "notify-seq-tracked");
         // The toast draws without falling over, and it lands where it should.
-        curc.damage (Compositor.toast_x (), Compositor.toast_y (), Compositor.TOAST_W, Compositor.TOAST_H);
+        curc.damage (Compositor.TOAST_X, Compositor.TOAST_Y, Compositor.TOAST_W, Compositor.TOAST_H);
         var tcr = new Context (surf);
         curc.flush (tcr, 500, 300);
-        check (tcr.pixel_at (Compositor.toast_x () + Compositor.TOAST_W / 2, Compositor.toast_y () + Compositor.TOAST_H - 3) != 0, "notify-drawn");
+        check (tcr.pixel_at (Compositor.TOAST_X + Compositor.TOAST_W / 2, Compositor.TOAST_Y + Compositor.TOAST_H - 3) != 0, "notify-drawn");
         curc.clear_notification ();
         check (!curc.notification_active (), "notify-cleared");
         // A notification raised by an application goes through the same path.

@@ -898,7 +898,7 @@ namespace Wm {
             if (toast_until != 0 && (int) Sys.ticks () >= toast_until) {
                 toast_until = 0;
                 toast_text = "";
-                damage (toast_x (), toast_y (), TOAST_W, TOAST_H);
+                damage (TOAST_X, TOAST_Y, TOAST_W, TOAST_H);
             }
         }
 
@@ -2024,23 +2024,19 @@ namespace Wm {
         }
 
         // Toast geometry: under the top bar, on the right, clear of the dock.
-        // Derived from the screen rather than compiled in, and computed at use:
-        // a class constant cannot reliably name a namespace constant that is
-        // declared in another file of the same program.
+        // Derived from the screen rather than compiled in.
         public const int TOAST_W = 320;
         public const int TOAST_H = 54;
-        [NoAlloc]
-        public static int toast_x () { return SCREEN_W - TOAST_W - 16; }
-        [NoAlloc]
-        public static int toast_y () { return TOP_H + 12; }
+        public const int TOAST_X = SCREEN_W - TOAST_W - 16;
+        public const int TOAST_Y = TOP_H + 12;
         // 4 s at 100 ms per tick.
         private const int TOAST_TICKS = 40;
 
         private void show_toast (string text) {
-            damage (toast_x (), toast_y (), TOAST_W, TOAST_H);
+            damage (TOAST_X, TOAST_Y, TOAST_W, TOAST_H);
             toast_text = text;
             toast_until = (int) Sys.ticks () + TOAST_TICKS;
-            damage (toast_x (), toast_y (), TOAST_W, TOAST_H);
+            damage (TOAST_X, TOAST_Y, TOAST_W, TOAST_H);
         }
 
         /** Hides the toast without waiting for its deadline (self-test hook). */
@@ -2049,7 +2045,7 @@ namespace Wm {
                 return;
             toast_until = 0;
             toast_text = "";
-            damage (toast_x (), toast_y (), TOAST_W, TOAST_H);
+            damage (TOAST_X, TOAST_Y, TOAST_W, TOAST_H);
         }
 
         // Client-requested content size: the surface is not reallocated, the
@@ -2633,20 +2629,20 @@ namespace Wm {
         private void draw_toast (Context cr) {
             if (toast_until == 0 || toast_text.length == 0)
                 return;
-            if (!rect_hits (cr, toast_x (), toast_y (), TOAST_W, TOAST_H))
+            if (!rect_hits (cr, TOAST_X, TOAST_Y, TOAST_W, TOAST_H))
                 return;
             cr.save ();
             cr.set_source_rgba (0.0, 0.0, 0.0, 0.35);
-            cr.rounded_rectangle (toast_x () + 2, toast_y () + 3, TOAST_W, TOAST_H, 8);
+            cr.rounded_rectangle (TOAST_X + 2, TOAST_Y + 3, TOAST_W, TOAST_H, 8);
             cr.fill ();
             cr.set_source_rgb (0.129, 0.169, 0.212);
-            cr.rounded_rectangle (toast_x (), toast_y (), TOAST_W, TOAST_H, 8);
+            cr.rounded_rectangle (TOAST_X, TOAST_Y, TOAST_W, TOAST_H, 8);
             cr.fill ();
             cr.set_source_rgb (acc_r, acc_g, acc_b);
-            cr.rounded_rectangle (toast_x (), toast_y (), 4, TOAST_H, 2);
+            cr.rounded_rectangle (TOAST_X, TOAST_Y, 4, TOAST_H, 2);
             cr.fill ();
             cr.set_source_rgb (0.941, 0.957, 0.973);
-            TextHelper.draw_text (cr, toast_text, toast_x () + 16, toast_y () + 18, 14.0);
+            TextHelper.draw_text (cr, toast_text, TOAST_X + 16, TOAST_Y + 18, 14.0);
             cr.restore ();
         }
 
