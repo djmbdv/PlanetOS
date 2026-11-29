@@ -23,6 +23,20 @@ namespace Planet.Kernel {
     ")]
     public extern void xrstor_from (int addr);
 
+    // CPUs without CPUID.1:ECX[26] (XSAVE) #UD on xsave/xrstor, so keep the
+    // legacy 512-byte area as the fallback: FXSAVE always exists on x86-64.
+    [AsmBody(@"
+        .byte 0x0f, 0xae, 0x07
+        ret
+    ")]
+    public extern void fxsave_to (int addr);
+
+    [AsmBody(@"
+        .byte 0x0f, 0xae, 0x0f
+        ret
+    ")]
+    public extern void fxrstor_from (int addr);
+
     private static void init_fx_area (int tid) {
         int fx = KernelLayout.FXSAVE_AREA + tid * XSAVE_STRIDE;
         for (int i = 0; i < XSAVE_STRIDE; i += 8)
@@ -86,8 +100,13 @@ namespace Planet.Kernel {
             }
         }
 
-        if (next != cur) {
-            xsave_to (KernelLayout.FXSAVE_AREA + cur * XSAVE_STRIDE);
+        bool save_fpu = next != cur;
+        bool use_xsave = save_fpu && Hal.has_xsave ();
+        if (save_fpu) {
+            if (use_xsave)
+                xsave_to (KernelLayout.FXSAVE_AREA + cur * XSAVE_STRIDE);
+            else
+                fxsave_to (KernelLayout.FXSAVE_AREA + cur * XSAVE_STRIDE);
         }
 
         int next_tcb = KernelLayout.TCB_TABLE + next * TCB_SIZE;
@@ -100,8 +119,11 @@ namespace Planet.Kernel {
         if (vmm_read_cr3 () != target_cr3) {
             vmm_write_cr3 (target_cr3);
         }
-        if (next != cur) {
-            xrstor_from (KernelLayout.FXSAVE_AREA + next * XSAVE_STRIDE);
+        if (save_fpu) {
+            if (use_xsave)
+                xrstor_from (KernelLayout.FXSAVE_AREA + next * XSAVE_STRIDE);
+            else
+                fxrstor_from (KernelLayout.FXSAVE_AREA + next * XSAVE_STRIDE);
         }
         return mmio_read64 (next_tcb + 8);
     }

@@ -182,6 +182,19 @@ namespace Planet.Kernel {
 
     [AsmBody(@"
         push %rbx
+        mov $1, %eax
+        xor %ecx, %ecx
+        cpuid
+        shr $26, %ecx
+        and $1, %ecx
+        mov %ecx, %eax
+        pop %rbx
+        ret
+    ")]
+    public extern int cpuid_has_xsave_raw ();
+
+    [AsmBody(@"
+        push %rbx
         xor %eax, %eax
         cpuid
         cmp $7, %eax
@@ -770,6 +783,10 @@ namespace Planet.Kernel {
 
         public static bool has_avx2 () {
             return cpuid_has_avx2_raw () != 0;
+        }
+
+        public static bool has_xsave () {
+            return cpuid_has_xsave_raw () != 0;
         }
     }
 }
