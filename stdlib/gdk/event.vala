@@ -7,7 +7,12 @@ namespace Gdk {
         BUTTON_PRESS,
         BUTTON_RELEASE,
         MOTION_NOTIFY,
-        SCROLL
+        SCROLL,
+        ENTER_NOTIFY,
+        LEAVE_NOTIFY,
+        FOCUS_IN,
+        FOCUS_OUT,
+        DELETE_EVENT
     }
 
     /**

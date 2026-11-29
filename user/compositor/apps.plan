@@ -56,6 +56,9 @@ namespace Wm {
     public const int LAYOUT_RIGHT = 3;
 
     public const int DMG_RECTS = 32;
+    // Frames a client gets to exit after an EV_CLOSE before it is killed
+    // (about one second at the 16 ms frame period).
+    public const int CLOSE_GRACE = 60;
     public const int PAT_STEP = 8;
 
     public enum Kind { TERMINAL, CLOCK, SHADER, NOTES, GTK, FILES, EXT, CALENDAR, PLACES }
@@ -195,6 +198,7 @@ namespace Wm {
             int fd = Sys.open (out_file);
             if (fd < 0)
                 return;
+            defer Sys.close (fd);
             int sz = Sys.file_size (fd);
             if (sz > out_read_pos) {
                 Sys.seek (fd, out_read_pos);
@@ -207,7 +211,6 @@ namespace Wm {
                     out_read_pos = out_read_pos + nr;
                 }
             }
-            Sys.close (fd);
         }
 
         public void cancel_proc () {
@@ -599,18 +602,23 @@ namespace Wm {
                     status.set_text (@"Cannot create output buffer for $label_nm");
                 return;
             }
-            Sys.sys (19, 0, out_fd, 0);
-            int tid = Sys.spawn (fp, "");
-            int rc = (tid >= 0) ? Sys.wait (tid) : -1;
-            Sys.sys (19, 0, 1, 0);
-            Sys.close (out_fd);
+            int rc = -1;
+            {
+                // Closed before the file is read back, so the guest FS never
+                // has to serve a read through a still-open writer.
+                defer Sys.close (out_fd);
+                Sys.sys (19, 0, out_fd, 0);
+                int tid = Sys.spawn (fp, "");
+                rc = (tid >= 0) ? Sys.wait (tid) : -1;
+                Sys.sys (19, 0, 1, 0);
+            }
 
             string txt = @"[$label_nm exit=$rc]\n";
             int rfd = Sys.open ("/tmp/_pcm4_out.txt");
             if (rfd >= 0) {
+                defer Sys.close (rfd);
                 var obuf = new uint8[480];
                 int nr = Sys.read (rfd, obuf, 479);
-                Sys.close (rfd);
                 if (nr > 0) {
                     var slice = new uint8[nr];
                     for (int i = 0; i < nr; i++)
@@ -679,9 +687,9 @@ namespace Wm {
             }
             int fd = Sys.open (fp);
             if (fd >= 0) {
+                defer Sys.close (fd);
                 var buf = new uint8[320];
                 int nr = Sys.read (fd, buf, 319);
-                Sys.close (fd);
                 if (nr > 0) {
                     var slice = new uint8[nr];
                     for (int i = 0; i < nr; i++)

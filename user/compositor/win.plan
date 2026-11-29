@@ -11,71 +11,6 @@ using Gsk;
 using Wm;
 
 namespace Wm {
-    // Ring of pointer/key events for an external (PLANET_WIN_EV) window.
-    // Keeps the last CAPACITY events in 32-bit words and reuses the wire
-    // buffer, so a push is O(1) and allocates nothing. The sequence number is
-    // not stored per event: queued events are always consecutive, so it is
-    // derived from the newest one. [Compact] drops the vtable and refcount,
-    // which is fine because the ring lives exactly as long as its Win.
-    [Compact]
-    class ExtEventRing {
-        private const int CAPACITY = 16;
-        private const int WORDS = 4;
-        private int32[] slots = new int32[64];      // CAPACITY * WORDS
-        private uint8[] wire = new uint8[324];      // 4 + CAPACITY * 5 * 4
-        private int head = 0;
-        private int count = 0;
-        private uint32 seq = 0;
-
-        public void push (int type, int p1, int p2, int p3) {
-            int idx;
-            if (count < CAPACITY) {
-                idx = (head + count) % CAPACITY;
-                count++;
-            } else {
-                // Full: drop the oldest event by advancing the head.
-                idx = head;
-                head = (head + 1) % CAPACITY;
-            }
-            seq++;
-            int off = idx * WORDS;
-            slots[off + 0] = (int32) type;
-            slots[off + 1] = (int32) p1;
-            slots[off + 2] = (int32) p2;
-            slots[off + 3] = (int32) p3;
-        }
-
-        // Writes [count][seq, type, p1, p2, p3]... to `fd` in one call.
-        public bool flush_to (int fd) {
-            int len = encode ();
-            return Sys.write (fd, wire, len) == len;
-        }
-
-        // Fills `wire` with the events and returns the length in bytes.
-        private int encode () {
-            put_le32 (wire, 0, (uint32) count);
-            uint32 first = seq - (uint32) count;
-            int len = 4;
-            for (int i = 0; i < count; i++) {
-                int off = ((head + i) % CAPACITY) * WORDS;
-                put_le32 (wire, len, first + (uint32) i + 1);
-                put_le32 (wire, len + 4, (uint32) slots[off + 0]);
-                put_le32 (wire, len + 8, (uint32) slots[off + 1]);
-                put_le32 (wire, len + 12, (uint32) slots[off + 2]);
-                put_le32 (wire, len + 16, (uint32) slots[off + 3]);
-                len += 20;
-            }
-            return len;
-        }
-
-        private static void put_le32 (uint8[] b, int off, uint32 v) {
-            b[off + 0] = (uint8) (v & 0xFF);
-            b[off + 1] = (uint8) ((v >> 8) & 0xFF);
-            b[off + 2] = (uint8) ((v >> 16) & 0xFF);
-            b[off + 3] = (uint8) ((v >> 24) & 0xFF);
-        }
-    }
-
     public class Win : Object {
         public int id;
         public string title;
@@ -99,7 +34,6 @@ namespace Wm {
         public int gtk_alloc_h = -1;
         public VteTerminal? term = null;
         public Pcm4CompState? pcm4_state = null;
-        public ImageSurface? ext_surf = null;
         // Shared surface (PLANET_WIN_SHM): the block the compositor allocated,
         // the pixel base inside it, and a view over those pixels.
         public int ext_shm = 0;
@@ -108,7 +42,26 @@ namespace Wm {
         // A2: capability over the block above, shared with the client task so it
         // can map frames the compositor owns.
         public int ext_grant = 0;
+        // The plane the client is drawing into for the frame being composited,
+        // plus both planes of the block (double buffered when it fits).
         public ImageSurface? ext_shm_surf = null;
+        public ImageSurface? ext_shm_surf0 = null;
+        public ImageSurface? ext_shm_surf1 = null;
+        public int ext_planes = 1;
+        public int ext_sampled_plane = 0;
+        // Frame the compositor last finished drawing, acknowledged to the client
+        // so it can reuse that plane without racing the blit.
+        public int ext_seq_sampled = 0;
+        // Client-requested close: the compositor hides the window and waits for
+        // the process to exit before killing it (close_deadline is a frame count).
+        public bool closing = false;
+        public int close_deadline = 0;
+        // Client-advertised limits (0 = no limit) and title serial.
+        public int min_w = 0;
+        public int min_h = 0;
+        public int max_w = 0;
+        public int max_h = 0;
+        public int title_seq = 0;
         // Frames the client published and the pixels those frames damaged.
         public int ext_rects = 0;
         public int ext_damage_px = 0;
@@ -117,10 +70,7 @@ namespace Wm {
         public int ext_last_dw = 0;
         public int ext_last_dh = 0;
         public int ext_seq = 0;
-        public string ext_file = "";
-        public string ext_ev_file = "";
         public int ext_tid = -1;
-        private ExtEventRing ext_ev;
         // Per-window data attached by the WM (GLib.Datalist / g_object_set_data).
         private Datalist? qdata = null;
 
@@ -139,7 +89,6 @@ namespace Wm {
         }
 
         public Win (int id, string title, int x, int y, int w, int h, Kind kind) {
-            ext_ev = new ExtEventRing ();
             this.id = id;
             this.title = title;
             this.x = x;
@@ -260,34 +209,37 @@ namespace Wm {
                         st_lbl.set_text (@"Cannot open $(pst.clip_path)");
                         return;
                     }
+                    defer Sys.close (sfd);
                     string dst = pst.child_path ("copy_" + pst.selected);
                     string dst_rel = dst.has_prefix ("/")
                         ? dst.substring (1, dst.length - 1) : dst;
-                    int dfd = Sys.create (dst_rel);
-                    if (dfd < 0) {
-                        Sys.close (sfd);
-                        st_lbl.set_text (@"Cannot create $(dst)");
-                        return;
-                    }
-                    var chunk = new uint8[8192];
                     bool ok = true;
-                    while (true) {
-                        int nr = Sys.read (sfd, chunk, 8192);
-                        if (nr < 0) {
-                            ok = false;
-                            break;
+                    {
+                        // Closed before the unlink below, so a failed copy can
+                        // always remove the partial file.
+                        int dfd = Sys.create (dst_rel);
+                        if (dfd < 0) {
+                            st_lbl.set_text (@"Cannot create $(dst)");
+                            return;
                         }
-                        if (nr == 0)
-                            break;
-                        if (Sys.write (dfd, chunk, nr) != nr) {
-                            ok = false;
-                            break;
+                        defer Sys.close (dfd);
+                        var chunk = new uint8[8192];
+                        loop {
+                            int nr = Sys.read (sfd, chunk, 8192);
+                            if (nr < 0) {
+                                ok = false;
+                                break;
+                            }
+                            if (nr == 0)
+                                break;
+                            if (Sys.write (dfd, chunk, nr) != nr) {
+                                ok = false;
+                                break;
+                            }
+                            if (nr < 8192)
+                                break;
                         }
-                        if (nr < 8192)
-                            break;
                     }
-                    Sys.close (dfd);
-                    Sys.close (sfd);
                     if (!ok) {
                         Sys.unlink (dst_rel);
                         st_lbl.set_text (@"Paste failed: $(dst)");
@@ -316,72 +268,99 @@ namespace Wm {
             }
         }
 
-        ~Win () {
-            // A [Compact] field is not owned by its container.
-            ext_ev.free ();
-        }
-
+        [NoAlloc]
         public bool contains (int px, int py) {
             return px >= x && px < x + w && py >= y && py < y + h;
         }
 
+        [NoAlloc]
         public bool in_title (int px, int py) {
             return px >= x + BORDER && px < x + w - BORDER
                 && py >= y + BORDER && py < y + BORDER + TITLE_H;
         }
 
+        [NoAlloc]
         public int close_x () { return x + w - BORDER - BTN_GAP - BTN; }
+        [NoAlloc]
         public int max_x () { return x + w - BORDER - BTN_GAP - BTN - BTN_GAP - BTN; }
+        [NoAlloc]
         public int btn_y () { return y + BORDER + (TITLE_H - BTN) / 2; }
 
+        [NoAlloc]
         public bool in_close (int px, int py) {
             int bx = close_x ();
             int by = btn_y ();
             return px >= bx && px < bx + BTN && py >= by && py < by + BTN;
         }
 
+        [NoAlloc]
         public bool in_max (int px, int py) {
             int bx = max_x ();
             int by = btn_y ();
             return px >= bx && px < bx + BTN && py >= by && py < by + BTN;
         }
 
+        [NoAlloc]
         public bool in_resize (int px, int py) {
             return !maximized && px >= x + w - 14 && px < x + w && py >= y + h - 14 && py < y + h;
         }
 
+        [NoAlloc]
         public int content_y () { return y + BORDER + TITLE_H; }
+        [NoAlloc]
         public int content_h () { return h - TITLE_H - 2 * BORDER; }
 
+        // Queues one input event in the shared ring (compositor -> client). The
+        // ring is 128 slots, so a frame's worth of input never fills it; if it
+        // ever does, only motion is sacrificed. Key and button events are never
+        // dropped, which is what the old 16-slot ring got wrong.
         public void push_ext_event (int type, int p1, int p2, int p3) {
-            if (ext_shm != 0) {
-                // Shared ring: one slot plus a sequence bump, no syscalls.
-                int seq = Unsafe.peek32 (ext_shm + SharedSurface.OFF_EV_SEQ) + 1;
-                int off = ext_shm + SharedSurface.ev_slot (seq % SharedSurface.EV_SLOTS);
-                Unsafe.poke32 (off + 0, type);
-                Unsafe.poke32 (off + 4, p1);
-                Unsafe.poke32 (off + 8, p2);
-                Unsafe.poke32 (off + 12, p3);
-                Unsafe.mfence ();
-                Unsafe.poke32 (ext_shm + SharedSurface.OFF_EV_SEQ, seq);
+            if (ext_shm == 0)
                 return;
+            int o_seq = SharedSurface.OFF_EV_SEQ;
+            int slots = SharedSurface.EV_SLOTS;
+            int mask = slots - 1;
+            int seq = Unsafe.peek32 (ext_shm + o_seq);
+            int ack = Unsafe.peek32 (ext_shm + SharedSurface.OFF_EV_ACK);
+            if (seq - ack > slots)
+                ack = seq - slots;
+            // A pointer sweep collapses into the newest motion slot instead of
+            // consuming one slot per sample.
+            if (type == SharedSurface.EV_MOTION && seq > ack) {
+                int prev = ext_shm + SharedSurface.ev_slot (seq & mask);
+                if (Unsafe.peek32 (prev) == SharedSurface.EV_MOTION) {
+                    Unsafe.poke32 (prev + 4, p1);
+                    Unsafe.poke32 (prev + 8, p2);
+                    Unsafe.poke32 (prev + 12, p3);
+                    Unsafe.mfence ();
+                    return;
+                }
             }
-            if (ext_ev_file.length == 0)
-                return;
-            ext_ev.push (type, p1, p2, p3);
-            string tmp = ext_ev_file + ".tmp";
-            int fd = Sys.create (tmp);
-            if (fd < 0)
-                return;
-            bool ok = ext_ev.flush_to (fd);
-            Sys.close (fd);
-            if (!ok) {
-                Sys.unlink (tmp);
-                return;
+            if (seq - ack >= slots - 1) {
+                if (type == SharedSurface.EV_MOTION)
+                    return;
+                // Full and the caller needs a real slot: recycle the oldest
+                // unread motion. Every other event keeps its place in order.
+                for (int s = ack + 1; s <= seq; s++) {
+                    int slot_off = ext_shm + SharedSurface.ev_slot (s & mask);
+                    if (Unsafe.peek32 (slot_off) != SharedSurface.EV_MOTION)
+                        continue;
+                    Unsafe.poke32 (slot_off + 0, type);
+                    Unsafe.poke32 (slot_off + 4, p1);
+                    Unsafe.poke32 (slot_off + 8, p2);
+                    Unsafe.poke32 (slot_off + 12, p3);
+                    Unsafe.mfence ();
+                    return;
+                }
             }
-            Sys.unlink (ext_ev_file);
-            if (Sys.rename (tmp, ext_ev_file) != 0)
-                Sys.unlink (tmp);
+            seq = seq + 1;
+            int off = ext_shm + SharedSurface.ev_slot (seq & mask);
+            Unsafe.poke32 (off + 0, type);
+            Unsafe.poke32 (off + 4, p1);
+            Unsafe.poke32 (off + 8, p2);
+            Unsafe.poke32 (off + 12, p3);
+            Unsafe.mfence ();
+            Unsafe.poke32 (ext_shm + o_seq, seq);
         }
     }
 

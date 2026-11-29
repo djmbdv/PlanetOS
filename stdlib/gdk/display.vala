@@ -43,8 +43,8 @@ namespace Gdk {
 
         // Attaches a compositor block the caller already owns. Used by the
         // compositor self-test, which has to drive both sides of the protocol.
-        public static Window? attach_shared (int w, int h, int shm_base, string ev_path = "") {
-            var win = new Window.compositor_shared (w, h, shm_base, ev_path);
+        public static Window? attach_shared (int w, int h, int shm_base) {
+            var win = new Window.compositor_shared (w, h, shm_base);
             if (!win.is_valid ()) {
                 win.close ();
                 return null;
@@ -55,30 +55,21 @@ namespace Gdk {
         public static Window? open_window (int w = 800, int h = 600) {
             if (w <= 0 || h <= 0 || w > MAX_WIN_DIM || h > MAX_WIN_DIM)
                 return null;
+            // The shared surface is the only compositing transport: no file
+            // fallback, so a client either attaches the block or draws into the
+            // kernel framebuffer itself (single full-screen window).
             string shm = Sys.getenv ("PLANET_WIN_SHM");
             if (shm.length > 0) {
                 int shm_base = parse_addr (shm);
                 int cw = parse_pos_int (Sys.getenv ("PLANET_WIN_W"), w);
                 int ch = parse_pos_int (Sys.getenv ("PLANET_WIN_H"), h);
-                string ev_path = Sys.getenv ("PLANET_WIN_EV");
                 if (shm_base > 0) {
-                    var swin = new Window.compositor_shared (cw, ch, shm_base, ev_path);
+                    var swin = new Window.compositor_shared (cw, ch, shm_base);
                     if (swin.is_valid ())
                         return swin;
                     swin.close ();
                 }
-            }
-            string comp_path = Sys.getenv ("PLANET_WIN_FILE");
-            if (comp_path.length > 0) {
-                int cw = parse_pos_int (Sys.getenv ("PLANET_WIN_W"), w);
-                int ch = parse_pos_int (Sys.getenv ("PLANET_WIN_H"), h);
-                string ev_path = Sys.getenv ("PLANET_WIN_EV");
-                var cwin = new Window.compositor_surface (cw, ch, comp_path, ev_path);
-                if (!cwin.is_valid ()) {
-                    cwin.close ();
-                    return null;
-                }
-                return cwin;
+                return null;
             }
             int fb = Sys.sys (21, w, h, 0);
             if (fb == 0)

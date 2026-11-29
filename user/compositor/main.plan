@@ -263,7 +263,7 @@ private int self_test_run (Compositor comp) {
     var shc = new Compositor ();
     int swid = shc.add ("shm", 100, 100, 320, 200, Kind.EXT);
     var shw = shc.find (swid);
-    check (shc.attach_shared_surface (swid, 0, 318, 172), "shm-attach");
+    check (shc.attach_shared_surface (swid, 318, 172), "shm-attach");
     int shsb = 0;
     if (shw != null)
         shsb = shw.ext_shm;
@@ -284,7 +284,7 @@ private int self_test_run (Compositor comp) {
         check (shc.damage_count () == 1 && shc.damage_pixels () == 72, "shm-seq-dedup");
 
         // Client side: the same block wrapped as a drawable surface.
-        var shcw = Display.attach_shared (318, 172, shsb, "");
+        var shcw = Display.attach_shared (318, 172, shsb);
         check (shcw != null, "shm-client-attach");
         if (shcw != null) {
             var shcr = shcw.create_cairo_context ();
@@ -330,6 +330,53 @@ private int self_test_run (Compositor comp) {
             var e3 = shcw.poll_event ();
             check (e3.type == EventType.KEY_PRESS && e3.keyval == 'k', "shm-input-key");
             check (Unsafe.peek32 (shsb + SharedSurface.OFF_EV_ACK) == 3, "shm-input-acked");
+
+            // Double buffering: a block this size holds two planes, so the
+            // client flips per frame and the compositor acks what it drew.
+            check (shw != null && shw.ext_planes == 2, "shm-two-planes");
+            // The self-test drives poll_ext() by hand instead of frame(), so
+            // stand in for the compositor's ack of frame 3.
+            Unsafe.poke32 (shsb + SharedSurface.OFF_FB_ACK, 3);
+            check (shcw.begin_frame () && shcw.current_plane () == 1, "shm-plane-flip");
+            // Paint into the freshly flipped plane, not the one painted before.
+            var pcr = shcw.create_cairo_context ();
+            pcr.set_source_rgb (0.0, 1.0, 0.0);
+            pcr.rectangle (0.0, 0.0, 4.0, 4.0);
+            pcr.fill ();
+            shc.flush (cr, 100, 100);
+            shcw.present_rect (0, 0, 4, 4);
+            check (Unsafe.peek32 (shsb + SharedSurface.OFF_PLANE) == 1, "shm-plane-published");
+            shc.poll_ext ();
+            check (shc.damage_count () == 1, "shm-plane-damage");
+            // The frame just published belongs to plane 1, so its pixels are
+            // the ones the compositor would blit.
+            var plane1 = new ImageSurface.wrap (
+                shsb + SharedSurface.pixel_offset () + 318 * 172 * 4, 318, 172);
+            var plane1_cr = new Context (plane1);
+            check (plane1_cr.pixel_at (1, 1) == ((255 << 24) | (255 << 8)), "shm-plane-pixels");
+            // Frame 4 must go back to plane 0 only after the ack of frame 3,
+            // and a partial repaint starts from a copy of the last frame, so
+            // the green square painted in plane 1 survives the flip.
+            Unsafe.poke32 (shsb + SharedSurface.OFF_FB_ACK, 4);
+            check (shcw.begin_frame (false) && shcw.current_plane () == 0, "shm-plane-wrap");
+            // A partial repaint carries only its damage rect across the flip.
+            shcw.carry_rect (0, 0, 4, 4);
+            var wrap_cr = shcw.create_cairo_context ();
+            check (wrap_cr.pixel_at (1, 1) == ((255 << 24) | (255 << 8)), "shm-plane-carry");
+            // Outside the carried rect the new plane is untouched.
+            check (wrap_cr.pixel_at (40, 40) == 0, "shm-plane-carried-scope");
+
+            // Window metadata: title, size limits and a resize request travel in
+            // the header and land in the window model.
+            shcw.set_title ("hello");
+            shcw.set_size_limits (200, 100, 0, 0);
+            shc.poll_ext ();
+            check (shw != null && shw.title.length == 5, "shm-title");
+            check (shw != null && shw.min_w == 200 && shw.min_h == 100, "shm-size-limits");
+            shcw.request_resize (240, 120);
+            shc.poll_ext ();
+            check (shw != null && shw.w == 240 + 2 * BORDER
+                   && shw.h == 120 + TITLE_H + 2 * BORDER, "shm-resize-request");
             shcw.close ();
         }
     }

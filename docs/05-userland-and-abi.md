@@ -378,37 +378,66 @@ Outside the scope of the current specification, but with the decisions that must
 The compositor allocates one block per external window and exports its base
 address as `PLANET_WIN_SHM`; the kernel identity-maps user frames, so the client
 attaches the very same address with `SYS_MAP_USER_AT` and both processes see the
-same bytes. The block is one 4 KiB header page followed by `w * h * 4` ARGB
-pixels (`Gdk.SharedSurface`):
+same bytes. The block is one 4 KiB header page followed by *one or two* ARGB
+pixel planes (`Gdk.SharedSurface`):
 
 | Offset | Word | Meaning |
 |---|---|---|
 | `+0` | magic | `0x4D48534F` ("OSHM") |
 | `+4` / `+8` | width / height | pixel dimensions of the client surface |
 | `+12` | seq | frame counter, written last by the client |
-| `+16` / `+20` | dx / dy | damage origin of rectangle 0, window-local |
-| `+24` / `+28` | dw / dh | damage size of rectangle 0 |
-| `+32` | dcount | rectangles in this frame (1..4) |
-| `+36`..`+80` | rect 1..3 | three more `x, y, w, h` groups, 16 bytes each |
-| `+84` | ev seq | last input event the compositor wrote |
-| `+88` | ev ack | last input event the client consumed |
-| `+92` | ev slots | 16 slots x `type, p1, p2, p3` (16 bytes each) |
+| `+16` | fb ack | newest frame the compositor finished drawing |
+| `+20` | planes | 1 or 2 pixel planes in the block |
+| `+24` | plane | plane holding the newest published frame |
+| `+28` | dcount | rectangles in this frame (1..4) |
+| `+32`..`+44` | dx / dy / dw / dh | damage rectangle 0, window-local |
+| `+48`..`+95` | rect 1..3 | three more `x, y, w, h` groups, 16 bytes each |
+| `+96` | title seq | bumped by the client after it rewrites the title |
+| `+100` | title len | UTF-8 bytes in the title buffer (<= 56) |
+| `+104` | title | NUL-terminated UTF-8 title |
+| `+160` / `+164` | min w / min h | client size limits, 0 = no limit |
+| `+168` / `+172` | max w / max h | client size limits, 0 = no limit |
+| `+176` | flags | client -> compositor requests (close, resize) |
+| `+180` / `+184` | req w / req h | requested content size |
+| `+188` | ev seq | last input event the compositor wrote |
+| `+192` | ev ack | last input event the client consumed |
+| `+196` | ev slots | 128 slots x `type, p1, p2, p3` (16 bytes each) |
 
-The client draws straight into the pixels and only publishes its damage
-rectangles plus a new `seq`; the compositor samples the header every frame (no
-syscalls) and damages exactly those rectangles. Rectangles are kept apart when
-they are far from each other (four at most, then they collapse into one bounding
-box), so a keystroke repaints the edited line and the status label instead of the
-whole window and the gap between them.
+**Double buffering.** When the block fits two planes within the kernel's
+1024-page allocation budget (`SharedSurface.max_planes`), the client draws frame
+`N` into plane `(N - 1) & 1` (frame 1 goes to plane 0, as the header says) and
+publishes `seq`, `plane` and its damage rectangles.
+The compositor blits that plane and then writes `fb ack = seq`. Before starting
+frame `N+1` the client reads `fb ack` and only reuses a plane the compositor has
+already finished with, so the blit can never read pixels being redrawn. A block
+too large for two planes reports `planes = 1` and the client never flips. The
+wait is a bounded spin with `yield_cpu`, so a paused compositor costs latency,
+never a freeze.
 
-Input uses the same block: the compositor writes one ring slot and bumps
-`ev seq`, the client copies everything up to that sequence and acknowledges it in
-`ev ack`. A slot index is `seq % 16`, so the ring never allocates and neither side
-needs a syscall per event. Overruns drop the oldest events, not the newest.
+The damage rectangles are kept apart when they are far from each other (four at
+most, then they collapse into one bounding box), so a keystroke repaints the
+edited line and the status label instead of the whole window and the gap between
+them.
 
-The PWIN file transports (`PLANET_WIN_FILE` for whole frames and
-`PLANET_WIN_EV` for events) remain as the fallback when the block cannot be
-allocated.
+**Input.** The ring has 128 slots and both sides only need the header, so an
+event costs no syscall. A slot index is `seq % 128`. Consecutive motion events
+coalesce into the newest slot; if the ring is ever full, only motion is
+sacrificed, so key and button events are never dropped. The compositor also
+reports `enter`/`leave` for the window under the pointer and `focus in`/`focus
+out` on activation, and `EV_CLOSE` asks the client to run its own close path.
+The client can request a close or a new content size through the `flags` word.
+
+**Window metadata.** The client publishes its title, its minimum and maximum
+size, and its resize/close requests in the header. The compositor only copies
+the title when `title seq` changes (never in the frame path) and never reallocates
+the shared block on a resize request: it fits the window chrome around the size
+the client asked for, and the client's surface is clipped 1:1 into the content
+area.
+
+There is **one** transport: if the block cannot be allocated the window is not
+created, instead of silently falling back to a file-proxy protocol. The old
+`PLANET_WIN_FILE`/`PLANET_WIN_EV` transports (`flush_to_comp_file`,
+`PWIN` headers, the event file, and the 16-slot in-process ring) are gone.
 
 On the client side `Gtk` widgets queue damage rectangles
 (`Widget.damage_box`/`gather_damage`): `GtkWindow.run` repaints and publishes the

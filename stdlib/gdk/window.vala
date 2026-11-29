@@ -31,40 +31,94 @@ namespace Gdk {
     /**
      * Layout of the compositor shared window block (PLANET_WIN_SHM).
      *
-     * One 4 KiB header page followed by the ARGB pixels. The compositor owns the
-     * memory: it allocates the frames and exports the base address, and because
-     * the kernel identity-maps user pages the client attaches the very same
-     * address with Sys.map_user_at. The client only ever writes the damage
-     * rectangle and the sequence number; the pixels are written straight into
-     * the shared buffer, so a frame costs no copy and no file rewrite.
+     * One 4 KiB header page followed by one or two ARGB pixel planes. The
+     * compositor owns the memory: it allocates the frames and exports the base
+     * address, and because the kernel identity-maps user pages the client
+     * attaches the very same address with Sys.map_user_at. The client writes
+     * the pixels straight into a plane, so a frame costs no copy.
+     *
+     * Double buffering: when the block is big enough for two planes the client
+     * alternates planes per frame and waits for OFF_FB_ACK before reusing one,
+     * so the compositor never reads a plane the client is still drawing into
+     * (that was the source of the tearing with a single plane). OFF_PLANES is
+     * 1 for blocks that only fit one plane, and then the client simply keeps
+     * drawing into plane 0.
      */
     public class SharedSurface : Object {
         public const int MAGIC = 0x4D48534F; // "OSHM"
         public const int HDR_BYTES = 4096;
+        // 4 MiB is the kernel's per-call frame budget (1024 pages).
+        public const int MAX_PAGES = 1024;
+
         public const int OFF_MAGIC = 0;
         public const int OFF_WIDTH = 4;
         public const int OFF_HEIGHT = 8;
-        public const int OFF_SEQ = 12;
-        public const int OFF_DX = 16;
-        public const int OFF_DY = 20;
-        public const int OFF_DW = 24;
-        public const int OFF_DH = 28;
-        // Up to four damage rectangles per published frame; rectangle 0 reuses
-        // the offsets above, the rest follow the count word.
-        public const int OFF_DCOUNT = 32;
-        public const int OFF_RECT1 = 36;
+        public const int OFF_SEQ = 12;      // client: newest published frame
+        public const int OFF_FB_ACK = 16;   // compositor: newest frame it drew
+        public const int OFF_PLANES = 20;   // 1 or 2 pixel planes in the block
+        public const int OFF_PLANE = 24;    // plane holding the newest frame
+        public const int OFF_DCOUNT = 28;   // damage rectangles in that frame
+        public const int OFF_DX = 32;
+        public const int OFF_DY = 36;
+        public const int OFF_DW = 40;
+        public const int OFF_DH = 44;
+        // Up to four damage rectangles per published frame; rectangle 0 uses the
+        // offsets above, rectangles 1..3 follow.
+        public const int OFF_RECT1 = 48;
         public const int MAX_RECTS = 4;
+        // Title: the client bumps OFF_TITLE_SEQ after writing OFF_TITLE_LEN
+        // bytes of UTF-8 into the fixed buffer, so the compositor only copies
+        // when it actually changed.
+        public const int OFF_TITLE_SEQ = 96;
+        public const int OFF_TITLE_LEN = 100;
+        public const int OFF_TITLE = 104;
+        public const int TITLE_BYTES = 56;
+        // Size negotiation, all window-local pixels; 0 means "no limit".
+        public const int OFF_MIN_W = 160;
+        public const int OFF_MIN_H = 164;
+        public const int OFF_MAX_W = 168;
+        public const int OFF_MAX_H = 172;
+        // Client -> compositor requests.
+        public const int OFF_FLAGS = 176;
+        public const int OFF_REQ_W = 180;
+        public const int OFF_REQ_H = 184;
         // Input ring. The compositor writes a slot and then bumps OFF_EV_SEQ; the
         // client copies up to that sequence and acknowledges with OFF_EV_ACK, so
         // the two ends never need a syscall to exchange an event.
-        public const int OFF_EV_SEQ = 84;
-        public const int OFF_EV_ACK = 88;
-        public const int OFF_EV_SLOT = 92;
-        public const int EV_SLOTS = 16;
+        public const int OFF_EV_SEQ = 188;
+        public const int OFF_EV_ACK = 192;
+        public const int OFF_EV_SLOT = 196;
+        public const int EV_SLOTS = 128;
         public const int EV_WORDS = 4;      // type, p1, p2, p3
+
+        // Client -> compositor request bits (OFF_FLAGS).
+        public const int FLAG_CLOSE = 1;
+        public const int FLAG_RESIZE = 2;
+
+        // Compositor -> client events (slot word 0).
+        public const int EV_KEY = 1;
+        public const int EV_PRESS = 2;
+        public const int EV_RELEASE = 3;
+        public const int EV_MOTION = 4;
+        public const int EV_SCROLL = 5;
+        public const int EV_ENTER = 6;
+        public const int EV_LEAVE = 7;
+        public const int EV_FOCUS_IN = 8;
+        public const int EV_FOCUS_OUT = 9;
+        // The compositor asks the client to close (p1 = reason); the client
+        // answers by running its own close path so `close_request` handlers and
+        // file flush work still run.
+        public const int EV_CLOSE = 10;
 
         public static int pixel_offset () {
             return HDR_BYTES;
+        }
+
+        // Byte offset of `plane` inside a `w` x `h` block.
+        public static int pixel_offset_for (int w, int h, int plane) {
+            if (plane <= 0)
+                return HDR_BYTES;
+            return HDR_BYTES + plane * w * h * 4;
         }
 
         public static int ev_slot (int idx) {
@@ -76,52 +130,75 @@ namespace Gdk {
         }
 
         public static int bytes_for (int w, int h) {
+            return bytes_for_planes (w, h, 1);
+        }
+
+        public static int bytes_for_planes (int w, int h, int planes) {
             if (w <= 0 || h <= 0 || w > Window.MAX_DIM || h > Window.MAX_DIM)
                 return 0;
-            int64 total = (int64) HDR_BYTES + (int64) w * (int64) h * 4;
+            if (planes < 1)
+                planes = 1;
+            int64 total = (int64) HDR_BYTES + (int64) planes * (int64) w * (int64) h * 4;
             if (total > 0x7FFFFFFF)
                 return 0;
             return (int) total;
         }
 
         public static int pages_for (int w, int h) {
-            int bytes = bytes_for (w, h);
+            return pages_for_planes (w, h, 1);
+        }
+
+        public static int pages_for_planes (int w, int h, int planes) {
+            int bytes = bytes_for_planes (w, h, planes);
             if (bytes <= 0)
                 return 0;
             return (bytes + 4095) / 4096;
         }
+
+        // Planes a block can hold within the kernel's 1024-page allocation
+        // budget: 2 (double buffered) when it fits, otherwise 1.
+        public static int max_planes (int w, int h) {
+            if (pages_for_planes (w, h, 2) <= MAX_PAGES && bytes_for_planes (w, h, 2) > 0)
+                return 2;
+            if (pages_for_planes (w, h, 1) <= MAX_PAGES)
+                return 1;
+            return 0;
+        }
     }
 
     /**
-     * Window backed by either the kernel linear framebuffer, a compositor PWIN
-     * file, or a compositor shared surface.
+     * Window backed by either the kernel linear framebuffer or a compositor
+     * shared surface. The compositor block is the only compositing transport:
+     * there is no file fallback, so a client either gets a shared surface or
+     * runs standalone on the framebuffer.
      */
     public class Window : Object {
         public const int MIN_DIM = 1;
         public const int MAX_DIM = 8192;
-        private const int COMP_CHUNK = 65536;
 
         public int width { get; private set; }
         public int height { get; private set; }
         public ImageSurface surface { get; private set; }
-        public string comp_file = "";
-        public string comp_ev_file = "";
         public int comp_shm = 0;
         public bool closed { get; private set; }
         private int comp_shm_seq = 0;
+        private int shm_px = 0;
+        // Previous plane, kept for the duration of a partial repaint so
+        // carry_rect() can copy just the damage.
+        private int prev_px = 0;
+        private int planes = 1;
+        private int plane = 0;
+        private bool frame_open = false;
+        private int last_title_seq = 0;
 
         private int mouse_buf = 0;
         private int last_mx = -1;
         private int last_my = -1;
         private int last_mb = 0;
         private int last_wheel = 0;
-        private int comp_seq = 0;
-        private uint8[] comp_hdr;
-        private int32 last_ev_seq = 0;
         private int32[] ev_q;
         private int16 ev_q_len = 0;
         private int16 ev_q_pos = 0;
-        private uint8[] ev_read_buf;
 
         private int cur_x = 0;
         private int cur_y = 0;
@@ -134,63 +211,40 @@ namespace Gdk {
             return d;
         }
 
-        private static int32 read_le32 (uint8[] buf, int off) {
-            int v = ((int) buf[off + 0])
-                  | (((int) buf[off + 1]) << 8)
-                  | (((int) buf[off + 2]) << 16)
-                  | (((int) buf[off + 3]) << 24);
-            return (int32) v;
-        }
-
-        private static void write_le32 (uint8[] buf, int off, int val) {
-            buf[off + 0] = (uint8) (val & 0xFF);
-            buf[off + 1] = (uint8) ((val >> 8) & 0xFF);
-            buf[off + 2] = (uint8) ((val >> 16) & 0xFF);
-            buf[off + 3] = (uint8) ((val >> 24) & 0xFF);
-        }
-
         public Window (int w, int h) {
             width = clamp_dim (w);
             height = clamp_dim (h);
             closed = false;
             surface = new ImageSurface (Format.ARGB32, width, height);
             mouse_buf = Sys.alloc_pages (1);
-            comp_hdr = new uint8[0];
-        }
-
-        public Window.compositor_surface (int w, int h, string file_path, string ev_path = "") {
-            width = clamp_dim (w);
-            height = clamp_dim (h);
-            closed = false;
-            comp_file = file_path;
-            comp_ev_file = ev_path;
-            surface = new ImageSurface (Format.ARGB32, width, height);
-            comp_hdr = new uint8[16];
-            ev_q = new int32[64];
-            ev_read_buf = new uint8[324];
         }
 
         /**
          * Shared-surface client: attaches the block the compositor allocated and
-         * draws straight into its pixel buffer. An attach that fails leaves the
-         * window invalid so Display can fall back to the PWIN file transport.
+         * draws straight into its pixel buffer. A block that cannot be mapped or
+         * that is not an OSHM block leaves the window invalid.
          */
-        public Window.compositor_shared (int w, int h, int shm_base, string ev_path = "") {
+        public Window.compositor_shared (int w, int h, int shm_base) {
             width = clamp_dim (w);
             height = clamp_dim (h);
             closed = false;
-            comp_file = "";
-            comp_ev_file = ev_path;
-            comp_hdr = new uint8[16];
-            ev_q = new int32[64];
-            ev_read_buf = new uint8[324];
+            ev_q = new int32[SharedSurface.EV_SLOTS * 4];
             int px = 0;
-            int bytes = SharedSurface.bytes_for (width, height);
+            // The block may hold one or two planes; map only what it declares.
+            int want = SharedSurface.max_planes (width, height);
+            int bytes = SharedSurface.bytes_for_planes (width, height, (want > 0) ? want : 1);
             if (shm_base > 0 && bytes > 0 && Sys.map_user_at (shm_base, bytes) == 0) {
                 if (Unsafe.peek32 (shm_base + SharedSurface.OFF_MAGIC) == SharedSurface.MAGIC) {
-                    px = shm_base + SharedSurface.pixel_offset ();
+                    int p = Unsafe.peek32 (shm_base + SharedSurface.OFF_PLANES);
+                    planes = (p >= 2) ? 2 : 1;
+                    plane = 0;
+                    shm_px = shm_base + SharedSurface.pixel_offset ();
+                    px = shm_px;
                     comp_shm = shm_base;
                     comp_shm_seq = Unsafe.peek32 (shm_base + SharedSurface.OFF_SEQ);
+                    // Frame 1 is drawn into plane 0, so record that now: the
+                    // compositor reads OFF_PLANE for every published frame.
+                    Unsafe.poke32 (shm_base + SharedSurface.OFF_PLANE, 0);
                 }
             }
             surface = new ImageSurface.wrap (px, width, height);
@@ -207,54 +261,150 @@ namespace Gdk {
         // True when the pixels live in a compositor surface, so the window must
         // not draw its own cursor nor touch the kernel framebuffer.
         public bool composited () {
-            return comp_shm != 0 || comp_file.length > 0;
+            return comp_shm != 0;
         }
 
         public Context create_cairo_context () {
             return new Context (surface);
         }
 
-        private void flush_to_comp_file () {
-            if (!is_valid () || comp_file.length == 0)
-                return;
-            string tmp_file = comp_file + ".tmp";
-            int fd = Sys.create (tmp_file);
-            if (fd < 0)
-                return;
-            comp_seq = comp_seq + 1;
-            if (comp_hdr.length < 16)
-                comp_hdr = new uint8[16];
-            // Write complete frame to .tmp and atomically rename into place.
-            comp_hdr[0] = 0x4E;
-            comp_hdr[1] = 0x49;
-            comp_hdr[2] = 0x57;
-            comp_hdr[3] = 0x50;
-            write_le32 (comp_hdr, 4, width);
-            write_le32 (comp_hdr, 8, height);
-            write_le32 (comp_hdr, 12, comp_seq);
-            if (Sys.write (fd, comp_hdr, 16) != 16) {
-                Sys.close (fd);
-                Sys.unlink (tmp_file);
-                return;
+        /**
+         * Opens a frame: with two planes, waits until the compositor finished
+         * the frame before the last one published and switches to the other
+         * plane, so painting never races the compositor's blit. Returns true
+         * when `surface` changed and the caller must rebuild its Cairo context.
+         *
+         * A partial repaint only redraws its damage, so the new plane has to
+         * start as a copy of the last complete frame; otherwise the untouched
+         * area would show the frame from two flips ago. The caller copies with
+         * carry_rect(), one damage rectangle at a time, so a keystroke does not
+         * memcpy the whole surface.
+         */
+        public bool begin_frame (bool full_repaint = true) {
+            if (comp_shm == 0 || frame_open)
+                return false;
+            frame_open = true;
+            if (planes < 2)
+                return false;
+            int seq = Unsafe.peek32 (comp_shm + SharedSurface.OFF_SEQ);
+            if (seq > 1) {
+                int want_ack = seq - 1;
+                // Bounded spin: the compositor samples the block every frame. If
+                // it stalls (window fully occluded, compositor paused) give up
+                // and reuse the plane rather than freezing the client.
+                int spins = 0;
+                while (Unsafe.peek32 (comp_shm + SharedSurface.OFF_FB_ACK) < want_ack) {
+                    if (spins++ > 20000)
+                        break;
+                    if ((spins & 0x3F) == 0)
+                        Sys.yield_cpu ();
+                }
             }
-            int total = width * height * 4;
-            int off = 0;
-            while (off < total) {
-                int chunk = total - off;
-                if (chunk > COMP_CHUNK)
-                    chunk = COMP_CHUNK;
-                int w = Sys.sys (15, fd, surface.buf_addr + off, chunk);
-                if (w <= 0)
-                    break;
-                off = off + w;
+            // Frame N is drawn into plane (N - 1) & 1, i.e. the plane of the
+            // frame that is `seq` after the last published one. Frame 1 is the
+            // first draw, and it lands in plane 0 as the block header says.
+            int want = seq & 1;
+            if (want == plane)
+                return false;
+            prev_px = full_repaint ? 0 : surface.buf_addr;
+            plane = want;
+            int px = shm_px + plane * width * height * 4;
+            surface = new ImageSurface.wrap (px, width, height);
+            return true;
+        }
+
+        /**
+         * Copies one rectangle of the previous plane into the current one after
+         * a flip. Only used by partial repaints; the rect is clamped to the
+         * surface so a caller's rounding cannot walk outside the plane.
+         */
+        public void carry_rect (int cx, int cy, int cw, int ch) {
+            if (prev_px == 0 || comp_shm == 0 || planes < 2)
+                return;
+            if (cx < 0) {
+                cw += cx;
+                cx = 0;
             }
-            Sys.close (fd);
-            if (off == total) {
-                Sys.unlink (comp_file);
-                Sys.rename (tmp_file, comp_file);
-            } else {
-                Sys.unlink (tmp_file);
+            if (cy < 0) {
+                ch += cy;
+                cy = 0;
             }
+            if (cx + cw > width)
+                cw = width - cx;
+            if (cy + ch > height)
+                ch = height - cy;
+            if (cw <= 0 || ch <= 0)
+                return;
+            int dst = surface.buf_addr;
+            for (int row = 0; row < ch; row++)
+                __gdk_copy_dwords (dst + (cy + row) * width * 4 + cx * 4,
+                                   prev_px + (cy + row) * width * 4 + cx * 4, cw);
+        }
+
+        // Ends the frame begun by begin_frame (present already did the flip).
+        private void end_frame () {
+            frame_open = false;
+            prev_px = 0;
+        }
+
+        public int current_plane () { return plane; }
+        public int plane_count () { return planes; }
+
+        /** Window title shown by the compositor's title bar. */
+        public void set_title (string t) {
+            if (comp_shm == 0)
+                return;
+            int len = t.length;
+            if (len > SharedSurface.TITLE_BYTES)
+                len = SharedSurface.TITLE_BYTES;
+            for (int i = 0; i < len; i++)
+                Unsafe.poke8 (comp_shm + SharedSurface.OFF_TITLE + i, (int) t[i]);
+            // NUL terminator so the compositor can stop at it.
+            Unsafe.poke8 (comp_shm + SharedSurface.OFF_TITLE + len, 0);
+            Unsafe.poke32 (comp_shm + SharedSurface.OFF_TITLE_LEN, len);
+            Unsafe.mfence ();
+            last_title_seq = last_title_seq + 1;
+            Unsafe.poke32 (comp_shm + SharedSurface.OFF_TITLE_SEQ, last_title_seq);
+        }
+
+        /** Advertised size limits; 0 means "no limit". */
+        public void set_size_limits (int min_w, int min_h, int max_w, int max_h) {
+            if (comp_shm == 0)
+                return;
+            Unsafe.poke32 (comp_shm + SharedSurface.OFF_MIN_W, min_w);
+            Unsafe.poke32 (comp_shm + SharedSurface.OFF_MIN_H, min_h);
+            Unsafe.poke32 (comp_shm + SharedSurface.OFF_MAX_W, max_w);
+            Unsafe.poke32 (comp_shm + SharedSurface.OFF_MAX_H, max_h);
+        }
+
+        /** Asks the compositor for a new surface size (pixels, window-local). */
+        public void request_resize (int w, int h) {
+            if (comp_shm == 0)
+                return;
+            Unsafe.poke32 (comp_shm + SharedSurface.OFF_REQ_W, clamp_dim (w));
+            Unsafe.poke32 (comp_shm + SharedSurface.OFF_REQ_H, clamp_dim (h));
+            Unsafe.mfence ();
+            Unsafe.poke32 (comp_shm + SharedSurface.OFF_FLAGS,
+                           Unsafe.peek32 (comp_shm + SharedSurface.OFF_FLAGS)
+                           | SharedSurface.FLAG_RESIZE);
+        }
+
+        /** Asks the compositor to close this window. */
+        public void request_close () {
+            if (comp_shm == 0)
+                return;
+            Unsafe.poke32 (comp_shm + SharedSurface.OFF_FLAGS,
+                           Unsafe.peek32 (comp_shm + SharedSurface.OFF_FLAGS)
+                           | SharedSurface.FLAG_CLOSE);
+        }
+
+        // True when the compositor asked the client to close (EV_CLOSE). The
+        // client runs its own close path so `close_request` still fires.
+        private bool close_requested = false;
+        public bool take_close_request () {
+            bool c = close_requested;
+            close_requested = false;
+            return c;
         }
 
         // Publishes a damage rectangle. The pixels are already in the shared
@@ -282,9 +432,11 @@ namespace Gdk {
             Unsafe.poke32 (comp_shm + SharedSurface.OFF_DW, dw);
             Unsafe.poke32 (comp_shm + SharedSurface.OFF_DH, dh);
             Unsafe.poke32 (comp_shm + SharedSurface.OFF_DCOUNT, 1);
+            Unsafe.poke32 (comp_shm + SharedSurface.OFF_PLANE, plane);
             Unsafe.mfence ();
             comp_shm_seq = comp_shm_seq + 1;
             Unsafe.poke32 (comp_shm + SharedSurface.OFF_SEQ, comp_shm_seq);
+            end_frame ();
         }
 
         // Publishes several rectangles at once: distant changes stay separate, so
@@ -347,9 +499,11 @@ namespace Gdk {
             if (out_n == 0)
                 return;
             Unsafe.poke32 (comp_shm + SharedSurface.OFF_DCOUNT, out_n);
+            Unsafe.poke32 (comp_shm + SharedSurface.OFF_PLANE, plane);
             Unsafe.mfence ();
             comp_shm_seq = comp_shm_seq + 1;
             Unsafe.poke32 (comp_shm + SharedSurface.OFF_SEQ, comp_shm_seq);
+            end_frame ();
         }
 
         public void present_rects (int[] xs, int[] ys, int[] ws, int[] hs, int n) {
@@ -357,10 +511,6 @@ namespace Gdk {
                 return;
             if (comp_shm != 0) {
                 publish_shared_rects (xs, ys, ws, hs, n);
-                return;
-            }
-            if (comp_file.length > 0) {
-                flush_to_comp_file ();
                 return;
             }
             for (int i = 0; i < n; i++)
@@ -374,11 +524,8 @@ namespace Gdk {
                 publish_shared (0, 0, width, height);
                 return;
             }
-            if (comp_file.length > 0) {
-                flush_to_comp_file ();
-                return;
-            }
             Sys.sys (22, surface.buf_addr, width, height);
+            end_frame ();
         }
 
         /**
@@ -393,6 +540,9 @@ namespace Gdk {
                 Sys.sys (22, src_addr, src_w, src_h);
                 return;
             }
+            // No Cairo context is involved here: the copy below is the paint.
+            // A source smaller than the surface is a partial update.
+            begin_frame (src_w == width && src_h == height);
             int dst = surface.buf_addr;
             if (width == src_w && height == src_h) {
                 __gdk_copy_dwords (dst, src_addr, src_w * src_h);
@@ -414,10 +564,6 @@ namespace Gdk {
                 return;
             if (comp_shm != 0) {
                 publish_shared (x, y, w, h);
-                return;
-            }
-            if (comp_file.length > 0) {
-                flush_to_comp_file ();
                 return;
             }
             if (x < 0) {
@@ -469,11 +615,11 @@ namespace Gdk {
             int32 p2 = ev_q[base_i + 2];
             int32 p3 = ev_q[base_i + 3];
             ev_q_pos++;
-            if (etype == 1) {
+            if (etype == SharedSurface.EV_KEY) {
                 ev.type = EventType.KEY_PRESS;
                 ev.keyval = p1;
                 ev.state = (uint8) p2;
-            } else if (etype == 2) {
+            } else if (etype == SharedSurface.EV_PRESS) {
                 ev.type = EventType.BUTTON_PRESS;
                 ev.x = p1;
                 ev.y = p2;
@@ -482,7 +628,7 @@ namespace Gdk {
                 cur_x = (int) p1;
                 cur_y = (int) p2;
                 cur_mask = (int) p3;
-            } else if (etype == 3) {
+            } else if (etype == SharedSurface.EV_RELEASE) {
                 ev.type = EventType.BUTTON_RELEASE;
                 ev.x = p1;
                 ev.y = p2;
@@ -491,14 +637,14 @@ namespace Gdk {
                 cur_x = (int) p1;
                 cur_y = (int) p2;
                 cur_mask = 0;
-            } else if (etype == 4) {
+            } else if (etype == SharedSurface.EV_MOTION) {
                 ev.type = EventType.MOTION_NOTIFY;
                 ev.x = p1;
                 ev.y = p2;
                 ev.state = (uint8) cur_mask;
                 cur_x = (int) p1;
                 cur_y = (int) p2;
-            } else if (etype == 5) {
+            } else if (etype == SharedSurface.EV_SCROLL) {
                 int packed = (int) p3;
                 int dx = (packed >> 16) & 0xFFFF;
                 int dy = packed & 0xFFFF;
@@ -511,6 +657,23 @@ namespace Gdk {
                 ev.scroll_dy = (int16) dy;
                 ev.button = (int8) ((dy < 0) ? 4 : 5);
                 ev.state = (uint8) cur_mask;
+            } else if (etype == SharedSurface.EV_ENTER) {
+                ev.type = EventType.ENTER_NOTIFY;
+                ev.x = p1;
+                ev.y = p2;
+                ev.state = (uint8) cur_mask;
+            } else if (etype == SharedSurface.EV_LEAVE) {
+                ev.type = EventType.LEAVE_NOTIFY;
+                ev.x = p1;
+                ev.y = p2;
+                ev.state = (uint8) cur_mask;
+            } else if (etype == SharedSurface.EV_FOCUS_IN) {
+                ev.type = EventType.FOCUS_IN;
+            } else if (etype == SharedSurface.EV_FOCUS_OUT) {
+                ev.type = EventType.FOCUS_OUT;
+            } else if (etype == SharedSurface.EV_CLOSE) {
+                ev.type = EventType.DELETE_EVENT;
+                close_requested = true;
             }
             return ev;
         }
@@ -518,42 +681,9 @@ namespace Gdk {
         private Event poll_comp_event () {
             if (ev_q_pos < ev_q_len)
                 return pop_comp_event ();
-            if (comp_shm != 0)
-                return poll_shared_event ();
-            if (comp_ev_file.length == 0)
+            if (comp_shm == 0)
                 return new Event ();
-            int fd = Sys.open (comp_ev_file);
-            if (fd < 0)
-                return new Event ();
-            if (ev_read_buf == null || ev_read_buf.length < 324)
-                ev_read_buf = new uint8[324];
-            int nr = Sys.read (fd, ev_read_buf, 324);
-            Sys.close (fd);
-            if (nr < 4)
-                return new Event ();
-            int cnt = (int) read_le32 (ev_read_buf, 0);
-            if (cnt <= 0 || cnt > 16 || 4 + cnt * 20 > nr)
-                return new Event ();
-            if (ev_q == null || ev_q.length < 64)
-                ev_q = new int32[64];
-            ev_q_len = 0;
-            ev_q_pos = 0;
-            for (int i = 0; i < cnt; i++) {
-                int off = 4 + i * 20;
-                int32 seq = read_le32 (ev_read_buf, off + 0);
-                if (seq > last_ev_seq) {
-                    last_ev_seq = seq;
-                    int dst = (int) ev_q_len * 4;
-                    ev_q[dst + 0] = read_le32 (ev_read_buf, off + 4);
-                    ev_q[dst + 1] = read_le32 (ev_read_buf, off + 8);
-                    ev_q[dst + 2] = read_le32 (ev_read_buf, off + 12);
-                    ev_q[dst + 3] = read_le32 (ev_read_buf, off + 16);
-                    ev_q_len++;
-                }
-            }
-            if (ev_q_pos < ev_q_len)
-                return pop_comp_event ();
-            return new Event ();
+            return poll_shared_event ();
         }
 
         // Shared input ring: read everything the compositor wrote since the last
@@ -563,17 +693,18 @@ namespace Gdk {
             int written = Unsafe.peek32 (shm + SharedSurface.OFF_EV_SEQ);
             int ack = Unsafe.peek32 (shm + SharedSurface.OFF_EV_ACK);
             if (written <= ack) {
-                if (written < ack)
+                if (written < ack) {
                     Unsafe.mfence ();
-            Unsafe.poke32 (shm + SharedSurface.OFF_EV_ACK, written);
+                    Unsafe.poke32 (shm + SharedSurface.OFF_EV_ACK, written);
+                }
                 return new Event ();
             }
             // Overrun: the compositor reused slots, so jump to the oldest event
             // that is still intact instead of mixing stale payloads.
             if (written - ack > SharedSurface.EV_SLOTS)
                 ack = written - SharedSurface.EV_SLOTS;
-            if (ev_q == null || ev_q.length < 64)
-                ev_q = new int32[64];
+            if (ev_q == null || ev_q.length < SharedSurface.EV_SLOTS * 4)
+                ev_q = new int32[SharedSurface.EV_SLOTS * 4];
             ev_q_len = 0;
             ev_q_pos = 0;
             int mask = SharedSurface.EV_SLOTS - 1;
@@ -662,11 +793,8 @@ namespace Gdk {
             if (closed)
                 return;
             closed = true;
-            if (comp_file.length > 0) {
-                Sys.unlink (comp_file);
-            } else if (comp_shm == 0) {
+            if (comp_shm == 0)
                 Sys.sys (23, 0, 0, 0);
-            }
             // The shared block belongs to the compositor: drop the reference but
             // never release frames the client does not own.
             comp_shm = 0;

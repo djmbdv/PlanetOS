@@ -388,10 +388,10 @@ if (-not $NoBuild) {
     $CompositorSrcs = @(
         (Join-Path (Join-Path $Root 'tools') 'c2plan_rt.plan'),
         (Join-Path $StdDir 'gdk\stb_image.vala'),
-        (Join-Path $UserDir 'compositor\apps.vala'),
-        (Join-Path $UserDir 'compositor\win.vala'),
-        (Join-Path $UserDir 'compositor\wm.vala'),
-        (Join-Path $UserDir 'compositor\main.vala')
+        (Join-Path $UserDir 'compositor\apps.plan'),
+        (Join-Path $UserDir 'compositor\win.plan'),
+        (Join-Path $UserDir 'compositor\wm.plan'),
+        (Join-Path $UserDir 'compositor\main.plan')
     )
 
     $LibDir = Out-Path 'library'

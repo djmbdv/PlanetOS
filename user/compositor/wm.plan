@@ -46,11 +46,11 @@ namespace Wm {
         private GenericArray<Win> wins;
         private Window screen;
         private Context? frame_cr = null;
-        private uint8[] ext_hdr = new uint8[16];
         private bool attached = false;
         private int next_id = 1;
         private int ztop = 0;
         private int focused_id = 0;
+        private int hover_id = 0;
         private bool dragging = false;
         private int drag_id = 0;
         private bool resizing = false;
@@ -290,11 +290,10 @@ namespace Wm {
             int fd = Sys.open (path);
             if (fd < 0)
                 return null;
+            defer Sys.close (fd);
             int sz = Sys.file_size (fd);
-            if (sz <= 0 || sz > 8 * 1024 * 1024) {
-                Sys.close (fd);
+            if (sz <= 0 || sz > 8 * 1024 * 1024)
                 return null;
-            }
             var buf = new uint8[sz];
             int got = 0;
             var chunk = new uint8[4096];
@@ -307,7 +306,6 @@ namespace Wm {
                     buf[got + i] = chunk[i];
                 got += r;
             }
-            Sys.close (fd);
             if (got != sz)
                 return null;
             return buf;
@@ -342,11 +340,10 @@ namespace Wm {
             int fd = Sys.open (path);
             if (fd < 0)
                 return null;
+            defer Sys.close (fd);
             int sz = Sys.file_size (fd);
-            if (sz <= 0 || sz > 65536) {
-                Sys.close (fd);
+            if (sz <= 0 || sz > 65536)
                 return null;
-            }
             var sb = new StringBuilder ();
             var chunk = new uint8[512];
             int got = 0;
@@ -361,7 +358,6 @@ namespace Wm {
                     sb.append_c ((char) chunk[i]);
                 got += r;
             }
-            Sys.close (fd);
             if (got != sz)
                 return null;
             return sb.str;
@@ -508,14 +504,6 @@ namespace Wm {
                         Sys.kill (w.ext_tid);
                         w.ext_tid = -1;
                     }
-                    if (w.ext_file.length > 0) {
-                        Sys.unlink (w.ext_file);
-                        w.ext_file = "";
-                    }
-                    if (w.ext_ev_file.length > 0) {
-                        Sys.unlink (w.ext_ev_file);
-                        w.ext_ev_file = "";
-                    }
                 }
                 release_shared (w);
             }
@@ -529,7 +517,7 @@ namespace Wm {
             bool had_motion = false;
             int mot_x = 0;
             int mot_y = 0;
-            for (int i = 0; i < 32; i++) {
+            loop (32) {
                 var ev = screen.poll_event ();
                 if (ev.type == EventType.NONE)
                     break;
@@ -608,12 +596,17 @@ namespace Wm {
                     screen.present_rect (last[i * 4 + 0], last[i * 4 + 1], last[i * 4 + 2], last[i * 4 + 3]);
             }
             blit_ticks = blit_ticks + (Sys.ticks () - t_blit0);
+            // The pixels of the frames sampled this pass are now on screen, so
+            // the client may reuse those planes. Acking after the blit (and not
+            // when the header was read) is what makes the double buffer safe.
+            ack_sampled_frames ();
             frames = frames + 1;
             return !quit;
         }
 
         // --- damage tracking ------------------------------------------
 
+        [NoAlloc]
         public void damage (int x, int y, int w, int h) {
             if (dmg_full || w <= 0 || h <= 0)
                 return;
@@ -662,6 +655,7 @@ namespace Wm {
             ndmg = ndmg + 1;
         }
 
+        [NoAlloc]
         public void damage_window (int id) {
             var w = find (id);
             if (w == null)
@@ -669,12 +663,15 @@ namespace Wm {
             damage (w.x - 2, w.y - 2, w.w + SHADOW + 4, w.h + SHADOW + 4);
         }
 
+        [NoAlloc]
         public void damage_full () {
             dmg_full = true;
             ndmg = 0;
         }
 
+        [NoAlloc]
         public bool damage_is_full () { return dmg_full; }
+        [NoAlloc]
         public int damage_count () { return ndmg; }
 
         private void clear_damage () {
@@ -725,6 +722,7 @@ namespace Wm {
             clear_damage ();
         }
 
+        [NoAlloc]
         private void damage_cursor_at (int mx, int my) {
             if (cursor_svg_ok) {
                 int x = mx - cursor_hot_x + cursor_min_x - 2;
@@ -787,6 +785,7 @@ namespace Wm {
 
         // Culling: a window (or a bar) that does not touch the current clip is
         // skipped entirely, so repainting one damage rect costs only that rect.
+        [NoAlloc]
         private static bool rect_hits (Context cr, int x, int y, int w, int h) {
             if (x + w <= cr.clip_left () || x >= cr.clip_right ())
                 return false;
@@ -812,6 +811,7 @@ namespace Wm {
 
         // --- model ----------------------------------------------------
 
+        [NoAlloc]
         public int count () {
             int n = 0;
             for (int i = 0; i < wins.length; i++) {
@@ -821,6 +821,7 @@ namespace Wm {
             return n;
         }
 
+        [NoAlloc]
         public Win? find (int id) {
             for (int i = 0; i < wins.length; i++) {
                 if (wins[i].id == id)
@@ -829,6 +830,7 @@ namespace Wm {
             return null;
         }
 
+        [NoAlloc]
         public Win? nth (int idx) {
             int n = 0;
             for (int i = 0; i < wins.length; i++) {
@@ -842,11 +844,13 @@ namespace Wm {
             return null;
         }
 
+        [NoAlloc]
         public Win? top_win () {
             Win? best = null;
             int bestz = -1;
-            for (int i = 0; i < wins.length; i++) {
-                var w = wins[i];
+            // The array is creation-ordered, not z-ordered, so every window is
+            // still visited; newest first matches the order windows are added.
+            inverse_foreach (var w in wins) {
                 if (!w.alive)
                     continue;
                 if (w.z > bestz) {
@@ -857,11 +861,11 @@ namespace Wm {
             return best;
         }
 
+        [NoAlloc]
         public Win? top_at (int px, int py) {
             Win? best = null;
             int bestz = -1;
-            for (int i = 0; i < wins.length; i++) {
-                var w = wins[i];
+            inverse_foreach (var w in wins) {
                 if (!w.alive)
                     continue;
                 if (!w.contains (px, py))
@@ -874,10 +878,19 @@ namespace Wm {
             return best;
         }
 
-        public int wx (int id) { int v = 0; var w = find (id); if (w != null) v = w.x; return v; }
-        public int wy (int id) { int v = 0; var w = find (id); if (w != null) v = w.y; return v; }
-        public int ww (int id) { int v = 0; var w = find (id); if (w != null) v = w.w; return v; }
-        public int wh (int id) { int v = 0; var w = find (id); if (w != null) v = w.h; return v; }
+        // Whole geometry in a single window lookup, for callers that need more
+        // than one field. The four accessors below keep their old signatures.
+        public (int, int, int, int) rect (int id) {
+            var w = find (id);
+            if (w == null)
+                return (0, 0, 0, 0);
+            return (w.x, w.y, w.w, w.h);
+        }
+
+        public int wx (int id) { var (x, _y, _w, _h) = rect (id); return x; }
+        public int wy (int id) { var (_x, y, _w, _h) = rect (id); return y; }
+        public int ww (int id) { var (_x, _y, w, _h) = rect (id); return w; }
+        public int wh (int id) { var (_x, _y, _w, h) = rect (id); return h; }
         public bool alive (int id) { var w = find (id); return (w != null) ? w.alive : false; }
         public bool maximized (int id) { var w = find (id); return (w != null) ? w.maximized : false; }
 
@@ -904,6 +917,14 @@ namespace Wm {
         public void focus (int id) {
             if (find (id) == null)
                 return;
+            if (focused_id != id) {
+                var prev = find (focused_id);
+                if (prev != null && prev.alive && prev.kind == Kind.EXT)
+                    prev.push_ext_event (SharedSurface.EV_FOCUS_OUT, 0, 0, 0);
+                var next = find (id);
+                if (next != null && next.kind == Kind.EXT)
+                    next.push_ext_event (SharedSurface.EV_FOCUS_IN, 0, 0, 0);
+            }
             focused_id = id;
             raise (id);
         }
@@ -915,17 +936,14 @@ namespace Wm {
             if (w.kind == Kind.TERMINAL && w.term != null)
                 w.term.cancel_proc ();
             if (w.kind == Kind.EXT) {
-                // Keep ext_tid: the reaper releases the shared block only after
-                // the child actually stopped, because it still maps those frames.
-                if (w.ext_tid > 0)
-                    Sys.kill (w.ext_tid);
-                if (w.ext_file.length > 0) {
-                    Sys.unlink (w.ext_file);
-                    w.ext_file = "";
-                }
-                if (w.ext_ev_file.length > 0) {
-                    Sys.unlink (w.ext_ev_file);
-                    w.ext_ev_file = "";
+                // Ask the client first so it can run its own close path (flush
+                // files, fire close_request). The reaper kills it if it is still
+                // around after CLOSE_GRACE frames, because a client may still be
+                // mapping the block.
+                if (!w.closing) {
+                    w.closing = true;
+                    w.close_deadline = frames + CLOSE_GRACE;
+                    w.push_ext_event (SharedSurface.EV_CLOSE, 0, 0, 0);
                 }
             }
             w.alive = false;
@@ -996,7 +1014,9 @@ namespace Wm {
         }
 
         // Gala/GNOME-style tiling: Super+Left/Right fill half the work area.
-        public void snap (int id, int side) {
+        public void snap (int id, int side)
+            requires (side == LAYOUT_LEFT || side == LAYOUT_RIGHT)
+        {
             var w = find (id);
             if (w == null)
                 return;
@@ -1039,7 +1059,10 @@ namespace Wm {
             return (w != null) ? w.layout_state : LAYOUT_NORMAL;
         }
 
-        public int clamp_x (int x, int w) {
+        [NoAlloc]
+        public int clamp_x (int x, int w)
+            requires (w > 0)
+        {
             int minx = -(w - 80);
             if (x < minx)
                 return minx;
@@ -1048,7 +1071,10 @@ namespace Wm {
             return x;
         }
 
-        public int clamp_y (int y, int h) {
+        [NoAlloc]
+        public int clamp_y (int y, int h)
+            requires (h > 0)
+        {
             if (y < TOP_H)
                 return TOP_H;
             if (y > SCREEN_H - DOCK_H - 24)
@@ -1080,20 +1106,16 @@ namespace Wm {
                 if (ch < 64) ch = 64;
                 Sys.setenv ("PLANET_WIN_W", @"$cw");
                 Sys.setenv ("PLANET_WIN_H", @"$ch");
-                if (attach_shared_surface (id, 0, cw, ch)) {
-                    // The client draws straight into the shared block and the
-                    // input ring lives in the same header, so neither the frame
-                    // nor an event needs a file.
-                    Sys.unsetenv ("PLANET_WIN_FILE");
-                    Sys.unsetenv ("PLANET_WIN_EV");
-                    Sys.setenv ("PLANET_WIN_SHM", @"$(win.ext_shm)");
-                } else {
-                    Sys.unsetenv ("PLANET_WIN_SHM");
-                    win.ext_file = @"/tmp/_comp_w$id.argb";
-                    win.ext_ev_file = @"/tmp/_comp_e$id.evt";
-                    Sys.setenv ("PLANET_WIN_FILE", win.ext_file);
-                    Sys.setenv ("PLANET_WIN_EV", win.ext_ev_file);
+                if (!attach_shared_surface (id, cw, ch)) {
+                    // The shared block is the only transport; without it the
+                    // window would never paint, so drop it instead of spawning a
+                    // client that cannot talk to the compositor.
+                    win.alive = false;
+                    return -1;
                 }
+                // The client draws straight into the shared block and the input
+                // ring lives in the same header: no file, no syscall per frame.
+                Sys.setenv ("PLANET_WIN_SHM", @"$(win.ext_shm)");
                 win.ext_tid = Sys.spawn (exec_path, "");
                 // A2: the client may map the surface only because this grant
                 // lists it; the address in PLANET_WIN_SHM is just a hint.
@@ -1103,46 +1125,68 @@ namespace Wm {
             return id;
         }
 
-        // Allocates (base == 0) or adopts (base != 0) the block a client draws
-        // into: one 4 KiB header page plus w*h*4 pixel bytes, identity mapped so
-        // the client can attach it with SYS_MAP_USER_AT. A caller-supplied base
-        // is what the self-test uses to feed a surface it owns.
-        public bool attach_shared_surface (int id, int shm_base, int w, int h) {
+        // Allocates the block a client draws into: one 4 KiB header page plus
+        // one or two w*h*4 pixel planes, identity mapped so the client can
+        // attach it with SYS_MAP_USER_AT.
+        public bool attach_shared_surface (int id, int w, int h)
+            requires (id > 0 && w >= 64 && h >= 64)
+        {
             var win = find (id);
             if (win == null || w < 64 || h < 64)
                 return false;
-            int bytes = SharedSurface.bytes_for (w, h);
-            int pages = SharedSurface.pages_for (w, h);
-            if (bytes <= 0 || pages <= 0 || pages > 1024)
+            // Two planes give the client a frame it can draw while the
+            // compositor reads the other one; a block too big for two planes
+            // falls back to one and the client then never flips.
+            int planes = SharedSurface.max_planes (w, h);
+            if (planes <= 0)
                 return false;
-            int shm = shm_base;
-            if (shm == 0) {
-                shm = Sys.alloc_pages (pages);
-                if (shm <= 0)
-                    return false;
-            } else if (Sys.map_user_at (shm, bytes) != 0) {
+            int bytes = SharedSurface.bytes_for_planes (w, h, planes);
+            int pages = SharedSurface.pages_for_planes (w, h, planes);
+            if (bytes <= 0 || pages <= 0)
                 return false;
-            }
+            int shm = Sys.alloc_pages (pages);
+            if (shm <= 0)
+                return false;
+            int px = shm + SharedSurface.pixel_offset ();
             Unsafe.poke32 (shm + SharedSurface.OFF_MAGIC, SharedSurface.MAGIC);
             Unsafe.poke32 (shm + SharedSurface.OFF_WIDTH, w);
             Unsafe.poke32 (shm + SharedSurface.OFF_HEIGHT, h);
             Unsafe.poke32 (shm + SharedSurface.OFF_SEQ, 0);
+            Unsafe.poke32 (shm + SharedSurface.OFF_FB_ACK, 0);
+            Unsafe.poke32 (shm + SharedSurface.OFF_PLANES, planes);
+            Unsafe.poke32 (shm + SharedSurface.OFF_PLANE, 0);
             Unsafe.poke32 (shm + SharedSurface.OFF_DX, 0);
             Unsafe.poke32 (shm + SharedSurface.OFF_DY, 0);
             Unsafe.poke32 (shm + SharedSurface.OFF_DW, w);
             Unsafe.poke32 (shm + SharedSurface.OFF_DH, h);
             Unsafe.poke32 (shm + SharedSurface.OFF_DCOUNT, 1);
+            Unsafe.poke32 (shm + SharedSurface.OFF_TITLE_SEQ, 0);
+            Unsafe.poke32 (shm + SharedSurface.OFF_TITLE_LEN, 0);
+            Unsafe.poke32 (shm + SharedSurface.OFF_MIN_W, 0);
+            Unsafe.poke32 (shm + SharedSurface.OFF_MIN_H, 0);
+            Unsafe.poke32 (shm + SharedSurface.OFF_MAX_W, 0);
+            Unsafe.poke32 (shm + SharedSurface.OFF_MAX_H, 0);
+            Unsafe.poke32 (shm + SharedSurface.OFF_FLAGS, 0);
             Unsafe.poke32 (shm + SharedSurface.OFF_EV_SEQ, 0);
             Unsafe.poke32 (shm + SharedSurface.OFF_EV_ACK, 0);
             win.ext_shm = shm;
-            win.ext_shm_px = shm + SharedSurface.pixel_offset ();
+            win.ext_shm_px = px;
             win.ext_shm_pages = pages;
+            win.ext_planes = planes;
+            win.ext_sampled_plane = 0;
+            win.ext_seq_sampled = 0;
+            win.title_seq = 0;
             // A2: the frames are ours, so they can be granted. The client maps
             // them through the ACL instead of naming a physical address.
             win.ext_grant = Sys.grant (shm, bytes);
             if (win.ext_grant > 0 && win.ext_tid > 0)
                 Sys.grant_share (win.ext_grant, win.ext_tid);
-            win.ext_shm_surf = new ImageSurface.wrap (win.ext_shm_px, w, h);
+            win.ext_shm_surf0 = new ImageSurface.wrap (px, w, h);
+            win.ext_shm_surf1 = null;
+            win.ext_shm_surf = win.ext_shm_surf0;
+            if (planes > 1)
+                win.ext_shm_surf1 = new ImageSurface.wrap (
+                    px + w * h * 4, w, h);
             win.ext_seq = 0;
             return true;
         }
@@ -1160,7 +1204,28 @@ namespace Wm {
             w.ext_shm = 0;
             w.ext_shm_px = 0;
             w.ext_shm_pages = 0;
+            w.ext_planes = 1;
             w.ext_shm_surf = null;
+            w.ext_shm_surf0 = null;
+            w.ext_shm_surf1 = null;
+        }
+
+        // Publishes the frame the compositor just finished drawing, which lets
+        // the client flip back to that plane. Only meaningful when the block has
+        // two planes; a single-plane client never waits on it.
+        [NoAlloc]
+        private void ack_sampled_frames () {
+            for (int i = 0; i < wins.length; i++) {
+                var w = wins[i];
+                if (!w.alive || w.ext_shm == 0 || w.ext_seq_sampled == 0)
+                    continue;
+                if (w.ext_planes < 2)
+                    continue;
+                if (w.ext_seq_sampled == Unsafe.peek32 (w.ext_shm + SharedSurface.OFF_FB_ACK))
+                    continue;
+                Unsafe.mfence ();
+                Unsafe.poke32 (w.ext_shm + SharedSurface.OFF_FB_ACK, w.ext_seq_sampled);
+            }
         }
 
         // Reclaims blocks whose window is closed once the child stopped running.
@@ -1170,9 +1235,19 @@ namespace Wm {
                 if (w.alive || w.ext_shm == 0)
                     continue;
                 if (w.ext_tid > 0) {
-                    if (Sys.wait_nb (w.ext_tid) == -2)
-                        continue;
-                    w.ext_tid = -1;
+                    if (Sys.wait_nb (w.ext_tid) == -2) {
+                        // Still running: a polite EV_CLOSE gets a grace period,
+                        // then the process is killed because it keeps the frames
+                        // mapped in its own address space.
+                        if (w.closing && frames > w.close_deadline) {
+                            Sys.kill (w.ext_tid);
+                            w.ext_tid = -1;
+                        } else {
+                            continue;
+                        }
+                    } else {
+                        w.ext_tid = -1;
+                    }
                 }
                 release_shared (w);
             }
@@ -1180,46 +1255,90 @@ namespace Wm {
 
         // Damages only the rectangle the client published, so a keystroke
         // repaints one editor line instead of the whole window frame.
-        private void damage_content (Win w, int dx, int dy, int dw, int dh) {
+        [NoAlloc]
+        private void damage_content (Win w, int dx, int dy, int dw, int dh)
+            requires (dw > 0 && dh > 0)
+        {
             damage (w.x + BORDER + dx, w.content_y () + dy, dw, dh);
         }
 
+        // Every word below is written by the client, so nothing is trusted:
+        // the header has to describe the surface the compositor allocated, the
+        // rectangle count is bounded, and each rectangle is clamped to the
+        // surface with 64-bit arithmetic so a hostile dx/dw cannot overflow
+        // into a negative-size damage region.
+        [NoAlloc]
         private void poll_shared_surface (Win w) {
             int shm = w.ext_shm;
-            if (Unsafe.peek32 (shm + SharedSurface.OFF_MAGIC) != SharedSurface.MAGIC)
+            if (shm == 0)
                 return;
-            int seq = Unsafe.peek32 (shm + SharedSurface.OFF_SEQ);
+            // Hoisted so the offsets are plain ints here: the [NoAlloc] checker
+            // cannot type imported class constants, and `shm + Const` would be
+            // treated as a possible string concatenation.
+            int o_magic = SharedSurface.OFF_MAGIC;
+            int o_width = SharedSurface.OFF_WIDTH;
+            int o_height = SharedSurface.OFF_HEIGHT;
+            int o_seq = SharedSurface.OFF_SEQ;
+            int o_n = SharedSurface.OFF_DCOUNT;
+            int o_plane = SharedSurface.OFF_PLANE;
+            if (w.ext_shm_px - shm != SharedSurface.pixel_offset ())
+                return;
+            var surf = w.ext_shm_surf;
+            if (surf == null)
+                return;
+            if (Unsafe.peek32 (shm + o_magic) != SharedSurface.MAGIC)
+                return;
+            int seq = Unsafe.peek32 (shm + o_seq);
             if (seq == 0 || seq == w.ext_seq)
                 return;
             Unsafe.mfence ();
-            w.ext_seq = seq;
-            int n = Unsafe.peek32 (shm + SharedSurface.OFF_DCOUNT);
+            int sw = surf.width;
+            int sh = surf.height;
+            if (sw < 64 || sh < 64 || sw > SCREEN_W || sh > SCREEN_H)
+                return;
+            if (Unsafe.peek32 (shm + o_width) != sw
+                    || Unsafe.peek32 (shm + o_height) != sh)
+                return;
+            int n = Unsafe.peek32 (shm + o_n);
             if (n <= 0 || n > SharedSurface.MAX_RECTS)
-                n = 1;
+                return;
+            // The frame lives in the plane the client published. Reading the
+            // wrong one is what produced torn frames with a single buffer.
+            int plane = Unsafe.peek32 (shm + o_plane);
+            if (plane < 0 || plane >= w.ext_planes)
+                plane = 0;
+            var drawn = (plane == 1) ? w.ext_shm_surf1 : w.ext_shm_surf0;
+            if (drawn == null)
+                return;
+            w.ext_sampled_plane = plane;
+            w.ext_shm_surf = drawn;
+            w.ext_seq = seq;
+            w.ext_seq_sampled = seq;
             for (int i = 0; i < n; i++) {
-                int off = shm + SharedSurface.rect_off (i);
-                int dx = Unsafe.peek32 (off + 0);
-                int dy = Unsafe.peek32 (off + 4);
-                int dw = Unsafe.peek32 (off + 8);
-                int dh = Unsafe.peek32 (off + 12);
-                if (dx < 0) {
-                    dw = dw + dx;
-                    dx = 0;
-                }
-                if (dy < 0) {
-                    dh = dh + dy;
-                    dy = 0;
-                }
-                if (w.ext_shm_surf != null) {
-                    if (dx + dw > w.ext_shm_surf.width)
-                        dw = w.ext_shm_surf.width - dx;
-                    if (dy + dh > w.ext_shm_surf.height)
-                        dh = w.ext_shm_surf.height - dy;
-                }
-                if (dw <= 0 || dh <= 0)
+                int rel = SharedSurface.rect_off (i);
+                int off = shm + rel;
+                int64 x0 = Unsafe.peek32 (off + 0);
+                int64 y0 = Unsafe.peek32 (off + 4);
+                int64 x1 = Unsafe.peek32 (off + 8);
+                int64 y1 = Unsafe.peek32 (off + 12);
+                x1 += x0;
+                y1 += y0;
+                if (x0 < 0)
+                    x0 = 0;
+                if (y0 < 0)
+                    y0 = 0;
+                if (x1 > sw)
+                    x1 = sw;
+                if (y1 > sh)
+                    y1 = sh;
+                if (x1 <= x0 || y1 <= y0)
                     continue;
-                w.ext_rects = w.ext_rects + 1;
-                w.ext_damage_px = w.ext_damage_px + dw * dh;
+                int dx = (int) x0;
+                int dy = (int) y0;
+                int dw = (int) (x1 - x0);
+                int dh = (int) (y1 - y0);
+                w.ext_rects += 1;
+                w.ext_damage_px += dw * dh;
                 w.ext_last_dx = dx;
                 w.ext_last_dy = dy;
                 w.ext_last_dw = dw;
@@ -1235,11 +1354,6 @@ namespace Wm {
             reap_shared_surfaces ();
         }
 
-        private static int le32 (uint8[] b, int off) {
-            return ((int) b[off]) | (((int) b[off + 1]) << 8)
-                | (((int) b[off + 2]) << 16) | (((int) b[off + 3]) << 24);
-        }
-
         private void poll_ext_surfaces () {
             for (int i = 0; i < wins.length; i++) {
                 var w = wins[i];
@@ -1249,47 +1363,90 @@ namespace Wm {
                     if (w.term.poll_proc ())
                         damage_window (w.id);
                 }
-                if (w.kind != Kind.EXT || (w.ext_file.length == 0 && w.ext_shm == 0))
+                if (w.kind != Kind.EXT || w.ext_shm == 0)
                     continue;
                 if (w.ext_tid > 0) {
                     int rc = Sys.wait_nb (w.ext_tid);
                     if (rc != -2)
                         w.ext_tid = -1;
                 }
-                if (w.ext_shm != 0) {
-                    poll_shared_surface (w);
-                    continue;
-                }
-                int fd = Sys.open (w.ext_file);
-                if (fd < 0)
-                    continue;
-                int hn = Sys.read (fd, ext_hdr, 16);
-                if (hn == 16 && le32 (ext_hdr, 0) == 0x5057494E) {
-                    int sw = le32 (ext_hdr, 4);
-                    int sh = le32 (ext_hdr, 8);
-                    int seq = le32 (ext_hdr, 12);
-                    if (seq != 0 && seq != w.ext_seq && sw >= 64 && sw <= SCREEN_W && sh >= 64 && sh <= SCREEN_H) {
-                        if (w.ext_surf == null || w.ext_surf.width != sw || w.ext_surf.height != sh)
-                            w.ext_surf = new ImageSurface (Format.ARGB32, sw, sh);
-                        int total = sw * sh * 4;
-                        int off = 0;
-                        while (off < total) {
-                            int chunk = total - off;
-                            if (chunk > 65536)
-                                chunk = 65536;
-                            int r = Sys.sys (7, fd, w.ext_surf.buf_addr + off, chunk);
-                            if (r <= 0)
-                                break;
-                            off = off + r;
-                        }
-                        if (off == total) {
-                            w.ext_seq = seq;
-                            damage_window (w.id);
-                        }
-                    }
-                }
-                Sys.close (fd);
+                poll_shared_surface (w);
+                sync_client_state (w);
             }
+        }
+
+        // Copies the metadata half of the header (title, size limits and the
+        // client's close/resize requests) into the window model. It runs only
+        // when a serial changed, so the title string is built at most once per
+        // rename and never in the frame path.
+        private void sync_client_state (Win w) {
+            int shm = w.ext_shm;
+            if (shm == 0)
+                return;
+            int tseq = Unsafe.peek32 (shm + SharedSurface.OFF_TITLE_SEQ);
+            if (tseq != 0 && tseq != w.title_seq) {
+                w.title_seq = tseq;
+                int len = Unsafe.peek32 (shm + SharedSurface.OFF_TITLE_LEN);
+                if (len < 0)
+                    len = 0;
+                if (len > SharedSurface.TITLE_BYTES)
+                    len = SharedSurface.TITLE_BYTES;
+                // The title lives inside the header page, so reading a word at
+                // the last byte cannot leave the block.
+                var sb = new StringBuilder ();
+                for (int i = 0; i < len; i++) {
+                    int c = Unsafe.peek32 (shm + SharedSurface.OFF_TITLE + i) & 0xFF;
+                    if (c == 0)
+                        break;
+                    sb.append_c ((char) c);
+                }
+                if (sb.len > 0) {
+                    w.title = sb.str;
+                    damage_window (w.id);
+                }
+            }
+            w.min_w = Unsafe.peek32 (shm + SharedSurface.OFF_MIN_W);
+            w.min_h = Unsafe.peek32 (shm + SharedSurface.OFF_MIN_H);
+            w.max_w = Unsafe.peek32 (shm + SharedSurface.OFF_MAX_W);
+            w.max_h = Unsafe.peek32 (shm + SharedSurface.OFF_MAX_H);
+            int flags = Unsafe.peek32 (shm + SharedSurface.OFF_FLAGS);
+            if ((flags & SharedSurface.FLAG_RESIZE) != 0) {
+                int rw = Unsafe.peek32 (shm + SharedSurface.OFF_REQ_W);
+                int rh = Unsafe.peek32 (shm + SharedSurface.OFF_REQ_H);
+                Unsafe.poke32 (shm + SharedSurface.OFF_FLAGS,
+                               flags & ~SharedSurface.FLAG_RESIZE);
+                apply_resize_request (w, rw, rh);
+            }
+            if ((flags & SharedSurface.FLAG_CLOSE) != 0) {
+                Unsafe.poke32 (shm + SharedSurface.OFF_FLAGS,
+                               flags & ~SharedSurface.FLAG_CLOSE);
+                close_win (w.id);
+            }
+        }
+
+        // Client-requested content size: the surface is not reallocated, the
+        // window chrome is simply fitted around the size the client asked for.
+        private void apply_resize_request (Win w, int cw, int ch) {
+            if (cw < 64)
+                cw = 64;
+            if (ch < 64)
+                ch = 64;
+            if (w.max_w > 0 && cw > w.max_w)
+                cw = w.max_w;
+            if (w.max_h > 0 && ch > w.max_h)
+                ch = w.max_h;
+            int nw = cw + 2 * BORDER;
+            int nh = ch + TITLE_H + 2 * BORDER;
+            if (w.x + nw > SCREEN_W)
+                nw = SCREEN_W - w.x;
+            if (w.y + nh > SCREEN_H - DOCK_H)
+                nh = SCREEN_H - DOCK_H - w.y;
+            if (nw < 64 + 2 * BORDER || nh < 64 + TITLE_H + 2 * BORDER)
+                return;
+            damage_window (w.id);
+            w.w = nw;
+            w.h = nh;
+            damage_window (w.id);
         }
 
         private void flush_pending_gui (Win w) {
@@ -1378,10 +1535,20 @@ namespace Wm {
                 var rw = find (resize_id);
                 if (rw != null && !rw.maximized) {
                     damage_window (resize_id);
+                    // The client's advertised limits bound the drag: a dialog
+                    // that asked for 320x240 cannot be stretched to 900px.
                     int nw = px - rw.x;
                     int nh = py - rw.y;
                     if (nw < 220) nw = 220;
                     if (nh < 140) nh = 140;
+                    if (rw.min_w > 0 && nw < rw.min_w + 2 * BORDER)
+                        nw = rw.min_w + 2 * BORDER;
+                    if (rw.min_h > 0 && nh < rw.min_h + TITLE_H + 2 * BORDER)
+                        nh = rw.min_h + TITLE_H + 2 * BORDER;
+                    if (rw.max_w > 0 && nw > rw.max_w + 2 * BORDER)
+                        nw = rw.max_w + 2 * BORDER;
+                    if (rw.max_h > 0 && nh > rw.max_h + TITLE_H + 2 * BORDER)
+                        nh = rw.max_h + TITLE_H + 2 * BORDER;
                     if (rw.x + nw > SCREEN_W) nw = SCREEN_W - rw.x;
                     if (rw.y + nh > SCREEN_H - DOCK_H) nh = SCREEN_H - DOCK_H - rw.y;
                     rw.w = nw;
@@ -1390,18 +1557,33 @@ namespace Wm {
                 }
                 return;
             }
+            // Enter/leave follow the window under the pointer, so a Gtk client
+            // can highlight a button or drop a hover state.
+            var under = top_at (px, py);
+            int uid = (under != null && under.kind == Kind.EXT) ? under.id : 0;
+            if (uid != hover_id) {
+                var old = find (hover_id);
+                if (old != null && old.alive && old.kind == Kind.EXT) {
+                    old.push_ext_event (SharedSurface.EV_LEAVE, 0, 0, 0);
+                    damage_window (old.id);
+                }
+                hover_id = uid;
+                if (under != null && uid != 0) {
+                    under.push_ext_event (SharedSurface.EV_ENTER,
+                                          px - (under.x + BORDER),
+                                          py - under.content_y (), 0);
+                }
+            }
             var fw = find (focused_id);
             if (fw != null && (fw.kind == Kind.GTK || fw.kind == Kind.FILES) && fw.gtk_root != null) {
                 if (fw.gtk_root.on_pointer_motion (px, py))
                     damage_window (fw.id);
             } else if (fw != null && fw.kind == Kind.EXT) {
-                // The shared ring takes every sample; the file transport still
-                // skips alternate frames to halve its syscalls.
-                if (fw.ext_shm != 0 || (frames & 1) == 0) {
-                    if (px >= fw.x + BORDER && px < fw.x + fw.w - BORDER
-                        && py >= fw.content_y () && py < fw.y + fw.h - BORDER) {
-                        fw.push_ext_event (4, px - (fw.x + BORDER), py - fw.content_y (), 0);
-                    }
+                if (px >= fw.x + BORDER && px < fw.x + fw.w - BORDER
+                    && py >= fw.content_y () && py < fw.y + fw.h - BORDER) {
+                    fw.push_ext_event (SharedSurface.EV_MOTION,
+                                       px - (fw.x + BORDER),
+                                       py - fw.content_y (), 0);
                 }
             }
         }
@@ -2114,8 +2296,6 @@ namespace Wm {
                 cr.fill ();
                 if (w.ext_shm_surf != null) {
                     cr.blit_surface (w.ext_shm_surf, cx, cy, cw, ch);
-                } else if (w.ext_surf != null) {
-                    cr.blit_surface (w.ext_surf, cx, cy, cw, ch);
                 } else {
                     // Titanium Mist (#8B9BB0)
                     cr.set_source_rgb (0.600, 0.600, 0.615);
