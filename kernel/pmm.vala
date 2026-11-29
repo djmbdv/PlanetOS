@@ -62,6 +62,22 @@ namespace Planet.Kernel {
         // 16 bits per frame: 2 bytes x MAX_FRAMES.
         private const int META_SIZE = MAX_FRAMES * 2;
 
+        // Contiguous surface arena. A compositor surface is a flat pixel buffer
+        // on both sides (the WM wraps it, the client maps it as one block), so it
+        // has to be physically contiguous. The buddy allocator serves that only
+        // while a large block is still free, and after a few windows are opened
+        // and closed the biggest free block is well under a full-screen surface
+        // (a maximized 1280x720 double buffer is ~6.5 MiB). A slice is therefore
+        // set aside at boot, while the pool is still unfragmented, and handed out
+        // from a bitmap with first-fit: four times smaller blocks never fail.
+        private static int arena_start = 0;   // first arena frame
+        private static int arena_pages = 0;   // frames in the arena, 0 = none
+        private const int ARENA_BITS = KernelLayout.SURFACE_ARENA_BITS;
+        // Largest slice worth taking: 32 MiB, which covers four maximized
+        // windows with two planes each.
+        private const int ARENA_WANT = 8192;
+        private const int ARENA_MIN = 1024;
+
         private const int META_BASE = KernelLayout.PMM_BITMAP;
         private const int AVAIL_BASE = META_BASE + META_SIZE;
         private const int FIB_BASE = AVAIL_BASE + 0x100;
@@ -236,6 +252,7 @@ namespace Planet.Kernel {
                     add_free_range (bot3, pmm_total_frames);
                 }
             }
+            reserve_arena ();
         }
 
         // Split block `frame` of `order` into 1-page leaves for the first `want` pages
@@ -259,6 +276,102 @@ namespace Planet.Kernel {
             }
         }
 
+        // --- contiguous surface arena --------------------------------------
+
+        // 32-bit words of 32 frames each; the bitmap lives in the kernel window.
+        [NoAlloc]
+        private static bool arena_used (int i) {
+            int w = mmio_read32 (ARENA_BITS + (i >> 5) * 4);
+            return (w & (1 << (i & 31))) != 0;
+        }
+
+        [NoAlloc]
+        private static void arena_set (int i, bool used) {
+            int addr = ARENA_BITS + (i >> 5) * 4;
+            int bit = 1 << (i & 31);
+            int w = mmio_read32 (addr);
+            if (used)
+                w = w | bit;
+            else
+                w = w & ~bit;
+            mmio_write32 (addr, w);
+        }
+
+        // Carves the arena out of the pool. Called once at boot, before anything
+        // has fragmented the free lists.
+        public static void reserve_arena () {
+            int want = ARENA_WANT;
+            while (want >= ARENA_MIN) {
+                int addr = alloc_contiguous (want);
+                if (addr > 0) {
+                    arena_start = addr / PAGE_SIZE;
+                    arena_pages = want;
+                    for (int k = 0; k < KernelLayout.SURFACE_ARENA_BITS_SIZE / 4; k++)
+                        mmio_write32 (ARENA_BITS + k * 4, 0);
+                    print (@"pmm:arena base=$addr pages=$want\n");
+                    return;
+                }
+                want = want / 2;
+            }
+            print ("pmm:arena none\n");
+        }
+
+        [NoAlloc]
+        private static bool in_arena (int frame) {
+            // Hoisted into locals: the [NoAlloc] checker cannot type an
+            // expression that adds two class fields and assumes a string
+            // concatenation, which reads as an allocation.
+            int first = arena_start;
+            int count = arena_pages;
+            if (count <= 0)
+                return false;
+            if (frame < first)
+                return false;
+            return frame < first + count;
+        }
+
+        // First fit inside the arena: the surfaces a compositor asks for are few
+        // and large, so a linear scan over the bitmap is cheaper than an index.
+        [NoAlloc]
+        private static int arena_alloc (int num_pages) {
+            int first_frame = arena_start;
+            int count = arena_pages;
+            if (count <= 0 || num_pages <= 0 || num_pages > count)
+                return 0;
+            int run = 0;
+            for (int i = 0; i < count; i++) {
+                if (arena_used (i)) {
+                    run = 0;
+                    continue;
+                }
+                run = run + 1;
+                if (run == num_pages) {
+                    int first = i - num_pages + 1;
+                    for (int k = 0; k < num_pages; k++)
+                        arena_set (first + k, true);
+                    int start_frame = first_frame + first;
+                    // Zeroing a physical frame needs the kernel's own page
+                    // tables: a caller in user CR3 may not have it mapped.
+                    int saved = kernel_cr3_enter ();
+                    for (int k = 0; k < num_pages; k++)
+                        zero_page_4k ((start_frame + k) * PAGE_SIZE);
+                    kernel_cr3_leave (saved);
+                    return start_frame * PAGE_SIZE;
+                }
+            }
+            return 0;
+        }
+
+        [NoAlloc]
+        private static void arena_free (int frame) {
+            int first = arena_start;
+            int count = arena_pages;
+            int i = frame - first;
+            if (i < 0 || i >= count)
+                return;
+            arena_set (i, false);
+        }
+
         public static int alloc_frame () {
             return alloc_contiguous (1);
         }
@@ -269,6 +382,12 @@ namespace Planet.Kernel {
             int frame = phys / PAGE_SIZE;
             if (frame >= pmm_total_frames)
                 return;
+            if (in_arena (frame)) {
+                uint64 saved_irq = cpu_irq_save ();
+                arena_free (frame);
+                cpu_irq_restore (saved_irq);
+                return;
+            }
             uint64 irq = cpu_irq_save ();
             int m = read_meta (frame);
             if (meta_is_free (m)) {
@@ -337,8 +456,13 @@ namespace Planet.Kernel {
             while (j < MAX_ORDER && avail_head (j) == NIL)
                 j = j + 1;
             if (j >= MAX_ORDER) {
-                print (@"pmm:no_block want=$num_pages free=$pmm_free_count\n");
                 cpu_irq_restore (irq);
+                // No single free block that big: the contiguous arena is exactly
+                // for this case (a surface larger than the largest free extent).
+                int av = arena_alloc (num_pages);
+                if (av != 0)
+                    return av;
+                print (@"pmm:no_block want=$num_pages free=$pmm_free_count arena=$arena_pages\n");
                 return 0;
             }
 

@@ -130,9 +130,13 @@ namespace Planet.Kernel {
         // Tasks allowed to map a grant, indexed by handle slot: 64 x 4 tids.
         public const int GRANT_ACL = ALLOC_TABLE + ALLOC_TABLE_SIZE;
         public const int GRANT_ACL_SIZE = 0x400;
+        // One bit per frame of the contiguous surface arena (see Pmm): 32 KiB of
+        // bitmap covers 128 MiB of arena, which is more than the RAM cap.
+        public const int SURFACE_ARENA_BITS = GRANT_ACL + GRANT_ACL_SIZE;
+        public const int SURFACE_ARENA_BITS_SIZE = 0x1000;
         // The PMM metadata is the largest fixed structure (one 16-bit word per
         // 4 KiB frame), so it is placed last: it grows with the RAM cap.
-        public const int PMM_BITMAP = GRANT_ACL + GRANT_ACL_SIZE;    // 1 GiB / 4 KiB frames: Fibonacci buddy meta + tables
+        public const int PMM_BITMAP = SURFACE_ARENA_BITS + SURFACE_ARENA_BITS_SIZE;
         public const int PMM_BITMAP_SIZE = 0x80200;
         public const int WINDOW_END = PMM_BITMAP + PMM_BITMAP_SIZE;
 
@@ -164,6 +168,7 @@ namespace Planet.Kernel {
         private const int R_FXSAVE_AREA = 17;
         private const int R_ALLOC_TABLE = 21;
         private const int R_GRANT_ACL = 22;
+        private const int R_SURFACE_ARENA_BITS = 23;
 
         private static int step (int id, int addr, int size) {
             if (size <= 0 || addr < layout_cursor)
@@ -220,6 +225,8 @@ namespace Planet.Kernel {
             r = step (R_ALLOC_TABLE, ALLOC_TABLE, ALLOC_TABLE_SIZE);
             if (r != 0) return r;
             r = step (R_GRANT_ACL, GRANT_ACL, GRANT_ACL_SIZE);
+            if (r != 0) return r;
+            r = step (R_SURFACE_ARENA_BITS, SURFACE_ARENA_BITS, SURFACE_ARENA_BITS_SIZE);
             if (r != 0) return r;
             r = step (R_PMM_BITMAP, PMM_BITMAP, PMM_BITMAP_SIZE);
             if (r != 0) return r;
