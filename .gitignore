@@ -30,3 +30,13 @@ tools/c2vala/build/
 # c2vala test runner generated artifacts
 tools/c2vala_tests/cases/*/*.exe
 tools/c2vala_tests/cases/*/translated.vala
+
+# c2plan: translator build output
+tools/c2plan/build/
+
+# c2plan test runner generated artifacts
+tools/c2plan_tests/cases/*/*.exe
+tools/c2plan_tests/cases/*/translated.plan
+tools/c2plan_tests/cases/*/translated.vala
+tools/c2plan_tests/cases/*/c2plan_rt.vala
+tools/c2plan_tests/cases/jsmn/jsmn.h
