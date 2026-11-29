@@ -185,14 +185,17 @@ namespace Gdk {
                 return null;
             if (n > SharedSelection.TEXT_BYTES - 1)
                 n = SharedSelection.TEXT_BYTES - 1;
-            var sb = new StringBuilder ();
-            for (int i = 0; i < n; i++) {
-                int c = read_byte (addr, SharedSelection.OFF_TEXT + i);
-                if (c == 0)
-                    break;
-                sb.append_c ((char) c);
-            }
-            return (sb.len > 0) ? sb.str : null;
+            // One string, not a builder: Gdk has to compile without GLib in the
+            // freestanding test, and `substring` is a language builtin.
+            int end = 0;
+            while (end < n && read_byte (addr, SharedSelection.OFF_TEXT + end) != 0)
+                end = end + 1;
+            if (end == 0)
+                return null;
+            var buf = new uint8[end];
+            for (int i = 0; i < end; i++)
+                buf[i] = (uint8) read_byte (addr, SharedSelection.OFF_TEXT + i);
+            return __planc_host_bytes_to_str (buf, end);
         }
 
         // Convenience for demos and tests: the text or "".
