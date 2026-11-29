@@ -1,0 +1,183 @@
+// Lightweight theming for PlanetOS Gtk: named colour slots, not CSS.
+//
+// Widgets ask for a slot (Theme.use (cr, Slot.TEXT)) instead of hardcoding
+// RGB triples, so a whole application can switch palette with one call.
+using Cairo;
+
+namespace Gtk {
+
+    public enum Slot {
+        BASE,         // editor / list background
+        PANEL,        // gutters, side panels
+        RAISED,       // active row, hovered surface
+        LINE,         // separators and borders
+        LINE_HI,      // hovered border
+        DISABLED,     // insensitive text
+        CONTROL,      // control chrome (buttons, handles)
+        SUBTLE,       // secondary text
+        TEXT,         // primary text
+        TEXT_ACTIVE,  // emphasised text (active line number)
+        ACCENT,       // selection / focus
+        WARN,         // warning fill
+        WARN_DIM      // warning pressed / border
+    }
+
+    public class Theme : Object {
+        private static bool is_dark = true;
+        private static bool accent_custom = false;
+        private static double acc_r = 0.0;
+        private static double acc_g = 0.0;
+        private static double acc_b = 0.0;
+
+        public static bool get_dark () {
+            return is_dark;
+        }
+
+        // Switches between the dark and the light palette.
+        public static void set_dark (bool d) {
+            is_dark = d;
+        }
+
+        // Overrides the accent colour of both palettes (r, g, b in 0..1).
+        public static void set_accent (double r, double g, double b) {
+            accent_custom = true;
+            acc_r = r;
+            acc_g = g;
+            acc_b = b;
+        }
+
+        public static void reset_accent () {
+            accent_custom = false;
+        }
+
+        [NoAlloc]
+        public static double red (Slot s) {
+            if (accent_custom && s == Slot.ACCENT)
+                return acc_r;
+            if (is_dark) {
+                switch (s) {
+                    case Slot.BASE: return 0.090;
+                    case Slot.PANEL: return 0.130;
+                    case Slot.RAISED: return 0.175;
+                    case Slot.LINE: return 0.210;
+                    case Slot.LINE_HI: return 0.280;
+                    case Slot.DISABLED: return 0.360;
+                    case Slot.CONTROL: return 0.450;
+                    case Slot.SUBTLE: return 0.600;
+                    case Slot.TEXT: return 0.920;
+                    case Slot.TEXT_ACTIVE: return 0.545;
+                    case Slot.ACCENT: return 0.220;
+                    case Slot.WARN: return 0.961;
+                    case Slot.WARN_DIM: return 0.840;
+                    default: return 0.0;
+                }
+            }
+            switch (s) {
+                case Slot.BASE: return 0.985;
+                case Slot.PANEL: return 0.940;
+                case Slot.RAISED: return 0.900;
+                case Slot.LINE: return 0.800;
+                case Slot.LINE_HI: return 0.700;
+                case Slot.DISABLED: return 0.620;
+                case Slot.CONTROL: return 0.700;
+                case Slot.SUBTLE: return 0.380;
+                case Slot.TEXT: return 0.110;
+                case Slot.TEXT_ACTIVE: return 0.060;
+                case Slot.ACCENT: return 0.130;
+                case Slot.WARN: return 0.940;
+                case Slot.WARN_DIM: return 0.800;
+                default: return 0.0;
+            }
+        }
+
+        [NoAlloc]
+        public static double green (Slot s) {
+            if (accent_custom && s == Slot.ACCENT)
+                return acc_g;
+            if (is_dark) {
+                switch (s) {
+                    case Slot.BASE: return 0.090;
+                    case Slot.PANEL: return 0.130;
+                    case Slot.RAISED: return 0.175;
+                    case Slot.LINE: return 0.210;
+                    case Slot.LINE_HI: return 0.280;
+                    case Slot.DISABLED: return 0.360;
+                    case Slot.CONTROL: return 0.455;
+                    case Slot.SUBTLE: return 0.600;
+                    case Slot.TEXT: return 0.920;
+                    case Slot.TEXT_ACTIVE: return 0.608;
+                    case Slot.ACCENT: return 0.592;
+                    case Slot.WARN: return 0.620;
+                    case Slot.WARN_DIM: return 0.540;
+                    default: return 0.0;
+                }
+            }
+            switch (s) {
+                case Slot.BASE: return 0.985;
+                case Slot.PANEL: return 0.940;
+                case Slot.RAISED: return 0.905;
+                case Slot.LINE: return 0.805;
+                case Slot.LINE_HI: return 0.705;
+                case Slot.DISABLED: return 0.620;
+                case Slot.CONTROL: return 0.710;
+                case Slot.SUBTLE: return 0.385;
+                case Slot.TEXT: return 0.115;
+                case Slot.TEXT_ACTIVE: return 0.080;
+                case Slot.ACCENT: return 0.470;
+                case Slot.WARN: return 0.560;
+                case Slot.WARN_DIM: return 0.480;
+                default: return 0.0;
+            }
+        }
+
+        [NoAlloc]
+        public static double blue (Slot s) {
+            if (accent_custom && s == Slot.ACCENT)
+                return acc_b;
+            if (is_dark) {
+                switch (s) {
+                    case Slot.BASE: return 0.094;
+                    case Slot.PANEL: return 0.135;
+                    case Slot.RAISED: return 0.182;
+                    case Slot.LINE: return 0.218;
+                    case Slot.LINE_HI: return 0.290;
+                    case Slot.DISABLED: return 0.370;
+                    case Slot.CONTROL: return 0.470;
+                    case Slot.SUBTLE: return 0.615;
+                    case Slot.TEXT: return 0.925;
+                    case Slot.TEXT_ACTIVE: return 0.690;
+                    case Slot.ACCENT: return 0.941;
+                    case Slot.WARN: return 0.043;
+                    case Slot.WARN_DIM: return 0.035;
+                    default: return 0.0;
+                }
+            }
+            switch (s) {
+                case Slot.BASE: return 0.990;
+                case Slot.PANEL: return 0.950;
+                case Slot.RAISED: return 0.920;
+                case Slot.LINE: return 0.820;
+                case Slot.LINE_HI: return 0.730;
+                case Slot.DISABLED: return 0.640;
+                case Slot.CONTROL: return 0.740;
+                case Slot.SUBTLE: return 0.420;
+                case Slot.TEXT: return 0.130;
+                case Slot.TEXT_ACTIVE: return 0.130;
+                case Slot.ACCENT: return 0.870;
+                case Slot.WARN: return 0.020;
+                case Slot.WARN_DIM: return 0.020;
+                default: return 0.0;
+            }
+        }
+
+        [NoAlloc]
+        public static void use (Context cr, Slot s) {
+            cr.set_source_rgb (red (s), green (s), blue (s));
+        }
+
+        [NoAlloc]
+        public static void use_alpha (Context cr, Slot s, double a) {
+            cr.set_source_rgba (red (s), green (s), blue (s), a);
+        }
+    }
+}

@@ -101,17 +101,17 @@ namespace Gtk {
             double s = (double) sz;
             if (name == "folder" || name == "inode-directory") {
                 // Amber Warning (#F59E0B)
-                cr.set_source_rgb (0.840, 0.540, 0.035);
+                Theme.use (cr, Slot.WARN_DIM);
                 cr.rectangle (x, y + s * 0.15, s * 0.45, s * 0.2);
                 cr.fill ();
-                cr.set_source_rgb (0.961, 0.620, 0.043);
+                Theme.use (cr, Slot.WARN);
                 cr.rectangle (x, y + s * 0.28, s, s * 0.62);
                 cr.fill ();
                 return;
             }
             if (name == "application-x-executable") {
                 // Celestial Cerulean (#3897F0) & Lunar White (#F0F4F8)
-                cr.set_source_rgb (0.220, 0.592, 0.941);
+                Theme.use (cr, Slot.ACCENT);
                 cr.rectangle (x + s * 0.12, y + s * 0.12, s * 0.76, s * 0.76);
                 cr.fill ();
                 cr.set_source_rgb (0.941, 0.957, 0.973);
@@ -120,7 +120,7 @@ namespace Gtk {
                 return;
             }
             // Default document/file icon: Titanium Mist (#8B9BB0) & Slate Atmosphere (#182028)
-            cr.set_source_rgb (0.545, 0.608, 0.690);
+            Theme.use (cr, Slot.TEXT_ACTIVE);
             cr.rectangle (x + s * 0.18, y + s * 0.08, s * 0.64, s * 0.84);
             cr.fill ();
             cr.set_source_rgb (0.094, 0.125, 0.157);

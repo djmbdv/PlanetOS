@@ -1,0 +1,5 @@
+# Headless geometry and state checks for the layout widgets and the theme.
+~saturn:layout checks=20 failures=0
+!saturn: layout FAIL
+~saturn:widgets checks=\d+ failures=0
+!saturn: layout FAIL

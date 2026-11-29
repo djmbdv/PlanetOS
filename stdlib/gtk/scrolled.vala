@@ -205,18 +205,18 @@ namespace Gtk {
                 vbar_metrics (out bar_y, out bar_h, out track, out max_y);
                 int sb_x = x + width - SB_W;
                 // Obsidian Orbit (#0F1419) track
-                cr.set_source_rgba (0.090, 0.090, 0.094, 0.45);
+                Theme.use_alpha (cr, Slot.BASE, 0.45);
                 cr.rectangle ((double) sb_x, (double) y, (double) SB_W, (double) height);
                 cr.fill ();
                 if (sb_dragging)
                     // Celestial Cerulean (#3897F0)
-                    cr.set_source_rgba (0.450, 0.455, 0.470, 0.85);
+                    Theme.use_alpha (cr, Slot.CONTROL, 0.85);
                 else if (sb_hovered)
                     // Titanium Mist (#8B9BB0)
-                    cr.set_source_rgba (0.600, 0.600, 0.615, 0.78);
+                    Theme.use_alpha (cr, Slot.SUBTLE, 0.78);
                 else
                     // Dim Carbon (#526275)
-                    cr.set_source_rgba (0.360, 0.360, 0.370, 0.60);
+                    Theme.use_alpha (cr, Slot.DISABLED, 0.60);
                 cr.rounded_rectangle ((double) (sb_x + 2), (double) (bar_y + 1), (double) (SB_W - 4), (double) (bar_h - 2), 3.0);
                 cr.fill ();
             }
@@ -481,7 +481,7 @@ namespace Gtk {
             if (end_child != null)
                 end_child.render (cr);
             // Stratosphere Line (#26323F)
-            cr.set_source_rgb (0.210, 0.210, 0.218);
+            Theme.use (cr, Slot.LINE);
             if (orientation == Orientation.HORIZONTAL)
                 cr.rectangle ((double) (x + position), (double) y, 4.0, (double) height);
             else
@@ -723,10 +723,10 @@ namespace Gtk {
         public override void measure (out int min_w, out int min_h) {
             int max_w = 160;
             int max_h = 100;
-            for (int i = 0; i < pages.length; i++) {
+            foreach (var item in pages) {
                 int cw = 0;
                 int ch = 0;
-                pages[i].measure (out cw, out ch);
+                item.measure (out cw, out ch);
                 if (cw > max_w) max_w = cw;
                 if (ch > max_h) max_h = ch;
             }
@@ -755,7 +755,7 @@ namespace Gtk {
                 return;
             }
             // Obsidian Orbit (#0F1419) tab strip
-            cr.set_source_rgb (0.090, 0.090, 0.094);
+            Theme.use (cr, Slot.BASE);
             cr.rectangle ((double) x, (double) y, (double) width, (double) tab_h);
             cr.fill ();
             cr.save ();
@@ -767,30 +767,30 @@ namespace Gtk {
                     break;
                 if (i == current_page)
                     // Slate Atmosphere (#182028)
-                    cr.set_source_rgb (0.130, 0.130, 0.135);
+                    Theme.use (cr, Slot.PANEL);
                 else
                     // Obsidian Orbit (#0F1419)
-                    cr.set_source_rgb (0.090, 0.090, 0.094);
+                    Theme.use (cr, Slot.BASE);
                 cr.rectangle ((double) tx, (double) (y + 3), (double) (tab_w - 4), (double) (tab_h - 3));
                 cr.fill ();
                 if (i == current_page) {
                     // Celestial Cerulean (#3897F0)
-                    cr.set_source_rgb (0.450, 0.455, 0.470);
+                    Theme.use (cr, Slot.CONTROL);
                     cr.rectangle ((double) tx, (double) (y + 3), (double) (tab_w - 4), 2.0);
                     cr.fill ();
                 }
                 if (i == current_page)
                     // Lunar White (#F0F4F8)
-                    cr.set_source_rgb (0.920, 0.920, 0.925);
+                    Theme.use (cr, Slot.TEXT);
                 else
                     // Titanium Mist (#8B9BB0)
-                    cr.set_source_rgb (0.600, 0.600, 0.615);
+                    Theme.use (cr, Slot.SUBTLE);
                 TextHelper.draw_text (cr, labels[i], tx + 10, y + 7, 13.0);
                 tx += tab_w;
             }
             cr.restore ();
             // Stratosphere Line (#26323F)
-            cr.set_source_rgb (0.210, 0.210, 0.218);
+            Theme.use (cr, Slot.LINE);
             cr.rectangle ((double) x, (double) (y + tab_h - 1), (double) width, 1.0);
             cr.fill ();
             if (current_page >= 0 && current_page < pages.length)

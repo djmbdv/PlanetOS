@@ -1,0 +1,889 @@
+// Extra layout widgets for PlanetOS Gtk: Grid, Stack, StackSwitcher, Overlay,
+// Expander and Statusbar. Written in Plan: `loop`, `inverse_foreach`,
+// tuples and contracts instead of index plumbing.
+using Cairo;
+
+namespace Gtk {
+
+    // ------------------------------------------------------------------
+    // Grid
+    // ------------------------------------------------------------------
+
+    private class GridCell : Object {
+        public Widget child;
+        public int col;
+        public int row;
+        public int cols;
+        public int rows;
+
+        public GridCell (Widget c, int col, int row, int cols, int rows) {
+            child = c;
+            this.col = col;
+            this.row = row;
+            this.cols = cols;
+            this.rows = rows;
+        }
+    }
+
+    /**
+     * Rows and columns of widgets. Cells may span several tracks; a track
+     * grows when any widget in it has hexpand / vexpand set.
+     */
+    public class Grid : Widget {
+        public int row_spacing = 0;
+        public int column_spacing = 0;
+        public bool row_homogeneous = false;
+        public bool column_homogeneous = false;
+        private GenericArray<GridCell> cells = new GenericArray<GridCell> ();
+
+        public void set_row_spacing (int s) {
+            row_spacing = (s < 0) ? 0 : s;
+            queue_resize ();
+        }
+
+        public void set_column_spacing (int s) {
+            column_spacing = (s < 0) ? 0 : s;
+            queue_resize ();
+        }
+
+        public void set_row_homogeneous (bool h) {
+            row_homogeneous = h;
+            queue_resize ();
+        }
+
+        public void set_column_homogeneous (bool h) {
+            column_homogeneous = h;
+            queue_resize ();
+        }
+
+        public void attach (Widget child, int col, int row, int cols = 1, int rows = 1)
+            requires (col >= 0 && row >= 0 && cols >= 1 && rows >= 1)
+        {
+            cells.add (new GridCell (child, col, row, cols, rows));
+            child.set_parent (this);
+            queue_resize ();
+        }
+
+        public Widget? get_child_at (int col, int row) {
+            foreach (var c in cells) {
+                if (col >= c.col && col < c.col + c.cols && row >= c.row && row < c.row + c.rows)
+                    return c.child;
+            }
+            return null;
+        }
+
+        public bool remove (Widget child) {
+            for (int i = 0; i < cells.length; i++) {
+                if (cells[i].child == child) {
+                    child.unparent ();
+                    cells.remove_index (i);
+                    queue_resize ();
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // Track counts: (columns, rows) covered by the visible cells.
+        private (int, int) extent () {
+            int nc = 0;
+            int nr = 0;
+            foreach (var c in cells) {
+                if (!c.child.visible)
+                    continue;
+                if (c.col + c.cols > nc) nc = c.col + c.cols;
+                if (c.row + c.rows > nr) nr = c.row + c.rows;
+            }
+            return (nc, nr);
+        }
+
+        // Measures every track. Spanning cells only enlarge their first
+        // track when the span is too small, which keeps the pass linear.
+        private void measure_tracks (int nc, int nr, int[] colw, int[] rowh, bool[] cexp, bool[] rexp) {
+            foreach (var c in cells) {
+                if (!c.child.visible)
+                    continue;
+                int cw = 0;
+                int ch = 0;
+                c.child.measure (out cw, out ch);
+                cw += c.child.margin_start + c.child.margin_end;
+                ch += c.child.margin_top + c.child.margin_bottom;
+                if (c.cols == 1 && cw > colw[c.col]) colw[c.col] = cw;
+                if (c.rows == 1 && ch > rowh[c.row]) rowh[c.row] = ch;
+                if (c.child.hexpand) loop_mark (cexp, c.col, c.cols);
+                if (c.child.vexpand) loop_mark (rexp, c.row, c.rows);
+            }
+            foreach (var c in cells) {
+                if (!c.child.visible || (c.cols == 1 && c.rows == 1))
+                    continue;
+                int cw = 0;
+                int ch = 0;
+                c.child.measure (out cw, out ch);
+                cw += c.child.margin_start + c.child.margin_end;
+                ch += c.child.margin_top + c.child.margin_bottom;
+                if (c.cols > 1) {
+                    int have = span_size (colw, c.col, c.cols, column_spacing);
+                    if (cw > have) colw[c.col] += cw - have;
+                }
+                if (c.rows > 1) {
+                    int have = span_size (rowh, c.row, c.rows, row_spacing);
+                    if (ch > have) rowh[c.row] += ch - have;
+                }
+            }
+            if (column_homogeneous) make_even (colw, nc);
+            if (row_homogeneous) make_even (rowh, nr);
+        }
+
+        private static void loop_mark (bool[] flags, int start, int n) {
+            for (int i = start; i < start + n; i++)
+                flags[i] = true;
+        }
+
+        private static int span_size (int[] sizes, int start, int n, int gap) {
+            int total = (n - 1) * gap;
+            for (int i = start; i < start + n; i++)
+                total += sizes[i];
+            return total;
+        }
+
+        private static void make_even (int[] sizes, int n) {
+            int widest = 0;
+            for (int i = 0; i < n; i++) {
+                if (sizes[i] > widest) widest = sizes[i];
+            }
+            for (int i = 0; i < n; i++)
+                sizes[i] = widest;
+        }
+
+        public override void measure (out int min_w, out int min_h) {
+            var (nc, nr) = extent ();
+            min_w = 0;
+            min_h = 0;
+            if (nc == 0 || nr == 0)
+                return;
+            int[] colw = new int[nc];
+            int[] rowh = new int[nr];
+            bool[] cexp = new bool[nc];
+            bool[] rexp = new bool[nr];
+            measure_tracks (nc, nr, colw, rowh, cexp, rexp);
+            min_w = span_size (colw, 0, nc, column_spacing);
+            min_h = span_size (rowh, 0, nr, row_spacing);
+        }
+
+        // Hands the leftover space to the expanding tracks.
+        private static void distribute (int[] sizes, bool[] expand, int n, int gap, int avail) {
+            int extra = avail - span_size (sizes, 0, n, gap);
+            if (extra <= 0)
+                return;
+            int grow = 0;
+            loop_count (expand, n, ref grow);
+            if (grow == 0)
+                return;
+            int share = extra / grow;
+            int rem = extra % grow;
+            for (int i = 0; i < n; i++) {
+                if (!expand[i])
+                    continue;
+                sizes[i] += share + ((rem > 0) ? 1 : 0);
+                if (rem > 0) rem--;
+            }
+        }
+
+        private static void loop_count (bool[] flags, int n, ref int count) {
+            for (int i = 0; i < n; i++) {
+                if (flags[i]) count++;
+            }
+        }
+
+        public override void allocate (int ax, int ay, int aw, int ah) {
+            base.allocate (ax, ay, aw, ah);
+            var (nc, nr) = extent ();
+            if (nc == 0 || nr == 0)
+                return;
+            int[] colw = new int[nc];
+            int[] rowh = new int[nr];
+            bool[] cexp = new bool[nc];
+            bool[] rexp = new bool[nr];
+            measure_tracks (nc, nr, colw, rowh, cexp, rexp);
+            distribute (colw, cexp, nc, column_spacing, width);
+            distribute (rowh, rexp, nr, row_spacing, height);
+
+            int[] colx = new int[nc];
+            int[] rowy = new int[nr];
+            int px = x;
+            for (int i = 0; i < nc; i++) {
+                colx[i] = px;
+                px += colw[i] + column_spacing;
+            }
+            int py = y;
+            for (int i = 0; i < nr; i++) {
+                rowy[i] = py;
+                py += rowh[i] + row_spacing;
+            }
+            foreach (var c in cells) {
+                var w = c.child;
+                if (!w.visible)
+                    continue;
+                int cw = span_size (colw, c.col, c.cols, column_spacing) - w.margin_start - w.margin_end;
+                int ch = span_size (rowh, c.row, c.rows, row_spacing) - w.margin_top - w.margin_bottom;
+                if (cw < 0) cw = 0;
+                if (ch < 0) ch = 0;
+                int mw = 0;
+                int mh = 0;
+                w.measure (out mw, out mh);
+                int aw2 = (w.halign == Align.FILL || mw > cw) ? cw : mw;
+                int ah2 = (w.valign == Align.FILL || mh > ch) ? ch : mh;
+                int ox = colx[c.col] + w.margin_start;
+                int oy = rowy[c.row] + w.margin_top;
+                if (w.halign == Align.CENTER) ox += (cw - aw2) / 2;
+                else if (w.halign == Align.END) ox += cw - aw2;
+                if (w.valign == Align.CENTER) oy += (ch - ah2) / 2;
+                else if (w.valign == Align.END) oy += ch - ah2;
+                w.allocate (ox, oy, aw2, ah2);
+            }
+        }
+
+        public override void draw (Context cr) {
+            foreach (var c in cells)
+                c.child.render (cr);
+        }
+
+        public override void gather_damage () {
+            foreach (var c in cells)
+                hoist_child_damage (c.child);
+        }
+
+        public override void collect_focusables (GenericArray<Widget> out_list) {
+            if (!visible || !sensitive)
+                return;
+            foreach (var c in cells)
+                c.child.collect_focusables (out_list);
+        }
+
+        public override bool handle_key (int key) {
+            if (!visible || !sensitive)
+                return false;
+            foreach (var c in cells) {
+                if (c.child.handle_key (key))
+                    return true;
+            }
+            return false;
+        }
+
+        public override bool on_pointer_motion (int mx, int my) {
+            bool changed = false;
+            foreach (var c in cells) {
+                if (c.child.on_pointer_motion (mx, my))
+                    changed = true;
+            }
+            return changed;
+        }
+
+        public override bool on_pointer_press (int mx, int my, int button) {
+            if (!visible || !sensitive)
+                return false;
+            foreach (var c in cells) {
+                if (c.child.on_pointer_press (mx, my, button))
+                    return true;
+            }
+            return false;
+        }
+
+        public override bool on_pointer_release (int mx, int my, int button) {
+            bool hit = false;
+            foreach (var c in cells) {
+                if (c.child.on_pointer_release (mx, my, button))
+                    hit = true;
+            }
+            return hit;
+        }
+
+        public override bool on_scroll (int mx, int my, int dx, int dy) {
+            if (!visible || !sensitive)
+                return false;
+            foreach (var c in cells) {
+                if (c.child.on_scroll (mx, my, dx, dy))
+                    return true;
+            }
+            return false;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Stack / StackSwitcher
+    // ------------------------------------------------------------------
+
+    private class StackPage : Object {
+        public string name;
+        public string title;
+        public Widget child;
+
+        public StackPage (string n, string t, Widget c) {
+            name = n;
+            title = t;
+            child = c;
+        }
+    }
+
+    /** Shows one child at a time, chosen by name. */
+    public class Stack : Widget {
+        private GenericArray<StackPage> pages = new GenericArray<StackPage> ();
+        private int current = -1;
+        public signal void changed ();
+
+        public int get_n_pages () {
+            return pages.length;
+        }
+
+        public string page_name (int i) requires (i >= 0 && i < pages.length) {
+            return pages[i].name;
+        }
+
+        public string page_title (int i) requires (i >= 0 && i < pages.length) {
+            return pages[i].title;
+        }
+
+        public void add_titled (Widget child, string name, string title) {
+            pages.add (new StackPage (name, title, child));
+            child.set_parent (this);
+            if (current < 0)
+                current = 0;
+            child.visible = (pages.length - 1 == current);
+            queue_resize ();
+            changed ();
+        }
+
+        public void add_named (Widget child, string name) {
+            add_titled (child, name, name);
+        }
+
+        public bool remove (Widget child) {
+            for (int i = 0; i < pages.length; i++) {
+                if (pages[i].child != child)
+                    continue;
+                child.unparent ();
+                pages.remove_index (i);
+                if (current >= pages.length)
+                    current = pages.length - 1;
+                show_current ();
+                queue_resize ();
+                changed ();
+                return true;
+            }
+            return false;
+        }
+
+        private void show_current () {
+            for (int i = 0; i < pages.length; i++)
+                pages[i].child.visible = (i == current);
+        }
+
+        public int get_visible_index () {
+            return current;
+        }
+
+        public Widget? get_visible_child () {
+            return (current >= 0 && current < pages.length) ? pages[current].child : null;
+        }
+
+        public string? get_visible_child_name () {
+            return (current >= 0 && current < pages.length) ? pages[current].name : null;
+        }
+
+        public void set_visible_child (Widget child) {
+            for (int i = 0; i < pages.length; i++) {
+                if (pages[i].child == child) {
+                    set_visible_index (i);
+                    return;
+                }
+            }
+        }
+
+        public void set_visible_child_name (string name) {
+            for (int i = 0; i < pages.length; i++) {
+                if (pages[i].name == name) {
+                    set_visible_index (i);
+                    return;
+                }
+            }
+        }
+
+        public void set_visible_index (int idx) requires (idx >= 0 && idx < pages.length) {
+            if (idx == current)
+                return;
+            current = idx;
+            show_current ();
+            queue_resize ();
+            changed ();
+        }
+
+        // The stack is as large as its biggest page so switching never
+        // makes the window jump.
+        public override void measure (out int min_w, out int min_h) {
+            min_w = 0;
+            min_h = 0;
+            foreach (var p in pages) {
+                bool was = p.child.visible;
+                int cw = 0;
+                int ch = 0;
+                p.child.measure (out cw, out ch);
+                cw += p.child.margin_start + p.child.margin_end;
+                ch += p.child.margin_top + p.child.margin_bottom;
+                if (cw > min_w) min_w = cw;
+                if (ch > min_h) min_h = ch;
+                p.child.visible = was;
+            }
+        }
+
+        public override void allocate (int ax, int ay, int aw, int ah) {
+            base.allocate (ax, ay, aw, ah);
+            var vis = get_visible_child ();
+            if (vis == null)
+                return;
+            vis.allocate (x + vis.margin_start, y + vis.margin_top,
+                          width - vis.margin_start - vis.margin_end,
+                          height - vis.margin_top - vis.margin_bottom);
+        }
+
+        public override void draw (Context cr) {
+            var vis = get_visible_child ();
+            if (vis != null)
+                vis.render (cr);
+        }
+
+        public override void gather_damage () {
+            hoist_child_damage (get_visible_child ());
+        }
+
+        public override void collect_focusables (GenericArray<Widget> out_list) {
+            var vis = get_visible_child ();
+            if (visible && sensitive && vis != null)
+                vis.collect_focusables (out_list);
+        }
+
+        public override bool handle_key (int key) {
+            var vis = get_visible_child ();
+            return visible && sensitive && vis != null && vis.handle_key (key);
+        }
+
+        public override bool on_pointer_motion (int mx, int my) {
+            var vis = get_visible_child ();
+            return vis != null && vis.on_pointer_motion (mx, my);
+        }
+
+        public override bool on_pointer_press (int mx, int my, int button) {
+            var vis = get_visible_child ();
+            return visible && sensitive && vis != null && vis.on_pointer_press (mx, my, button);
+        }
+
+        public override bool on_pointer_release (int mx, int my, int button) {
+            var vis = get_visible_child ();
+            return vis != null && vis.on_pointer_release (mx, my, button);
+        }
+
+        public override bool on_scroll (int mx, int my, int dx, int dy) {
+            var vis = get_visible_child ();
+            return visible && sensitive && vis != null && vis.on_scroll (mx, my, dx, dy);
+        }
+    }
+
+    /** A row of buttons, one per page of a Stack. */
+    public class StackSwitcher : Box {
+        private Stack? stack = null;
+
+        public StackSwitcher () : base (Orientation.HORIZONTAL, 4) {
+        }
+
+        public void set_stack (Stack? s) {
+            stack = s;
+            if (s != null)
+                s.changed.connect ((sender) => {
+                    rebuild ();
+                });
+            rebuild ();
+        }
+
+        public Stack? get_stack () {
+            return stack;
+        }
+
+        private void rebuild () {
+            while (children.length > 0)
+                remove (children[0]);
+            if (stack == null)
+                return;
+            int active = stack.get_visible_index ();
+            loop_pages (stack.get_n_pages (), active);
+        }
+
+        private void loop_pages (int n, int active) {
+            for (int i = 0; i < n; i++) {
+                int idx = i;
+                var b = new Button (stack.page_title (i));
+                b.font_size = (i == active) ? 15.0 : 14.0;
+                b.set_has_frame (i == active);
+                b.clicked.connect ((sender) => {
+                    stack.set_visible_index (idx);
+                });
+                append (b);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Overlay
+    // ------------------------------------------------------------------
+
+    /** A main child with other widgets floating above it. */
+    public class Overlay : Widget {
+        private Widget? child = null;
+        private GenericArray<Widget> overlays = new GenericArray<Widget> ();
+
+        public void set_child (Widget? w) {
+            if (child != null)
+                child.unparent ();
+            child = w;
+            if (child != null)
+                child.set_parent (this);
+            queue_resize ();
+        }
+
+        public Widget? get_child () {
+            return child;
+        }
+
+        public void add_overlay (Widget w) {
+            overlays.add (w);
+            w.set_parent (this);
+            queue_resize ();
+        }
+
+        public bool remove_overlay (Widget w) {
+            for (int i = 0; i < overlays.length; i++) {
+                if (overlays[i] == w) {
+                    w.unparent ();
+                    overlays.remove_index (i);
+                    queue_resize ();
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public override void measure (out int min_w, out int min_h) {
+            min_w = 0;
+            min_h = 0;
+            if (child != null)
+                child.measure (out min_w, out min_h);
+        }
+
+        public override void allocate (int ax, int ay, int aw, int ah) {
+            base.allocate (ax, ay, aw, ah);
+            if (child != null)
+                child.allocate (x, y, width, height);
+            foreach (var o in overlays) {
+                if (!o.visible)
+                    continue;
+                int ow = 0;
+                int oh = 0;
+                o.measure (out ow, out oh);
+                int aw2 = (o.halign == Align.FILL) ? width - o.margin_start - o.margin_end : ow;
+                int ah2 = (o.valign == Align.FILL) ? height - o.margin_top - o.margin_bottom : oh;
+                int ox = x + o.margin_start;
+                int oy = y + o.margin_top;
+                if (o.halign == Align.CENTER) ox = x + (width - aw2) / 2;
+                else if (o.halign == Align.END) ox = x + width - aw2 - o.margin_end;
+                if (o.valign == Align.CENTER) oy = y + (height - ah2) / 2;
+                else if (o.valign == Align.END) oy = y + height - ah2 - o.margin_bottom;
+                o.allocate (ox, oy, aw2, ah2);
+            }
+        }
+
+        public override void draw (Context cr) {
+            if (child != null)
+                child.render (cr);
+            foreach (var o in overlays)
+                o.render (cr);
+        }
+
+        public override void gather_damage () {
+            hoist_child_damage (child);
+            foreach (var o in overlays)
+                hoist_child_damage (o);
+        }
+
+        public override void collect_focusables (GenericArray<Widget> out_list) {
+            if (!visible || !sensitive)
+                return;
+            if (child != null)
+                child.collect_focusables (out_list);
+            foreach (var o in overlays)
+                o.collect_focusables (out_list);
+        }
+
+        // Topmost first: overlays in reverse order, then the main child.
+        public override bool handle_key (int key) {
+            if (!visible || !sensitive)
+                return false;
+            inverse_foreach (var o in overlays) {
+                if (o.handle_key (key))
+                    return true;
+            }
+            return child != null && child.handle_key (key);
+        }
+
+        public override bool on_pointer_motion (int mx, int my) {
+            bool changed = false;
+            inverse_foreach (var o in overlays) {
+                if (o.on_pointer_motion (mx, my))
+                    changed = true;
+            }
+            if (child != null && child.on_pointer_motion (mx, my))
+                changed = true;
+            return changed;
+        }
+
+        public override bool on_pointer_press (int mx, int my, int button) {
+            if (!visible || !sensitive)
+                return false;
+            inverse_foreach (var o in overlays) {
+                if (o.on_pointer_press (mx, my, button))
+                    return true;
+            }
+            return child != null && child.on_pointer_press (mx, my, button);
+        }
+
+        public override bool on_pointer_release (int mx, int my, int button) {
+            bool hit = false;
+            inverse_foreach (var o in overlays) {
+                if (o.on_pointer_release (mx, my, button))
+                    hit = true;
+            }
+            if (child != null && child.on_pointer_release (mx, my, button))
+                hit = true;
+            return hit;
+        }
+
+        public override bool on_scroll (int mx, int my, int dx, int dy) {
+            if (!visible || !sensitive)
+                return false;
+            inverse_foreach (var o in overlays) {
+                if (o.on_scroll (mx, my, dx, dy))
+                    return true;
+            }
+            return child != null && child.on_scroll (mx, my, dx, dy);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Expander
+    // ------------------------------------------------------------------
+
+    /** A header that shows or hides its child when clicked. */
+    public class Expander : Widget {
+        private const int HEADER_H = 26;
+        public string label = "";
+        public double font_size = 14.0;
+        private bool expanded = false;
+        private Widget? child = null;
+        public signal void toggled (bool open);
+
+        public Expander (string text = "") {
+            label = text;
+        }
+
+        public void set_label (string text) {
+            label = text;
+            damage_self ();
+        }
+
+        public void set_child (Widget? w) {
+            if (child != null)
+                child.unparent ();
+            child = w;
+            if (child != null) {
+                child.set_parent (this);
+                child.visible = expanded;
+            }
+            queue_resize ();
+        }
+
+        public bool get_expanded () {
+            return expanded;
+        }
+
+        public void set_expanded (bool e) {
+            if (e == expanded)
+                return;
+            expanded = e;
+            if (child != null)
+                child.visible = e;
+            queue_resize ();
+            toggled (e);
+        }
+
+        public override void measure (out int min_w, out int min_h) {
+            int tw = 0;
+            int th = 0;
+            measure_text_cached (label, font_size, out tw, out th);
+            min_w = 24 + tw;
+            min_h = HEADER_H;
+            if (expanded && child != null) {
+                int cw = 0;
+                int ch = 0;
+                child.measure (out cw, out ch);
+                if (cw > min_w) min_w = cw;
+                min_h += ch + child.margin_top + child.margin_bottom;
+            }
+        }
+
+        public override void allocate (int ax, int ay, int aw, int ah) {
+            base.allocate (ax, ay, aw, ah);
+            if (child != null && expanded)
+                child.allocate (x + child.margin_start, y + HEADER_H + child.margin_top,
+                                width - child.margin_start - child.margin_end,
+                                height - HEADER_H - child.margin_top - child.margin_bottom);
+        }
+
+        public override void draw (Context cr) {
+            Theme.use (cr, hovered ? Slot.TEXT_ACTIVE : Slot.SUBTLE);
+            // Arrow: right-pointing when closed, down-pointing when open.
+            double ax = (double) (x + 6);
+            double ay = (double) (y + HEADER_H / 2);
+            if (expanded) {
+                cr.move_to (ax, ay - 3.0);
+                cr.line_to (ax + 8.0, ay - 3.0);
+                cr.line_to (ax + 4.0, ay + 4.0);
+            } else {
+                cr.move_to (ax + 1.0, ay - 5.0);
+                cr.line_to (ax + 8.0, ay);
+                cr.line_to (ax + 1.0, ay + 5.0);
+            }
+            cr.fill ();
+            int tw = 0;
+            int th = 0;
+            measure_text_cached (label, font_size, out tw, out th);
+            Theme.use (cr, sensitive ? Slot.TEXT : Slot.DISABLED);
+            TextHelper.draw_text (cr, label, x + 20, y + (HEADER_H - th) / 2, font_size);
+            if (child != null && expanded)
+                child.render (cr);
+        }
+
+        public override void gather_damage () {
+            hoist_child_damage (child);
+        }
+
+        public override void collect_focusables (GenericArray<Widget> out_list) {
+            if (!visible || !sensitive)
+                return;
+            if (can_focus && focusable)
+                out_list.add (this);
+            if (child != null && expanded)
+                child.collect_focusables (out_list);
+        }
+
+        public override bool handle_key (int key) {
+            if (!visible || !sensitive)
+                return false;
+            if (child != null && expanded && child.handle_key (key))
+                return true;
+            return base.handle_key (key);
+        }
+
+        private bool in_header (int mx, int my) {
+            return mx >= x && mx < x + width && my >= y && my < y + HEADER_H;
+        }
+
+        public override bool on_pointer_motion (int mx, int my) {
+            bool prev = hovered;
+            hovered = visible && sensitive && in_header (mx, my);
+            bool changed = (prev != hovered);
+            if (changed)
+                damage_box (x, y, width, HEADER_H);
+            if (child != null && expanded && child.on_pointer_motion (mx, my))
+                changed = true;
+            return changed;
+        }
+
+        public override bool on_pointer_press (int mx, int my, int button) {
+            if (!visible || !sensitive)
+                return false;
+            if (button == 1 && in_header (mx, my)) {
+                grab_focus ();
+                set_expanded (!expanded);
+                return true;
+            }
+            return child != null && expanded && child.on_pointer_press (mx, my, button);
+        }
+
+        public override bool on_pointer_release (int mx, int my, int button) {
+            return child != null && expanded && child.on_pointer_release (mx, my, button);
+        }
+
+        public override bool on_key_press (int key) {
+            if (!focused || !visible || !sensitive)
+                return false;
+            if (key == ' ' || key == '\n' || key == '\r') {
+                set_expanded (!expanded);
+                return true;
+            }
+            return false;
+        }
+
+        public override bool on_scroll (int mx, int my, int dx, int dy) {
+            return child != null && expanded && child.on_scroll (mx, my, dx, dy);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Statusbar
+    // ------------------------------------------------------------------
+
+    /** Bottom bar with a stack of messages; the newest one is shown. */
+    public class Statusbar : Widget {
+        private const int BAR_H = 24;
+        private GenericArray<string> messages = new GenericArray<string> ();
+        public double font_size = 13.0;
+
+        public uint push (string text) {
+            messages.add (text);
+            damage_self ();
+            return (uint) messages.length;
+        }
+
+        public void pop () {
+            if (messages.length > 0) {
+                messages.remove_index (messages.length - 1);
+                damage_self ();
+            }
+        }
+
+        public void remove_all () {
+            while (messages.length > 0)
+                messages.remove_index (messages.length - 1);
+            damage_self ();
+        }
+
+        public override void measure (out int min_w, out int min_h) {
+            min_w = 80;
+            min_h = BAR_H;
+        }
+
+        public override void draw (Context cr) {
+            Theme.use (cr, Slot.PANEL);
+            cr.rectangle ((double) x, (double) y, (double) width, (double) height);
+            cr.fill ();
+            Theme.use (cr, Slot.LINE);
+            cr.rectangle ((double) x, (double) y, (double) width, 1.0);
+            cr.fill ();
+            if (messages.length == 0)
+                return;
+            string msg = messages[messages.length - 1];
+            int tw = 0;
+            int th = 0;
+            measure_text_cached (msg, font_size, out tw, out th);
+            Theme.use (cr, Slot.SUBTLE);
+            TextHelper.draw_text (cr, msg, x + 8, y + (height - th) / 2, font_size);
+        }
+    }
+}

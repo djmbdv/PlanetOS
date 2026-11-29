@@ -152,8 +152,8 @@ namespace Gtk {
         }
 
         public override SizeRequestMode get_request_mode () {
-            for (int i = 0; i < children.length; i++) {
-                if (children[i].visible && children[i].get_request_mode () == SizeRequestMode.HEIGHT_FOR_WIDTH)
+            foreach (var item in children) {
+                if (item.visible && item.get_request_mode () == SizeRequestMode.HEIGHT_FOR_WIDTH)
                     return SizeRequestMode.HEIGHT_FOR_WIDTH;
             }
             return SizeRequestMode.CONSTANT_SIZE;
@@ -362,8 +362,8 @@ namespace Gtk {
         public override void draw (Context cr) {
             if (!visible)
                 return;
-            for (int i = 0; i < children.length; i++) {
-                children[i].render (cr);
+            foreach (var item in children) {
+                item.render (cr);
             }
         }
 
@@ -382,8 +382,8 @@ namespace Gtk {
         public override bool handle_key (int key) {
             if (!visible || !sensitive)
                 return false;
-            for (int i = 0; i < children.length; i++) {
-                if (children[i].handle_key (key))
+            foreach (var item in children) {
+                if (item.handle_key (key))
                     return true;
             }
             return false;
@@ -393,8 +393,8 @@ namespace Gtk {
             if (!visible || !sensitive)
                 return false;
             bool changed = false;
-            for (int i = 0; i < children.length; i++) {
-                if (children[i].on_pointer_motion (mx, my))
+            foreach (var item in children) {
+                if (item.on_pointer_motion (mx, my))
                     changed = true;
             }
             return changed;
@@ -403,8 +403,8 @@ namespace Gtk {
         public override bool on_pointer_press (int mx, int my, int button) {
             if (!visible || !sensitive)
                 return false;
-            for (int i = 0; i < children.length; i++) {
-                if (children[i].on_pointer_press (mx, my, button))
+            foreach (var item in children) {
+                if (item.on_pointer_press (mx, my, button))
                     return true;
             }
             return false;
@@ -414,16 +414,16 @@ namespace Gtk {
             if (!visible || !sensitive)
                 return false;
             bool hit = false;
-            for (int i = 0; i < children.length; i++) {
-                if (children[i].on_pointer_release (mx, my, button))
+            foreach (var item in children) {
+                if (item.on_pointer_release (mx, my, button))
                     hit = true;
             }
             return hit;
         }
 
         public override bool on_key_press (int key) {
-            for (int i = 0; i < children.length; i++) {
-                if (children[i].on_key_press (key))
+            foreach (var item in children) {
+                if (item.on_key_press (key))
                     return true;
             }
             return false;
@@ -432,8 +432,8 @@ namespace Gtk {
         public override bool on_scroll (int mx, int my, int dx, int dy) {
             if (!visible || !sensitive)
                 return false;
-            for (int i = 0; i < children.length; i++) {
-                if (children[i].on_scroll (mx, my, dx, dy))
+            foreach (var item in children) {
+                if (item.on_scroll (mx, my, dx, dy))
                     return true;
             }
             return false;
@@ -551,10 +551,10 @@ namespace Gtk {
             if (!visible || width <= 0 || height <= 0)
                 return;
             // Slate Atmosphere (#182028) card fill & Stratosphere Line (#26323F) border
-            cr.set_source_rgb (0.130, 0.130, 0.135);
+            Theme.use (cr, Slot.PANEL);
             cr.rounded_rectangle ((double) x, (double) y, (double) width, (double) height, 6.0);
             cr.fill ();
-            cr.set_source_rgb (0.210, 0.210, 0.218);
+            Theme.use (cr, Slot.LINE);
             cr.set_line_width (1.0);
             cr.rounded_rectangle ((double) x + 0.5, (double) y + 0.5, (double) (width - 1), (double) (height - 1), 6.0);
             cr.stroke ();
@@ -565,7 +565,7 @@ namespace Gtk {
                 int avail = width - pad * 2 - tw;
                 int lx = x + pad + ((avail > 0) ? (int) ((double) avail * label_xalign) : 0);
                 // Lunar White (#F0F4F8)
-                cr.set_source_rgb (0.920, 0.920, 0.925);
+                Theme.use (cr, Slot.TEXT);
                 TextHelper.draw_text (cr, label, lx, y + 4, 13.0);
             }
             if (child != null)
@@ -703,7 +703,7 @@ namespace Gtk {
                 return;
             cr.fill_gradient_v ((double) x, (double) y, (double) width, (double) height,
                                 0.175, 0.175, 0.182, 0.130, 0.130, 0.135);
-            cr.set_source_rgb (0.210, 0.210, 0.218);
+            Theme.use (cr, Slot.LINE);
             cr.rectangle ((double) x, (double) (y + height - 1), (double) width, 1.0);
             cr.fill ();
             base.draw (cr);
@@ -718,7 +718,7 @@ namespace Gtk {
                     cr.rectangle ((double) sx, (double) y, (double) (max_x - sx), (double) height);
                     cr.clip ();
                     // Titanium Mist (#8B9BB0)
-                    cr.set_source_rgb (0.600, 0.600, 0.615);
+                    Theme.use (cr, Slot.SUBTLE);
                     TextHelper.draw_text (cr, subtitle, sx, y + (height - 12) / 2, 12.0);
                     cr.restore ();
                 }

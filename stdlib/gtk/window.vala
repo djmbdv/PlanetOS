@@ -27,6 +27,11 @@ namespace Gtk {
         public Widget? titlebar = null;
         public bool resizable = true;
         public bool decorated = true;
+        // Advertised to the compositor; 0 means "no limit".
+        public int min_width = 0;
+        public int min_height = 0;
+        public int max_width = 0;
+        public int max_height = 0;
         public weak GtkApplication? app_owner = null;
         private int default_w = 640;
         private int default_h = 420;
@@ -34,6 +39,9 @@ namespace Gtk {
         private Context? cr = null;
         private int cur_mx = -1;
         private int cur_my = -1;
+        // Whether the paint in progress covers the whole surface. Partial
+        // repaints copy the previous plane first (see Gdk.Window.begin_frame).
+        private bool frame_full = true;
 
         public signal bool close_request ();
 
@@ -53,6 +61,8 @@ namespace Gtk {
             if (nt == title)
                 return;
             title = nt;
+            if (gdk_win != null)
+                gdk_win.set_title (title);
             damage_box (0, 0, width, 38);
         }
 
@@ -191,6 +201,8 @@ namespace Gtk {
                 width = gdk_win.width;
                 height = gdk_win.height;
                 cr = gdk_win.create_cairo_context ();
+                gdk_win.set_title (title);
+                gdk_win.set_size_limits (min_width, min_height, max_width, max_height);
             }
             allocate_children ();
             redraw ();
@@ -205,6 +217,11 @@ namespace Gtk {
         public void redraw () {
             if (cr == null || gdk_win == null || !gdk_win.is_valid ())
                 return;
+            frame_full = true;
+            // Open the frame before painting: a plane flip invalidates `cr`, so
+            // it must happen before any clip is set on the old one.
+            if (gdk_win.begin_frame (frame_full))
+                cr = gdk_win.create_cairo_context ();
             paint ();
             gdk_win.present ();
             // A full repaint already covers anything a widget queued while it
@@ -230,6 +247,15 @@ namespace Gtk {
             for (int i = 0; i < n; i++)
                 damage_rect_at (i, out xs[i], out ys[i], out ws[i], out hs[i]);
             clear_damage ();
+            frame_full = false;
+            // Flip before clipping: the rebuilt context must be the one the
+            // clips are applied to. Only the damage is carried over, so the
+            // untouched area keeps the last complete frame at memcpy-of-a-rect
+            // cost instead of a whole-surface copy.
+            if (gdk_win.begin_frame (frame_full))
+                cr = gdk_win.create_cairo_context ();
+            for (int i = 0; i < n; i++)
+                gdk_win.carry_rect (xs[i], ys[i], ws[i], hs[i]);
             for (int i = 0; i < n; i++) {
                 cr.save ();
                 cr.rectangle ((double) xs[i], (double) ys[i], (double) ws[i], (double) hs[i]);
@@ -248,6 +274,10 @@ namespace Gtk {
         public void redraw_area (int dx, int dy, int dw, int dh) {
             if (cr == null || gdk_win == null || !gdk_win.is_valid () || dw <= 0 || dh <= 0)
                 return;
+            frame_full = false;
+            if (gdk_win.begin_frame (frame_full))
+                cr = gdk_win.create_cairo_context ();
+            gdk_win.carry_rect (dx, dy, dw, dh);
             cr.save ();
             cr.rectangle ((double) dx, (double) dy, (double) dw, (double) dh);
             cr.clip ();
@@ -259,8 +289,12 @@ namespace Gtk {
         private void paint () {
             if (cr == null || gdk_win == null)
                 return;
+            // Opens the frame (double-buffered clients switch plane here, which
+            // invalidates the Cairo context drawn from the previous one).
+            if (gdk_win.begin_frame (frame_full))
+                cr = gdk_win.create_cairo_context ();
             // Slate Atmosphere (#182028) window surface
-            cr.set_source_rgb (0.130, 0.130, 0.135);
+            Theme.use (cr, Slot.PANEL);
             cr.paint ();
 
             if (decorated) {
@@ -270,11 +304,11 @@ namespace Gtk {
                     // Minimalist headerbar (Elevated Surface #212B36 -> Slate Atmosphere #182028)
                     cr.fill_gradient_v (0.0, 0.0, (double) width, 38.0, 0.175, 0.175, 0.182, 0.130, 0.130, 0.135);
                     // Stratosphere Line (#26323F)
-                    cr.set_source_rgb (0.210, 0.210, 0.218);
+                    Theme.use (cr, Slot.LINE);
                     cr.rectangle (0.0, 38.0, (double) width, 1.0);
                     cr.fill ();
                     // Lunar White (#F0F4F8)
-                    cr.set_source_rgb (0.920, 0.920, 0.925);
+                    Theme.use (cr, Slot.TEXT);
                     TextHelper.draw_text (cr, title, 14, 10, 16.0);
                 }
             }
@@ -283,10 +317,10 @@ namespace Gtk {
                 child.render (cr);
 
             if (!gdk_win.composited () && cur_mx >= 0 && cur_my >= 0) {
-                cr.set_source_rgb (0.920, 0.920, 0.925);
+                Theme.use (cr, Slot.TEXT);
                 cr.rectangle ((double) cur_mx, (double) cur_my, 8.0, 12.0);
                 cr.fill ();
-                cr.set_source_rgb (0.090, 0.090, 0.094);
+                Theme.use (cr, Slot.BASE);
                 cr.set_line_width (1.0);
                 cr.rectangle ((double) cur_mx, (double) cur_my, 8.0, 12.0);
                 cr.stroke ();
@@ -333,6 +367,10 @@ namespace Gtk {
                         if (child != null && child.on_pointer_motion (mot_x, mot_y))
                             dirty = true;
                         had_motion = false;
+                    }
+                    if (ev.type == EventType.DELETE_EVENT) {
+                        close ();
+                        break;
                     }
                     if (ev.type == EventType.KEY_PRESS) {
                         if (ev.keyval == 27) {
@@ -440,8 +478,8 @@ namespace Gtk {
         }
 
         public void add_window (GtkWindow w) {
-            for (int i = 0; i < windows.length; i++) {
-                if (windows[i] == w)
+            foreach (var item in windows) {
+                if (item == w)
                     return;
             }
             windows.add (w);

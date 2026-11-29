@@ -376,6 +376,7 @@ if (-not $NoBuild) {
         (Join-Path $StdDir 'gsk\renderer.vala')
     )
     $GtkSrcs = @(
+        (Join-Path $StdDir 'gtk\style.plan'),
         (Join-Path $StdDir 'gtk\text.vala'),
         (Join-Path $StdDir 'gtk\widget.vala'),
         (Join-Path $StdDir 'gtk\widgets.vala'),
@@ -383,6 +384,9 @@ if (-not $NoBuild) {
         (Join-Path $StdDir 'gtk\scrolled.vala'),
         (Join-Path $StdDir 'gtk\listview.vala'),
         (Join-Path $StdDir 'gtk\image.vala'),
+        (Join-Path $StdDir 'gtk\layout.plan'),
+        (Join-Path $StdDir 'gtk\textview.plan'),
+        (Join-Path $StdDir 'gtk\popup.plan'),
         (Join-Path $StdDir 'gtk\window.vala')
     )
     $CompositorSrcs = @(

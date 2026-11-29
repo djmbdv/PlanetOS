@@ -90,12 +90,12 @@ namespace Gtk {
                 return;
             if (selected) {
                 // Celestial Cerulean (#3897F0)
-                cr.set_source_rgb (0.450, 0.455, 0.470);
+                Theme.use (cr, Slot.CONTROL);
                 cr.rectangle ((double) x, (double) y, (double) width, (double) height);
                 cr.fill ();
             } else if (hovered) {
                 // Elevated Surface (#212B36)
-                cr.set_source_rgb (0.175, 0.175, 0.182);
+                Theme.use (cr, Slot.RAISED);
                 cr.rectangle ((double) x, (double) y, (double) width, (double) height);
                 cr.fill ();
             }
@@ -212,9 +212,9 @@ namespace Gtk {
 
         public void unselect_all () {
             bool changed = false;
-            for (int i = 0; i < rows.length; i++) {
-                if (rows[i].selected) {
-                    rows[i].selected = false;
+            foreach (var item in rows) {
+                if (item.selected) {
+                    item.selected = false;
                     changed = true;
                 }
             }
@@ -280,9 +280,9 @@ namespace Gtk {
 
         public GenericArray<ListBoxRow> get_selected_rows () {
             var res = new GenericArray<ListBoxRow> ();
-            for (int i = 0; i < rows.length; i++) {
-                if (rows[i].selected)
-                    res.add (rows[i]);
+            foreach (var item in rows) {
+                if (item.selected)
+                    res.add (item);
             }
             return res;
         }
@@ -333,16 +333,16 @@ namespace Gtk {
         }
 
         public override bool handle_key (int key) {
-            for (int i = 0; i < rows.length; i++) {
-                if (rows[i].handle_key (key))
+            foreach (var item in rows) {
+                if (item.handle_key (key))
                     return true;
             }
             return on_key_press (key);
         }
 
         public override SizeRequestMode get_request_mode () {
-            for (int i = 0; i < rows.length; i++) {
-                if (rows[i].visible && rows[i].get_request_mode () == SizeRequestMode.HEIGHT_FOR_WIDTH)
+            foreach (var item in rows) {
+                if (item.visible && item.get_request_mode () == SizeRequestMode.HEIGHT_FOR_WIDTH)
                     return SizeRequestMode.HEIGHT_FOR_WIDTH;
             }
             return SizeRequestMode.CONSTANT_SIZE;
@@ -355,12 +355,12 @@ namespace Gtk {
             natural_baseline = -1;
             if (measure_orient == Orientation.VERTICAL && for_size >= 0) {
                 int total_h = 0;
-                for (int i = 0; i < rows.length; i++) {
-                    if (!rows[i].visible)
+                foreach (var item in rows) {
+                    if (!item.visible)
                         continue;
                     int rh = 0;
                     int rh_nat = 0;
-                    rows[i].measure_height_for_width (for_size, out rh, out rh_nat);
+                    item.measure_height_for_width (for_size, out rh, out rh_nat);
                     total_h += rh;
                 }
                 minimum = (req_h > total_h) ? req_h : total_h;
@@ -377,12 +377,12 @@ namespace Gtk {
         public override void measure (out int min_w, out int min_h) {
             int max_w = 120;
             int total_h = 0;
-            for (int i = 0; i < rows.length; i++) {
-                if (!rows[i].visible)
+            foreach (var item in rows) {
+                if (!item.visible)
                     continue;
                 int rw = 0;
                 int rh = 0;
-                rows[i].measure (out rw, out rh);
+                item.measure (out rw, out rh);
                 if (rw > max_w) max_w = rw;
                 total_h += rh;
             }
@@ -396,13 +396,13 @@ namespace Gtk {
             width = (aw < 0) ? 0 : aw;
             height = (ah < 0) ? 0 : ah;
             int cy = ay;
-            for (int i = 0; i < rows.length; i++) {
-                if (!rows[i].visible)
+            foreach (var item in rows) {
+                if (!item.visible)
                     continue;
                 int rh = 0;
                 int rh_nat = 0;
-                rows[i].measure_height_for_width (width, out rh, out rh_nat);
-                rows[i].allocate (ax, cy, width, rh);
+                item.measure_height_for_width (width, out rh, out rh_nat);
+                item.allocate (ax, cy, width, rh);
                 cy += rh;
             }
         }
@@ -418,8 +418,8 @@ namespace Gtk {
             if (!visible || !sensitive)
                 return false;
             bool ch = false;
-            for (int i = 0; i < rows.length; i++) {
-                if (rows[i].on_pointer_motion (mx, my))
+            foreach (var item in rows) {
+                if (item.on_pointer_motion (mx, my))
                     ch = true;
             }
             return ch;
@@ -574,12 +574,12 @@ namespace Gtk {
                 int ry = y + i * row_height;
                 if (i == selected_index) {
                     // Celestial Cerulean (#3897F0)
-                    cr.set_source_rgb (0.450, 0.455, 0.470);
+                    Theme.use (cr, Slot.CONTROL);
                     cr.rectangle ((double) x, (double) ry, (double) width, (double) row_height);
                     cr.fill ();
                 } else if (i == hovered_index) {
                     // Elevated Surface (#212B36)
-                    cr.set_source_rgb (0.175, 0.175, 0.182);
+                    Theme.use (cr, Slot.RAISED);
                     cr.rectangle ((double) x, (double) ry, (double) width, (double) row_height);
                     cr.fill ();
                 }
@@ -589,7 +589,7 @@ namespace Gtk {
                     tx = x + row_height + 4;
                 }
                 // Lunar White (#F0F4F8)
-                cr.set_source_rgb (0.920, 0.920, 0.925);
+                Theme.use (cr, Slot.TEXT);
                 TextHelper.draw_text (cr, labels[i], tx, ry + (row_height - 16) / 2, font_size);
             }
             cr.restore ();

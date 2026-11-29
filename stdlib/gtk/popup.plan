@@ -1,0 +1,433 @@
+// Popover, Menu and Dialog for PlanetOS Gtk.
+//
+// They live inside the window (no extra compositor surface): a Popover is a
+// full-area overlay that places one child at a point, swallows clicks outside
+// it and closes on Escape. Menu and Dialog build on it.
+using Cairo;
+
+namespace Gtk {
+
+    /** A modal floating panel hosted by an Overlay. */
+    public class Popover : Widget {
+        private const int PAD = 8;
+        public Widget? child = null;
+        public bool dim_backdrop = false;
+        public bool centered = false;
+        public int anchor_x = 0;
+        public int anchor_y = 0;
+        // Strong on purpose: a weak field is dropped here. popdown () clears it.
+        private Overlay? host = null;
+        protected bool quiet_close = false;
+        public signal void closed ();
+
+        public Popover (Widget? content = null) {
+            if (content != null)
+                set_child (content);
+        }
+
+        public void set_child (Widget? w) {
+            if (child != null)
+                child.unparent ();
+            child = w;
+            if (child != null)
+                child.set_parent (this);
+            queue_resize ();
+        }
+
+        // Shows the popover with its top-left corner near (px, py) of `ov`.
+        public void popup_at (Overlay ov, int px, int py) {
+            centered = false;
+            anchor_x = px;
+            anchor_y = py;
+            attach_to (ov);
+        }
+
+        public void popup_centered (Overlay ov) {
+            centered = true;
+            attach_to (ov);
+        }
+
+        private void attach_to (Overlay ov) {
+            popdown_quiet ();
+            host = ov;
+            halign = Align.FILL;
+            valign = Align.FILL;
+            ov.add_overlay (this);
+            if (child != null)
+                child.grab_focus ();
+        }
+
+        public bool is_open () {
+            return host != null;
+        }
+
+        private void popdown_quiet () {
+            if (host != null) {
+                host.remove_overlay (this);
+                host = null;
+            }
+        }
+
+        public void popdown () {
+            if (host == null)
+                return;
+            popdown_quiet ();
+            if (!quiet_close)
+                closed ();
+        }
+
+        public override void measure (out int min_w, out int min_h) {
+            min_w = 0;
+            min_h = 0;
+        }
+
+        // The panel rectangle: (x, y, w, h) around the child, kept on screen.
+        public (int, int, int, int) panel_rect () {
+            int cw = 0;
+            int ch = 0;
+            if (child != null)
+                child.measure (out cw, out ch);
+            int pw = cw + PAD * 2;
+            int ph = ch + PAD * 2;
+            int px = centered ? x + (width - pw) / 2 : anchor_x;
+            int py = centered ? y + (height - ph) / 2 : anchor_y;
+            if (px + pw > x + width) px = x + width - pw;
+            if (py + ph > y + height) py = y + height - ph;
+            if (px < x) px = x;
+            if (py < y) py = y;
+            return (px, py, pw, ph);
+        }
+
+        public override void allocate (int ax, int ay, int aw, int ah) {
+            base.allocate (ax, ay, aw, ah);
+            if (child == null)
+                return;
+            var (px, py, pw, ph) = panel_rect ();
+            child.allocate (px + PAD, py + PAD, pw - PAD * 2, ph - PAD * 2);
+        }
+
+        public override void draw (Context cr) {
+            if (child == null)
+                return;
+            if (dim_backdrop) {
+                cr.set_source_rgba (0.0, 0.0, 0.0, 0.45);
+                cr.rectangle ((double) x, (double) y, (double) width, (double) height);
+                cr.fill ();
+            }
+            var (px, py, pw, ph) = panel_rect ();
+            Theme.use (cr, Slot.LINE_HI);
+            cr.rectangle ((double) (px - 1), (double) (py - 1), (double) (pw + 2), (double) (ph + 2));
+            cr.fill ();
+            Theme.use (cr, Slot.PANEL);
+            cr.rectangle ((double) px, (double) py, (double) pw, (double) ph);
+            cr.fill ();
+            child.render (cr);
+        }
+
+        public override void gather_damage () {
+            hoist_child_damage (child);
+        }
+
+        public override void collect_focusables (GenericArray<Widget> out_list) {
+            if (visible && sensitive && child != null)
+                child.collect_focusables (out_list);
+        }
+
+        // Modal: everything is swallowed so nothing below reacts.
+        public override bool handle_key (int key) {
+            if (!visible || !sensitive)
+                return false;
+            if (key == 27) {
+                popdown ();
+                return true;
+            }
+            if (child != null)
+                child.handle_key (key);
+            return true;
+        }
+
+        public override bool on_pointer_motion (int mx, int my) {
+            return child != null && child.on_pointer_motion (mx, my);
+        }
+
+        public override bool on_pointer_press (int mx, int my, int button) {
+            if (!visible || !sensitive)
+                return false;
+            var (px, py, pw, ph) = panel_rect ();
+            bool inside = mx >= px && mx < px + pw && my >= py && my < py + ph;
+            if (!inside) {
+                popdown ();
+                return true;
+            }
+            if (child != null)
+                child.on_pointer_press (mx, my, button);
+            return true;
+        }
+
+        public override bool on_pointer_release (int mx, int my, int button) {
+            if (child != null)
+                child.on_pointer_release (mx, my, button);
+            return true;
+        }
+
+        public override bool on_scroll (int mx, int my, int dx, int dy) {
+            if (child != null)
+                child.on_scroll (mx, my, dx, dy);
+            return true;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Menu
+    // ------------------------------------------------------------------
+
+    private class MenuItem : Object {
+        public string label;
+        public string shortcut;
+        public bool separator;
+        public bool enabled = true;
+
+        public MenuItem (string l, string s, bool sep) {
+            label = l;
+            shortcut = s;
+            separator = sep;
+        }
+    }
+
+    /** A vertical list of actions. Pair it with a Popover to show it. */
+    public class Menu : Widget {
+        private const int ROW_H = 26;
+        private const int SEP_H = 9;
+        public double font_size = 14.0;
+        private GenericArray<MenuItem> items = new GenericArray<MenuItem> ();
+        private int hot = -1;
+        public signal void activated (int index);
+
+        public int add_item (string label, string shortcut = "") {
+            items.add (new MenuItem (label, shortcut, false));
+            queue_resize ();
+            return items.length - 1;
+        }
+
+        public void add_separator () {
+            items.add (new MenuItem ("", "", true));
+            queue_resize ();
+        }
+
+        public int get_n_items () {
+            return items.length;
+        }
+
+        public string item_label (int i) requires (i >= 0 && i < items.length) {
+            return items[i].label;
+        }
+
+        public void set_item_enabled (int i, bool e) requires (i >= 0 && i < items.length) {
+            items[i].enabled = e;
+            queue_draw ();
+        }
+
+        public int get_hot () {
+            return hot;
+        }
+
+        public override void measure (out int min_w, out int min_h) {
+            int widest = 0;
+            int total = 0;
+            foreach (var it in items) {
+                total += it.separator ? SEP_H : ROW_H;
+                int tw = 0;
+                int th = 0;
+                measure_text_cached (it.label, font_size, out tw, out th);
+                int sw = 0;
+                if (it.shortcut.length > 0)
+                    measure_text_cached (it.shortcut, font_size, out sw, out th);
+                int w = tw + ((sw > 0) ? sw + 24 : 0);
+                if (w > widest) widest = w;
+            }
+            min_w = widest + 24;
+            min_h = total;
+        }
+
+        // Index of the row under y, or -1 (separators are not rows).
+        public int row_at (int my) {
+            int ry = y;
+            for (int i = 0; i < items.length; i++) {
+                int h = items[i].separator ? SEP_H : ROW_H;
+                if (my >= ry && my < ry + h)
+                    return items[i].separator ? -1 : i;
+                ry += h;
+            }
+            return -1;
+        }
+
+        private void step_hot (int dir) {
+            int n = items.length;
+            if (n == 0)
+                return;
+            int i = hot;
+            loop (n) {
+                i = (i + dir + n) % n;
+                if (!items[i].separator && items[i].enabled) {
+                    hot = i;
+                    queue_draw ();
+                    return;
+                }
+            }
+        }
+
+        private void fire (int i) {
+            if (i >= 0 && i < items.length && items[i].enabled && !items[i].separator)
+                activated (i);
+        }
+
+        public override void draw (Context cr) {
+            int ry = y;
+            for (int i = 0; i < items.length; i++) {
+                var it = items[i];
+                if (it.separator) {
+                    Theme.use (cr, Slot.LINE);
+                    cr.rectangle ((double) (x + 6), (double) (ry + SEP_H / 2), (double) (width - 12), 1.0);
+                    cr.fill ();
+                    ry += SEP_H;
+                    continue;
+                }
+                if (i == hot && it.enabled) {
+                    Theme.use (cr, Slot.ACCENT);
+                    cr.rectangle ((double) x, (double) ry, (double) width, (double) ROW_H);
+                    cr.fill ();
+                }
+                int tw = 0;
+                int th = 0;
+                measure_text_cached (it.label, font_size, out tw, out th);
+                Theme.use (cr, it.enabled ? Slot.TEXT : Slot.DISABLED);
+                TextHelper.draw_text (cr, it.label, x + 12, ry + (ROW_H - th) / 2, font_size);
+                if (it.shortcut.length > 0) {
+                    int sw = 0;
+                    measure_text_cached (it.shortcut, font_size, out sw, out th);
+                    Theme.use (cr, Slot.SUBTLE);
+                    TextHelper.draw_text (cr, it.shortcut, x + width - sw - 12, ry + (ROW_H - th) / 2, font_size);
+                }
+                ry += ROW_H;
+            }
+        }
+
+        public override bool on_pointer_motion (int mx, int my) {
+            int r = contains (mx, my) ? row_at (my) : -1;
+            if (r == hot)
+                return false;
+            hot = r;
+            queue_draw ();
+            return true;
+        }
+
+        public override bool on_pointer_press (int mx, int my, int button) {
+            if (!contains (mx, my) || button != 1)
+                return false;
+            grab_focus ();
+            return true;
+        }
+
+        public override bool on_pointer_release (int mx, int my, int button) {
+            if (button != 1 || !contains (mx, my))
+                return false;
+            fire (row_at (my));
+            return true;
+        }
+
+        public override bool on_key_press (int key) {
+            if (!focused || !visible || !sensitive)
+                return false;
+            if (key == 0x81) {
+                step_hot (-1);
+                return true;
+            }
+            if (key == 0x82) {
+                step_hot (1);
+                return true;
+            }
+            if (key == '\n' || key == '\r') {
+                fire (hot);
+                return true;
+            }
+            return false;
+        }
+    }
+
+    /** Menu in a Popover that closes itself once an item is chosen. */
+    public class PopoverMenu : Popover {
+        public Menu menu;
+        public signal void item_selected (int index);
+
+        public PopoverMenu () : base (null) {
+            menu = new Menu ();
+            set_child (menu);
+            menu.activated.connect ((sender, idx) => {
+                this.popdown ();
+                this.item_selected (idx);
+            });
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Dialog
+    // ------------------------------------------------------------------
+
+    /** Modal message box: title, text and a row of response buttons. */
+    public class Dialog : Popover {
+        public Label title_label;
+        public Label message_label;
+        private Box buttons_row;
+        private int n_buttons = 0;
+        public signal void response (int id);
+
+        public Dialog (string title = "", string message = "") : base (null) {
+            var col = new Box (Orientation.VERTICAL, 12);
+            title_label = new Label (title);
+            title_label.font_size = 17.0;
+            message_label = new Label (message);
+            buttons_row = new Box (Orientation.HORIZONTAL, 8);
+            col.append (title_label);
+            col.append (message_label);
+            col.append (buttons_row);
+            set_child (col);
+            dim_backdrop = true;
+            closed.connect ((sender) => {
+                this.response (-1);
+            });
+        }
+
+        public void set_title (string t) {
+            title_label.set_text (t);
+        }
+
+        public void set_message (string m) {
+            message_label.set_text (m);
+        }
+
+        public int get_n_buttons () {
+            return n_buttons;
+        }
+
+        // Adds a button; clicking it closes the dialog and reports `id`.
+        public Button add_button (string text, int id) {
+            var b = new Button (text);
+            b.clicked.connect ((sender) => {
+                this.answer (id);
+            });
+            buttons_row.append (b);
+            n_buttons++;
+            return b;
+        }
+
+        // Closes without the cancel (-1) response, then reports `id`.
+        public void answer (int id) {
+            if (!is_open ())
+                return;
+            quiet_close = true;
+            popdown ();
+            quiet_close = false;
+            response (id);
+        }
+    }
+}

@@ -1,0 +1,838 @@
+// TextBuffer and TextView for PlanetOS Gtk.
+//
+// The buffer is a list of lines addressed by (line, byte column); columns
+// always sit on UTF-8 character boundaries. Every edit goes through one
+// primitive, replace_range, which also records it for undo/redo.
+using Cairo;
+using GLib;
+
+namespace Gtk {
+
+    private class TextEdit : Object {
+        public int sl;           // start line / column of the replaced range
+        public int sc;
+        public string removed;   // text that was there before
+        public string added;     // text that replaced it
+        public int caret_l;      // caret before the edit
+        public int caret_c;
+
+        public TextEdit (int sl, int sc, string removed, string added, int cl, int cc) {
+            this.sl = sl;
+            this.sc = sc;
+            this.removed = removed;
+            this.added = added;
+            this.caret_l = cl;
+            this.caret_c = cc;
+        }
+    }
+
+    public class TextBuffer : Object {
+        public GenericArray<string> lines = new GenericArray<string> ();
+        // Caret and selection anchor. The selection is empty when they match.
+        public int line = 0;
+        public int col = 0;
+        public int anchor_line = 0;
+        public int anchor_col = 0;
+        public bool modified = false;
+        private GenericArray<TextEdit> undo_stack = new GenericArray<TextEdit> ();
+        private GenericArray<TextEdit> redo_stack = new GenericArray<TextEdit> ();
+        // Line range touched since the view last asked, -1 when clean.
+        public int dirty_from = -1;
+        public int dirty_to = -1;
+        public int seq = 0;
+
+        public signal void changed ();
+        public signal void cursor_moved ();
+
+        public TextBuffer () {
+            lines.add ("");
+        }
+
+        // ---- UTF-8 helpers ------------------------------------------------
+
+        [NoAlloc]
+        public static int next_boundary (string s, int pos) {
+            int p = pos + 1;
+            while (p < s.length && (((uint8) s[p]) & 0xC0) == 0x80)
+                p++;
+            return (p > s.length) ? s.length : p;
+        }
+
+        [NoAlloc]
+        public static int prev_boundary (string s, int pos) {
+            int p = pos - 1;
+            while (p > 0 && (((uint8) s[p]) & 0xC0) == 0x80)
+                p--;
+            return (p < 0) ? 0 : p;
+        }
+
+        // Characters (not bytes) in s[0:end].
+        [NoAlloc]
+        public static int char_count (string s, int end) {
+            int n = 0;
+            for (int i = 0; i < end && i < s.length; i++) {
+                if ((((uint8) s[i]) & 0xC0) != 0x80)
+                    n++;
+            }
+            return n;
+        }
+
+        // Byte offset of the n-th character, clamped to the line length.
+        [NoAlloc]
+        public static int byte_of_char (string s, int n) {
+            int p = 0;
+            int c = 0;
+            while (p < s.length && c < n) {
+                p = next_boundary (s, p);
+                c++;
+            }
+            return p;
+        }
+
+        // ---- queries ---------------------------------------------------------
+
+        public int get_line_count () {
+            return lines.length;
+        }
+
+        public string get_line (int i) requires (i >= 0 && i < lines.length) {
+            return lines[i];
+        }
+
+        public bool has_selection () {
+            return line != anchor_line || col != anchor_col;
+        }
+
+        // Selection as (start line, start col, end line, end col), ordered.
+        public (int, int, int, int) selection_bounds () {
+            if (anchor_line < line || (anchor_line == line && anchor_col <= col))
+                return (anchor_line, anchor_col, line, col);
+            return (line, col, anchor_line, anchor_col);
+        }
+
+        public string get_text () {
+            return Str.joinv ("\n", lines);
+        }
+
+        public string get_range (int sl, int sc, int el, int ec) {
+            if (sl == el)
+                return lines[sl].substring (sc, ec - sc);
+            var sb = new StringBuilder ();
+            sb.append (lines[sl].substring (sc));
+            for (int i = sl + 1; i < el; i++) {
+                sb.append ("\n");
+                sb.append (lines[i]);
+            }
+            sb.append ("\n");
+            sb.append (lines[el].substring (0, ec));
+            return sb.str;
+        }
+
+        public string get_selected_text () {
+            if (!has_selection ())
+                return "";
+            var (sl, sc, el, ec) = selection_bounds ();
+            return get_range (sl, sc, el, ec);
+        }
+
+        // ---- editing -----------------------------------------------------------
+
+        public void set_text (string text) {
+            lines = new GenericArray<string> ();
+            GenericArray<string> parts = Str.split (text, "\n");
+            foreach (var p in parts)
+                lines.add (Str.replace (p, "\r", ""));
+            if (lines.length == 0)
+                lines.add ("");
+            line = 0;
+            col = 0;
+            anchor_line = 0;
+            anchor_col = 0;
+            undo_stack = new GenericArray<TextEdit> ();
+            redo_stack = new GenericArray<TextEdit> ();
+            modified = false;
+            touch (0, lines.length);
+            changed ();
+            cursor_moved ();
+        }
+
+        private void touch (int from, int to) {
+            seq++;
+            if (dirty_from < 0 || from < dirty_from) dirty_from = from;
+            if (dirty_to < 0 || to > dirty_to) dirty_to = to;
+        }
+
+        // Where the caret lands after `text` is written at (sl, sc).
+        private static (int, int) end_of (int sl, int sc, string text) {
+            int nl = 0;
+            int last = 0;
+            for (int i = 0; i < text.length; i++) {
+                if (text[i] == '\n') {
+                    nl++;
+                    last = i + 1;
+                }
+            }
+            if (nl == 0)
+                return (sl, sc + text.length);
+            return (sl + nl, text.length - last);
+        }
+
+        private void insert_line (int idx, string text) {
+            lines.add ("");
+            for (int i = lines.length - 1; i > idx; i--)
+                lines[i] = lines[i - 1];
+            lines[idx] = text;
+        }
+
+        // Raw replacement with no history. Returns the end of the new text.
+        private (int, int) apply (int sl, int sc, int el, int ec, string text) {
+            string head = lines[sl].substring (0, sc);
+            string tail = lines[el].substring (ec);
+            GenericArray<string> parts = Str.split (text, "\n");
+            int removed_lines = el - sl + 1;
+            // Drop the old lines, then insert the new ones in their place.
+            for (int i = 0; i < removed_lines; i++)
+                lines.remove_index (sl);
+            int at = sl;
+            int n = parts.length;
+            for (int i = 0; i < n; i++) {
+                string piece = parts[i];
+                if (i == 0) piece = head + piece;
+                if (i == n - 1) piece = piece + tail;
+                insert_line (at, piece);
+                at++;
+            }
+            if (n == 0)
+                insert_line (at, head + tail);
+            int top = (removed_lines > n) ? removed_lines : n;
+            touch (sl, (el > sl + n) ? el : sl + top);
+            if (removed_lines != n)
+                touch (sl, lines.length);
+            return end_of (sl, sc, text);
+        }
+
+        /**
+         * Replaces the range with `text`, records the edit and puts the
+         * caret after the new text. Typing neighbours merge into one undo step.
+         */
+        public void replace_range (int sl, int sc, int el, int ec, string text)
+            requires (sl >= 0 && el < lines.length && sl <= el)
+        {
+            string removed = get_range (sl, sc, el, ec);
+            if (removed.length == 0 && text.length == 0)
+                return;
+            var edit = new TextEdit (sl, sc, removed, text, line, col);
+            var (nl, nc) = apply (sl, sc, el, ec, text);
+            redo_stack = new GenericArray<TextEdit> ();
+            if (!merge_into_last (edit))
+                undo_stack.add (edit);
+            line = nl;
+            col = nc;
+            anchor_line = nl;
+            anchor_col = nc;
+            modified = true;
+            changed ();
+            cursor_moved ();
+        }
+
+        private bool merge_into_last (TextEdit e) {
+            if (undo_stack.length == 0)
+                return false;
+            var last = undo_stack[undo_stack.length - 1];
+            bool typing = last.removed.length == 0 && e.removed.length == 0
+                && last.added.length > 0 && e.added.length > 0
+                && !last.added.contains ("\n") && !e.added.contains ("\n")
+                && e.added != " " && last.added != " "
+                && e.sl == last.sl && e.sc == last.sc + last.added.length;
+            if (!typing)
+                return false;
+            last.added = last.added + e.added;
+            return true;
+        }
+
+        public void insert (string text) {
+            if (has_selection ()) {
+                var (sl, sc, el, ec) = selection_bounds ();
+                replace_range (sl, sc, el, ec, text);
+            } else {
+                replace_range (line, col, line, col, text);
+            }
+        }
+
+        public void delete_selection () {
+            if (!has_selection ())
+                return;
+            var (sl, sc, el, ec) = selection_bounds ();
+            replace_range (sl, sc, el, ec, "");
+        }
+
+        public void backspace () {
+            if (has_selection ()) {
+                delete_selection ();
+            } else if (col > 0) {
+                replace_range (line, prev_boundary (lines[line], col), line, col, "");
+            } else if (line > 0) {
+                replace_range (line - 1, lines[line - 1].length, line, 0, "");
+            }
+        }
+
+        public void delete_forward () {
+            if (has_selection ()) {
+                delete_selection ();
+            } else if (col < lines[line].length) {
+                replace_range (line, col, line, next_boundary (lines[line], col), "");
+            } else if (line + 1 < lines.length) {
+                replace_range (line, col, line + 1, 0, "");
+            }
+        }
+
+        public void select_all () {
+            anchor_line = 0;
+            anchor_col = 0;
+            line = lines.length - 1;
+            col = lines[line].length;
+            touch (0, lines.length);
+            cursor_moved ();
+        }
+
+        // ---- history -----------------------------------------------------------
+
+        public bool can_undo () {
+            return undo_stack.length > 0;
+        }
+
+        public bool can_redo () {
+            return redo_stack.length > 0;
+        }
+
+        public bool undo () {
+            if (undo_stack.length == 0)
+                return false;
+            var e = undo_stack[undo_stack.length - 1];
+            undo_stack.remove_index (undo_stack.length - 1);
+            var (el, ec) = end_of (e.sl, e.sc, e.added);
+            var (nl, nc) = apply (e.sl, e.sc, el, ec, e.removed);
+            redo_stack.add (e);
+            line = nl;
+            col = nc;
+            anchor_line = nl;
+            anchor_col = nc;
+            modified = true;
+            changed ();
+            cursor_moved ();
+            return true;
+        }
+
+        public bool redo () {
+            if (redo_stack.length == 0)
+                return false;
+            var e = redo_stack[redo_stack.length - 1];
+            redo_stack.remove_index (redo_stack.length - 1);
+            var (el, ec) = end_of (e.sl, e.sc, e.removed);
+            var (nl, nc) = apply (e.sl, e.sc, el, ec, e.added);
+            undo_stack.add (e);
+            line = nl;
+            col = nc;
+            anchor_line = nl;
+            anchor_col = nc;
+            modified = true;
+            changed ();
+            cursor_moved ();
+            return true;
+        }
+
+        // ---- search ------------------------------------------------------------
+
+        // Selects the next match after the caret, wrapping around.
+        public bool find_next (string query) {
+            if (query.length == 0)
+                return false;
+            int n = lines.length;
+            for (int off = 0; off <= n; off++) {
+                int r = (line + off) % n;
+                int from = (off == 0) ? col : 0;
+                if (off == 0 && has_selection ())
+                    from = col;
+                if (from > lines[r].length)
+                    continue;
+                int hit = lines[r].substring (from).index_of (query);
+                if (hit >= 0) {
+                    anchor_line = r;
+                    anchor_col = from + hit;
+                    line = r;
+                    col = from + hit + query.length;
+                    touch (r, r + 1);
+                    cursor_moved ();
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // Dirty line range for the view; clears it.
+        public (int, int) take_dirty () {
+            var r = (dirty_from, dirty_to);
+            dirty_from = -1;
+            dirty_to = -1;
+            return r;
+        }
+    }
+
+    /**
+     * Multi-line text editor widget over a TextBuffer: UTF-8, selection,
+     * clipboard (Ctrl+C/X/V), undo/redo (Ctrl+Z/Y), mouse caret and drag,
+     * wheel scrolling and an optional line-number gutter.
+     *
+     * By default the view scrolls itself (top_line). With `embedded` set it
+     * instead reports its full content size and lets a ScrolledWindow scroll
+     * it, painting only the rows inside the clip. Either way an edit damages
+     * only the lines it touched.
+     */
+    public class TextView : Widget {
+        public TextBuffer buffer;
+        public bool editable = true;
+        public bool show_line_numbers = true;
+        public bool embedded = false;
+        public double font_size = 13.0;
+        public int line_h = 18;
+        public int top_line = 0;
+        public int tab_width = 4;
+        public int gutter_w = 46;
+        private static string clipboard = "";
+        private bool selecting = false;
+        // Line-granular damage (inclusive line indices) and caret bookkeeping.
+        private int dmg_l0 = -1;
+        private int dmg_l1 = -1;
+        private int prev_line = 0;
+        private int prev_count = 1;
+        private bool prev_sel = false;
+        private int prev_top = 0;
+        // Bumped on content change; the measure cache watches it.
+        private int content_seq = 0;
+        private int cache_seq = -1;
+        private int cache_max_len = 40;
+
+        public TextView (TextBuffer? buf = null) {
+            buffer = (buf != null) ? (!) buf : new TextBuffer ();
+            buffer.changed.connect ((sender) => {
+                this.content_seq++;
+            });
+            buffer.cursor_moved.connect ((sender) => {
+                this.on_cursor ();
+            });
+            req_w = 360;
+            req_h = 200;
+        }
+
+        public void set_editable (bool e) {
+            editable = e;
+        }
+
+        public void set_show_line_numbers (bool s) {
+            show_line_numbers = s;
+            queue_draw ();
+        }
+
+        public static string get_clipboard () {
+            return clipboard;
+        }
+
+        public static void set_clipboard (string text) {
+            clipboard = text;
+        }
+
+        public int visible_rows () {
+            int rows = height / line_h;
+            return (rows < 1) ? 1 : rows;
+        }
+
+        // Rows a PageUp / PageDown moves. An embedded view is as tall as its
+        // content, so its own height says nothing about the viewport.
+        protected int page_rows () {
+            return embedded ? 20 : visible_rows ();
+        }
+
+        // ---- damage -----------------------------------------------------------
+
+        private void damage_lines (int a, int b) {
+            int lo = (a < b) ? a : b;
+            int hi = (a < b) ? b : a;
+            if (lo < 0) lo = 0;
+            if (dmg_l0 < 0 || lo < dmg_l0) dmg_l0 = lo;
+            if (dmg_l1 < 0 || hi > dmg_l1) dmg_l1 = hi;
+        }
+
+        // Forgets pending damage and re-syncs the bookkeeping to the buffer.
+        public void reset_damage () {
+            dmg_l0 = -1;
+            dmg_l1 = -1;
+            buffer.take_dirty ();
+            prev_line = buffer.line;
+            prev_count = buffer.get_line_count ();
+            prev_sel = buffer.has_selection ();
+            prev_top = top_line;
+        }
+
+        // Whole-view repaint: for when the buffer is replaced, not edited.
+        public void damage_all () {
+            content_seq++;
+            damage_self ();
+        }
+
+        private void on_cursor () {
+            scroll_to_caret ();
+            if (top_line != prev_top) {
+                prev_top = top_line;
+                damage_self ();
+            }
+            var (df, dt) = buffer.take_dirty ();
+            int count = buffer.get_line_count ();
+            int cur = buffer.line;
+            if (df >= 0)
+                damage_lines (df, dt - 1);
+            damage_lines (prev_line, prev_line);
+            damage_lines (cur, cur);
+            bool sel = buffer.has_selection ();
+            if (sel || prev_sel) {
+                int lo = (prev_line < cur) ? prev_line : cur;
+                int hi = (prev_line < cur) ? cur : prev_line;
+                if (buffer.anchor_line < lo) lo = buffer.anchor_line;
+                if (buffer.anchor_line > hi) hi = buffer.anchor_line;
+                damage_lines (lo, hi);
+            }
+            // Inserting or deleting lines renumbers everything below, so the
+            // damage has to reach the bottom of the viewport.
+            if (count != prev_count) {
+                int from = (df >= 0 && df < cur) ? df : cur;
+                int rows = (height + line_h - 1) / line_h;
+                damage_lines (from, top_line + rows);
+            }
+            prev_line = cur;
+            prev_count = count;
+            prev_sel = sel;
+        }
+
+        // The line range is this widget's damage; hand it to the shared
+        // accumulator so the window can publish it with the rest of the tree.
+        public override void gather_damage () {
+            if (dmg_l0 >= 0) {
+                int base_line = embedded ? 0 : top_line;
+                int y0 = y + (dmg_l0 - base_line) * line_h;
+                int y1 = y + (dmg_l1 - base_line + 1) * line_h;
+                if (y0 < y) y0 = y;
+                if (y1 > y + height) y1 = y + height;
+                if (y1 > y0)
+                    damage_box (x, y0, width, y1 - y0);
+                dmg_l0 = -1;
+                dmg_l1 = -1;
+            }
+        }
+
+        public override bool take_damage (out int dx, out int dy, out int dw, out int dh) {
+            gather_damage ();
+            return base.take_damage (out dx, out dy, out dw, out dh);
+        }
+
+        // ---- geometry ---------------------------------------------------------
+
+        private void scroll_to_caret () {
+            if (embedded)
+                return;
+            int rows = visible_rows ();
+            if (buffer.line < top_line)
+                top_line = buffer.line;
+            else if (buffer.line >= top_line + rows)
+                top_line = buffer.line - rows + 1;
+            if (top_line < 0)
+                top_line = 0;
+        }
+
+        public void scroll_by (int lines_delta) {
+            if (embedded)
+                return;
+            int max_top = buffer.get_line_count () - 1;
+            int t = top_line + lines_delta;
+            if (t < 0) t = 0;
+            if (t > max_top) t = max_top;
+            if (t != top_line) {
+                top_line = t;
+                prev_top = t;
+                damage_self ();
+            }
+        }
+
+        public int text_x () {
+            return x + (show_line_numbers ? gutter_w : 0) + 8;
+        }
+
+        // Buffer position under a pixel, clamped to the text.
+        public (int, int) position_at (int px, int py) {
+            int ln = (embedded ? 0 : top_line) + (py - y) / line_h;
+            if (ln < 0) ln = 0;
+            if (ln >= buffer.get_line_count ()) ln = buffer.get_line_count () - 1;
+            int adv = TextHelper.mono_advance (font_size);
+            int chars = (adv > 0) ? (px - text_x () + adv / 2) / adv : 0;
+            if (chars < 0) chars = 0;
+            return (ln, TextBuffer.byte_of_char (buffer.get_line (ln), chars));
+        }
+
+        public override void measure (out int min_w, out int min_h) {
+            if (!embedded) {
+                min_w = req_w;
+                min_h = req_h;
+                return;
+            }
+            // A scroll view re-measures on every repaint, so the width scan is
+            // cached and only redone when the buffer actually changed.
+            if (cache_seq != content_seq) {
+                int max_len = 40;
+                foreach (var ln in buffer.lines) {
+                    if (ln.length > max_len)
+                        max_len = ln.length;
+                }
+                cache_max_len = max_len;
+                cache_seq = content_seq;
+            }
+            int adv = TextHelper.mono_advance (font_size);
+            min_w = (show_line_numbers ? gutter_w : 0) + (cache_max_len + 4) * ((adv > 0) ? adv : 8);
+            min_h = (buffer.get_line_count () + 2) * line_h;
+            if (min_w < 360) min_w = 360;
+            if (min_h < 200) min_h = 200;
+        }
+
+        // ---- painting ---------------------------------------------------------
+
+        // Draws one line's text. Subclasses override it to colour the line.
+        protected virtual void paint_text (Context cr, string text, int px, int py) {
+            Theme.use (cr, Slot.TEXT);
+            TextHelper.draw_mono (cr, text, px, py, font_size);
+        }
+
+        public override void draw (Context cr) {
+            if (!visible || width <= 0 || height <= 0)
+                return;
+            Theme.use (cr, Slot.BASE);
+            cr.rectangle ((double) x, (double) y, (double) width, (double) height);
+            cr.fill ();
+            int gw = show_line_numbers ? gutter_w : 0;
+            if (show_line_numbers) {
+                Theme.use (cr, Slot.PANEL);
+                cr.rectangle ((double) x, (double) y, (double) gw, (double) height);
+                cr.fill ();
+                Theme.use (cr, Slot.LINE);
+                cr.rectangle ((double) (x + gw - 1), (double) y, 1.0, (double) height);
+                cr.fill ();
+            }
+            int adv = TextHelper.mono_advance (font_size);
+            int count = buffer.get_line_count ();
+            int base_line = embedded ? 0 : top_line;
+            int first = base_line;
+            int last = base_line + visible_rows ();
+            if (embedded) {
+                first = (cr.clip_top () - y) / line_h;
+                last = (cr.clip_bottom () - y) / line_h;
+            }
+            if (first < 0) first = 0;
+            if (last >= count) last = count - 1;
+            bool sel = buffer.has_selection ();
+            var (sl, sc, el, ec) = buffer.selection_bounds ();
+            for (int ln = first; ln <= last; ln++) {
+                int ly = y + (ln - base_line) * line_h;
+                if (!embedded && ly + line_h > y + height)
+                    break;
+                string text = buffer.get_line (ln);
+                if (ln == buffer.line && !sel) {
+                    Theme.use (cr, Slot.RAISED);
+                    cr.rectangle ((double) (x + gw), (double) ly, (double) (width - gw), (double) line_h);
+                    cr.fill ();
+                }
+                if (sel && ln >= sl && ln <= el) {
+                    int from = (ln == sl) ? TextBuffer.char_count (text, sc) : 0;
+                    int to = (ln == el) ? TextBuffer.char_count (text, ec)
+                                        : TextBuffer.char_count (text, text.length) + 1;
+                    Theme.use_alpha (cr, Slot.ACCENT, 0.45);
+                    cr.rectangle ((double) (text_x () + from * adv), (double) ly,
+                                  (double) ((to - from) * adv), (double) line_h);
+                    cr.fill ();
+                }
+                if (show_line_numbers) {
+                    Theme.use (cr, (ln == buffer.line) ? Slot.TEXT_ACTIVE : Slot.CONTROL);
+                    TextHelper.draw_mono (cr, @"$(ln + 1)", x + 8, ly + 2, 12.0);
+                }
+                if (text.length > 0)
+                    paint_text (cr, text, text_x (), ly + 2);
+                if (focused && editable && ln == buffer.line) {
+                    // Mono advance instead of measuring the prefix: the caret
+                    // is painted on every repaint.
+                    int cx = text_x () + TextBuffer.char_count (text, buffer.col) * adv;
+                    Theme.use (cr, Slot.ACCENT);
+                    cr.rectangle ((double) cx, (double) (ly + 2), 2.0, (double) (line_h - 4));
+                    cr.fill ();
+                }
+            }
+        }
+
+        // ---- input ------------------------------------------------------------
+
+        // The editor has no hover state, so moving over it must not repaint it.
+        public override bool on_pointer_motion (int mx, int my) {
+            if (!selecting)
+                return false;
+            var (ln, c) = position_at (mx, my);
+            if (ln != buffer.line || c != buffer.col) {
+                buffer.line = ln;
+                buffer.col = c;
+                buffer.cursor_moved ();
+                return true;
+            }
+            return false;
+        }
+
+        public override bool on_pointer_press (int mx, int my, int button) {
+            if (!visible || !sensitive || button != 1 || !contains (mx, my))
+                return false;
+            grab_focus ();
+            var (ln, c) = position_at (mx, my);
+            buffer.line = ln;
+            buffer.col = c;
+            buffer.anchor_line = ln;
+            buffer.anchor_col = c;
+            selecting = true;
+            buffer.cursor_moved ();
+            return true;
+        }
+
+        public override bool on_pointer_release (int mx, int my, int button) {
+            bool was = selecting;
+            selecting = false;
+            return was;
+        }
+
+        public override bool on_scroll (int mx, int my, int dx, int dy) {
+            if (embedded || !visible || !sensitive || !contains (mx, my))
+                return false;
+            scroll_by ((dy > 0) ? 3 : -3);
+            return true;
+        }
+
+        // Moves the caret; with Shift the anchor stays, so the span is selected.
+        protected void move_to (int ln, int c, bool extend) {
+            buffer.line = ln;
+            buffer.col = c;
+            if (!extend) {
+                buffer.anchor_line = ln;
+                buffer.anchor_col = c;
+            }
+            buffer.cursor_moved ();
+        }
+
+        private int clamp_col (int ln, int c) {
+            int len = buffer.get_line (ln).length;
+            return (c > len) ? len : c;
+        }
+
+        public override bool on_key_press (int key) {
+            if (!focused || !visible || !sensitive)
+                return false;
+            int mods = Sys.key_mods ();
+            bool ctrl = (mods & Sys.MOD_CTRL) != 0;
+            bool shift = (mods & Sys.MOD_SHIFT) != 0;
+            int ln = buffer.line;
+            int c = buffer.col;
+            string cur = buffer.get_line (ln);
+            if (ctrl && (key == 'a' || key == 'A' || key == 1)) {
+                buffer.select_all ();
+                return true;
+            }
+            if (ctrl && (key == 'c' || key == 'C' || key == 3)) {
+                if (buffer.has_selection ())
+                    clipboard = buffer.get_selected_text ();
+                return true;
+            }
+            if (ctrl && (key == 'x' || key == 'X' || key == 24)) {
+                if (editable && buffer.has_selection ()) {
+                    clipboard = buffer.get_selected_text ();
+                    buffer.delete_selection ();
+                }
+                return true;
+            }
+            if (ctrl && (key == 'v' || key == 'V' || key == 22)) {
+                if (editable && clipboard.length > 0)
+                    buffer.insert (clipboard);
+                return true;
+            }
+            if (ctrl && (key == 'z' || key == 'Z' || key == 26)) {
+                if (editable) buffer.undo ();
+                return true;
+            }
+            if (ctrl && (key == 'y' || key == 'Y' || key == 25)) {
+                if (editable) buffer.redo ();
+                return true;
+            }
+            switch (key) {
+                case 0x81:
+                    if (ln > 0) move_to (ln - 1, clamp_col (ln - 1, c), shift);
+                    return true;
+                case 0x82:
+                    if (ln + 1 < buffer.get_line_count ()) move_to (ln + 1, clamp_col (ln + 1, c), shift);
+                    return true;
+                case 0x83:
+                    if (c > 0) move_to (ln, TextBuffer.prev_boundary (cur, c), shift);
+                    else if (ln > 0) move_to (ln - 1, buffer.get_line (ln - 1).length, shift);
+                    return true;
+                case 0x84:
+                    if (c < cur.length) move_to (ln, TextBuffer.next_boundary (cur, c), shift);
+                    else if (ln + 1 < buffer.get_line_count ()) move_to (ln + 1, 0, shift);
+                    return true;
+                case 0x85:
+                    move_to (ln, 0, shift);
+                    return true;
+                case 0x86:
+                    move_to (ln, cur.length, shift);
+                    return true;
+                case 0x87:
+                case 0xFF55: {
+                    int t = ln - page_rows ();
+                    if (t < 0) t = 0;
+                    move_to (t, clamp_col (t, c), shift);
+                    return true;
+                }
+                case 0x88:
+                case 0xFF56: {
+                    int t = ln + page_rows ();
+                    if (t >= buffer.get_line_count ()) t = buffer.get_line_count () - 1;
+                    move_to (t, clamp_col (t, c), shift);
+                    return true;
+                }
+                default:
+                    break;
+            }
+            if (!editable)
+                return false;
+            if (key == '\n' || key == '\r') {
+                int indent = 0;
+                while (indent < cur.length && cur[indent] == ' ') indent++;
+                buffer.insert ("\n" + cur.substring (0, indent));
+                return true;
+            }
+            if (key == 8 || key == 127) {
+                buffer.backspace ();
+                return true;
+            }
+            if (key == '\t') {
+                var tb = new StringBuilder ();
+                loop (tab_width)
+                    tb.append (" ");
+                buffer.insert (tb.str);
+                return true;
+            }
+            if (!ctrl && ((key >= 32 && key < 127) || (key >= 0xA0 && key < 0xD800))) {
+                var sb = new StringBuilder ();
+                sb.append_unichar ((unichar) key);
+                buffer.insert (sb.str);
+                return true;
+            }
+            return false;
+        }
+    }
+}

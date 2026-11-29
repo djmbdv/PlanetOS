@@ -17,126 +17,105 @@ namespace SaturnIDE {
     }
 
     /**
-     * Custom Gtk.Widget providing a Geany-style monospace code editor with
-     * line-number gutter, basic Vala/C syntax coloring, and cursor editing.
+     * Geany-style code editor: a Gtk.TextView embedded in a ScrolledWindow,
+     * with Vala/C syntax colouring, file load/save and line-level editing
+     * shortcuts (Ctrl+K cut line, Ctrl+U paste line, Ctrl+D duplicate line).
      */
-    public class CodeView : Widget {
-        public GenericArray<string> lines;
-        public int32 cx = 0;
-        public int32 cy = 0;
-        public bool dirty = false;
+    public class CodeView : TextView {
         public string filename = "untitled.vala";
         public string cut_buf = "";
         public bool has_cut = false;
-        public int16 line_h = 18;
-        public int16 gutter_w = 46;
-        public float font_size = 13.0f;
-
-        // Line range touched since the last repaint, plus the caret/bookkeeping
-        // the window needs to turn an edit into one damage rectangle instead of
-        // a full-window repaint.
-        private int dmg_line0 = -1;
-        private int dmg_line1 = -1;
-        private int dmg_caret = -1;
-        private int dmg_count = -1;
-        // Bumped on every content change; the measure cache watches it.
-        private int content_seq = 0;
-        private int cache_seq = -1;
-        private int cache_max_len = 40;
+        private bool last_modified = false;
 
         public signal void cursor_moved (int line, int col, int total_lines);
         public signal void modified_changed (bool is_dirty);
         public signal void save_requested ();
 
-        public CodeView () {
-            lines = new GenericArray<string> ();
-            lines.add ("// Welcome to Saturn IDE (Geany-style)");
-            lines.add ("using Planet;");
-            lines.add ("");
-            lines.add ("int main (string[] args) {");
-            lines.add ("    print (\"Hello from Saturn!\\n\");");
-            lines.add ("    return 0;");
-            lines.add ("}");
+        // Compatibility surface for the rest of Saturn: lines, caret, dirty.
+        public GenericArray<string> lines {
+            get { return buffer.lines; }
+        }
+
+        public int cx {
+            get { return buffer.col; }
+            set { buffer.col = value; buffer.anchor_col = value; }
+        }
+
+        public int cy {
+            get { return buffer.line; }
+            set { buffer.line = value; buffer.anchor_line = value; }
+        }
+
+        public bool dirty {
+            get { return buffer.modified; }
+        }
+
+        public CodeView () : base () {
+            embedded = true;
+            font_size = 13.0f;
+            buffer.changed.connect ((sender) => {
+                this.sync_modified ();
+            });
+            buffer.cursor_moved.connect ((sender) => {
+                this.cursor_moved (this.buffer.line + 1,
+                                   TextBuffer.char_count (this.buffer.get_line (this.buffer.line), this.buffer.col) + 1,
+                                   this.buffer.get_line_count ());
+            });
+            buffer.set_text ("// Welcome to Saturn IDE\nusing GLib;\n\nint main (string[] args) {\n    print (\"Hello from Saturn!\\n\");\n    return 0;\n}");
             grab_focus ();
-            dmg_count = lines.length;
+            reset_damage ();
+        }
+
+        private void sync_modified () {
+            if (last_modified != buffer.modified) {
+                last_modified = buffer.modified;
+                modified_changed (last_modified);
+            }
         }
 
         private static string sanitize_line (in string s) {
-            string clean = Str.replace (s, "\r", "");
-            return Str.replace (clean, "\t", "    ");
+            return Str.replace (s, "\t", "    ");
         }
 
         public bool load_file (in string path) {
             filename = path;
             string raw = "";
             bool ok = FileUtils.get_contents (path, out raw);
-            lines = new GenericArray<string> ();
-            if (!ok) {
-                lines.add ("");
-                cx = 0; cy = 0; dirty = false;
-                dmg_line0 = -1;
-                dmg_line1 = -1;
-                dmg_caret = 0;
-                dmg_count = lines.length;
-                modified_changed (false);
-                cursor_moved (1, 1, 1);
-                damage_all ();
-                return false;
-            }
-            if (raw.length > 0) {
-                GenericArray<string> parts = Str.split (raw, "\n");
-                for (int i = 0; i < parts.length; i++)
-                    lines.add (sanitize_line (parts[i]));
-            }
-            if (lines.length == 0)
-                lines.add ("");
-            cx = 0;
-            cy = 0;
-            dirty = false;
-            dmg_line0 = -1;
-            dmg_line1 = -1;
-            dmg_caret = 0;
-            dmg_count = lines.length;
-            modified_changed (false);
-            cursor_moved (1, 1, lines.length);
+            buffer.set_text (ok ? sanitize_line (raw) : "");
+            reset_damage ();
             damage_all ();
-            return true;
+            return ok;
         }
 
         public int save_file (in string path) {
             filename = path;
-            string payload = Str.joinv ("\n", lines);
+            string payload = buffer.get_text ();
             if (!FileUtils.set_contents (path, payload))
                 return -1;
-            dirty = false;
-            modified_changed (false);
+            buffer.modified = false;
+            sync_modified ();
             return payload.length;
         }
 
         public void goto_line (int line_idx) {
+            int n = buffer.get_line_count ();
             if (line_idx < 0) line_idx = 0;
-            if (line_idx >= lines.length) line_idx = lines.length - 1;
-            cy = line_idx;
-            if (cx > lines[cy].length) cx = lines[cy].length;
-            notify_cursor ();
+            if (line_idx >= n) line_idx = n - 1;
+            int c = buffer.col;
+            int len = buffer.get_line (line_idx).length;
+            move_to (line_idx, (c > len) ? len : c, false);
         }
 
-        public override void measure (out int min_w, out int min_h) {
-            // The scroll view re-measures on every repaint, so the width scan is
-            // cached and only redone when the buffer actually changed.
-            if (cache_seq != content_seq) {
-                int max_len = 40;
-                for (int i = 0; i < lines.length; i++) {
-                    if (lines[i].length > max_len)
-                        max_len = lines[i].length;
-                }
-                cache_max_len = max_len;
-                cache_seq = content_seq;
-            }
-            min_w = gutter_w + (cache_max_len + 4) * 8;
-            min_h = (lines.length + 2) * line_h;
-            if (min_w < 360) min_w = 360;
-            if (min_h < 200) min_h = 200;
+        public bool find_next (in string query) {
+            return buffer.find_next (query);
+        }
+
+        // Replaces the whole buffer (File > New).
+        public void clear_buffer () {
+            buffer.set_text ("");
+            filename = "untitled.vala";
+            reset_damage ();
+            damage_all ();
         }
 
         [NoAlloc]
@@ -150,7 +129,7 @@ namespace SaturnIDE {
         // Prefix compare at an offset: no substring, so classifying a line for
         // colouring allocates nothing.
         [AlwaysInline]
-        private static bool at_prefix (in string s, int start, in string p) {
+        public static bool at_prefix (in string s, int start, in string p) {
             if (start < 0 || start + p.length > s.length)
                 return false;
             for (int k = 0; k < p.length; k++) {
@@ -179,195 +158,15 @@ namespace SaturnIDE {
                 || at_prefix (s, i, "catch(") || at_prefix (s, i, "throw ");
         }
 
-        public override void draw (Context cr) {
-            if (!visible || width <= 0 || height <= 0)
-                return;
-            // Editor background: Obsidian Orbit (#0F1419)
-            cr.set_source_rgb (0.090, 0.090, 0.094);
-            cr.rectangle ((double) x, (double) y, (double) width, (double) height);
-            cr.fill ();
-
-            // Gutter background: Slate Atmosphere (#182028)
-            cr.set_source_rgb (0.130, 0.130, 0.135);
-            cr.rectangle ((double) x, (double) y, (double) gutter_w, (double) height);
-            cr.fill ();
-            // Gutter separator: Stratosphere Line (#26323F)
-            cr.set_source_rgb (0.210, 0.210, 0.218);
-            cr.rectangle ((double) (x + gutter_w - 1), (double) y, 1.0, (double) height);
-            cr.fill ();
-
-            int i0 = (cr.clip_top () - y) / line_h;
-            int i1 = (cr.clip_bottom () - y) / line_h;
-            if (i0 < 0) i0 = 0;
-            if (i1 >= lines.length) i1 = lines.length - 1;
-            for (int i = i0; i <= i1; i++) {
-                int ly = y + i * line_h;
-                if (i == cy) {
-                    // Active line: Elevated Surface (#212B36)
-                    cr.set_source_rgb (0.175, 0.175, 0.182);
-                    cr.rectangle ((double) (x + gutter_w), (double) ly, (double) (width - gutter_w), (double) line_h);
-                    cr.fill ();
-                }
-                // Line numbers: Titanium Mist (#8B9BB0) active, Dim Carbon (#526275) inactive
-                cr.set_source_rgb ((i == cy) ? 0.545 : 0.322, (i == cy) ? 0.608 : 0.384, (i == cy) ? 0.690 : 0.459);
-                string lnum = @"$(i + 1)";
-                TextHelper.draw_mono (cr, lnum, x + 8, ly + 2, 12.0);
-
-                string ln = lines[i];
-                if (ln.length > 0) {
-                    if (is_comment_line (ln))
-                        // Emerald Check (#10B981)
-                        cr.set_source_rgb (0.063, 0.725, 0.506);
-                    else if (has_keyword_prefix (ln))
-                        // Celestial Cerulean (#3897F0)
-                        cr.set_source_rgb (0.450, 0.455, 0.470);
-                    else
-                        // Lunar White (#F0F4F8)
-                        cr.set_source_rgb (0.920, 0.920, 0.925);
-                    TextHelper.draw_mono (cr, ln, x + gutter_w + 8, ly + 2, font_size);
-                }
-                if (i == cy && focused) {
-                    // Mono advance instead of measuring the prefix: the caret is
-                    // painted on every repaint and a prefix measure walks the
-                    // whole glyph run again.
-                    int cw = (cx > 0) ? TextHelper.mono_advance (font_size) * cx : 0;
-                    // Celestial Cerulean (#3897F0)
-                    cr.set_source_rgb (0.450, 0.455, 0.470);
-                    cr.rectangle ((double) (x + gutter_w + 8 + cw), (double) (ly + 2), 2.0, (double) (line_h - 4));
-                    cr.fill ();
-                }
-            }
-        }
-
-        public override bool on_pointer_press (int mx, int my, int button) {
-            if (!visible || !sensitive || button != 1 || !contains (mx, my))
-                return false;
-            grab_focus ();
-            int row = (my - y) / line_h;
-            if (row < 0) row = 0;
-            if (row >= lines.length) row = lines.length - 1;
-            cy = row;
-            int col_px = mx - (x + gutter_w + 8);
-            int best_cx = 0;
-            if (col_px > 0) {
-                int len = lines[cy].length;
-                best_cx = col_px / 8;
-                if (best_cx > len) best_cx = len;
-            }
-            cx = best_cx;
-            notify_cursor ();
-            return true;
-        }
-
-        private void mark_dirty () {
-            if (!dirty) {
-                dirty = true;
-                modified_changed (true);
-            }
-            content_seq = content_seq + 1;
-            notify_cursor ();
-        }
-
-        private void damage_line (int ln) {
-            if (ln < 0 || ln >= lines.length)
-                return;
-            if (dmg_line0 < 0 || ln < dmg_line0) dmg_line0 = ln;
-            if (dmg_line1 < 0 || ln > dmg_line1) dmg_line1 = ln;
-        }
-
-        // Inserting or deleting a line renumbers everything below the caret, so
-        // the damage has to reach the bottom of the viewport and not just the
-        // edited row (which may well be the last line in the buffer).
-        private void damage_from_line (int ln) {
-            if (ln < 0) ln = 0;
-            if (ln >= lines.length) ln = lines.length - 1;
-            if (dmg_line0 < 0 || ln < dmg_line0) dmg_line0 = ln;
-            int rows = (height + line_h - 1) / line_h;
-            int last = ln + rows;
-            if (dmg_line1 < 0 || last > dmg_line1) dmg_line1 = last;
-        }
-
-        private void notify_cursor () {
-            if (dmg_caret >= 0 && dmg_caret != cy)
-                damage_line (dmg_caret);
-            if (dmg_count >= 0 && dmg_count != lines.length)
-                damage_from_line (cy);
-            dmg_caret = cy;
-            dmg_count = lines.length;
-            damage_line (cy);
-            cursor_moved (cy + 1, cx + 1, lines.length);
-        }
-
-        // Whole-editor repaint: used when the buffer is replaced rather than edited.
-        public void damage_all () {
-            content_seq = content_seq + 1;
-            damage_self ();
-        }
-
-        // The line range is this widget's damage; hand it to the shared
-        // accumulator so the window can publish it with the rest of the tree.
-        // The editor has no hover state, so entering it must not repaint the
-        // whole viewport (the base widget damages itself on a hover change).
-        public override bool on_pointer_motion (int mx, int my) {
-            return false;
-        }
-
-        public override void gather_damage () {
-            if (dmg_line0 >= 0) {
-                int y0 = y + dmg_line0 * line_h;
-                int y1 = y + (dmg_line1 + 1) * line_h;
-                if (y0 < y) y0 = y;
-                if (y1 > y + height) y1 = y + height;
-                if (y1 > y0)
-                    damage_box (x, y0, width, y1 - y0);
-                dmg_line0 = -1;
-                dmg_line1 = -1;
-            }
-        }
-
-        public override bool take_damage (out int dx, out int dy, out int dw, out int dh) {
-            gather_damage ();
-            return base.take_damage (out dx, out dy, out dw, out dh);
-        }
-
-        private void insert_line_at (int idx, in string text) {
-            if (idx < 0) idx = 0;
-            if (idx > lines.length) idx = lines.length;
-            lines.add ("");
-            for (int i = lines.length - 1; i > idx; i--)
-                lines[i] = lines[i - 1];
-            lines[idx] = text;
-        }
-
-        public bool find_next (in string query) {
-            if (query.length == 0 || lines.length == 0)
-                return false;
-            int start = cx + 1;
-            if (start < lines[cy].length) {
-                int hit = lines[cy].substring (start).index_of (query);
-                if (hit >= 0) {
-                    cx = start + hit;
-                    notify_cursor ();
-                    return true;
-                }
-            }
-            for (int off = 1; off <= lines.length; off++) {
-                int r = (cy + off) % lines.length;
-                int hit = lines[r].index_of (query);
-                if (hit >= 0) {
-                    cy = r;
-                    cx = hit;
-                    notify_cursor ();
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        [NoAlloc]
-        [AlwaysInline]
-        private int page_lines () {
-            return 20;
+        protected override void paint_text (Context cr, string text, int px, int py) {
+            if (is_comment_line (text))
+                // Emerald Check (#10B981)
+                cr.set_source_rgb (0.063, 0.725, 0.506);
+            else if (has_keyword_prefix (text))
+                Theme.use (cr, Slot.CONTROL);
+            else
+                Theme.use (cr, Slot.TEXT);
+            TextHelper.draw_mono (cr, text, px, py, font_size);
         }
 
         public override bool on_key_press (int key) {
@@ -379,123 +178,34 @@ namespace SaturnIDE {
                 save_requested ();
                 return true;
             }
+            int cur = buffer.line;
             if (key == 11 || (ctrl && (key == 'k' || key == 'K'))) {
-                cut_buf = lines[cy];
+                cut_buf = buffer.get_line (cur);
                 has_cut = true;
-                if (lines.length > 1) {
-                    lines.remove_index (cy);
-                    if (cy >= lines.length) cy = lines.length - 1;
+                if (buffer.get_line_count () > 1) {
+                    if (cur + 1 < buffer.get_line_count ())
+                        buffer.replace_range (cur, 0, cur + 1, 0, "");
+                    else
+                        buffer.replace_range (cur - 1, buffer.get_line (cur - 1).length, cur, buffer.get_line (cur).length, "");
                 } else {
-                    lines[0] = "";
+                    buffer.replace_range (0, 0, 0, buffer.get_line (0).length, "");
                 }
-                if (cx > lines[cy].length) cx = lines[cy].length;
-                mark_dirty ();
                 return true;
             }
             if (key == 21 || (ctrl && (key == 'u' || key == 'U'))) {
                 if (has_cut) {
-                    insert_line_at (cy + 1, cut_buf);
-                    cy++;
-                    cx = 0;
-                    mark_dirty ();
+                    buffer.replace_range (cur, buffer.get_line (cur).length, cur, buffer.get_line (cur).length, "\n" + cut_buf);
+                    move_to (cur + 1, 0, false);
                 }
                 return true;
             }
             if (key == 4 || (ctrl && (key == 'd' || key == 'D'))) {
-                insert_line_at (cy + 1, lines[cy]);
-                cy++;
-                if (cx > lines[cy].length) cx = lines[cy].length;
-                mark_dirty ();
+                int len = buffer.get_line (cur).length;
+                string dup = buffer.get_line (cur);
+                buffer.replace_range (cur, len, cur, len, "\n" + dup);
                 return true;
             }
-            if (key == 0x81) {
-                if (cy > 0) cy--;
-                if (cx > lines[cy].length) cx = lines[cy].length;
-                notify_cursor ();
-                return true;
-            }
-            if (key == 0x82) {
-                if (cy + 1 < lines.length) cy++;
-                if (cx > lines[cy].length) cx = lines[cy].length;
-                notify_cursor ();
-                return true;
-            }
-            if (key == 0x83) {
-                if (cx > 0) cx--;
-                else if (cy > 0) { cy--; cx = lines[cy].length; }
-                notify_cursor ();
-                return true;
-            }
-            if (key == 0x84) {
-                if (cx < lines[cy].length) cx++;
-                else if (cy + 1 < lines.length) { cy++; cx = 0; }
-                notify_cursor ();
-                return true;
-            }
-            if (key == 0x85) { cx = 0; notify_cursor (); return true; }
-            if (key == 0x86) { cx = lines[cy].length; notify_cursor (); return true; }
-            if (key == 0x87 || key == 0xFF55) {
-                cy -= page_lines ();
-                if (cy < 0) cy = 0;
-                if (cx > lines[cy].length) cx = lines[cy].length;
-                notify_cursor ();
-                return true;
-            }
-            if (key == 0x88 || key == 0xFF56) {
-                cy += page_lines ();
-                if (cy >= lines.length) cy = lines.length - 1;
-                if (cx > lines[cy].length) cx = lines[cy].length;
-                notify_cursor ();
-                return true;
-            }
-            if (key == '\n' || key == '\r') {
-                string s = lines[cy];
-                int indent = 0;
-                while (indent < s.length && s[indent] == ' ') indent++;
-                var sp = new StringBuilder ();
-                for (int i = 0; i < indent; i++) sp.append (" ");
-                lines[cy] = s.substring (0, cx);
-                insert_line_at (cy + 1, sp.str + s.substring (cx));
-                cy++;
-                cx = indent;
-                mark_dirty ();
-                return true;
-            }
-            if (key == 8 || key == 127) {
-                if (cx > 0) {
-                    string s = lines[cy];
-                    lines[cy] = s.substring (0, cx - 1) + s.substring (cx);
-                    cx--;
-                    mark_dirty ();
-                } else if (cy > 0) {
-                    string cur = lines[cy];
-                    int prev_len = lines[cy - 1].length;
-                    lines[cy - 1] = lines[cy - 1] + cur;
-                    lines.remove_index (cy);
-                    cy--;
-                    cx = prev_len;
-                    mark_dirty ();
-                }
-                return true;
-            }
-            if (key == '\t') {
-                string s = lines[cy];
-                lines[cy] = s.substring (0, cx) + "    " + s.substring (cx);
-                cx += 4;
-                mark_dirty ();
-                return true;
-            }
-            if (!ctrl && key >= 32 && key < 127) {
-                string ch = ch_str ((uint8) key);
-                if (ch.length > 0) {
-                    string s = lines[cy];
-                    lines[cy] = s.substring (0, cx) + ch + s.substring (cx);
-                    cx++;
-                    mark_dirty ();
-                    return true;
-                }
-            }
-            return false;
+            return base.on_key_press (key);
         }
     }
 
@@ -746,13 +456,239 @@ namespace SaturnIDE {
         }
     }
 
+private int lt_checks = 0;
+    private int lt_fails = 0;
+    
+    private void lt_check (bool ok, string name) {
+        lt_checks++;
+        if (!ok) {
+            lt_fails++;
+            print (@"saturn: layout FAIL $name\n");
+        }
+    }
+    
+    // Headless checks for Theme, Grid, Stack, Overlay, Expander and Statusbar.
+    private int layout_test () {
+        // Theme: palettes switch and the accent can be overridden.
+        double dark_text = Theme.red (Slot.TEXT);
+        Theme.set_dark (false);
+        lt_check (Theme.red (Slot.TEXT) < dark_text, "theme-light-text-darker");
+        Theme.set_dark (true);
+        lt_check (Theme.red (Slot.TEXT) == dark_text, "theme-dark-restored");
+        Theme.set_accent (1.0, 0.0, 0.0);
+        lt_check (Theme.red (Slot.ACCENT) == 1.0 && Theme.green (Slot.ACCENT) == 0.0, "theme-accent-override");
+        Theme.reset_accent ();
+        lt_check (Theme.red (Slot.ACCENT) < 0.5, "theme-accent-reset");
+    
+        // Grid: two columns, one spanning row, expanding column takes the slack.
+        var grid = new Grid ();
+        grid.set_column_spacing (10);
+        grid.set_row_spacing (4);
+        var a = new Label ("a");
+        var b = new Label ("b");
+        var c = new Label ("c");
+        b.hexpand = true;
+        grid.attach (a, 0, 0);
+        grid.attach (b, 1, 0);
+        grid.attach (c, 0, 1, 2, 1);
+        grid.allocate (0, 0, 400, 100);
+        lt_check (a.x == 0 && a.y == 0, "grid-a-origin");
+        lt_check (b.x > a.x + a.width, "grid-b-right-of-a");
+        lt_check (b.x + b.width == 400, "grid-expand-fills-width");
+        lt_check (c.y > a.y + a.height, "grid-row-below");
+        lt_check (c.width == 400, "grid-span-width");
+        lt_check (grid.get_child_at (1, 1) == c, "grid-child-at-span");
+    
+        // Stack: only the selected page is visible; switching fires `changed`.
+        var stack = new Stack ();
+        var p1 = new Label ("one");
+        var p2 = new Label ("two");
+        stack.add_titled (p1, "p1", "One");
+        stack.add_titled (p2, "p2", "Two");
+        lt_check (p1.visible && !p2.visible, "stack-first-visible");
+        int[] fired = new int[1];
+        stack.changed.connect ((sender) => {
+            fired[0]++;
+        });
+        stack.set_visible_child_name ("p2");
+        lt_check (!p1.visible && p2.visible && fired[0] == 1, "stack-switch");
+        lt_check (stack.get_visible_child_name () == "p2", "stack-name");
+        var sw = new StackSwitcher ();
+        sw.set_stack (stack);
+        lt_check (sw.children.length == 2, "switcher-buttons");
+        stack.allocate (0, 0, 200, 80);
+        lt_check (p2.width == 200 && p2.height == 80, "stack-fills");
+    
+        // Overlay: the badge floats at the end corner of the base child.
+        var ov = new Overlay ();
+        var base_w = new Label ("base");
+        var badge = new Label ("x");
+        badge.halign = Align.END;
+        badge.valign = Align.START;
+        ov.set_child (base_w);
+        ov.add_overlay (badge);
+        ov.allocate (0, 0, 300, 100);
+        lt_check (base_w.width == 300, "overlay-child-fills");
+        lt_check (badge.x + badge.width == 300 && badge.y == 0, "overlay-badge-corner");
+    
+        // Expander: closed hides the child and is shorter than open.
+        var ex = new Expander ("More");
+        var inner = new Label ("details");
+        ex.set_child (inner);
+        int cw = 0;
+        int closed_h = 0;
+        int open_h = 0;
+        ex.measure (out cw, out closed_h);
+        lt_check (!inner.visible, "expander-closed-hides");
+        ex.allocate (0, 0, 200, 30);
+        ex.on_pointer_press (5, 5, 1);
+        ex.allocate (0, 0, 200, 100);
+        ex.measure (out cw, out open_h);
+    lt_check (ex.get_expanded () && inner.visible && open_h > closed_h, "expander-click-opens");
+    
+        // Statusbar: newest message wins; pop restores the previous one.
+        var sb = new Statusbar ();
+    sb.allocate (0, 0, 200, 24);
+        sb.push ("ready");
+        sb.push ("saving");
+        sb.pop ();
+        lt_check (sb.has_damage (), "statusbar-damaged");
+    
+        print (@"saturn:layout checks=$lt_checks failures=$lt_fails\n");
+        return (lt_fails == 0) ? 0 : 1;
+    }
+
+    // Headless checks for TextBuffer, TextView, Popover, Menu and Dialog.
+    private int widgets_test () {
+        lt_checks = 0;
+        lt_fails = 0;
+
+        // TextBuffer: multi-line insert, undo/redo, UTF-8, selection, typing merge.
+        var tb = new TextBuffer ();
+        tb.set_text ("abc\ndef");
+        tb.line = 0;
+        tb.col = 3;
+        tb.anchor_line = 0;
+        tb.anchor_col = 3;
+        tb.insert ("X\nY");
+        lt_check (tb.get_text () == "abcX\nY\ndef", "buf-multiline-insert");
+        lt_check (tb.line == 1 && tb.col == 1, "buf-caret-after-insert");
+        lt_check (tb.undo () && tb.get_text () == "abc\ndef", "buf-undo");
+        lt_check (tb.redo () && tb.get_text () == "abcX\nY\ndef", "buf-redo");
+        tb.line = 1;
+        tb.col = 0;
+        tb.anchor_line = 1;
+        tb.anchor_col = 0;
+        tb.backspace ();
+        lt_check (tb.get_text () == "abcXY\ndef", "buf-backspace-joins-lines");
+
+        var ub = new TextBuffer ();
+        ub.insert ("h\u00e9");
+        lt_check (ub.col == 3, "buf-utf8-bytes");
+        ub.backspace ();
+        lt_check (ub.get_text () == "h" && ub.col == 1, "buf-utf8-backspace-char");
+
+        var mb = new TextBuffer ();
+        mb.insert ("a");
+        mb.insert ("b");
+        mb.insert ("c");
+        lt_check (mb.get_text () == "abc", "buf-typing");
+        mb.undo ();
+        lt_check (mb.get_text () == "" && !mb.can_undo (), "buf-typing-one-undo-step");
+
+        var sb = new TextBuffer ();
+        sb.set_text ("one\ntwo");
+        sb.select_all ();
+        lt_check (sb.get_selected_text () == "one\ntwo", "buf-select-all");
+        sb.delete_selection ();
+        lt_check (sb.get_text () == "" && sb.get_line_count () == 1, "buf-delete-selection");
+        sb.undo ();
+        lt_check (sb.get_text () == "one\ntwo", "buf-undo-delete-selection");
+        sb.line = 0;
+        sb.col = 0;
+        lt_check (sb.find_next ("two") && sb.get_selected_text () == "two", "buf-find");
+
+        // TextView: click places the caret, typing edits, wheel scrolls.
+        var buf = new TextBuffer ();
+        buf.set_text ("hello\nworld\n1\n2\n3\n4\n5\n6\n7\n8");
+        var tv = new TextView (buf);
+        tv.allocate (0, 0, 400, 72);
+        var (cl, cc) = tv.position_at (tv.x + 200, tv.y + tv.line_h + 2);
+        lt_check (cl == 1, "view-click-line");
+        lt_check (cc <= 5, "view-click-col-clamped");
+        tv.on_pointer_press (60, 2, 1);
+        lt_check (buf.line == 0, "view-press-moves-caret");
+        tv.on_pointer_release (60, 2, 1);
+        tv.on_key_press ('Z');
+        lt_check (buf.get_line (0).contains ("Z"), "view-typing");
+        tv.on_scroll (10, 10, 0, 1);
+        lt_check (tv.top_line == 3, "view-wheel-scroll");
+
+        // Popover + Menu: placed at the anchor, outside click closes it.
+        var ov = new Overlay ();
+        ov.set_child (new Label ("base"));
+        var pm = new PopoverMenu ();
+        pm.menu.add_item ("Open", "Ctrl+O");
+        pm.menu.add_separator ();
+        pm.menu.add_item ("Quit");
+        int[] picked = new int[2];
+        picked[0] = -1;
+        pm.item_selected.connect ((sender, idx) => {
+            picked[0] = idx;
+            picked[1]++;
+        });
+        pm.popup_at (ov, 20, 30);
+        ov.allocate (0, 0, 300, 200);
+        lt_check (pm.is_open () && pm.menu.x >= 20 && pm.menu.y >= 30, "popover-anchor");
+        lt_check (pm.menu.row_at (pm.menu.y + 2) == 0, "menu-row-first");
+        lt_check (pm.menu.row_at (pm.menu.y + 26 + 4) == -1, "menu-separator-not-row");
+        lt_check (pm.menu.row_at (pm.menu.y + 26 + 9 + 2) == 2, "menu-row-after-separator");
+        ov.on_pointer_motion (pm.menu.x + 5, pm.menu.y + 2);
+        lt_check (pm.menu.get_hot () == 0, "menu-hover");
+        ov.on_pointer_release (pm.menu.x + 5, pm.menu.y + 26 + 9 + 2, 1);
+        lt_check (picked[0] == 2 && picked[1] == 1 && !pm.is_open (), "menu-click-selects-and-closes");
+
+        pm.popup_at (ov, 20, 30);
+        ov.allocate (0, 0, 300, 200);
+        ov.on_pointer_press (295, 195, 1);
+        lt_check (!pm.is_open () && picked[1] == 1, "popover-outside-click-closes");
+
+        // Dialog: answer reports once, Escape reports -1.
+        var dlg = new Dialog ("Quit?", "Unsaved changes");
+        dlg.add_button ("Cancel", 0);
+        dlg.add_button ("Quit", 1);
+        int[] resp = new int[3];
+        resp[0] = -5;
+        dlg.response.connect ((sender, id) => {
+            resp[0] = id;
+            resp[1]++;
+        });
+        dlg.popup_centered (ov);
+        ov.allocate (0, 0, 300, 200);
+        lt_check (dlg.is_open () && dlg.get_n_buttons () == 2, "dialog-open");
+        dlg.answer (1);
+        lt_check (resp[0] == 1 && resp[1] == 1 && !dlg.is_open (), "dialog-answer-once");
+        dlg.popup_centered (ov);
+        ov.handle_key (27);
+        lt_check (resp[0] == -1 && resp[1] == 2 && !dlg.is_open (), "dialog-escape-cancels");
+
+        print (@"saturn:widgets checks=$lt_checks failures=$lt_fails\n");
+        return (lt_fails == 0) ? 0 : 1;
+    }
+
     int main (string[] args) {
         bool once = false;
         bool self_test = false;
+        bool layout = false;
+        bool widgets = false;
         string open_path = "";
         for (int i = 1; i < args.length; i++) {
             if (args[i] == "--self-test")
                 self_test = true;
+            else if (args[i] == "--layout-test")
+                layout = true;
+            else if (args[i] == "--widgets-test")
+                widgets = true;
             else if (args[i] == "--once")
                 once = true;
             else
@@ -762,6 +698,10 @@ namespace SaturnIDE {
         init (args);
         load_ttf ("Tahoma.ttf");
         TextHelper.load_mono_ttf ("Consolas-Regular.ttf");
+        if (layout)
+            return layout_test ();
+        if (widgets)
+            return widgets_test ();
         if (self_test)
             return saturn_self_test ();
 
@@ -850,10 +790,7 @@ namespace SaturnIDE {
         });
 
         btn_new.clicked.connect ((sender) => {
-            editor.lines = new GenericArray<string> ();
-            editor.lines.add ("");
-            editor.cx = 0; editor.cy = 0; editor.dirty = false;
-            editor.filename = "untitled.vala";
+            editor.clear_buffer ();
             path_entry.set_text ("untitled.vala");
             sc_editor.scroll_to (0, 0);
             editor.damage_all ();
