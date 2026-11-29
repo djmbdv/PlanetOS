@@ -7562,7 +7562,11 @@ namespace Planc {
             for (int i = 0; i < f.params.length; i++) {
                 var p = f.params[i];
                 bool by_ref = p.is_ref || p.is_out;
-                bool borrowed_this = (opt_level >= 1 && !f.is_async && p.name == "this" && p.param_type == ValaType.CLASS && !by_ref);
+                // `this` is always borrowed: the caller holds the object for the
+                // whole call, so retaining it here is wrong and, worse, makes a
+                // method called from a destructor panic: the destructor path
+                // marks the object as dying, and retaining it is rejected.
+                bool borrowed_this = (!f.is_async && p.name == "this" && p.param_type == ValaType.CLASS && !by_ref);
                 if (by_ref) {
                     if (p.is_out) {
                         if (is_ref_type (p.param_type)) {
