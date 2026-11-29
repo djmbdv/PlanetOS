@@ -2046,6 +2046,18 @@ namespace Planc {
                         }
                     }
 
+                    // The epilogue releases every array local after the last
+                    // instruction, but those releases are not IR uses: without
+                    // this, a vreg whose last real use is early (say the loop
+                    // that walks the array) is free for reuse and its register
+                    // holds garbage by the time the epilogue unrefs it.
+                    if (program_uses_heap && arr_locals.length > 0
+                        && (ins.op == IROp.RET || ins.op == IROp.RET_VOID
+                            || ins.op == IROp.TAIL_CALL)) {
+                        for (int ai = 0; ai < arr_locals.length; ai++)
+                            set_bit (cur_live, 0, arr_locals[ai]);
+                    }
+
                     // Apply x86-64 puzzle board constraints for live-across vregs:
                     if (is_call) {
                         // Live across CALL -> must fit in callee-saved pieces (bits 7..11)
