@@ -106,6 +106,33 @@ namespace Gdk {
         // existing slot. The client sleeps on this word: it changes exactly when
         // there is something new to read.
         public const int OFF_EV_WAKE = 2268;
+        // Cursor shape the client wants while the pointer is over its window.
+        // 0 is the default arrow, so a client that never sets it keeps the
+        // arrow the compositor draws.
+        public const int OFF_CURSOR = 2272;
+        // Notification text: the client bumps OFF_NOTIFY_SEQ after writing
+        // OFF_NOTIFY_LEN bytes into the fixed buffer, and the compositor shows
+        // a toast for a few seconds. The client never waits for it, so an app
+        // cannot be blocked by the display server.
+        public const int OFF_NOTIFY_SEQ = 2276;
+        public const int OFF_NOTIFY_LEN = 2280;
+        public const int OFF_NOTIFY_TEXT = 2284;
+        public const int NOTIFY_BYTES = 120;
+        // Application id (the GApplication id). It is how the shell, the dock
+        // and any launcher group windows by application instead of by title.
+        public const int OFF_APP_LEN = 2408;
+        public const int OFF_APP_ID = 2412;
+        public const int APP_ID_BYTES = 64;
+
+        // Cursor shapes (OFF_CURSOR), matching Gdk.Cursor.
+        public const int CURSOR_ARROW = 0;
+        public const int CURSOR_IBEAM = 1;
+        public const int CURSOR_HAND = 2;
+        public const int CURSOR_CROSSHAIR = 3;
+        public const int CURSOR_MOVE = 4;
+        public const int CURSOR_WAIT = 5;
+        public const int CURSOR_FORBIDDEN = 6;
+
         // Futex words the client parks on: OFF_EV_SEQ for input and OFF_FB_ACK
         // for the double-buffer flip. SYS_WAIT_ADDR/SYS_WAKE_ADDR in the kernel
         // make those waits real sleeps instead of polls.
@@ -113,6 +140,10 @@ namespace Gdk {
         // Client -> compositor request bits (OFF_FLAGS).
         public const int FLAG_CLOSE = 1;
         public const int FLAG_RESIZE = 2;
+        // The client started a text drag: the payload is already in the
+        // clipboard block, so the compositor only has to track the pointer and
+        // deliver EV_DROP to whatever window it is released over.
+        public const int FLAG_DRAG_BEGIN = 4;
 
         // Compositor -> client events (slot word 0).
         public const int EV_KEY = 1;
@@ -128,6 +159,10 @@ namespace Gdk {
         // answers by running its own close path so `close_request` handlers and
         // file flush work still run.
         public const int EV_CLOSE = 10;
+        // A drag payload was released over this window (p1, p2 = local logical
+        // coordinates). The text itself is in the shared clipboard block, so a
+        // drop costs one event and no copy.
+        public const int EV_DROP = 11;
 
         public static int pixel_offset () {
             return HDR_BYTES;
@@ -357,6 +392,84 @@ namespace Gdk {
             if (comp_shm == 0)
                 return;
             Unsafe.poke32 (comp_shm + SharedSurface.OFF_TYPE, t);
+        }
+
+        /**
+         * Cursor shape shown while the pointer is over this window
+         * (Gdk.Cursor.SHAPE_*). The compositor switches at the window
+         * boundary, so a text view can show an I-beam without an event per
+         * pointer sample.
+         */
+        public void set_cursor (int shape) {
+            if (comp_shm == 0 || shape < 0)
+                return;
+            if (Unsafe.peek32 (comp_shm + SharedSurface.OFF_CURSOR) == shape)
+                return;
+            Unsafe.mfence ();
+            Unsafe.poke32 (comp_shm + SharedSurface.OFF_CURSOR, shape);
+        }
+
+        public int cursor_shape () {
+            if (comp_shm == 0)
+                return SharedSurface.CURSOR_ARROW;
+            return Unsafe.peek32 (comp_shm + SharedSurface.OFF_CURSOR);
+        }
+
+        /**
+         * Publishes the application id (the GApplication id of the program
+         * owning this window). The compositor and the dock group windows by it,
+         * which is what turns a pile of titles into applications.
+         */
+        public void set_application_id (string id) {
+            if (comp_shm == 0)
+                return;
+            int len = id.length;
+            if (len > SharedSurface.APP_ID_BYTES)
+                len = SharedSurface.APP_ID_BYTES;
+            for (int i = 0; i < len; i++)
+                Unsafe.poke8 (comp_shm + SharedSurface.OFF_APP_ID + i, (int) id[i]);
+            Unsafe.poke8 (comp_shm + SharedSurface.OFF_APP_ID + len, 0);
+            Unsafe.mfence ();
+            Unsafe.poke32 (comp_shm + SharedSurface.OFF_APP_LEN, len);
+        }
+
+        /**
+         * Shows a desktop toast. The text is copied into the header and the
+         * sequence bumped, so the call never blocks on the compositor: a busy
+         * or paused display server costs a dropped toast, never a frozen app.
+         */
+        public void send_notification (string text) {
+            if (comp_shm == 0)
+                return;
+            int len = text.length;
+            if (len > SharedSurface.NOTIFY_BYTES)
+                len = SharedSurface.NOTIFY_BYTES;
+            for (int i = 0; i < len; i++)
+                Unsafe.poke8 (comp_shm + SharedSurface.OFF_NOTIFY_TEXT + i, (int) text[i]);
+            Unsafe.poke8 (comp_shm + SharedSurface.OFF_NOTIFY_TEXT + len, 0);
+            Unsafe.poke32 (comp_shm + SharedSurface.OFF_NOTIFY_LEN, len);
+            Unsafe.mfence ();
+            Unsafe.poke32 (comp_shm + SharedSurface.OFF_NOTIFY_SEQ,
+                           Unsafe.peek32 (comp_shm + SharedSurface.OFF_NOTIFY_SEQ) + 1);
+        }
+
+        /**
+         * Starts a text drag: the payload goes into the shared clipboard block
+         * and the compositor then tracks the pointer until the button is
+         * released over another window, which receives EV_DROP.
+         */
+        public bool begin_drag (string text) {
+            if (comp_shm == 0)
+                return false;
+            var cb = Clipboard.get_default ();
+            if (cb == null)
+                return false;
+            if (!((!) cb).set_text_from (window_id (), text))
+                return false;
+            Unsafe.poke32 (comp_shm + SharedSurface.OFF_FLAGS,
+                           Unsafe.peek32 (comp_shm + SharedSurface.OFF_FLAGS)
+                           | SharedSurface.FLAG_DRAG_BEGIN);
+            return true;
         }
 
         /**
@@ -824,6 +937,13 @@ namespace Gdk {
             } else if (etype == SharedSurface.EV_CLOSE) {
                 ev.type = EventType.DELETE_EVENT;
                 close_requested = true;
+            } else if (etype == SharedSurface.EV_DROP) {
+                p1 = p1 * scale;
+                p2 = p2 * scale;
+                ev.type = EventType.DROP;
+                ev.x = p1;
+                ev.y = p2;
+                ev.state = (uint8) cur_mask;
             }
             return ev;
         }

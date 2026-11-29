@@ -33,6 +33,7 @@ namespace Gtk {
         public int max_width = 0;
         public int max_height = 0;
         public weak GtkApplication? app_owner = null;
+        private string app_id = "";
         private int default_w = 640;
         private int default_h = 420;
         private Window? gdk_win = null;
@@ -44,6 +45,10 @@ namespace Gtk {
         private bool frame_full = true;
 
         public signal bool close_request ();
+        // A text drag payload was released over this window; the text is
+        // already in the shared clipboard block, so the handler only decides
+        // what to do with it.
+        public signal void drop_received (int x, int y);
 
         public GtkWindow (int w = 640, int h = 420) {
             default_w = (w < 64) ? 64 : w;
@@ -80,6 +85,42 @@ namespace Gtk {
         public void get_default_size (out int w, out int h) {
             w = default_w;
             h = default_h;
+        }
+
+        /**
+         * Cursor shown while the pointer is over this window
+         * (Gdk.Cursor.SHAPE_*). The compositor switches shapes at the window
+         * boundary, so moving inside a text editor costs no events.
+         */
+        public void set_cursor (int shape) {
+            if (gdk_win != null)
+                gdk_win.set_cursor (shape);
+        }
+
+        public void set_cursor_from_name (string name) {
+            var c = Cursor.from_name (name);
+            set_cursor ((c != null) ? ((!) c).shape : Cursor.SHAPE_ARROW);
+        }
+
+        /** Shows a desktop toast through the compositor. Never blocks. */
+        public void send_notification (string text) {
+            if (gdk_win != null)
+                gdk_win.send_notification (text);
+        }
+
+        /**
+         * Publishes the GApplication id. The compositor and the dock group
+         * windows by it, which is what a launcher needs to match a window to
+         * its `.desktop` entry.
+         */
+        public void set_application_id (string id) {
+            app_id = id;
+            if (gdk_win != null)
+                gdk_win.set_application_id (id);
+        }
+
+        public string get_application_id () {
+            return app_id;
         }
 
         public void set_resizable (bool r) { resizable = r; }
@@ -174,6 +215,56 @@ namespace Gtk {
             }
         }
 
+        // The focused widget of this window, if focus is inside it.
+        private Widget? focused_leaf () {
+            var f = Widget.focused_widget ();
+            if (f == null)
+                return null;
+            var leaf = (!) f;
+            if (leaf == this || leaf.has_ancestor (this))
+                return leaf;
+            return null;
+        }
+
+        private bool clipboard_key (int key) {
+            var leaf = focused_leaf ();
+            if (leaf == null)
+                return false;
+            var cb = Clipboard.get_default ();
+            if (key == 'c' || key == 3) {
+                string? t = leaf.get_selected_text ();
+                if (t == null || ((!) t).length == 0)
+                    return true;
+                if (cb != null)
+                    ((!) cb).set_text_from (application_window_id (), (!) t);
+                return true;
+            }
+            if (key == 'x' || key == 24) {
+                string? t = leaf.get_selected_text ();
+                if (t == null || ((!) t).length == 0)
+                    return true;
+                if (cb != null)
+                    ((!) cb).set_text_from (application_window_id (), (!) t);
+                leaf.delete_selection ();
+                return true;
+            }
+            if (key == 'v' || key == 22) {
+                if (cb == null)
+                    return true;
+                string? t = ((!) cb).get_text ();
+                if (t != null && ((!) t).length > 0)
+                    leaf.insert_text ((!) t);
+                return true;
+            }
+            return false;
+        }
+
+        private int application_window_id () {
+            if (gdk_win == null)
+                return 0;
+            return gdk_win.window_id ();
+        }
+
         private bool focus_next (bool backward) {
             var flist = new GenericArray<Widget> ();
             if (titlebar != null)
@@ -246,6 +337,10 @@ namespace Gtk {
                 gdk_win.set_title (title);
                 gdk_win.set_size_limits (min_width, min_height, max_width, max_height);
                 publish_transiency ();
+                if (app_id.length == 0)
+                    app_id = Sys.getenv ("PLANET_APP_ID");
+                if (app_id.length > 0)
+                    gdk_win.set_application_id (app_id);
             }
             allocate_children ();
             redraw ();
@@ -420,7 +515,20 @@ namespace Gtk {
                         close ();
                         break;
                     }
+                    if (ev.type == EventType.DROP) {
+                        cur_mx = ev.x;
+                        cur_my = ev.y;
+                        drop_received (ev.x, ev.y);
+                        dirty = true;
+                        continue;
+                    }
                     if (ev.type == EventType.KEY_PRESS) {
+                        // Ctrl+C/X/V over the focused editor. The clipboard is
+                        // the shared block, so this is a memcpy either way.
+                        if ((ev.state & 4) != 0 && clipboard_key (ev.keyval)) {
+                            dirty = true;
+                            continue;
+                        }
                         if (ev.keyval == 27) {
                             close ();
                             break;
@@ -535,7 +643,19 @@ namespace Gtk {
             }
             windows.add (w);
             w.app_owner = this;
+            // The id is the application's identity across the desktop: the
+            // compositor and the dock group windows by it.
+            var aid = get_application_id ();
+            if (aid != null && ((!) aid).length > 0)
+                w.set_application_id ((!) aid);
             hold ();
+        }
+
+        public override void send_notification (string? id, Gio.Notification notification) {
+            base.send_notification (id, notification);
+            var win = get_active_window ();
+            if (win != null)
+                win.send_notification (notification.to_text ());
         }
 
         public void remove_window (GtkWindow w) {

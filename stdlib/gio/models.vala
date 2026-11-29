@@ -262,12 +262,67 @@ namespace Gio {
         }
     }
 
+    /**
+     * Desktop notification. The text is bounded by the compositor's toast
+     * buffer, so a long body is clipped instead of being dropped whole.
+     */
+    public class Notification : Object {
+        // The compositor's toast buffer minus the NUL: see
+        // Gdk.SharedSurface.NOTIFY_BYTES.
+        private const int MAX_TEXT = 119;
+
+        private string? notif_title = null;
+        private string? notif_body = null;
+
+        public Notification (string? title = null) {
+            notif_title = title;
+        }
+
+        public void set_title (string? title) {
+            notif_title = title;
+        }
+
+        public void set_body (string? body) {
+            notif_body = body;
+        }
+
+        public string get_title () {
+            string t = (notif_title != null) ? ((!) notif_title) : "";
+            return t;
+        }
+
+        public string get_body () {
+            string b = (notif_body != null) ? ((!) notif_body) : "";
+            return b;
+        }
+
+        /** One line for the toast: title, then body after a separator. */
+        public string to_text () {
+            string t = get_title ();
+            string b = get_body ();
+            string out_s = t;
+            if (b.length > 0) {
+                if (t.length > 0)
+                    out_s = t + " - " + b;
+                else
+                    out_s = b;
+            }
+            if (out_s.length > MAX_TEXT)
+                out_s = out_s.substring (0, MAX_TEXT);
+            return out_s;
+        }
+    }
+
     public class Application : Object {
         private string? app_id;
         private ApplicationFlags flags;
         private int hold_count = 0;
         private MainLoop? loop = null;
         private SimpleActionGroup action_group = new SimpleActionGroup ();
+        // Last toast this process asked for, so a caller without a window can
+        // still be verified (and so a failed display does not look like a bug).
+        private string last_notification = "";
+        private int notifications_sent = 0;
 
         public signal void activate ();
 
@@ -308,6 +363,24 @@ namespace Gio {
                 if (current != null)
                     current.quit ();
             }
+        }
+
+        /**
+         * Sends a desktop notification. The base implementation only records
+         * it; GtkApplication overrides it to route the toast through the
+         * active window's compositor surface.
+         */
+        public virtual void send_notification (string? id, Notification notification) {
+            last_notification = notification.to_text ();
+            notifications_sent = notifications_sent + 1;
+        }
+
+        public string get_last_notification () {
+            return last_notification;
+        }
+
+        public int get_notification_count () {
+            return notifications_sent;
         }
 
         public virtual int run (string[]? args = null) {

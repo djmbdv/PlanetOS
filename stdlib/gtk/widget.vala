@@ -99,6 +99,42 @@ namespace Gtk {
             return focus_owner == this;
         }
 
+        // The widget that owns focus, or null. Weak: the caller uses it now.
+        public static Widget? focused_widget () {
+            var f = focus_owner;
+            return (f != null) ? (!) f : null;
+        }
+
+        // True when `w` is an ancestor of this widget, which is how a window
+        // checks that the global focus owner belongs to it.
+        public bool has_ancestor (Widget w) {
+            var p = parent_widget;
+            while (p != null) {
+                if (p == w)
+                    return true;
+                p = ((!) p).parent_widget;
+            }
+            return false;
+        }
+
+        // --- clipboard hooks ---------------------------------------------
+        // Defaults make the whole tree clipboard-aware for free; only widgets
+        // that actually hold text override them.
+
+        /** Selected text, or null when the widget has no selection. */
+        public virtual string? get_selected_text () {
+            return null;
+        }
+
+        /** True when anything was removed. */
+        public virtual bool delete_selection () {
+            return false;
+        }
+
+        /** Inserts `text` at the caret, replacing the selection. */
+        public virtual void insert_text (string text) {
+        }
+
         public void grab_focus () {
             if (!can_focus || !focusable || !visible || !sensitive)
                 return;

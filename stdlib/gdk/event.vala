@@ -12,7 +12,10 @@ namespace Gdk {
         LEAVE_NOTIFY,
         FOCUS_IN,
         FOCUS_OUT,
-        DELETE_EVENT
+        DELETE_EVENT,
+        // Appended so the numeric values of the existing types (which cross the
+        // dlib boundary) do not shift.
+        DROP
     }
 
     /**

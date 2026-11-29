@@ -367,6 +367,7 @@ if (-not $NoBuild) {
         (Join-Path $StdDir 'gdk\rgba.vala'),
         (Join-Path $StdDir 'gdk\event.vala'),
         (Join-Path $StdDir 'gdk\window.vala'),
+        (Join-Path $StdDir 'gdk\clipboard.vala'),
         (Join-Path $StdDir 'gdk\display.vala')
     )
     $GskSrcs = @(

@@ -720,6 +720,33 @@ namespace Gtk {
             sel_end = -1;
         }
 
+        public override string? get_selected_text () {
+            if (sel_start < 0 || sel_end <= sel_start || sel_end > text.length)
+                return null;
+            return text.substring (sel_start, sel_end - sel_start);
+        }
+
+        public override void insert_text (string t) {
+            if (!editable || t.length == 0)
+                return;
+            bool had_sel = delete_selection ();
+            if (max_length > 0 && utf8_count (text) + utf8_count (t) > max_length)
+                t = t.substring (0, 0);
+            if (t.length == 0) {
+                if (had_sel) {
+                    damage_self ();
+                    changed ();
+                }
+                return;
+            }
+            string before = text.substring (0, cursor_pos);
+            string after = (cursor_pos < text.length) ? text.substring (cursor_pos) : "";
+            text = before + t + after;
+            cursor_pos += t.length;
+            damage_self ();
+            changed ();
+        }
+
         private string display_text () {
             if (visibility || text.length == 0)
                 return text;
@@ -840,7 +867,7 @@ namespace Gtk {
             return true;
         }
 
-        private bool delete_selection () {
+        public override bool delete_selection () {
             if (sel_start < 0 || sel_end <= sel_start || sel_end > text.length)
                 return false;
             string before = text.substring (0, sel_start);
