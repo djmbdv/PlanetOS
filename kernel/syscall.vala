@@ -48,6 +48,9 @@ namespace Planet.Kernel {
     private const int USER_LIMIT = 0x40000000; // 1 GiB, the PMM cap and identity map
     private const int MAX_PATH = 512;
     private const int MAX_XFER = 1048576;
+    // Per-call frame ceiling for SYS_ALLOC_PAGE: 16 MiB, enough for a HiDPI
+    // double-buffered client block. The Pmm allocates it as one contiguous run.
+    private const int ALLOC_MAX_PAGES = 4096;
 
     // errno values reported through SYS_ERRNO (mirrored by Planet.Sys).
     private const int E_OK = 0;
@@ -773,7 +776,10 @@ namespace Planet.Kernel {
             case 2: // SYS_TICKS()
                 return Hal.ticks ();
             case 3: // SYS_ALLOC_PAGE(num_pages)
-                if (a0 < 0 || a0 > 1024) {
+                // 4096 pages = 16 MiB. The old 1024-page ceiling (4 MiB) was the
+                // frame-buffer budget; a HiDPI client double buffer needs more,
+                // and the Pmm can serve a contiguous run that large.
+                if (a0 < 0 || a0 > ALLOC_MAX_PAGES) {
                     print (@"sys:alloc_page_reject n=$a0\n");
                     return -1;
                 }
@@ -1322,7 +1328,9 @@ namespace Planet.Kernel {
             // fixed 16 MiB: a 1.2 MiB block often lands in the 6-8 MiB hole below the
             // static userland window, and refusing it would force the file transport.
             case 50: // SYS_MAP_USER_AT(start, size) -> 0 or -1 (for .dlib loading)
-                if (a0 < KernelLayout.RESERVED_END || a1 <= 0 || a1 > 0x800000 || a0 + a1 > 0x40000000)
+                // A HiDPI client block can exceed 8 MiB, so the mapping ceiling
+                // follows the allocation ceiling.
+                if (a0 < KernelLayout.RESERVED_END || a1 <= 0 || a1 > ALLOC_MAX_PAGES * 4096 || a0 + a1 > 0x40000000)
                     return -1;
                 // A2: mapping is allowed for what the caller owns, for a range a
                 // grant shared with it, and for image segments nobody owns (the
@@ -1504,7 +1512,9 @@ namespace Planet.Kernel {
                 return Sched.current_tid ();
             case 63: // SYS_GRANT(start, len) -> handle | -1
                 // A grant turns a block the caller owns into a capability (A2).
-                if (a0 < KernelLayout.RESERVED_END || a1 <= 0 || a1 > 0x800000 || a0 + a1 > 0x40000000)
+                // The ceiling matches SYS_ALLOC_PAGE so a whole client block can
+                // be granted in one call.
+                if (a0 < KernelLayout.RESERVED_END || a1 <= 0 || a1 > ALLOC_MAX_PAGES * 4096 || a0 + a1 > 0x40000000)
                     return fail (E_INVAL);
                 if ((a0 & 0xFFF) != 0)
                     return fail (E_INVAL);
