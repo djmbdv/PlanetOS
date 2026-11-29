@@ -180,9 +180,11 @@ namespace GLib {
                 }
                 int sdist = (idx - ((int) sh & mask)) & mask;
                 if (dist > sdist) {
+                    // Robin Hood: take the slot and carry the resident entry
+                    // to the next probe position.
                     hashes[idx] = ch;
-                    K tk = keys[idx]; keys[idx] = ck; ck = tk;
-                    V tv = vals[idx]; vals[idx] = cv; cv = tv;
+                    swap (keys[idx], ck);
+                    swap (vals[idx], cv);
                     ch = sh;
                     dist = sdist;
                 }

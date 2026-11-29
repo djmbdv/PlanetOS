@@ -695,9 +695,8 @@ namespace Gtk {
         public void select_region (int start, int end) {
             int s = (start < 0) ? 0 : ((start > text.length) ? text.length : start);
             int e = (end < 0) ? text.length : ((end > text.length) ? text.length : end);
-            if (s > e) {
-                int t = s; s = e; e = t;
-            }
+            if (s > e)
+                swap (s, e);
             sel_start = s;
             sel_end = e;
             cursor_pos = e;

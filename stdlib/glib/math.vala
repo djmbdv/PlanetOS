@@ -366,11 +366,10 @@ namespace GLib {
                 return nan_val ();
             double ax = fabs (x);
             double ay = fabs (y);
-            if (ax < ay) {
-                double t = ax;
-                ax = ay;
-                ay = t;
-            }
+            // Keep the larger magnitude in ax: hypot is symmetric, and the
+            // division below is better conditioned this way.
+            if (ax < ay)
+                swap (ax, ay);
             if (ax == 0.0)
                 return 0.0;
             double r = ay / ax;

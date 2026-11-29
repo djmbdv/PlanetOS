@@ -1273,9 +1273,9 @@ namespace Gee {
             for (int kick = 0; kick < MAX_KICKS; kick++) {
                 int slot = next_rand () % BUCKET_SLOTS;
                 int idx = b * BUCKET_SLOTS + slot;
-                int old_fp = table[idx];
-                table[idx] = fp;
-                fp = old_fp;
+                // Kick the resident fingerprint out and carry it to the next
+                // bucket, the cuckoo-hashing displacement step.
+                swap (table[idx], fp);
                 b = alt_bucket (b, fp);
                 if (bucket_insert (b, fp)) {
                     _size++;

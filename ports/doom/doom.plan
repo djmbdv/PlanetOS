@@ -24859,16 +24859,13 @@ int R_PointToDist (int x, int y) {
     int angle = 0;
     int dx = 0;
     int dy = 0;
-    int temp = 0;
     int dist = 0;
     int frac = 0;
     dx = int.abs ((int) ((x - viewx)));
     dy = int.abs ((int) ((y - viewy)));
     if (dy > dx) 
     {
-        temp = dx;
-        dx = dy;
-        dy = temp;
+        swap (dx, dy);
     }
     if (dx != 0) 
     {
