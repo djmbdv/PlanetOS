@@ -910,8 +910,13 @@ namespace Planc {
                 var fa = (FieldAssignStatement) s;
                 return scan_expr_heap (fa.target) || scan_expr_heap (fa.value);
             }
-            if (s is IndexAssignStatement)
-                return true;
+            if (s is IndexAssignStatement) {
+                // Writing into an existing array element is a store, not an
+                // allocation; only the index and the value can allocate.
+                var ia = (IndexAssignStatement) s;
+                return scan_expr_heap (ia.target) || scan_expr_heap (ia.index)
+                    || scan_expr_heap (ia.value);
+            }
             if (s is DerefAssignStatement) {
                 var da = (DerefAssignStatement) s;
                 return scan_expr_heap (da.target) || scan_expr_heap (da.value);
@@ -1203,8 +1208,39 @@ namespace Planc {
             return -1;
         }
 
+        // Declared type of a field reached as `name` or `this.name`, walking base
+        // classes. Returns -1 when the field is not declared in the hierarchy.
+        private int field_non_string_in_fn (Function? f, string fname) {
+            if (f == null || f.owner_class == "")
+                return -1;
+            unowned ClassDecl? cd = program.find_class (f.owner_class);
+            while (cd != null) {
+                foreach (var fld in cd.fields) {
+                    if (fld.is_static || fld.name != fname)
+                        continue;
+                    return (fld.field_type != ValaType.STRING) ? 1 : 0;
+                }
+                cd = (cd.base_name != "") ? program.find_class (cd.base_name) : null;
+            }
+            return -1;
+        }
+
+        // True for a namespace-level `const` whose type cannot hold a string.
+        private bool const_is_non_string (string cname) {
+            unowned ConstDecl? cd = program.find_const ("", cname);
+            if (cd == null && current_class != null)
+                cd = program.find_const (current_class.name, cname);
+            return cd != null && cd.const_type != ValaType.STRING;
+        }
+
         private bool is_known_non_string_in_fn (Function? f, Expr e) {
             if (e is IntLiteral || e is FloatLiteral || e is BoolLiteral) return true;
+            if (e is MemberAccessExpr) {
+                var ma = (MemberAccessExpr) e;
+                if (ma.target is VarRef && ((VarRef) ma.target).name == "this")
+                    return field_non_string_in_fn (f, ma.member) == 1;
+                return false;
+            }
             if (e is UnaryExpr) return is_known_non_string_in_fn (f, ((UnaryExpr) e).operand);
             if (e is TypeCheckExpr) return ((TypeCheckExpr) e).target_type != ValaType.STRING;
             if (e is BinaryExpr) {
@@ -1232,7 +1268,11 @@ namespace Planc {
                 }
                 if (find_var_non_string_in_stmts (f.body, vn) == 1)
                     return true;
+                if (field_non_string_in_fn (f, vn) == 1)
+                    return true;
             }
+            if (e is VarRef)
+                return const_is_non_string (((VarRef) e).name);
             return false;
         }
 
