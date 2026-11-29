@@ -109,9 +109,9 @@ Tests: `if_else`, `while_loop`, `do_while`, `for_break_continue`, `foreach_array
 | `[Compact]` | clase sin vtable ni destructor, `free ()` manual | `compact_manual`, `compact_nested` |
 | `struct` | valor: copia en asignación, paso y retorno; campos anidados; campos `string`; dentro de `[Compact]` | `struct_type` |
 | Arrays de `struct` (`P[]`, slab contiguo con stride) | un solo bloque de `n * stride` bytes, cero-inicializado; `arr[i].campo` es un *lvalue*, `P a = arr[i]` copia, `ref arr[i]` alcanza el slab, `foreach` copia el elemento; solo structs **POD** | `struct_array`, `bounds/struct_array_oob`, `invalid/struct_array_ref_field`, `invalid/struct_array_resize` |
-| `union` | se parsea; el caso con arrays de delegates **falla** (único test rojo de la suite) | `struct_union_delegate_arrays` |
+| `union` | se parsea; el caso con arrays de delegates **falla** (test rojo conocido) | `struct_union_delegate_arrays` |
 | `enum` (+ conversión con `int`) | soportado | `enum_type` |
-| Delegates y lambdas | capturas, `weak`, tipos anidados | `delegates_and_lambdas`, `nullable_delegate` |
+| Delegates y lambdas | capturas, `weak`, tipos anidados; la captura de un local es **por copia** (sección 7) | `delegates_and_lambdas`, `nullable_delegate`, `invalid/lambda_writes_captured_local` |
 | Genéricos: clases, métodos, funciones, interfaces | monomorfización por lista de argumentos; inferencia desde `T`/`T[]`; tope anti-DoS | `generics_and_array`, `generic_methods`, `generic_interfaces` |
 | Namespaces y tipos hacia delante | soportado | `namespaces_and_forward_types` |
 | Campo de la clase con el mismo nombre que un global | el campo gana (lectura, escritura y escritura indexada), como en Vala estándar | `field_shadows_global` |
@@ -217,6 +217,27 @@ identificadores Unicode, `foreach` sobre `string`) están en
 | `async`/`yield` | `Async.run ()`, `Async.run_parallel (n)`, máquinas de estado en heap | `async_goroutines` |
 | Canales y cerrojos | `Channel<T>`, `Mutex`, `lock`, hilos `GLib.Thread` → `SYS_THREAD_SPAWN` en PlanetOS | `channels_and_mutex`, `lock_stmt` |
 | Errores | `errordomain`, `throw`, `throws`, `try`/`catch`; dominio desconocido y error no capturado son error de compilación | `error_handling`, `invalid/catch_unknown_domain`, `invalid/unhandled_error` |
+| Captura en lambdas | un local de tipo valor se captura **por copia**; escribir ese local en cualquier punto posterior a la lambda (dentro o fuera de ella) es error de compilación | `delegates_and_lambdas`, `invalid/lambda_writes_captured_local` |
+
+### Captura en lambdas
+
+El entorno de una lambda es un bloque en heap con una entrada por captura:
+
+* los tipos referencia (clases, strings, arrays) se capturan como referencia y se
+  refcuentan, así que el objeto es el mismo que ve el creador;
+* los tipos valor (`int`, `bool`, `float`/`double`) se copian al entorno **en el
+  momento de crear la lambda**, igual que antes de esta revisión, pero ya no se
+  puede compilar el caso que se rompía en silencio: si ese local se escribe
+  después de la lambda (por el creador o por la propia lambda), `planc` lo
+  rechaza con `lambda captures 'x' by value, but the enclosing function also
+  writes it`. Escribir la copia no cambia el original, así que el programa
+  «funcionaba» sin hacer nada.
+
+Para compartir estado mutable con una lambda, escribe un **campo** o un
+**global**, que es lo que hace el caso `capture_field` de
+`delegates_and_lambdas`. Empaquetar el local en heap (`boxing`, como hace Vala)
+haría que cada acceso a un local capturado pasara por un puntero; no está
+implementado.
 
 ---
 
@@ -380,9 +401,9 @@ Reglas del traductor que importan al portar C:
    inicializadores de tablas de structs (`state_t states[] = {{...}}`) cuando el
    struct contiene una unión de punteros a función: el literal elige un delegado
    de 0 parámetros y las acciones de DOOM llevan 2.
-2. **Array literal con elementos delegate** (`Op[] ops = { f, g }`): único test
-   rojo de la suite (`struct_union_delegate_arrays`). Los structs y uniones de ese
-   caso ya funcionan.
+2. **Array literal con elementos delegate** (`Op[] ops = { f, g }`): test rojo
+   conocido (`struct_union_delegate_arrays`). Los structs y uniones de ese caso
+   ya funcionan.
 3. **Campos array de tamaño fijo** dentro de un struct: no hay sintaxis; `c2vala`
    los emite como `T[]` y los asigna en el constructor por defecto (con
    `this.campo`, porque un campo no ensombrece a un global homónimo dentro de un

@@ -7,3 +7,4 @@ fmt1=cap:a=123
 fmt2=pre:H1:b=17
 fmt1_re=pre:H1:c=11
 self=10
+capture_field=2

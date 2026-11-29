@@ -4478,6 +4478,282 @@ namespace Planc {
             }
         }
 
+        // --- writes to a captured local ------------------------------------
+        //
+        // A closure captures a value-type local by value: the environment holds
+        // a copy, so `count = count + 1` inside a lambda increments the copy and
+        // the enclosing function never sees it (Vala, by contrast, boxes the
+        // local). Compiling that silently is the bug; the walker below lets the
+        // capture check reject it with an explanation instead.
+
+        // Source position of the last write the walker saw, so the caller can
+        // compare it with the lambda: a write before the closure is captured by
+        // value and harmless, a write after it is the bug.
+        private int wr_line = 0;
+        private int wr_col = 0;
+
+        private void note_write (int line, int column) {
+            if (line > wr_line || (line == wr_line && column > wr_col)) {
+                wr_line = line;
+                wr_col = column;
+            }
+        }
+
+        private bool stmts_write_name (GenericArray<Statement> body, string name) {
+            foreach (var st in body) {
+                if (stmt_writes_name (st, name))
+                    return true;
+            }
+            return false;
+        }
+
+        private bool stmt_writes_name (Statement s, string name) {
+            if (s is AssignStatement) {
+                var a = (AssignStatement) s;
+                if (a.name == name)
+                    note_write (s.line, s.column);
+                return a.name == name || expr_writes_name (a.value, name);
+            }
+            if (s is VarDeclStatement) {
+                var d = (VarDeclStatement) s;
+                return d.init != null && expr_writes_name ((!) d.init, name);
+            }
+            if (s is FieldAssignStatement) {
+                var fa = (FieldAssignStatement) s;
+                return expr_writes_name (fa.target, name) || expr_writes_name (fa.value, name);
+            }
+            if (s is IndexAssignStatement) {
+                var ia = (IndexAssignStatement) s;
+                return expr_writes_name (ia.target, name) || expr_writes_name (ia.index, name)
+                       || expr_writes_name (ia.value, name);
+            }
+            if (s is DerefAssignStatement) {
+                var da = (DerefAssignStatement) s;
+                return expr_writes_name (da.target, name) || expr_writes_name (da.value, name);
+            }
+            if (s is ExprStatement)
+                return expr_writes_name (((ExprStatement) s).expr, name);
+            if (s is PrintStatement)
+                return expr_writes_name (((PrintStatement) s).value, name);
+            if (s is ExitStatement)
+                return expr_writes_name (((ExitStatement) s).value, name);
+            if (s is ReturnStatement) {
+                var r = (ReturnStatement) s;
+                return r.value != null && expr_writes_name ((!) r.value, name);
+            }
+            if (s is ThrowStatement)
+                return expr_writes_name (((ThrowStatement) s).message, name);
+            if (s is BlockStatement)
+                return stmts_write_name (((BlockStatement) s).statements, name);
+            if (s is IfStatement) {
+                var i = (IfStatement) s;
+                if (expr_writes_name (i.condition, name) || stmt_writes_name (i.then_body, name))
+                    return true;
+                return i.else_body != null && stmt_writes_name ((!) i.else_body, name);
+            }
+            if (s is WhileStatement) {
+                var w = (WhileStatement) s;
+                return expr_writes_name (w.condition, name) || stmt_writes_name (w.body, name);
+            }
+            if (s is DoWhileStatement) {
+                var dw = (DoWhileStatement) s;
+                return stmt_writes_name (dw.body, name) || expr_writes_name (dw.condition, name);
+            }
+            if (s is ForStatement) {
+                var f = (ForStatement) s;
+                if (f.init != null && stmt_writes_name ((!) f.init, name))
+                    return true;
+                if (f.condition != null && expr_writes_name ((!) f.condition, name))
+                    return true;
+                if (f.step != null && stmt_writes_name ((!) f.step, name))
+                    return true;
+                return stmt_writes_name (f.body, name);
+            }
+            if (s is LockStatement) {
+                var l = (LockStatement) s;
+                return expr_writes_name (l.target, name) || stmt_writes_name (l.body, name);
+            }
+            if (s is ForeachStatement) {
+                var fe = (ForeachStatement) s;
+                if (fe.var_name == name) {
+                    note_write (s.line, s.column);
+                    return true;
+                }
+                return expr_writes_name (fe.collection, name) || stmt_writes_name (fe.body, name);
+            }
+            if (s is SwitchStatement) {
+                var sw = (SwitchStatement) s;
+                if (expr_writes_name (sw.target, name))
+                    return true;
+                foreach (var sc in sw.cases) {
+                    foreach (var v in sc.values) {
+                        if (expr_writes_name (v, name))
+                            return true;
+                    }
+                    if (stmts_write_name (sc.body, name))
+                        return true;
+                }
+                return stmts_write_name (sw.default_body, name);
+            }
+            if (s is TryStatement) {
+                var tr = (TryStatement) s;
+                if (stmts_write_name (tr.try_body, name))
+                    return true;
+                foreach (var cc in tr.catches) {
+                    if (cc.var_name == name)
+                        return true;
+                    if (stmts_write_name (cc.body, name))
+                        return true;
+                }
+                return stmts_write_name (tr.finally_body, name);
+            }
+            if (s is CtorChainStatement) {
+                foreach (var a in ((CtorChainStatement) s).args) {
+                    if (expr_writes_name (a, name))
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        private bool stmts_write_list (GenericArray<Expr> args, string name) {
+            foreach (var a in args) {
+                if (expr_writes_name (a, name))
+                    return true;
+            }
+            return false;
+        }
+
+        private bool expr_writes_name (Expr e, string name) {
+            if (e is IncDecExpr) {
+                var inc = (IncDecExpr) e;
+                if (inc.target is VarRef && ((VarRef) inc.target).name == name) {
+                    note_write (e.line, e.column);
+                    return true;
+                }
+                return expr_writes_name (inc.target, name);
+            }
+            if (e is AddrOfExpr) {
+                // `&x` handed to a callee is a write as far as the copy is
+                // concerned: the callee changes the original, not the copy.
+                var ad = (AddrOfExpr) e;
+                if (ad.target is VarRef && ((VarRef) ad.target).name == name) {
+                    note_write (e.line, e.column);
+                    return true;
+                }
+                return expr_writes_name (ad.target, name);
+            }
+            if (e is CallExpr) {
+                var c = (CallExpr) e;
+                return stmts_write_list (c.args, name);
+            }
+            if (e is MethodCallExpr) {
+                var mc = (MethodCallExpr) e;
+                if (mc.target != null && expr_writes_name ((!) mc.target, name))
+                    return true;
+                return stmts_write_list (mc.args, name);
+            }
+            if (e is ClassNewExpr) {
+                var cn = (ClassNewExpr) e;
+                if (stmts_write_list (cn.args, name))
+                    return true;
+                return stmts_write_list (cn.init_values, name);
+            }
+            if (e is BinaryExpr) {
+                var b = (BinaryExpr) e;
+                return expr_writes_name (b.left, name) || expr_writes_name (b.right, name);
+            }
+            if (e is UnaryExpr)
+                return expr_writes_name (((UnaryExpr) e).operand, name);
+            if (e is TernaryExpr) {
+                var t = (TernaryExpr) e;
+                return expr_writes_name (t.condition, name) || expr_writes_name (t.then_expr, name)
+                       || expr_writes_name (t.else_expr, name);
+            }
+            if (e is CoalesceExpr) {
+                var c = (CoalesceExpr) e;
+                return expr_writes_name (c.left, name) || expr_writes_name (c.right, name);
+            }
+            if (e is MemberAccessExpr)
+                return expr_writes_name (((MemberAccessExpr) e).target, name);
+            if (e is IndexExpr) {
+                var ix = (IndexExpr) e;
+                return expr_writes_name (ix.target, name) || expr_writes_name (ix.index, name);
+            }
+            if (e is SliceExpr) {
+                var sl = (SliceExpr) e;
+                return expr_writes_name (sl.target, name) || expr_writes_name (sl.start, name)
+                       || expr_writes_name (sl.end, name);
+            }
+            if (e is DerefExpr)
+                return expr_writes_name (((DerefExpr) e).target, name);
+            if (e is ArrayNewExpr) {
+                var an = (ArrayNewExpr) e;
+                return an.length_expr != null && expr_writes_name ((!) an.length_expr, name);
+            }
+            if (e is ArrayNew2Expr) {
+                var a2 = (ArrayNew2Expr) e;
+                return expr_writes_name (a2.dim0, name) || expr_writes_name (a2.dim1, name);
+            }
+            if (e is ArrayLiteralExpr) {
+                foreach (var item in ((ArrayLiteralExpr) e).elements) {
+                    if (expr_writes_name (item, name))
+                        return true;
+                }
+                return false;
+            }
+            if (e is StructLiteral) {
+                foreach (var fv in ((StructLiteral) e).field_values) {
+                    if (expr_writes_name (fv, name))
+                        return true;
+                }
+                return false;
+            }
+            if (e is TupleExpr) {
+                foreach (var item in ((TupleExpr) e).elements) {
+                    if (expr_writes_name (item, name))
+                        return true;
+                }
+                return false;
+            }
+            if (e is TemplateExpr) {
+                foreach (var p in ((TemplateExpr) e).parts) {
+                    if (expr_writes_name (p, name))
+                        return true;
+                }
+                return false;
+            }
+            if (e is LambdaExpr) {
+                // A nested closure that writes the variable writes it for the
+                // enclosing function too.
+                var lam = (LambdaExpr) e;
+                return stmts_write_name (lam.body, name);
+            }
+            if (e is TypeCheckExpr) {
+                var tc = (TypeCheckExpr) e;
+                return tc.operand != null && expr_writes_name (tc.operand, name);
+            }
+            return false;
+        }
+
+        // Rejects a lambda that captures a value-type local the enclosing
+        // function (or a sibling closure) also writes: both sides would edit
+        // their own copy. A field or a global is the supported way to share
+        // mutable state with a closure.
+        private void ensure_not_written_after_capture (string name, LambdaExpr lam) throws SemanticError {
+            if (current == null)
+                return;
+            wr_line = 0;
+            wr_col = 0;
+            if (!stmts_write_name (current.body, name))
+                return;
+            // A write before the closure is already in the copy and harmless.
+            if (wr_line < lam.line || (wr_line == lam.line && wr_col <= lam.column))
+                return;
+            throw new SemanticError.TYPE_MISMATCH (
+                @"lambda captures '$name' by value, but the enclosing function also writes it: write through a field or a global instead (a captured local is a copy, so the two sides would not see each other) at $(lam.line):$(lam.column)");
+        }
+
         private void collect_stmt_free_vars (Statement s,
                                              GenericArray<string> bound,
                                              GenericArray<string> free_vars) {
@@ -6214,6 +6490,12 @@ namespace Planc {
                 } else {
                     unowned DelegateDecl? dd = resolve_delegate_callee (ce.callee);
                     if (dd != null) {
+                        // A delegate local invoked by name reads the variable;
+                        // without this the unused-variable check fires on every
+                        // `handler (x)` call.
+                        int dslot = lookup (ce.callee);
+                        if (dslot >= 0)
+                            local_used[dslot] = true;
                         for (int ai = 0; ai < ce.args.length && ai < dd.params.length; ai++) {
                             var p = dd.params[ai];
                             bind_delegate_target (ce.args[ai], p.param_type, p.type_name);
@@ -6312,6 +6594,13 @@ namespace Planc {
                             ref_types.add (ct);
                             ref_tnames.add (ctn);
                         } else {
+                            // A value-type local is captured by copy, so a write
+                            // either side of the closure would go to a different
+                            // variable than the reader sees. Compiling that
+                            // silently is worse than rejecting it: Vala boxes the
+                            // local, this compiler does not, and the program
+                            // would look like it ran.
+                            ensure_not_written_after_capture (fv, lam);
                             val_names.add (fv);
                             val_types.add (ct);
                             val_tnames.add (ctn);

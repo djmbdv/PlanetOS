@@ -1,5 +1,6 @@
 public delegate int IntOp(int x);
 public delegate string Formatter(string label, int n);
+public delegate void Bump();
 
 int free_double(int x) {
     return x * 2;
@@ -27,6 +28,18 @@ public class Holder {
 
 int run_op(IntOp op, int v) {
     return op(v);
+}
+
+// A closure shares mutable state with its creator only through a field (or a
+// global): a captured local is copied, which is why writing one is rejected.
+public class Counter {
+    public int hits = 0;
+
+    public Bump make_bump() {
+        return () => {
+            hits = hits + 1;
+        };
+    }
 }
 
 Formatter make_formatter(string prefix, Holder h) {
@@ -71,5 +84,11 @@ int main() {
     IntOp self_check = wrap.apply_bias;
     self_check = self_check;
     print(@"self=$(self_check(9))\n");
+
+    var counter = new Counter();
+    Bump bump = counter.make_bump();
+    bump();
+    bump();
+    print(@"capture_field=$(counter.hits)\n");
     return 0;
 }
