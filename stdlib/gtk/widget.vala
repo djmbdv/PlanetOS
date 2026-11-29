@@ -161,6 +161,10 @@ namespace Gtk {
         private double measured_size_px = -1.0;
         private int measured_w = 0;
         private int measured_h = 0;
+        // The metrics depend on the display scale too: the compositor can hand
+        // this window a 2x surface after a maximize, and reusing a 1x
+        // measurement would lay everything out at half size.
+        private int measured_scale = -1;
 
         private const int DMG_MAX = 4;
         private int dmg_n = 0;
@@ -314,7 +318,7 @@ namespace Gtk {
         // Every frame re-measures the same strings; keep the last result so a
         // repaint does not walk the glyph cache for text that did not change.
         public void measure_text_cached (string text, double size_px, out int tw, out int th) {
-            if (size_px == measured_size_px && text == measured_text) {
+            if (size_px == measured_size_px && text == measured_text && measured_scale == ui_scale) {
                 tw = measured_w;
                 th = measured_h;
                 return;
@@ -324,6 +328,7 @@ namespace Gtk {
             measured_h = mh;
             measured_text = text;
             measured_size_px = size_px;
+            measured_scale = ui_scale;
             tw = measured_w;
             th = measured_h;
         }

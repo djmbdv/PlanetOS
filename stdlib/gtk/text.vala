@@ -12,6 +12,26 @@ namespace Gtk {
     public const int MAX_UI_SCALE = 4;
     public static int ui_scale = 1;
 
+    /**
+     * Sets the device scale the whole toolkit draws at.
+     *
+     * This has to be a function rather than a direct assignment: a .dlib
+     * carries its own copy of the globals it defines, so `Gtk.ui_scale = 2`
+     * from another module would only change the caller's copy and the text
+     * layer would keep drawing at 1x.
+     */
+    public static void set_ui_scale (int scale) {
+        if (scale < 1)
+            scale = 1;
+        if (scale > MAX_UI_SCALE)
+            scale = MAX_UI_SCALE;
+        ui_scale = scale;
+    }
+
+    public static int get_ui_scale () {
+        return ui_scale;
+    }
+
     public static int ui_px (int logical) {
         return logical * ui_scale;
     }
@@ -35,10 +55,13 @@ namespace Gtk {
             FontRegistry.measure_slot (FontRegistry.slot_for_family ("sans"), text, scaled (size_px), out out_w, out out_h);
         }
 
+        // Same metric as measure_text, in the tuple form the widgets use. Both
+        // have to scale: the glyphs are drawn at `scaled (size_px)`, so an
+        // unscaled measurement lays a label out half as wide as it renders.
         public static (int, int) measure_text_size (string text, double size_px) {
             int w = 0;
             int h = 0;
-            FontRegistry.measure_slot (FontRegistry.slot_for_family ("sans"), text, size_px, out w, out h);
+            FontRegistry.measure_slot (FontRegistry.slot_for_family ("sans"), text, scaled (size_px), out w, out h);
             return (w, h);
         }
 
@@ -53,7 +76,7 @@ namespace Gtk {
         public static (int, int) measure_mono_size (string text, double size_px) {
             int w = 0;
             int h = 0;
-            FontRegistry.measure_slot (FontRegistry.slot_for_family ("mono"), text, size_px, out w, out h);
+            FontRegistry.measure_slot (FontRegistry.slot_for_family ("mono"), text, scaled (size_px), out w, out h);
             return (w, h);
         }
 
