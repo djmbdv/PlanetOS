@@ -92,6 +92,31 @@ namespace Wm {
         return "";
     }
 
+    // The application id a `.desktop` entry asks its client to publish: the
+    // entry's X-PlanetOS-AppId when present, otherwise derived from Exec, so
+    // every entry has an identity the WM and the dock can group by.
+    public static string desktop_app_id (KeyFile kf, string exec_nm) {
+        string id = "";
+        try {
+            id = kf.get_string ("Desktop Entry", "X-PlanetOS-AppId");
+        } catch (KeyFileError e) {
+            id = "";
+        }
+        if (id.length > 0)
+            return id;
+        string stem = exec_nm;
+        int sp = stem.index_of_char (' ');
+        if (sp > 0)
+            stem = stem.substring (0, sp);
+        int sl = stem.last_index_of_char ('/');
+        if (sl >= 0)
+            stem = stem.substring (sl + 1, stem.length - sl - 1);
+        stem = binary_stem (stem);
+        if (stem.length == 0)
+            return "";
+        return "org.planetos." + stem;
+    }
+
     public class GtkCompState : Object {
         public int clicks = 0;
     }
@@ -670,8 +695,14 @@ namespace Wm {
                         string app_nm = kf.get_string ("Desktop Entry", "Name");
                         if (app_nm.length == 0)
                             app_nm = nm;
+                        // Optional application id: the entry can name the id a
+                        // client should publish so the WM can group its windows
+                        // with this launcher entry.
+                        string app_id = desktop_app_id (kf, exec_nm);
                         bool term_app = kf.get_boolean ("Desktop Entry", "Terminal");
                         if (exec_nm.length > 0) {
+                            if (app_id.length > 0)
+                                Sys.setenv ("PLANET_APP_ID", app_id);
                             if (term_app) {
                                 run_cli_capture (exec_nm, app_nm);
                             } else {

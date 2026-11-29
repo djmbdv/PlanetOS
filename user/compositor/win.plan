@@ -73,6 +73,14 @@ namespace Wm {
         public int max_w = 0;
         public int max_h = 0;
         public int title_seq = 0;
+        // Pointer shape the client wants inside its window (Gdk.Cursor), and
+        // the application id it published, which is what the dock groups by.
+        public int cursor_shape = 0;
+        public int seen_cursor = 0;
+        public string app_id = "";
+        // Newest notification the client raised (toast shown by the WM).
+        public int notify_seq = 0;
+        public string notify_text = "";
         // Frames the client published and the pixels those frames damaged.
         public int ext_rects = 0;
         public int ext_damage_px = 0;

@@ -8,6 +8,7 @@ using Cairo;
 using Gdk;
 using Gtk;
 using Gsk;
+using Gio;
 using Wm;
 
 // --- self test ---------------------------------------------------------
@@ -496,6 +497,163 @@ private int self_test_run (Compositor comp) {
     hc.close_win (hid);
     hc.poll_ext ();
     check (hw == null || hw.ext_shm == 0, "hidpi-released");
+
+    // --- clipboard ---------------------------------------------------------
+    // The WM allocates one block and every client maps the same bytes, so a
+    // copy is a memcpy in the writer and a memcpy in the reader.
+    var cc = new Compositor ();
+    var cb = cc.clipboard ();
+    check (cb != null, "clip-block");
+    if (cb != null) {
+        check (cc.clipboard_addr () != 0, "clip-published");
+        check (Unsafe.peek32 (cc.clipboard_addr () + SharedSelection.OFF_MAGIC) == SharedSelection.MAGIC,
+               "clip-magic");
+        check (((!) cb).get_text () == null, "clip-empty");
+        check (((!) cb).set_text_from (7, "hola mundo"), "clip-write");
+        check (((!) cb).serial () == 1, "clip-serial");
+        check (((!) cb).selection_owner () == 7, "clip-owner");
+        check (((!) cb).text_or_empty () == "hola mundo", "clip-read");
+        check (((!) cb).get_text () != null && ((!) cb).text_or_empty ().length == 10, "clip-length");
+        // A second reader sees the same block without any message.
+        var cb2 = Clipboard.for_address (cc.clipboard_addr ());
+        check (cb2.text_or_empty () == "hola mundo", "clip-shared");
+        // Overwriting is a plain replacement, and the serial moves so a poller
+        // can tell the difference.
+        check (((!) cb).set_text ("dos"), "clip-rewrite");
+        check (((!) cb).serial () == 2, "clip-serial-bumped");
+        check (cb2.text_or_empty () == "dos", "clip-rewrite-visible");
+        // The text area ends on a page boundary: a max-length write must not
+        // read or write outside the mapped block.
+        var big = new StringBuilder ();
+        for (int i = 0; i < 200; i++)
+            big.append_c ('x');
+        check (((!) cb).set_text (big.str), "clip-long-write");
+        check (((!) cb).text_or_empty ().length == 200, "clip-long-read");
+        check (((!) cb).get_text () != null, "clip-long-nonnull");
+        check (Unsafe.peek32 (cc.clipboard_addr () + SharedSelection.OFF_LEN) == 200, "clip-long-header");
+
+        // The client side of the same block: what a spawned program does. It
+        // reads PLANET_SEL_SHM, asks the kernel for a mapping and uses whatever
+        // address it gets, never the compositor's.
+        Sys.setenv ("PLANET_SEL_SHM", @"$(cc.clipboard_addr ())");
+        Sys.unsetenv ("PLANET_SEL_SHM");
+        Gdk.Clipboard.publish (cc.clipboard_addr ());
+        var cbc = Clipboard.get_default ();
+        check (cbc != null, "clip-client-attach");
+        if (cbc != null) {
+            check (((!) cbc).is_available (), "clip-client-available");
+            check (((!) cbc).text_or_empty () == big.str, "clip-client-reads-what-wm-wrote");
+            check (((!) cbc).set_text ("from-client"), "clip-client-write");
+            // The WM side sees the client's text through its own address: one
+            // page table entry away, no copy.
+            check (((!) cb).text_or_empty () == "from-client", "clip-client-visible-to-wm");
+        }
+        Sys.unsetenv ("PLANET_SEL_SHM");
+        Clipboard.reset ();
+        cc.clear_notification ();
+    }
+
+    // --- per-window cursor -------------------------------------------------
+    var curc = new Compositor ();
+    int cuid = curc.add ("cur", 60, 60, 320, 220, Kind.EXT);
+    check (curc.attach_shared_surface (cuid, 300, 200), "cursor-attach");
+    var cuw = curc.find (cuid);
+    int cushm = (cuw != null) ? cuw.ext_shm : 0;
+    check (cushm != 0, "cursor-block");
+    if (cushm != 0) {
+        check (curc.cursor_at (70, 100) == SharedSurface.CURSOR_ARROW, "cursor-default-arrow");
+        Unsafe.poke32 (cushm + SharedSurface.OFF_CURSOR, SharedSurface.CURSOR_IBEAM);
+        curc.poll_ext ();
+        check (cuw != null && cuw.cursor_shape == SharedSurface.CURSOR_IBEAM, "cursor-ibeam-published");
+        curc.pointer_motion (70, 100);
+        check (curc.cursor_shape () == SharedSurface.CURSOR_IBEAM, "cursor-ibeam-over-window");
+        check (curc.cursor_at (70, 100) == SharedSurface.CURSOR_IBEAM, "cursor-at-window");
+        check (curc.cursor_at (900, 500) == SharedSurface.CURSOR_ARROW, "cursor-arrow-desktop");
+        // An unknown shape falls back to the arrow instead of drawing garbage.
+        Unsafe.poke32 (cushm + SharedSurface.OFF_CURSOR, 99);
+        curc.poll_ext ();
+        check (cuw != null && cuw.cursor_shape == SharedSurface.CURSOR_ARROW, "cursor-clamped");
+        check (Cursor.clamp_shape (99) == Cursor.SHAPE_ARROW, "cursor-clamp-helper");
+        check (Cursor.name_of (Cursor.SHAPE_HAND) == "pointer", "cursor-name-of");
+        var hand = Cursor.from_name ("pointer");
+        check (hand != null && ((!) hand).shape == Cursor.SHAPE_HAND, "cursor-from-name");
+        check (Cursor.from_name ("no-such-cursor") == null, "cursor-unknown-null");
+        Unsafe.poke32 (cushm + SharedSurface.OFF_CURSOR, SharedSurface.CURSOR_HAND);
+        curc.poll_ext ();
+    }
+
+    // --- notification toast ------------------------------------------------
+    if (cushm != 0) {
+        check (!curc.notification_active (), "notify-idle");
+        check (curc.notification_text ().length == 0, "notify-empty");
+        Unsafe.poke32 (cushm + SharedSurface.OFF_NOTIFY_LEN, 5);
+        for (int i = 0; i < 5; i++)
+            Unsafe.poke8 (cushm + SharedSurface.OFF_NOTIFY_TEXT + i, (int) "toast"[i]);
+        Unsafe.poke8 (cushm + SharedSurface.OFF_NOTIFY_TEXT + 5, 0);
+        Unsafe.poke32 (cushm + SharedSurface.OFF_NOTIFY_SEQ, 1);
+        curc.poll_ext ();
+        check (curc.notification_active (), "notify-active");
+        check (curc.notification_text () == "toast", "notify-text");
+        check (cuw != null && cuw.notify_seq == 1, "notify-seq-tracked");
+        // The toast draws without falling over, and it lands where it should.
+        curc.damage (Compositor.TOAST_X, Compositor.TOAST_Y, Compositor.TOAST_W, Compositor.TOAST_H);
+        var tcr = new Context (surf);
+        curc.flush (tcr, 500, 300);
+        check (tcr.pixel_at (Compositor.TOAST_X + Compositor.TOAST_W / 2, Compositor.TOAST_Y + Compositor.TOAST_H - 3) != 0, "notify-drawn");
+        curc.clear_notification ();
+        check (!curc.notification_active (), "notify-cleared");
+        // A notification raised by an application goes through the same path.
+        var notif = new Notification ("Build");
+        notif.set_body ("ok");
+        check (notif.to_text () == "Build - ok", "notify-to-text");
+        check (notif.get_title () == "Build" && notif.get_body () == "ok", "notify-accessors");
+    }
+
+    // --- application id ----------------------------------------------------
+    if (cushm != 0) {
+        check (curc.app_id_of (cuid).length == 0, "app-id-unset");
+        string aid = "org.planetos.cursor";
+        for (int i = 0; i < aid.length; i++)
+            Unsafe.poke8 (cushm + SharedSurface.OFF_APP_ID + i, (int) aid[i]);
+        Unsafe.poke8 (cushm + SharedSurface.OFF_APP_ID + aid.length, 0);
+        Unsafe.poke32 (cushm + SharedSurface.OFF_APP_LEN, aid.length);
+        curc.poll_ext ();
+        check (curc.app_id_of (cuid) == aid, "app-id-published");
+        check (curc.count_app (aid) == 1, "app-id-count");
+        check (curc.count_app ("org.planetos.other") == 0, "app-id-count-other");
+        check (curc.count_app ("") == 0, "app-id-count-empty");
+    }
+
+    // --- drag and drop -----------------------------------------------------
+    if (cushm != 0) {
+        int tid_id = curc.add ("target", 500, 300, 320, 220, Kind.EXT);
+        check (curc.attach_shared_surface (tid_id, 300, 200), "drop-attach");
+        var tw2 = curc.find (tid_id);
+        int tshm = (tw2 != null) ? tw2.ext_shm : 0;
+        check (tshm != 0, "drop-block");
+        if (tshm != 0) {
+            // The source puts the payload in the clipboard and starts the drag.
+            check (((!) cb).set_text_from (cuid, "payload"), "drag-payload");
+            Unsafe.poke32 (cushm + SharedSurface.OFF_FLAGS, SharedSurface.FLAG_DRAG_BEGIN);
+            curc.poll_ext ();
+            check (curc.drag_active (), "drag-started");
+            check (curc.drag_source () == cuid, "drag-source");
+            check ((Unsafe.peek32 (cushm + SharedSurface.OFF_FLAGS) & SharedSurface.FLAG_DRAG_BEGIN) == 0,
+                   "drag-flag-consumed");
+            // Release over the target: it gets EV_DROP with window-local coords.
+            curc.pointer_motion (620, 380);
+            curc.pointer_release ();
+            check (!curc.drag_active (), "drag-ended");
+            int dseq = Unsafe.peek32 (tshm + SharedSurface.OFF_EV_SEQ);
+            check (dseq >= 1, "drop-event-queued");
+            int slot = SharedSurface.ev_slot (dseq & (SharedSurface.EV_SLOTS - 1));
+            check (Unsafe.peek32 (tshm + slot) == SharedSurface.EV_DROP, "drop-event-type");
+            check (Unsafe.peek32 (tshm + slot + 4) == 620 - (tw2.x + BORDER), "drop-local-x");
+            check (Unsafe.peek32 (tshm + slot + 8) == 380 - tw2.content_y (), "drop-local-y");
+        }
+        curc.close_win (tid_id);
+        curc.poll_ext ();
+    }
 
     // VTE terminal typing
     var termc = new Compositor ();

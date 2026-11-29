@@ -111,6 +111,20 @@ namespace Wm {
         private int cursor_min_y = 0;
         private int cursor_bw = 16;
         private int cursor_bh = 22;
+        // Shape the pointer currently uses: the shape the client of the window
+        // under the pointer published (Gdk.Cursor), or the arrow elsewhere.
+        private int cur_shape = 0;
+        // Clipboard block, one per process, shared with every client the WM
+        // spawns. Allocated lazily so layout-only Compositor instances cost
+        // nothing.
+        private static int sel_addr = 0;
+        private static int sel_grant = 0;
+        // Toast currently on screen: text and the tick it disappears at.
+        private string toast_text = "";
+        private int toast_until = 0;
+        // Text drag in progress: which window started it. The payload is
+        // already in the clipboard block, so a drop only has to name the window.
+        private int drag_src = 0;
         private Renderer gsk_renderer;
 
         // Calendar and places state. The zone comes from TZ/PLANET_TZ, and the
@@ -484,9 +498,78 @@ namespace Wm {
             screen = w;
             frame_cr = null;
             attached = true;
+            // The clipboard exists as soon as there is a display server: every
+            // client spawned from here maps this block instead of asking the WM
+            // for a copy of the text.
+            ensure_clipboard ();
             if (use_hw_cursor)
                 init_hw_cursor ();
         }
+
+        /**
+         * Allocates the one clipboard block of this process and publishes it so
+         * clients inherit the address. The text area ends exactly on a page
+         * boundary, so nothing can read past the mapping.
+         */
+        public int ensure_clipboard () {
+            if (sel_addr > 0)
+                return sel_addr;
+            int pages = SharedSelection.PAGES;
+            int a = Sys.alloc_pages (pages);
+            if (a <= 0)
+                return 0;
+            Unsafe.poke32 (a + SharedSelection.OFF_MAGIC, SharedSelection.MAGIC);
+            Unsafe.poke32 (a + SharedSelection.OFF_OWNER, 0);
+            Unsafe.poke32 (a + SharedSelection.OFF_SEQ, 0);
+            Unsafe.poke32 (a + SharedSelection.OFF_LEN, 0);
+            Unsafe.poke8 (a + SharedSelection.OFF_TEXT, 0);
+            sel_addr = a;
+            sel_grant = Sys.grant (a, pages * 4096);
+            Gdk.Clipboard.publish (a);
+            return a;
+        }
+
+        public int clipboard_addr () { return ensure_clipboard (); }
+
+        /** The WM's own view of the clipboard (it owns the frames). */
+        public Gdk.Clipboard? clipboard () {
+            int a = ensure_clipboard ();
+            return (a > 0) ? Gdk.Clipboard.for_address (a) : null;
+        }
+
+        /** Application id a window published, "" when it never set one. */
+        public string app_id_of (int id) {
+            var w = find (id);
+            return (w != null) ? w.app_id : "";
+        }
+
+        /** Windows that belong to `app` (single-instance and dock grouping). */
+        public int count_app (string app) {
+            if (app.length == 0)
+                return 0;
+            int n = 0;
+            for (int i = 0; i < wins.length; i++) {
+                if (wins[i].alive && wins[i].app_id == app)
+                    n++;
+            }
+            return n;
+        }
+
+        /** Pointer shape that applies at (px, py). */
+        public int cursor_at (int px, int py) {
+            if (dragging || resizing)
+                return SharedSurface.CURSOR_MOVE;
+            var w = top_at (px, py);
+            if (w != null && w.kind == Kind.EXT && w.cursor_shape != 0)
+                return w.cursor_shape;
+            return SharedSurface.CURSOR_ARROW;
+        }
+
+        public int cursor_shape () { return cur_shape; }
+        public string notification_text () { return toast_text; }
+        public bool notification_active () { return toast_until != 0; }
+        public bool drag_active () { return drag_src != 0; }
+        public int drag_source () { return drag_src; }
 
         // Which pointer path is in use: the compositor draws the cursor into the
         // framebuffer unless the GPU takes it over.
@@ -726,6 +809,12 @@ namespace Wm {
 
         [NoAlloc]
         private void damage_cursor_at (int mx, int my) {
+            if (cur_shape != SharedSurface.CURSOR_ARROW) {
+                // Every vector shape is drawn inside a 32x32 box centred on
+                // the hotspot, so one rectangle covers all of them.
+                damage (mx - 14, my - 14, 32, 32);
+                return;
+            }
             if (cursor_svg_ok) {
                 int x = mx - cursor_hot_x + cursor_min_x - 2;
                 int y = my - cursor_hot_y + cursor_min_y - 2;
@@ -783,6 +872,13 @@ namespace Wm {
             }
             damage (SCREEN_W - 440, 0, 440, TOP_H);
             damage (SCREEN_W - 180, SCREEN_H - DOCK_H, 180, DOCK_H);
+            // The toast expires on the clock, not on an event, so the frame
+            // loop is what takes it down.
+            if (toast_until != 0 && (int) Sys.ticks () >= toast_until) {
+                toast_until = 0;
+                toast_text = "";
+                damage (TOAST_X, TOAST_Y, TOAST_W, TOAST_H);
+            }
         }
 
         // Culling: a window (or a bar) that does not touch the current clip is
@@ -1205,6 +1301,10 @@ namespace Wm {
                 // lists it; the address in PLANET_WIN_SHM is just a hint.
                 if (win.ext_tid > 0 && win.ext_grant > 0)
                     Sys.grant_share (win.ext_grant, win.ext_tid);
+                // Same for the clipboard block: the client maps it read/write
+                // and copies text in and out without a round trip.
+                if (win.ext_tid > 0 && sel_grant > 0)
+                    Sys.grant_share (sel_grant, win.ext_tid);
             }
             return id;
         }
@@ -1553,6 +1653,87 @@ namespace Wm {
                                flags & ~SharedSurface.FLAG_CLOSE);
                 close_win (w.id);
             }
+            if ((flags & SharedSurface.FLAG_DRAG_BEGIN) != 0) {
+                Unsafe.poke32 (shm + SharedSurface.OFF_FLAGS,
+                               flags & ~SharedSurface.FLAG_DRAG_BEGIN);
+                drag_src = w.id;
+                damage (last_ptr_x - 4, last_ptr_y - 4, 240, 40);
+            }
+            // Pointer shape: one word, and only the window under the pointer
+            // changes what is drawn, so the read is cheap and the damage rare.
+            int cur = Unsafe.peek32 (shm + SharedSurface.OFF_CURSOR);
+            if (cur != w.seen_cursor) {
+                w.seen_cursor = cur;
+                w.cursor_shape = Gdk.Cursor.clamp_shape (cur);
+                if (hover_id == w.id) {
+                    int ns = cursor_at (last_ptr_x, last_ptr_y);
+                    if (ns != cur_shape) {
+                        cur_shape = ns;
+                        damage_cursor_at (last_ptr_x, last_ptr_y);
+                    }
+                }
+            }
+            // Application id: published once, usually before the first frame.
+            int alen = Unsafe.peek32 (shm + SharedSurface.OFF_APP_LEN);
+            if (alen > 0 && w.app_id.length == 0) {
+                if (alen > SharedSurface.APP_ID_BYTES)
+                    alen = SharedSurface.APP_ID_BYTES;
+                var asb = new StringBuilder ();
+                for (int i = 0; i < alen; i++) {
+                    int c = Unsafe.peek32 (shm + SharedSurface.OFF_APP_ID + (i & ~3));
+                    c = (c >> ((i & 3) * 8)) & 0xFF;
+                    if (c == 0)
+                        break;
+                    asb.append_c ((char) c);
+                }
+                w.app_id = asb.str;
+                damage_window (w.id);
+            }
+            // Notifications: the client bumps the sequence; the WM shows the
+            // text for a few seconds and never writes anything back.
+            int nseq = Unsafe.peek32 (shm + SharedSurface.OFF_NOTIFY_SEQ);
+            if (nseq != w.notify_seq) {
+                w.notify_seq = nseq;
+                int nlen = Unsafe.peek32 (shm + SharedSurface.OFF_NOTIFY_LEN);
+                if (nlen < 0)
+                    nlen = 0;
+                if (nlen > SharedSurface.NOTIFY_BYTES)
+                    nlen = SharedSurface.NOTIFY_BYTES;
+                var nsb = new StringBuilder ();
+                for (int i = 0; i < nlen; i++) {
+                    int c = Unsafe.peek32 (shm + SharedSurface.OFF_NOTIFY_TEXT + (i & ~3));
+                    c = (c >> ((i & 3) * 8)) & 0xFF;
+                    if (c == 0)
+                        break;
+                    nsb.append_c ((char) c);
+                }
+                w.notify_text = nsb.str;
+                show_toast (w.notify_text);
+            }
+        }
+
+        // Toast geometry: under the top bar, on the right, clear of the dock.
+        public const int TOAST_W = 320;
+        public const int TOAST_H = 54;
+        public const int TOAST_X = SCREEN_W - TOAST_W - 16;
+        public const int TOAST_Y = TOP_H + 12;
+        // 4 s at 100 ms per tick.
+        private const int TOAST_TICKS = 40;
+
+        private void show_toast (string text) {
+            damage (TOAST_X, TOAST_Y, TOAST_W, TOAST_H);
+            toast_text = text;
+            toast_until = (int) Sys.ticks () + TOAST_TICKS;
+            damage (TOAST_X, TOAST_Y, TOAST_W, TOAST_H);
+        }
+
+        /** Hides the toast without waiting for its deadline (self-test hook). */
+        public void clear_notification () {
+            if (toast_until == 0 && toast_text.length == 0)
+                return;
+            toast_until = 0;
+            toast_text = "";
+            damage (TOAST_X, TOAST_Y, TOAST_W, TOAST_H);
         }
 
         // Client-requested content size: the surface is not reallocated, the
@@ -1595,6 +1776,9 @@ namespace Wm {
         }
 
         public int pointer_press (int px, int py) {
+            // A click cancels a drag that never made it to a release (a crashed
+            // client, or a drop over the desktop), so no stale source lingers.
+            drag_src = 0;
             if (py >= SCREEN_H - DOCK_H)
                 return dock_press (px);
             var w = top_at (px, py);
@@ -1658,6 +1842,17 @@ namespace Wm {
         public void pointer_motion (int px, int py) {
             last_ptr_x = px;
             last_ptr_y = py;
+            // The shape follows the window under the pointer, and the ghost of
+            // a drag follows the pointer itself.
+            int ns = cursor_at (px, py);
+            if (ns != cur_shape) {
+                cur_shape = ns;
+                damage_cursor_at (px, py);
+            }
+            if (drag_src != 0) {
+                damage (px - 4, py - 4, 236, 40);
+                damage (last_mx - 4, last_my - 4, 236, 40);
+            }
             if (dragging) {
                 drag_to (px, py);
                 return;
@@ -1745,6 +1940,20 @@ namespace Wm {
                     damage_window (fw.id);
             } else if (fw != null && fw.kind == Kind.EXT) {
                 fw.push_ext_event (3, last_ptr_x - (fw.x + BORDER), last_ptr_y - fw.content_y (), 1);
+            }
+            // A drop is delivered after the button release, so a client sees a
+            // normal click and then the payload, never the payload first.
+            if (drag_src != 0) {
+                // The payload is already in the clipboard block: the window
+                // under the pointer only needs to know a drop happened and where.
+                var target = top_at (last_ptr_x, last_ptr_y);
+                if (target != null && target.kind == Kind.EXT && target.id != drag_src) {
+                    target.push_ext_event (SharedSurface.EV_DROP,
+                                           last_ptr_x - (target.x + BORDER),
+                                           last_ptr_y - target.content_y (), 0);
+                }
+                damage (last_ptr_x - 4, last_ptr_y - 4, 240, 40);
+                drag_src = 0;
             }
         }
 
@@ -2080,8 +2289,66 @@ namespace Wm {
             draw_windows (cr);
             draw_dock (cr);
             draw_top_bar (cr);
+            draw_toast (cr);
+            draw_drag_ghost (cr);
             if (!hw_cursor)
                 draw_cursor (cr, mx, my);
+        }
+
+        // Toast: a rounded card with an accent bar, so a notification reads as
+        // a system message and not as another window.
+        private void draw_toast (Context cr) {
+            if (toast_until == 0 || toast_text.length == 0)
+                return;
+            if (!rect_hits (cr, TOAST_X, TOAST_Y, TOAST_W, TOAST_H))
+                return;
+            cr.save ();
+            cr.set_source_rgba (0.0, 0.0, 0.0, 0.35);
+            cr.rounded_rectangle (TOAST_X + 2, TOAST_Y + 3, TOAST_W, TOAST_H, 8);
+            cr.fill ();
+            cr.set_source_rgb (0.129, 0.169, 0.212);
+            cr.rounded_rectangle (TOAST_X, TOAST_Y, TOAST_W, TOAST_H, 8);
+            cr.fill ();
+            cr.set_source_rgb (acc_r, acc_g, acc_b);
+            cr.rounded_rectangle (TOAST_X, TOAST_Y, 4, TOAST_H, 2);
+            cr.fill ();
+            cr.set_source_rgb (0.941, 0.957, 0.973);
+            TextHelper.draw_text (cr, toast_text, TOAST_X + 16, TOAST_Y + 18, 14.0);
+            cr.restore ();
+        }
+
+        // Drag ghost: a compact card with the payload's first characters,
+        // offset from the pointer like a platform drag image.
+        private void draw_drag_ghost (Context cr) {
+            if (drag_src == 0)
+                return;
+            int gx = last_ptr_x + 14;
+            int gy = last_ptr_y + 10;
+            if (gx + 220 > SCREEN_W)
+                gx = SCREEN_W - 224;
+            if (gy + 34 > SCREEN_H - DOCK_H)
+                gy = SCREEN_H - DOCK_H - 38;
+            if (!rect_hits (cr, gx, gy, 220, 34))
+                return;
+            string label = "drag";
+            var cb = clipboard ();
+            if (cb != null) {
+                string t = ((!) cb).text_or_empty ();
+                if (t.length > 28)
+                    t = t.substring (0, 28);
+                if (t.length > 0)
+                    label = t;
+            }
+            cr.save ();
+            cr.set_source_rgba (0.0, 0.0, 0.0, 0.30);
+            cr.rounded_rectangle (gx + 2, gy + 2, 220, 34, 6);
+            cr.fill ();
+            cr.set_source_rgb (0.200, 0.290, 0.400);
+            cr.rounded_rectangle (gx, gy, 220, 34, 6);
+            cr.fill ();
+            cr.set_source_rgb (0.941, 0.957, 0.973);
+            TextHelper.draw_text (cr, label, gx + 10, gy + 9, 13.0);
+            cr.restore ();
         }
 
         private bool clip_covered (Context cr) {
@@ -2674,6 +2941,10 @@ namespace Wm {
         private void draw_cursor (Context cr, int mx, int my) {
             int x = (mx < 0) ? 0 : ((mx >= SCREEN_W) ? (SCREEN_W - 1) : mx);
             int y = (my < 0) ? 0 : ((my >= SCREEN_H) ? (SCREEN_H - 1) : my);
+            if (cur_shape != SharedSurface.CURSOR_ARROW) {
+                draw_shape_cursor (cr, x, y, cur_shape);
+                return;
+            }
             if (cursor_svg_ok) {
                 cr.draw_rgba (cursor_pix, CURSOR_TEX, CURSOR_TEX,
                               x - cursor_hot_x, y - cursor_hot_y);
@@ -2699,6 +2970,136 @@ namespace Wm {
             cr.stroke ();
             cr.move_to (x + 5, y + 10);
             cr.line_to (x + 9, y + 16);
+            cr.stroke ();
+        }
+
+        // Vector pointer shapes. Each one is drawn twice (dark halo, then the
+        // foreground) so it stays visible over both a dark editor and a light
+        // dialog, exactly like the arrow above.
+        private void draw_shape_cursor (Context cr, int x, int y, int shape) {
+            double fx = (double) x;
+            double fy = (double) y;
+            cr.save ();
+            if (shape == SharedSurface.CURSOR_IBEAM) {
+                cr.set_line_width (3.0);
+                cr.set_source_rgba (0.0, 0.0, 0.0, 0.55);
+                shape_ibeam (cr, fx + 1, fy + 1);
+                cr.set_line_width (1.0);
+                cr.set_source_rgb (0.941, 0.957, 0.973);
+                shape_ibeam (cr, fx, fy);
+            } else if (shape == SharedSurface.CURSOR_HAND) {
+                cr.set_line_width (3.0);
+                cr.set_source_rgba (0.0, 0.0, 0.0, 0.55);
+                shape_hand (cr, fx + 1, fy + 1);
+                cr.set_line_width (1.0);
+                cr.set_source_rgb (0.941, 0.957, 0.973);
+                shape_hand (cr, fx, fy);
+            } else if (shape == SharedSurface.CURSOR_CROSSHAIR) {
+                cr.set_line_width (3.0);
+                cr.set_source_rgba (0.0, 0.0, 0.0, 0.55);
+                shape_crosshair (cr, fx + 1, fy + 1);
+                cr.set_line_width (1.0);
+                cr.set_source_rgb (0.941, 0.957, 0.973);
+                shape_crosshair (cr, fx, fy);
+            } else if (shape == SharedSurface.CURSOR_MOVE) {
+                cr.set_line_width (3.0);
+                cr.set_source_rgba (0.0, 0.0, 0.0, 0.55);
+                shape_move (cr, fx + 1, fy + 1);
+                cr.set_line_width (1.0);
+                cr.set_source_rgb (0.941, 0.957, 0.973);
+                shape_move (cr, fx, fy);
+            } else if (shape == SharedSurface.CURSOR_WAIT) {
+                cr.set_line_width (2.0);
+                cr.set_source_rgba (0.941, 0.957, 0.973, 0.9);
+                cr.arc (fx, fy, 7.0, 0.0, 6.283185);
+                cr.stroke ();
+                cr.set_source_rgb (acc_r, acc_g, acc_b);
+                cr.arc (fx, fy, 3.0, 0.0, 6.283185);
+                cr.stroke ();
+            } else if (shape == SharedSurface.CURSOR_FORBIDDEN) {
+                // A filled dark disc makes the "no" read as a state and not as
+                // an arrow that happens to be round.
+                cr.set_source_rgba (0.09, 0.09, 0.11, 0.80);
+                cr.arc (fx, fy, 9.0, 0.0, 6.283185);
+                cr.fill ();
+                cr.set_line_width (2.0);
+                cr.set_source_rgb (0.949, 0.400, 0.400);
+                cr.arc (fx, fy, 7.0, 0.0, 6.283185);
+                cr.stroke ();
+                cr.move_to (fx - 5.0, fy + 5.0);
+                cr.line_to (fx + 5.0, fy - 5.0);
+                cr.stroke ();
+            }
+            cr.restore ();
+        }
+
+        private static void shape_ibeam (Context cr, double x, double y) {
+            cr.move_to (x + 5.0, y);
+            cr.line_to (x + 5.0, y + 16.0);
+            cr.stroke ();
+            cr.move_to (x + 2.0, y);
+            cr.line_to (x + 8.0, y);
+            cr.stroke ();
+            cr.move_to (x + 2.0, y + 16.0);
+            cr.line_to (x + 8.0, y + 16.0);
+            cr.stroke ();
+        }
+
+        private static void shape_hand (Context cr, double x, double y) {
+            // Palm plus three fingers: enough to read as a link pointer at
+            // 16 px without a bitmap for every shape.
+            cr.move_to (x + 3.0, y + 12.0);
+            cr.line_to (x + 3.0, y + 5.0);
+            cr.move_to (x + 6.0, y + 12.0);
+            cr.line_to (x + 6.0, y + 2.0);
+            cr.move_to (x + 9.0, y + 12.0);
+            cr.line_to (x + 9.0, y + 4.0);
+            cr.move_to (x + 12.0, y + 12.0);
+            cr.line_to (x + 12.0, y + 7.0);
+            cr.stroke ();
+            cr.move_to (x + 3.0, y + 12.0);
+            cr.line_to (x + 12.0, y + 12.0);
+            cr.line_to (x + 11.0, y + 16.0);
+            cr.line_to (x + 5.0, y + 16.0);
+            cr.line_to (x + 3.0, y + 12.0);
+            cr.stroke ();
+        }
+
+        private static void shape_crosshair (Context cr, double x, double y) {
+            cr.move_to (x - 9.0, y + 1.0);
+            cr.line_to (x - 3.0, y + 1.0);
+            cr.move_to (x + 3.0, y + 1.0);
+            cr.line_to (x + 9.0, y + 1.0);
+            cr.move_to (x, y - 8.0);
+            cr.line_to (x, y - 2.0);
+            cr.move_to (x, y + 4.0);
+            cr.line_to (x, y + 10.0);
+            cr.stroke ();
+        }
+
+        private static void shape_move (Context cr, double x, double y) {
+            cr.move_to (x - 8.0, y + 1.0);
+            cr.line_to (x + 8.0, y + 1.0);
+            cr.move_to (x, y - 7.0);
+            cr.line_to (x, y + 9.0);
+            cr.stroke ();
+            // Four arrow heads.
+            cr.move_to (x - 8.0, y + 1.0);
+            cr.line_to (x - 5.0, y - 1.5);
+            cr.move_to (x - 8.0, y + 1.0);
+            cr.line_to (x - 5.0, y + 3.5);
+            cr.move_to (x + 8.0, y + 1.0);
+            cr.line_to (x + 5.0, y - 1.5);
+            cr.move_to (x + 8.0, y + 1.0);
+            cr.line_to (x + 5.0, y + 3.5);
+            cr.move_to (x, y - 7.0);
+            cr.line_to (x - 2.5, y - 4.0);
+            cr.move_to (x, y - 7.0);
+            cr.line_to (x + 2.5, y - 4.0);
+            cr.move_to (x, y + 9.0);
+            cr.line_to (x - 2.5, y + 6.0);
+            cr.move_to (x, y + 9.0);
+            cr.line_to (x + 2.5, y + 6.0);
             cr.stroke ();
         }
     }
