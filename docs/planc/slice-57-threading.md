@@ -1,11 +1,11 @@
 # Slice 57 — parallel code generation, measured
 
 `planc` had two parallel paths: preprocessing (one worker per source file) and
-code generation (`n_orig >= 8 && ncpus > 1` → one worker per core). Both are now
-**opt-in** (`--threads=N`, default 1), because on a many-core host they were
-slower than doing the work in one thread. This slice records the measurement,
-the two defects behind it, and what has to change before the workers can come
-back.
+code generation (`n_orig >= 8 && ncpus > 1` → one worker per core). Both now
+follow `--threads=N` (default **4**), which started as opt-in (default 1) because
+on a many-core host they were slower than doing the work in one thread. This
+slice records the measurement, the three defects behind it, and what has to
+change before the workers can come back.
 
 ## What was measured
 
@@ -70,11 +70,50 @@ planc: planc/src/spirv.vala:59:22: syntax error: unsupported const type
 (the second line is a source that had already been overwritten). 0 in 5 at 4
 workers, 0 in 10 at 1 worker.
 
+## Defect 3 — the optimizer ignored `--threads` and named its temps globally
+
+The AST optimizer has its own worker pool, and it started **before** any of the
+above: it spawns `cpu_count ()` workers whenever the program has 16 functions or
+more, whatever `--threads` says and whatever the target is. A `--threads=1
+--target=planetos` build still ran the optimizer on 28 threads.
+
+That was invisible until two builds of the same OS image were compared. The
+temps the optimizer synthesises are named from counters that live on the
+`Optimizer` object —
+
+```
+__licm_<n>          loop-invariant hoisting
+__sra_<v>_<f>_<n>   scalar replacement of aggregates
+__fe_i_<n>          foreach lowering
+```
+
+— one `Optimizer` (and therefore one counter) per worker, incremented for the
+whole program. Which function a worker picks up next is decided by a shared
+counter, so the same temp got `__licm_6` in one build and `__licm_4` in the
+next. The generated code is unaffected — the names are function-local — but the
+names end up in `.debug_info`, and for `--target=planetos` also in the symbol
+table of the image. Two consecutive compiles of the same source therefore
+produced different bytes:
+
+```
+$ planc -O2 --target=planetos compositor.elf   # twice, same binary
+23 bytes differ, all of them digits inside "__licm_N"
+```
+
+The same input compiled with the `valac` build and with the `planc` build
+differed in 34 589 bytes of `.debug_info` for that reason alone — which is how
+this was found.
+
 ## What was changed
 
 - `--threads=N` (default **4**, capped by the core count) sets the worker count
-  for preprocessing and code generation. `--threads=1` is the deterministic
-  single-threaded path and still the cheapest in CPU.
+  for preprocessing, optimization and code generation. `--threads=1` is the
+  deterministic single-threaded path and still the cheapest in CPU.
+- The three optimizer counters are reset in `opt_func`, i.e. per function, so
+  the names no longer depend on the order the workers picked functions up. The
+  optimizer also honours `--threads` and the target gate now, and it fills the
+  program's name indexes (`sync_indexes`) before the workers start so their
+  `find_class`/`find_const` lookups stay read-only.
 - `Program.saw_tuple` is set by the parser when it builds a tuple literal, and
   `Codegen.program_needs_serial_codegen ()` also checks for generic function
   templates. A program that uses either keeps the single-threaded path even
@@ -83,10 +122,12 @@ workers, 0 in 10 at 1 worker.
   `lock (obj)`) are test-and-test-and-set with a bounded pause and a
   `sched_yield` backoff (`__planc_lock_backoff`) instead of a bare `xchg`/`pause`
   spin, so a waiter that loses stops hammering the lock's cache line.
-- Verified: `planc/tests/run.sh` 353/353; fixed-point bootstrap
-  `sha256(planc2) == sha256(planc3)`; `--threads=28` is deterministic across runs
-  (but produces a different, equally valid image: the per-worker emitters
-  intern strings privately, so `.rodata` differs from the serial build).
+- Verified: `planc/tests/run.sh` 354/354 (the new `determinism_o2` case compiles
+  the same source twice at `-O2 --target=planetos` and compares the bytes);
+  fixed-point bootstrap `sha256(planc2) == sha256(planc3)`; `--threads=28` is
+  deterministic across runs (but produces a different, equally valid image: the
+  per-worker emitters intern strings privately, so `.rodata` differs from the
+  serial build).
 
 Effect of the backoff alone, same self-compile:
 
@@ -156,6 +197,57 @@ Two bugs were found while doing this, and both are pinned by the suite:
   accepted it and read the wrong register (every allocation took the lock of
   address 0), which the 353-case suite caught immediately.
 
+## The same image from either compiler
+
+The reason the counters above were ever looked at: building all of PlanetOS with
+a `planc` that `valac` produced, and with one that `planc` produced, and
+comparing. `run-qemu.sh --build-only` is 58 artifacts (14 `.dlib` + their 14 `.hlib`, 24
+`.elf`, the freestanding `planet-kernel`, 2 `.spv`, one `.b`/`.plan` and
+`disk.img`), built in six dependency waves with `PLANC_JOBS=8`; both runs use
+the **same output directory**, because the `.hlib` path of the library the
+sources import is embedded in every binary and a different `$OUT` alone makes
+them differ.
+
+With defect 3 fixed the two compilers agree exactly:
+
+```
+58/58 artifacts byte-identical   (sha256, both directions)
+```
+
+Before the fix, four artifacts differed in that same comparison — `planc.elf`,
+`planet-kernel`, `compositor.elf` (34 589 bytes, all of them `__licm_N` digits in
+`.debug_info`) and `disk.img`, which embeds the other three. `compositor.elf`
+also differed when the *same* compiler was run twice, which is what pointed at
+the optimizer rather than at a difference between the two compilers.
+
+Time to build the whole system, three runs each, alternating:
+
+| `planc` built by | wall | user | sys |
+|---|---|---|---|
+| `valac` (GLib) | 20.7 s / 21.1 s / 21.0 s | 34.7 s / 35.0 s / 35.3 s | 0.7 s |
+| `planc` (self-hosted) | **19.3 s / 19.6 s / 19.5 s** | **31.4 s / 31.7 s / 31.7 s** | 0.8 s |
+
+7.5 % less wall time and 9.5 % less CPU for the same bytes. The shape of the
+build explains the size: `planc.elf` — the compiler compiled for `--target=
+planetos` — is 11.0 s of the ~19 s, and no other single artifact passes 2.5 s.
+Per artifact, best of three with each compiler:
+
+| Artifact | `valac` | self-hosted |
+|---|---|---|
+| `planc.elf` (planetos planc) | 11.81 s | **11.13 s** (−6 %) |
+| `gtk.dlib` | 2.69 s | **2.32 s** (−14 %) |
+| `compositor.elf` | 2.54 s | **2.43 s** (−4 %) |
+| `glib.dlib` | 0.76 s | **0.74 s** (−3 %) |
+| `planet-kernel` (`--freestanding`) | **0.47 s** | 0.54 s (+15 %) |
+
+The kernel is the one workload where the self-hosted compiler is slower, and it
+is consistently so: 0.38/0.40 s at `-O0`, 0.35/0.39 s at `-O1`, 0.47/0.54 s at
+`-O2`. The gap grows with the optimisation level, so it is not startup cost (a
+one-file compile is under 10 ms with both) — the frontend of the native build is
+simply slower on that input, and the two binaries differ in memory behaviour
+throughout (GLib's allocator against `planc`'s own). It costs 70 ms in a 19 s
+build.
+
 ## After that
 
 1. **Freeze the `Program` before the workers start** instead of falling back to
@@ -164,3 +256,6 @@ Two bugs were found while doing this, and both are pinned by the suite:
 2. Only then raise the default. Note that step 1 also fixes the 4× CPU overhead
    the GLib build pays, so the honest target is "faster than `valac` in both wall
    and CPU time", not just the former.
+3. The freestanding kernel is the one build where the self-hosted compiler loses
+   to the GLib one, and the loss grows with `-O`. A profile of that 0.54 s build
+   would say whether it is the allocator or the frontend.

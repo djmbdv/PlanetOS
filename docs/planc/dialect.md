@@ -268,7 +268,7 @@ planc <fuentes.vala>… -o <salida> [flags]
 | `--allow-asm-anywhere`, `--no-asm` | excepción de asm / rechazo total de asm |
 | `--dump-text` | volcado del texto generado |
 | `--error-limit=N`, `--no-error-recovery` | control de la recuperación de errores |
-| `--threads=N` | número de hilos para el preprocesado y el codegen; por defecto **4** (limitado por los núcleos). El paralelismo necesita el allocador por hilo, así que `--target=windows`, `.dlib`, `--freestanding` y PlanetOS van siempre monohilo, igual que un programa con funciones genéricas o tuplas. `--threads=1` es el más barato en CPU (ver [slice 57](slice-57-threading.md)) |
+| `--threads=N` | número de hilos para el preprocesado, el optimizador y el codegen; por defecto **4** (limitado por los núcleos). El paralelismo necesita el allocador por hilo, así que `--target=windows`, `.dlib`, `--freestanding` y PlanetOS van siempre monohilo, igual que un programa con funciones genéricas o tuplas. `--threads=1` es el más barato en CPU y el camino determinista (ver [slice 57](slice-57-threading.md)) |
 
 Los niveles `-O0`, `-O1` y `-O2` comparten semántica. `-O1` optimiza el AST y
 la eliminación de *bounds checks* de bucles `for`/`while` canónicos (`for (int i

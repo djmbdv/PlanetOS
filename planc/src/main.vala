@@ -511,7 +511,8 @@ namespace Planc {
             return Diagnostics.report ();
 
         if (opt_level > 0) {
-            Optimizer.optimize (program, opt_level);
+            Optimizer.optimize (program, opt_level, threads,
+                                !target_planetos && !target_windows && !freestanding);
         }
 
         if (target_spirv) {

@@ -20,6 +20,10 @@ namespace Planc {
         private Function? cur_func = null;
         private GenericArray<string> active_locals = new GenericArray<string> ();
         private GenericArray<string> arr_vnames = new GenericArray<string> ();
+        // These three counters name function-local temporaries, so they are reset
+        // per function: a program-wide counter would make the names depend on the
+        // order the workers happen to pick functions, and then two builds of the
+        // same source would not be byte-identical.
         private int licm_counter = 0;
         private int sra_counter = 0;
         private int fe_counter = 0;
@@ -1280,7 +1284,7 @@ namespace Planc {
             }
         }
 
-        public static void optimize (Program prog, int opt_level) {
+        public static void optimize (Program prog, int opt_level, int max_threads, bool allow_mt) {
             if (opt_level <= 0)
                 return;
             if (opt_level >= 2)
@@ -1319,8 +1323,13 @@ namespace Planc {
                 }
             }
             int ncpus = Host.cpu_count ();
-            if (funcs.length >= 16 && ncpus > 1) {
-                int nw = (ncpus < funcs.length) ? ncpus : funcs.length;
+            int limit = (max_threads < ncpus) ? max_threads : ncpus;
+            if (allow_mt && limit > 1 && funcs.length >= 16) {
+                int nw = (limit < funcs.length) ? limit : funcs.length;
+                // The workers only read the program, but the name indexes fill
+                // themselves the first time they are asked and an unfilled index
+                // would be written from every worker at once. Fill them here.
+                prog.sync_indexes ();
                 mt_opt_funcs = funcs;
                 mt_opt_owners = owners;
                 mt_opt_prog = prog;
@@ -1850,6 +1859,9 @@ namespace Planc {
             cur_file = f.file;
             active_locals = new GenericArray<string> ();
             arr_vnames = new GenericArray<string> ();
+            licm_counter = 0;
+            sra_counter = 0;
+            fe_counter = 0;
             for (int pi = 0; pi < f.params.length; pi++) {
                 if (f.params[pi].param_type == ValaType.ARRAY)
                     arr_vnames.add (f.params[pi].name);

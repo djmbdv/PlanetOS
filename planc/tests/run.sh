@@ -821,6 +821,65 @@ if command -v readelf >/dev/null 2>&1; then
     fi
 fi
 
+echo "== determinism =="
+# The optimizer hands functions to several workers, so anything it synthesises
+# has to be named from state local to the function. A program-wide temp counter
+# would make the names depend on the order the workers happened to pick the
+# functions up, and then two builds of the same source would differ. The bodies
+# are class methods with more than eight statements: methods never reach the
+# register-allocating backend and bodies that long are not inlined, so both the
+# loop-invariant hoisting and the DWARF names it creates survive into the image.
+if [ "$IS_WIN" = "0" ]; then
+    det_src="$WORK/det_o2.vala"
+    det_a="$WORK/det_o2a.elf"
+    det_b="$WORK/det_o2b.elf"
+    {
+        echo 'class Det {'
+        echo '    int b0;'
+        echo '    public Det (int b) { b0 = b; }'
+        n=0
+        while [ "$n" -lt 20 ]; do
+            echo "    public int m$n (int n) {"
+            echo '        int acc = b0;'
+            echo '        for (int i = 0; i < n; i++) {'
+            echo '            acc = acc + (n * 3 + i);'
+            echo "            acc = acc ^ (n + $n);"
+            echo '        }'
+            k=0
+            while [ "$k" -lt 6 ]; do
+                echo "        acc = acc + n + $k;"
+                k=$((k + 1))
+            done
+            echo '        return acc;'
+            echo '    }'
+            n=$((n + 1))
+        done
+        echo '}'
+        echo 'int main () {'
+        echo '    var d = new Det (7);'
+        echo '    int t = 3;'
+        n=0
+        while [ "$n" -lt 20 ]; do
+            echo "    t = t + d.m$n (t % 97);"
+            n=$((n + 1))
+        done
+        echo '    print (@"determinism $t\n");'
+        echo '    return 0;'
+        echo '}'
+    } >"$det_src"
+    if ! "$PLANC" -O2 --target=planetos "$det_src" -o "$det_a" 2>"$WORK/det.err"; then
+        ko "determinism_o2" "compile failed: $(cat "$WORK/det.err")"
+    elif ! "$PLANC" -O2 --target=planetos "$det_src" -o "$det_b" 2>/dev/null; then
+        ko "determinism_o2" "second compile failed"
+    elif ! files_equal "$det_a" "$det_b"; then
+        ko "determinism_o2" "two builds of the same source differ"
+    elif ! grep -q "__licm_" "$det_a"; then
+        ko "determinism_o2" "expected hoisted __licm_ temps in the symbol table"
+    else
+        ok "determinism_o2"
+    fi
+fi
+
 if [ "$IS_WIN" = "0" ] && command -v qemu-system-x86_64 >/dev/null 2>&1; then
     echo "== freestanding_qemu =="
     ROOT=$(cd "$HERE/../.." && pwd)
