@@ -522,6 +522,7 @@ if (-not $NoBuild) {
         (Join-Path $KernelDir 'pmm.vala'),
         (Join-Path $KernelDir 'vmm.vala'),
         (Join-Path $KernelDir 'acpi.vala'),
+        (Join-Path $KernelDir 'fbcon.vala'),
         (Join-Path $KernelDir 'console_font.vala'),
         (Join-Path $KernelDir 'virtio_gpu.vala'),
         (Join-Path $KernelDir 'virtio_blk.vala'),

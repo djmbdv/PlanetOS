@@ -44,6 +44,11 @@ namespace Planet.Kernel {
         private static int lm_hhdm = 0;
         private static int lm_fb_bpp = 0;
         private static uint64 lm_fb_base = 0;
+        private static int lm_fb_w = 0;
+        private static int lm_fb_h = 0;
+        private static int lm_fb_pitch = 0;
+        private static int lm_fb_ready = 0;
+        private static uint64 lm_hhdm_value = 0;
 
         public static bool has_hhdm () { return lm_hhdm != 0; }
 
@@ -98,7 +103,7 @@ namespace Planet.Kernel {
             return true;
         }
 
-        private static void read_framebuffer (uint64 resp) {
+        private static void read_framebuffer (uint64 resp, uint64 hhdm) {
             // limine_framebuffer_response: {revision, count, framebuffers**},
             // and each entry is a pointer to limine_framebuffer:
             // {address, width, height, pitch, bpp, memory_model, ...}
@@ -109,13 +114,41 @@ namespace Planet.Kernel {
             }
             uint64 arr = lm_rd64 (resp + 16);
             uint64 fb = lm_rd64 (arr);
-            lm_fb_base = lm_rd64 (fb);
+            uint64 raw = lm_rd64 (fb);
+            // Limine may hand the address already biased by the direct map
+            // (hhdm + phys). Normalise it back to a physical address; Fbcon
+            // re-applies the HHDM when that is the only mapping it has.
+            lm_fb_base = raw;
+            if (hhdm != 0 && raw > hhdm)
+                lm_fb_base = raw - hhdm;
             int w = (int) lm_rd64 (fb + 8);
             int h = (int) lm_rd64 (fb + 16);
             int pitch = (int) (lm_rd64 (fb + 24) & 0xFFFFFFFF);
             uint64 bpp = lm_rd64 (fb + 32) & 0xFFFF;
             lm_fb_bpp = (int) bpp;
             print (@"limine:fb=$(w)x$(h) pitch=$pitch bpp=$bpp\n");
+            print (@"limine:fb_pa_mb=$((int) (lm_fb_base >> 20))\n");
+            // The console itself is installed from main () once the IDT is up,
+            // so a bad framebuffer address shows up as a reported #PF instead
+            // of a triple fault before main starts.
+            lm_fb_w = w;
+            lm_fb_h = h;
+            lm_fb_pitch = pitch;
+            lm_fb_ready = 1;
+            lm_hhdm_value = hhdm;
+        }
+
+        // Installs the framebuffer console (docs/10 §4, item 2). Called from
+        // main () after Hal.init_interrupts ().
+        public static void init_console () {
+            if (lm_fb_ready == 0) {
+                print ("fbcon:ready=0 no-framebuffer\n");
+                return;
+            }
+            if (Fbcon.init (lm_hhdm_value, lm_fb_base, lm_fb_w, lm_fb_h, lm_fb_pitch, lm_fb_bpp))
+                Fbcon.self_test ();
+            else
+                print ("fbcon:ready=0 unsupported-framebuffer\n");
         }
 
         // Called from `_start` (planetrt/boot_limine.vala) before the kernel's
@@ -139,7 +172,7 @@ namespace Planet.Kernel {
             // Multiboot info, so clear it before Pmm.init reads it.
             lm_wr64 (hhdm + (uint64) KernelLayout.MB_INFO, 0);
             if (fb_resp != 0)
-                read_framebuffer (fb_resp);
+                read_framebuffer (fb_resp, hhdm);
             else
                 print ("limine:fb none\n");
             if (!window_usable (memmap_resp)) {

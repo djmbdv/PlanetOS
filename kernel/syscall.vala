@@ -1902,6 +1902,7 @@ namespace Planet.Kernel {
         fault_depth = fault_depth + 1;
         if (fault_depth > 1) {
             print ("\n[fault] nested fault\n");
+            cpu_irq_save ();
             while (true) {
                 cpu_hlt ();
             }
@@ -1934,6 +1935,9 @@ namespace Planet.Kernel {
             exec_return_to_parent (128 + vec, KernelLayout.EXEC_SLOTS + ElfLoader.exec_depth * KernelLayout.EXEC_SLOT_SIZE);
         }
         print ("kernel:fault_halt\n");
+        // Interrupts off: a fatal fault must not be interrupted by the timer,
+        // which would iretq into a stack the fault stub already realigned.
+        cpu_irq_save ();
         while (true) {
             cpu_hlt ();
         }

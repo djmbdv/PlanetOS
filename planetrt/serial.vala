@@ -61,6 +61,8 @@ namespace Planet.Rt {
         push %rbx
         push %r12
         push %r13
+        push %rdi
+        push %rsi
         mov %rdi, %r12
         mov %rsi, %r13
         xor %ebx, %ebx
@@ -72,6 +74,9 @@ namespace Planet.Rt {
         inc %rbx
         jmp _cw_loop
     _cw_done:
+        pop %rsi
+        pop %rdi
+        call __planet_console_tap
         pop %r13
         pop %r12
         pop %rbx

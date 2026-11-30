@@ -100,7 +100,7 @@ COM1.
 |---|---|---|
 | 4. Verificación de CPU (HW-04) | **hecho y verificado en QEMU**: `Hal.report_cpu_level` imprime `cpu:v3=…` en serial y pantalla, y el kernel se detiene con diagnóstico si falta algo | `-cpu max` → `cpu:v3=1 …` y arranque completo (exit 1 de `isa-debug-exit`); `-cpu Nehalem` → `cpu:v3=0 …` + `cpu:unsupported … (D-20); halting` y parada sin `#UD`; con `-kernel` y por UEFI; caso `cpu` en `tests/cases/` |
 | 1. Medio arrancable UEFI | **hecho y verificado**: `planc --boot=limine` enlaza el kernel en la mitad alta, [planetrt/boot_limine.vala](../planetrt/boot_limine.vala) es la entrada de 64 bits, [tools/mkfat32.py](../tools/mkfat32.py) arma el ESP y [run-uefi.ps1](../run-uefi.ps1) arranca con OVMF | `.\run-uefi.ps1` llega a `kernel:ok` con `exit=1`; el camino Multiboot1 sigue verde (mismo `cpu:v3=1`, `acpi:ok=1`, `kernel:ok`) |
-| 2. Consola por framebuffer desde la primera línea | pendiente; la respuesta ya se lee (`limine:fb=1280x800 pitch=5120 bpp=32`) pero `print` sigue yendo solo a COM1 | — |
+| 2. Consola por framebuffer desde la primera línea | **hecho y verificado**: [kernel/fbcon.vala](../kernel/fbcon.vala) dibuja el mismo flujo de `print` en el framebuffer del firmware (fuente 10x20 ya existente, `pitch` real, scroll, ESC) y `__planet_console_write` lo llama tras COM1. Direcciones de 64 bits porque el framebuffer puede estar en identidad (<1 GiB), en la ventana MMIO o en el HHDM | `fbcon:ok=1 cols=128 rows=40 lit=168 hhdm=1` con `limine:fb=1280x800 pitch=5120`; el autotest cuenta píxeles encendidos, así que "dibujó algo" es un número |
 | 3. ACPI mínimo | **hecho y verificado en QEMU**: `kernel/acpi.vala` localiza el RSDP (EBDA y área `0xE0000..0xFFFFF`), recorre XSDT/RSDT y publica FADT (`FACP`), MADT (`APIC`), MCFG, HPET, LAPIC, IOAPIC e ISOs | `acpi:ok=1 tables=4 fadt=1 madt=1 hpet=1 ioapics=1 isos=5 lapic_ok=1` en `-M pc`; `mcfg=1 ecam_ok=1` en `-M q35`; sin `#PF` |
 | 5. Log persistente | pendiente: necesita ESP (F3) o partición (F2) | — |
 
@@ -124,6 +124,14 @@ como un fallo concreto en QEMU:
    `Hal.mask_ioapics ()` enmascara las 24 entradas antes de `sti`.
 5. **`MB_INFO` con basura.** Sin Multiboot1, `Pmm.init` leía un puntero
    inválido; la entrada Limine lo pone a 0.
+6. **La dirección del framebuffer llega sesgada por el HHDM.** Limine devuelve
+   `hhdm + phys` (medido: `fb_pa_mb` era `hhdm+0x80000000`), así que escribir en
+   ella como si fuera física daba `#GP` de dirección no canónica. La entrada la
+   normaliza restando el HHDM y `Fbcon` lo vuelve a aplicar (`hhdm=1`).
+7. **Un fallo fatal se interrumpía por el timer.** `fault_dispatch` se quedaba
+   en `hlt` con IF=1; el IRQ0 entraba y su `iretq` volvía sobre un stack que el
+   stub ya había realineado, produciendo una tormenta de `nested fault`. Las
+   dos salidas fatales apagan interrupciones antes de detenerse.
 
 Dos límites de este hito, que pertenecen a F1:
 
