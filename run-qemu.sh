@@ -154,6 +154,7 @@ run_job "$PLANC" $OPT --freestanding \
     "$ROOT/kernel/fb.vala" \
     "$ROOT/kernel/pmm.vala" \
     "$ROOT/kernel/vmm.vala" \
+    "$ROOT/kernel/acpi.vala" \
     "$ROOT/kernel/console_font.vala" \
     "$ROOT/kernel/virtio_gpu.vala" \
     "$ROOT/kernel/virtio_blk.vala" \

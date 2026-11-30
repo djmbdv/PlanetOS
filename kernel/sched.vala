@@ -115,7 +115,7 @@ namespace Planet.Kernel {
         int nrsp0 = mmio_read64 (next_tcb + 104);
         Hal.set_tss_rsp0 ((nrsp0 != 0) ? nrsp0 : KernelLayout.STACK_TOP);
         int ncr3 = mmio_read64 (next_tcb + 88);
-        int target_cr3 = (ncr3 != 0) ? ncr3 : KernelLayout.PAGE_TABLES;
+        int target_cr3 = (ncr3 != 0) ? ncr3 : Vmm.kernel_cr3 ();
         if (vmm_read_cr3 () != target_cr3) {
             vmm_write_cr3 (target_cr3);
         }
@@ -371,7 +371,7 @@ namespace Planet.Kernel {
             int arg_sp = stack_base + 16 * 4096 - 16;
             int ucr3 = current_cr3 ();
             int tid = -1;
-            if (ucr3 != 0 && ucr3 != KernelLayout.PAGE_TABLES) {
+            if (ucr3 != 0 && ucr3 != Vmm.kernel_cr3 ()) {
                 if (Vmm.map_user_range_checked (ucr3, stack_base, 16 * 4096) == 0) {
                     print (@"sys:thread_spawn_mapfail base=$stack_base\n");
                     Vmm.map_supervisor_range (ucr3, stack_base, 16 * 4096);
@@ -396,7 +396,7 @@ namespace Planet.Kernel {
             if (tid < 0) {
                 for (int p = 0; p < 16; p++)
                     Pmm.free_frame (stack_base + p * 4096);
-                if (ucr3 != 0 && ucr3 != KernelLayout.PAGE_TABLES)
+                if (ucr3 != 0 && ucr3 != Vmm.kernel_cr3 ())
                     Vmm.unmap_user_range (ucr3, stack_base, 16 * 4096);
                 return -1;
             }
@@ -554,8 +554,8 @@ namespace Planet.Kernel {
         private static int reap_zombie (int tid) {
             uint64 irq = cpu_irq_save ();
             int saved_cr3 = vmm_read_cr3 ();
-            if (saved_cr3 != KernelLayout.PAGE_TABLES)
-                vmm_write_cr3 (KernelLayout.PAGE_TABLES);
+            if (saved_cr3 != Vmm.kernel_cr3 ())
+                vmm_write_cr3 (Vmm.kernel_cr3 ());
             int tcb = KernelLayout.TCB_TABLE + tid * TCB_SIZE;
             release_fds (tid);
             int code = mmio_read64 (tcb + 24);
@@ -615,7 +615,7 @@ namespace Planet.Kernel {
                 wait_deadline[tid] = 0;
                 task_errno[tid] = 0;
             }
-            if (saved_cr3 != KernelLayout.PAGE_TABLES)
+            if (saved_cr3 != Vmm.kernel_cr3 ())
                 vmm_write_cr3 (saved_cr3);
             cpu_irq_restore (irq);
             return code;

@@ -27,6 +27,21 @@ namespace Planet.Kernel {
 
     public sealed class Vmm : Object {
         private const int MAX_SPLIT_ADDR = 0x40000000; // 1 GiB identity map
+        // The CR3 the kernel runs on. It is not a constant any more: with
+        // Multiboot1 it is the PML4 this kernel builds at KernelLayout.PAGE_TABLES,
+        // with Limine it is the bootloader's own PML4 (docs/10 §4). Every
+        // "am I in kernel space?" test compares against this value.
+        private static int vmm_kernel_cr3 = 0;
+
+        public static int kernel_cr3 () {
+            return vmm_kernel_cr3;
+        }
+
+        // Records the CR3 the kernel boots on. Called before anything can
+        // allocate or switch address spaces (Pmm.init runs before Vmm.init).
+        public static void capture_kernel_cr3 () {
+            vmm_kernel_cr3 = vmm_read_cr3 ();
+        }
         private const uint64 PTE_PRESENT   = 0x01;
         private const uint64 PTE_WRITABLE  = 0x02;
         private const uint64 PTE_USER      = 0x04;
@@ -109,7 +124,7 @@ namespace Planet.Kernel {
         }
 
         public static void destroy_user_space (int cr3) {
-            if (cr3 == 0 || cr3 == KernelLayout.PAGE_TABLES)
+            if (cr3 == 0 || cr3 == Vmm.kernel_cr3 ())
                 return;
             int pdpt = mmio_read64 (cr3) & ~0xFFF;
             if (pdpt != 0) {
@@ -131,7 +146,7 @@ namespace Planet.Kernel {
         }
 
         public static int virt_to_phys (int cr3, int vaddr) {
-            if (cr3 == 0 || cr3 == KernelLayout.PAGE_TABLES)
+            if (cr3 == 0 || cr3 == Vmm.kernel_cr3 ())
                 return vaddr;
             if (vaddr < 0 || vaddr >= MAX_SPLIT_ADDR)
                 return 0;
@@ -154,7 +169,7 @@ namespace Planet.Kernel {
         }
 
         public static void map_user_4k_phys (int cr3, int vaddr, int paddr, int flags = 0x07) {
-            if (cr3 == 0 || cr3 == KernelLayout.PAGE_TABLES)
+            if (cr3 == 0 || cr3 == Vmm.kernel_cr3 ())
                 return;
             int va = vaddr & ~0xFFF;
             int pa = paddr & ~0xFFF;
@@ -182,7 +197,7 @@ namespace Planet.Kernel {
         // Pmm writes free-list metadata into the frame itself, so releasing it
         // while the owning CR3 is active needs the frame reachable from ring 0.
         public static void map_supervisor_range (int cr3, int start, int size) {
-            if (cr3 == 0 || cr3 == KernelLayout.PAGE_TABLES || size <= 0)
+            if (cr3 == 0 || cr3 == Vmm.kernel_cr3 () || size <= 0)
                 return;
             int first = start & ~0xFFF;
             int last = (start + size - 1) & ~0xFFF;
@@ -191,7 +206,7 @@ namespace Planet.Kernel {
         }
 
         public static void unmap_user_4k (int cr3, int addr) {
-            if (cr3 == 0 || cr3 == KernelLayout.PAGE_TABLES)
+            if (cr3 == 0 || cr3 == Vmm.kernel_cr3 ())
                 return;
             int aligned = addr & ~0xFFF;
             int pdpt = mmio_read64 (cr3) & ~0xFFF;
@@ -230,7 +245,7 @@ namespace Planet.Kernel {
         // Downgrades already-mapped user pages to read-only without ever
         // granting USER access to unmapped or supervisor-only pages.
         public static void protect_user_range_ro (int cr3, int start, int size) {
-            if (cr3 == 0 || cr3 == KernelLayout.PAGE_TABLES || size <= 0)
+            if (cr3 == 0 || cr3 == Vmm.kernel_cr3 () || size <= 0)
                 return;
             int pdpt = mmio_read64 (cr3) & ~0xFFF;
             if (pdpt == 0)
@@ -274,7 +289,7 @@ namespace Planet.Kernel {
         // frames it just allocated - an unmapped buffer must never reach userland,
         // because the first write to it would be a #PF instead of an error code.
         public static int map_user_range_checked (int cr3, int start, int size) {
-            if (cr3 == 0 || cr3 == KernelLayout.PAGE_TABLES || size <= 0)
+            if (cr3 == 0 || cr3 == Vmm.kernel_cr3 () || size <= 0)
                 return 0;
             int first = start & ~0xFFF;
             int last = (start + size - 1) & ~0xFFF;
@@ -343,6 +358,7 @@ namespace Planet.Kernel {
         }
 
         public static void init () {
+            vmm_kernel_cr3 = vmm_read_cr3 ();
             // Unmap page 0 (0x0000..0x0FFF) so any NULL pointer dereference triggers #PF
             unmap_4k (0);
         }

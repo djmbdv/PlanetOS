@@ -86,6 +86,16 @@ Each one is closed with a technical criterion, not with a date.
 | **D-14** | I/O data path: **two contracts**, byte streams and validated descriptor rings, adopted in [08](08-io-data-path.md). The physical driver and the doorbell stay in ring 0; protocol logic runs in userland | One `Gio` stream for every device / kernel-side STREAMS framework with `M_*` messages | It closes when IO-01 to IO-06 are green and the phase exit criteria of 08 §8 are met |
 | **D-15** | Userland drivers: kernel doorbell with descriptor validation now; userland MMIO and DMA only under an IOMMU later | Userland MMIO without an IOMMU / never allow userland drivers | It closes only with a userland driver that crashes or misbehaves and leaves the kernel and other processes intact, plus a DMA containment test. Until then, no BAR is mapped to userland |
 
+Hardware work adds **D-16** (ring-0 modules as an own `ET_REL` format with a
+versioned `KABI_VERSION`, not `dlopen`/FFI), **D-17** (module trust: toolchain
+signature plus hash), **D-18** (live patching: one complete function with
+rollback, or whole-kernel reincarnation), **D-19** (on-disk format: own
+formatter versus real XFS v5), **D-20** (x86-64-v3 as the minimum CPU, no SSE2
+fallback path) and **D-21** (memory layout A′: 64-bit higher half for the kernel
+and physical memory, 32-bit user VA with the current ABI), together with risks
+R-42…R-47. All of them are registered with their closing criterion in
+[10 §12](10-hardware-roadmap.md#12-riesgos-y-decisiones-nuevas).
+
 ## 5. Reformulation conditions
 
 They are not dates or budgets: they are technical states that force the plan to change.

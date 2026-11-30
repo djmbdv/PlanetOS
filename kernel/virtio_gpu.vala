@@ -975,7 +975,7 @@ namespace Planet.Kernel {
                 return 0;
             }
             int ucr3 = Sched.current_cr3 ();
-            if (ucr3 != 0 && ucr3 != KernelLayout.PAGE_TABLES) {
+            if (ucr3 != 0 && ucr3 != Vmm.kernel_cr3 ()) {
                 if (Vmm.map_user_range_checked (ucr3, pa, aligned) == 0) {
                     Klog.warn (Klog.CAT_GPU, "blob map failed: no page tables");
                     ctx_detach (ctx_id, res_id);
@@ -1057,7 +1057,7 @@ namespace Planet.Kernel {
                 return 0;
             }
             int ucr3 = Sched.current_cr3 ();
-            if (ucr3 != 0 && ucr3 != KernelLayout.PAGE_TABLES) {
+            if (ucr3 != 0 && ucr3 != Vmm.kernel_cr3 ()) {
                 if (Vmm.map_user_range_checked (ucr3, pa, aligned) == 0) {
                     Klog.warn (Klog.CAT_GPU, "res3d map failed: no page tables");
                     ctx_detach (ctx_id, res_id);
@@ -1098,7 +1098,7 @@ namespace Planet.Kernel {
                 return false;
             }
             int ucr3 = Sched.current_cr3 ();
-            if (ucr3 != 0 && ucr3 != KernelLayout.PAGE_TABLES)
+            if (ucr3 != 0 && ucr3 != Vmm.kernel_cr3 ())
                 Vmm.unmap_user_range (ucr3, pa, aligned);
             for (int p = 0; p < pages; p++)
                 Pmm.free_frame (pa + p * 4096);

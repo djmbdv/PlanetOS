@@ -10,6 +10,12 @@ The only thing that is not generated code is the `planc` assembler, which encode
 
 ### 2.1 Limine protocol
 
+> **Implemented today:** the kernel boots through a Multiboot1 a.out-kludge
+> header ([planetrt/boot_mb2.vala](../planetrt/boot_mb2.vala)) loaded by
+> `qemu -kernel`, with a 1 GiB identity map and `mem_upper` as the only memory
+> source. Limine/Multiboot2 and the requests below are the target of phase 0/1
+> in [10](10-hardware-roadmap.md); until then this section is design, not state.
+
 The Limine protocol is used through four requests:
 
 | Request | Purpose |

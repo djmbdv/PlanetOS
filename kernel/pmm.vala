@@ -36,7 +36,7 @@ namespace Planet.Kernel {
 
     // Fills a freed 4 KiB page with 0xAA poison pattern to catch use-after-free.
     // Precondition: phys_addr is 4 KiB-aligned and mapped RW in the active CR3
-    // (callers enter KernelLayout.PAGE_TABLES with IF=0 via cpu_irq_save).
+    // (callers enter Vmm.kernel_cr3 () with IF=0 via cpu_irq_save).
     [AsmBody(@"
         # poison_page_4k(phys_addr in rdi) with 0xAA
         mov %rdi, %rax
@@ -141,13 +141,13 @@ namespace Planet.Kernel {
         // the kernel identity map and restore the caller's CR3 afterwards.
         private static int kernel_cr3_enter () {
             int cur = vmm_read_cr3 ();
-            if (cur != KernelLayout.PAGE_TABLES)
-                vmm_write_cr3 (KernelLayout.PAGE_TABLES);
+            if (cur != Vmm.kernel_cr3 ())
+                vmm_write_cr3 (Vmm.kernel_cr3 ());
             return cur;
         }
 
         private static void kernel_cr3_leave (int saved) {
-            if (saved != KernelLayout.PAGE_TABLES)
+            if (saved != Vmm.kernel_cr3 ())
                 vmm_write_cr3 (saved);
         }
 

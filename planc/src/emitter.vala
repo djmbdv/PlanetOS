@@ -323,6 +323,14 @@ namespace Planc {
             patches.add (patch);
         }
 
+        // Registers a rip-relative reference to `offset` in `space` at the
+        // current end of .text and writes its 4 zero bytes. Used by the
+        // assembler for `label(%rip)` where the label lives in another section
+        // (a `.data` block), which is resolved at link time like a global.
+        public void patch_rip_to (int offset, PatchSpace space) {
+            record_rip (offset, space);
+        }
+
         // mov [rsp + d], rax                 48 89 44 24 d8 | 48 89 84 24 d32
         // Spills a stack argument into the caller's outgoing argument area.
         public void store_rsp (int disp) {

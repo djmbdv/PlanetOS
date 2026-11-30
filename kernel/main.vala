@@ -44,6 +44,10 @@ async void logger_task (Channel<int> ch, int target) {
 int main () {
     cpu_enable_sse ();
     serial_init ();
+    // The kernel CR3 is whatever the bootloader installed: 0x100000 from the
+    // Multiboot1 trampoline, Limine's own PML4 under UEFI. Capture it before
+    // Pmm.init can ask "am I in kernel space?".
+    Vmm.capture_kernel_cr3 ();
     Vga.init ();
     var b = new KernelBanner ("PlanetOS", 0, 1);
     b.announce ();
@@ -61,9 +65,21 @@ int main () {
         }
     }
     Hal.print_cpu_vendor ();
+    if (Hal.report_cpu_level () != 0) {
+        // D-20: this build emits AVX2 unconditionally in `Fb.copy_fast` and in
+        // the math kernels, so a CPU below x86-64-v3 would fault on the first
+        // vector copy. Stop here with the diagnostic already on both consoles.
+        while (true) {
+            cpu_hlt ();
+        }
+    }
     print (@"cpu:simd sse41=$(Hal.has_sse41 () ? 1 : 0) avx2=$(Hal.has_avx2 () ? 1 : 0)\n");
     Hal.init_interrupts ();
     Pmm.init ();
+    // ACPI before Vmm.init: the EBDA pointer lives at 0x40E, inside page 0,
+    // which Vmm.init unmaps on purpose to catch NULL dereferences. The boot
+    // page tables still map it here, and the parser needs nothing else.
+    Acpi.init ();
     Vmm.init ();
     Env.init ();
     Ramfs.init ();

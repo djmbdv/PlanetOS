@@ -214,6 +214,60 @@ namespace Planet.Kernel {
     ")]
     public extern int cpuid_has_avx2_raw ();
 
+    // --- CPUID leaves for the x86-64-v3 guard (HW-04, docs/10 §4) ----------
+    [AsmBody(@"
+        push %rbx
+        mov $1, %eax
+        xor %ecx, %ecx
+        cpuid
+        mov %ecx, %eax
+        pop %rbx
+        ret
+    ")]
+    public extern int cpuid_leaf1_ecx_raw ();
+
+    // Leaf 7 EBX, or 0 when the CPU's highest leaf is below 7.
+    [AsmBody(@"
+        push %rbx
+        xor %eax, %eax
+        cpuid
+        cmp $7, %eax
+        jb .L_l7_none
+        mov $7, %eax
+        xor %ecx, %ecx
+        cpuid
+        mov %ebx, %eax
+        pop %rbx
+        ret
+    .L_l7_none:
+        xor %eax, %eax
+        pop %rbx
+        ret
+    ")]
+    public extern int cpuid_leaf7_ebx_raw ();
+
+    // Leaf 0x80000001 ECX (ABM/LZCNT), or 0 when the extended leaf is absent.
+    [AsmBody(@"
+        push %rbx
+        mov $0x80000000, %eax
+        xor %ecx, %ecx
+        cpuid
+        cmp $0x80000001, %eax
+        jb .L_le_none
+        mov $0x80000001, %eax
+        xor %ecx, %ecx
+        cpuid
+        mov %ecx, %eax
+        pop %rbx
+        ret
+    .L_le_none:
+        xor %eax, %eax
+        pop %rbx
+        ret
+    ")]
+    public extern int cpuid_ext1_ecx_raw ();
+
+
     [AsmBody(@"
         push %rax
         push %rdx
@@ -241,7 +295,7 @@ namespace Planet.Kernel {
         lea isr_irq0(%rip), %rax
         ret
     ")]
-    public extern int addr_isr_irq0 ();
+    public extern uint64 addr_isr_irq0 ();
 
     // Exception entry stubs. Vectors 8 (#DF), 10 (#TS), 11 (#NP), 12 (#SS),
     // 13 (#GP), 14 (#PF), and 17 (#AC) have a hardware error code at (%rsp) and
@@ -468,115 +522,115 @@ namespace Planet.Kernel {
         lea isr_de(%rip), %rax
         ret
     ")]
-    public extern int addr_isr_de ();
+    public extern uint64 addr_isr_de ();
 
     [AsmBody(@"
         lea isr_db(%rip), %rax
         ret
     ")]
-    public extern int addr_isr_db ();
+    public extern uint64 addr_isr_db ();
 
     [AsmBody(@"
         lea isr_nmi(%rip), %rax
         ret
     ")]
-    public extern int addr_isr_nmi ();
+    public extern uint64 addr_isr_nmi ();
 
     [AsmBody(@"
         lea isr_bp(%rip), %rax
         ret
     ")]
-    public extern int addr_isr_bp ();
+    public extern uint64 addr_isr_bp ();
 
     [AsmBody(@"
         lea isr_of(%rip), %rax
         ret
     ")]
-    public extern int addr_isr_of ();
+    public extern uint64 addr_isr_of ();
 
     [AsmBody(@"
         lea isr_br(%rip), %rax
         ret
     ")]
-    public extern int addr_isr_br ();
+    public extern uint64 addr_isr_br ();
 
     [AsmBody(@"
         lea isr_ud(%rip), %rax
         ret
     ")]
-    public extern int addr_isr_ud ();
+    public extern uint64 addr_isr_ud ();
 
     [AsmBody(@"
         lea isr_nm(%rip), %rax
         ret
     ")]
-    public extern int addr_isr_nm ();
+    public extern uint64 addr_isr_nm ();
 
     [AsmBody(@"
         lea isr_df(%rip), %rax
         ret
     ")]
-    public extern int addr_isr_df ();
+    public extern uint64 addr_isr_df ();
 
     [AsmBody(@"
         lea isr_ts(%rip), %rax
         ret
     ")]
-    public extern int addr_isr_ts ();
+    public extern uint64 addr_isr_ts ();
 
     [AsmBody(@"
         lea isr_np(%rip), %rax
         ret
     ")]
-    public extern int addr_isr_np ();
+    public extern uint64 addr_isr_np ();
 
     [AsmBody(@"
         lea isr_ss(%rip), %rax
         ret
     ")]
-    public extern int addr_isr_ss ();
+    public extern uint64 addr_isr_ss ();
 
     [AsmBody(@"
         lea isr_gp(%rip), %rax
         ret
     ")]
-    public extern int addr_isr_gp ();
+    public extern uint64 addr_isr_gp ();
 
     [AsmBody(@"
         lea isr_pf(%rip), %rax
         ret
     ")]
-    public extern int addr_isr_pf ();
+    public extern uint64 addr_isr_pf ();
 
     [AsmBody(@"
         lea isr_mf(%rip), %rax
         ret
     ")]
-    public extern int addr_isr_mf ();
+    public extern uint64 addr_isr_mf ();
 
     [AsmBody(@"
         lea isr_ac(%rip), %rax
         ret
     ")]
-    public extern int addr_isr_ac ();
+    public extern uint64 addr_isr_ac ();
 
     [AsmBody(@"
         lea isr_mc(%rip), %rax
         ret
     ")]
-    public extern int addr_isr_mc ();
+    public extern uint64 addr_isr_mc ();
 
     [AsmBody(@"
         lea isr_xm(%rip), %rax
         ret
     ")]
-    public extern int addr_isr_xm ();
+    public extern uint64 addr_isr_xm ();
 
     [AsmBody(@"
         lea isr_default(%rip), %rax
         ret
     ")]
-    public extern int addr_isr_default ();
+    public extern uint64 addr_isr_default ();
 
     [AsmBody(@"
         lidt (%rdi)
@@ -634,12 +688,20 @@ namespace Planet.Kernel {
         }
 
         public static void init_gdt_tss () {
-            // 64-bit GDT: 0x00=null, 0x08=kcode, 0x10=kdata, 0x18=udata, 0x20=ucode, 0x28=TSS(16B)
+            // 64-bit GDT. Two layouts have to stay valid at once:
+            //   * ours: 0x08 kcode, 0x10 kdata, 0x18 udata, 0x20 ucode, TSS;
+            //   * the bootloader's: Limine enters with CS=0x28 and SS/DS=0x30,
+            //     and `lgdt` does not reload them, so the same selectors have
+            //     to remain code/data here (measured: without this the first
+            //     iretq after an interrupt faults with #GP(0x28)).
+            // The TSS moves to 0x38, which leaves 0x28/0x30 free for the copies.
             mmio_write64 (KernelLayout.GDT + 0x00, 0);
-            mmio_write64 (KernelLayout.GDT + 0x08, 0x00AF9A000000FFFF);
-            mmio_write64 (KernelLayout.GDT + 0x10, 0x00AF92000000FFFF);
-            mmio_write64 (KernelLayout.GDT + 0x18, 0x00AFF2000000FFFF);
-            mmio_write64 (KernelLayout.GDT + 0x20, 0x00AFFA000000FFFF);
+            mmio_write64 (KernelLayout.GDT + 0x08, 0x00AF9A000000FFFF); // kcode
+            mmio_write64 (KernelLayout.GDT + 0x10, 0x00AF92000000FFFF); // kdata
+            mmio_write64 (KernelLayout.GDT + 0x18, 0x00AFF2000000FFFF); // udata
+            mmio_write64 (KernelLayout.GDT + 0x20, 0x00AFFA000000FFFF); // ucode
+            mmio_write64 (KernelLayout.GDT + 0x28, 0x00AF9A000000FFFF); // bootloader CS
+            mmio_write64 (KernelLayout.GDT + 0x30, 0x00AF92000000FFFF); // bootloader SS/DS
             for (int i = 0; i < 104; i += 8) {
                 mmio_write64 (KernelLayout.TSS + i, 0);
             }
@@ -650,24 +712,24 @@ namespace Planet.Kernel {
                 | (0x89 << 40)
                 | (((KernelLayout.TSS >> 24) & 0xFF) << 56);
             int tss_hi = (KernelLayout.TSS >> 32) & 0xFFFFFFFF;
-            mmio_write64 (KernelLayout.GDT + 0x28, tss_lo);
-            mmio_write64 (KernelLayout.GDT + 0x30, tss_hi);
-            mmio_write16 (KernelLayout.GDTR + 0, 55);
+            mmio_write64 (KernelLayout.GDT + 0x38, tss_lo);
+            mmio_write64 (KernelLayout.GDT + 0x40, tss_hi);
+            mmio_write16 (KernelLayout.GDTR + 0, 0x4F);
             mmio_write64 (KernelLayout.GDTR + 2, KernelLayout.GDT);
-            load_gdt_tss (KernelLayout.GDTR, 0x28);
+            load_gdt_tss (KernelLayout.GDTR, 0x38);
         }
 
-        public static void set_idt_gate_dpl (int vec, int handler_addr, int dpl3) {
+        public static void set_idt_gate_dpl (int vec, uint64 handler_addr, int dpl3) {
             int entry = KernelLayout.IDT + vec * 16;
-            mmio_write16 (entry + 0, handler_addr & 0xFFFF);
+            mmio_write16 (entry + 0, (int) (handler_addr & 0xFFFF));
             mmio_write16 (entry + 2, 0x08);
             mmio_write8 (entry + 4, 0);
             mmio_write8 (entry + 5, (dpl3 != 0) ? 0xEE : 0x8E);
-            mmio_write16 (entry + 6, (handler_addr >> 16) & 0xFFFF);
-            mmio_write64 (entry + 8, (handler_addr >> 32) & 0xFFFFFFFF);
+            mmio_write16 (entry + 6, (int) ((handler_addr >> 16) & 0xFFFF));
+            mmio_write64 (entry + 8, (int) ((handler_addr >> 32) & 0xFFFFFFFF));
         }
 
-        private static void set_idt_gate (int vec, int handler_addr) {
+        private static void set_idt_gate (int vec, uint64 handler_addr) {
             set_idt_gate_dpl (vec, handler_addr, 0);
         }
 
@@ -732,7 +794,13 @@ namespace Planet.Kernel {
         public static void init_interrupts () {
             init_gdt_tss ();
             mmio_write64 (KernelLayout.TICK, 0);
-            int def_addr = addr_isr_default ();
+            // The firmware may have left timer/RTC lines routed through the
+            // IOAPIC (UEFI does, Multiboot1 does not). Mask every redirection
+            // entry before enabling interrupts so the 8259 is the only path;
+            // an unmasked firmware route delivers vectors this kernel has no
+            // handler for.
+            mask_ioapics ();
+            uint64 def_addr = addr_isr_default ();
             for (int v = 0; v < 256; v++) {
                 set_idt_gate (v, def_addr);
             }
@@ -769,6 +837,29 @@ namespace Planet.Kernel {
             return mmio_read64 (KernelLayout.TICK);
         }
 
+        // Masks all IOAPIC redirection entries (or the first 24 when the
+        // version register is unreadable). Called before interrupts are
+        // enabled; the kernel drives legacy lines through the 8259.
+        public static void mask_ioapics () {
+            Vmm.map_mmio_2m (0xFEC00000);
+            int ioregsel = 0xFEC00000;
+            int iowin = 0xFEC00010;
+            mmio_write32 (ioregsel, 0x01);
+            int ver = mmio_read32 (iowin);
+            int maxred = (ver >> 16) & 0xFF;
+            if (maxred == 0 || maxred > 63)
+                maxred = 23;
+            int i = 0;
+            while (i <= maxred) {
+                mmio_write32 (ioregsel, 0x10 + i * 2);
+                mmio_write32 (iowin, 0x00010000);
+                mmio_write32 (ioregsel, 0x11 + i * 2);
+                mmio_write32 (iowin, 0);
+                i = i + 1;
+            }
+            print (@"ioapic:masked=$(maxred + 1)\n");
+        }
+
         public static void print_cpu_vendor () {
             int buf = KernelLayout.CPUID_BUF;
             cpuid_vendor_raw (buf);
@@ -787,6 +878,65 @@ namespace Planet.Kernel {
 
         public static bool has_xsave () {
             return cpuid_has_xsave_raw () != 0;
+        }
+
+        // --- x86-64-v3 (D-20) -----------------------------------------------
+        // This build assumes AVX2/BMI2/FMA (see docs/10 §2): `Fb.copy_fast`
+        // and the math kernels emit those instructions without a fallback
+        // path, so the level has to be known before any of them runs.
+        private const int V3_AVX     = 0x10000000; // leaf 1 ECX bit 28
+        private const int V3_F16C    = 0x20000000; // leaf 1 ECX bit 29
+        private const int V3_FMA     = 0x00001000; // leaf 1 ECX bit 12
+        private const int V3_MOVBE   = 0x00400000; // leaf 1 ECX bit 22
+        private const int V3_POPCNT  = 0x00800000; // leaf 1 ECX bit 23
+        private const int V3_OSXSAVE = 0x08000000; // leaf 1 ECX bit 27
+        private const int V3_AVX2    = 0x00000020; // leaf 7 EBX bit 5
+        private const int V3_BMI1    = 0x00000008; // leaf 7 EBX bit 3
+        private const int V3_BMI2    = 0x00000100; // leaf 7 EBX bit 8
+        private const int V3_LZCNT   = 0x00000020; // 0x80000001 ECX bit 5
+
+        public static bool has_x8664_v3 () {
+            int c1 = cpuid_leaf1_ecx_raw ();
+            int b7 = cpuid_leaf7_ebx_raw ();
+            int c8 = cpuid_ext1_ecx_raw ();
+            int need1 = V3_AVX | V3_F16C | V3_FMA | V3_MOVBE | V3_POPCNT | V3_OSXSAVE;
+            int need7 = V3_AVX2 | V3_BMI1 | V3_BMI2;
+            return (c1 & need1) == need1 && (b7 & need7) == need7 && (c8 & V3_LZCNT) != 0;
+        }
+
+        // Emits one greppable line on both consoles and records the verdict in
+        // the kernel ring. Returns 0 when the CPU meets x86-64-v3, 1 otherwise;
+        // the caller halts on 1 instead of faulting later inside a vector copy.
+        public static int report_cpu_level () {
+            int c1 = cpuid_leaf1_ecx_raw ();
+            int b7 = cpuid_leaf7_ebx_raw ();
+            int c8 = cpuid_ext1_ecx_raw ();
+            int avx = (c1 & V3_AVX) != 0 ? 1 : 0;
+            int f16c = (c1 & V3_F16C) != 0 ? 1 : 0;
+            int fma = (c1 & V3_FMA) != 0 ? 1 : 0;
+            int movbe = (c1 & V3_MOVBE) != 0 ? 1 : 0;
+            int popcnt = (c1 & V3_POPCNT) != 0 ? 1 : 0;
+            int osxsave = (c1 & V3_OSXSAVE) != 0 ? 1 : 0;
+            int avx2 = (b7 & V3_AVX2) != 0 ? 1 : 0;
+            int bmi1 = (b7 & V3_BMI1) != 0 ? 1 : 0;
+            int bmi2 = (b7 & V3_BMI2) != 0 ? 1 : 0;
+            int lzcnt = (c8 & V3_LZCNT) != 0 ? 1 : 0;
+            int ok = 0;
+            if (avx == 1 && f16c == 1 && fma == 1 && movbe == 1 && popcnt == 1
+                    && osxsave == 1 && avx2 == 1 && bmi1 == 1 && bmi2 == 1 && lzcnt == 1)
+                ok = 1;
+            string line = @"cpu:v3=$ok avx=$avx f16c=$f16c fma=$fma movbe=$movbe popcnt=$popcnt osxsave=$osxsave avx2=$avx2 bmi1=$bmi1 bmi2=$bmi2 lzcnt=$lzcnt\n";
+            print (line);
+            Vga.write_str (line);
+            if (ok == 0) {
+                string bad = "cpu:unsupported x86-64-v3 is required by this build (D-20); halting\n";
+                print (bad);
+                Vga.write_str (bad);
+                Klog.write (Klog.CAT_BOOT, Klog.LVL_ERROR, "cpu below x86-64-v3");
+            } else {
+                Klog.write (Klog.CAT_BOOT, Klog.LVL_INFO, "cpu x86-64-v3");
+            }
+            return ok == 1 ? 0 : 1;
         }
     }
 }

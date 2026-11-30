@@ -1,0 +1,3 @@
+cpu:v3=1 avx=1 f16c=1 fma=1 movbe=1 popcnt=1 osxsave=1 avx2=1 bmi1=1 bmi2=1 lzcnt=1
+cpu:simd sse41=1 avx2=1
+!cpu:unsupported

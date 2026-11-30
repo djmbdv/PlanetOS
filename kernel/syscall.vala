@@ -167,7 +167,7 @@ namespace Planet.Kernel {
         int cr3 = Sched.current_cr3 ();
         if (cr3 == 0)
             return end <= USER_LIMIT;
-        if (cr3 == KernelLayout.PAGE_TABLES)
+        if (cr3 == Vmm.kernel_cr3 ())
             return end <= USER_LIMIT;
         if (end > USER_LIMIT)
             return false;

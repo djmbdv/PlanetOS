@@ -162,7 +162,10 @@ def run_guest(qemu, out_dir, commands, delay, boot_timeout, command_timeout,
     resolved_accel = default_accel() if accel == "auto" else accel
     argv = [
         qemu,
-        "-accel", resolved_accel,
+        # accel goes on the machine: a bare `-accel tcg` is overridden by the
+        # default machine on Windows, and WHPX then reported zeroed CPUID
+        # leaves (measured during F0: `cpu:v3` flipped between boots).
+        "-machine", "pc,accel=%s" % resolved_accel,
         "-cpu", "max",
         "-kernel", qemu_path(kernel),
         "-drive", "file=%s,format=raw,if=ide,file.locking=off" % qemu_path(disk),

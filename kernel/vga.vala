@@ -142,6 +142,14 @@ namespace Planet.Kernel {
             update_cursor ();
         }
 
+        public static void write_str (string s) {
+            if (vga_ready == 0)
+                return;
+            for (int i = 0; i < s.length; i++) {
+                write_byte (s[i]);
+            }
+        }
+
         public static void write_byte (int ch) {
             if (vga_ready == 0)
                 return;

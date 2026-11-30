@@ -44,6 +44,29 @@ namespace Planc {
         private GenericArray<string> label_names;
         private GenericArray<int> label_offsets;
         private GenericArray<AsmLabelFixup> label_fixups;
+        // Labels defined inside a `.data` block: they name data offsets, so a
+        // `label(%rip)` operand resolves through a link-time patch instead of a
+        // code-space fixup.
+        private GenericArray<string> data_label_names;
+        private GenericArray<int> data_label_offsets;
+        // `.data` switches the emission target from .text (code) to the writable
+        // initialised-data segment (`Emitter.init_data`, the RW PT_LOAD), used by
+        // boot asm that has to hand the firmware a writable block: the Limine
+        // requests, whose `response` fields the bootloader fills in.
+        // Instructions always encode into .text; only the data directives follow
+        // this flag. Note `Emitter.data` is .rodata in this code base.
+        private bool in_data = false;
+
+        private void out_u8 (uint8 v) {
+            if (in_data)
+                emitter.init_data.u8 (v);
+            else
+                emitter.code.u8 (v);
+        }
+
+        private int out_len () {
+            return in_data ? emitter.init_data.length : emitter.here ();
+        }
 
         public AsmAssembler (Emitter emitter, Program program, Function fn) {
             this.emitter = emitter;
@@ -52,6 +75,8 @@ namespace Planc {
             this.label_names = new GenericArray<string> ();
             this.label_offsets = new GenericArray<int> ();
             this.label_fixups = new GenericArray<AsmLabelFixup> ();
+            this.data_label_names = new GenericArray<string> ();
+            this.data_label_offsets = new GenericArray<int> ();
         }
 
         public static void assemble (Emitter emitter, Program program, Function fn) throws SemanticError {
@@ -68,6 +93,14 @@ namespace Planc {
             for (int i = 0; i < label_names.length; i++) {
                 if (label_names[i] == name)
                     return label_offsets[i];
+            }
+            return -1;
+        }
+
+        private int find_data_label (string name) {
+            for (int i = 0; i < data_label_names.length; i++) {
+                if (data_label_names[i] == name)
+                    return data_label_offsets[i];
             }
             return -1;
         }
@@ -161,8 +194,13 @@ namespace Planc {
                 var lname = trim_ws (line[0:colon]);
                 if (lname == "")
                     fail (rel_line, "empty label name");
-                label_names.add (lname);
-                label_offsets.add (emitter.here ());
+                if (in_data) {
+                    data_label_names.add (lname);
+                    data_label_offsets.add (emitter.init_data.length);
+                } else {
+                    label_names.add (lname);
+                    label_offsets.add (emitter.here ());
+                }
                 line = trim_ws (line[colon + 1:line.length]);
                 if (line == "")
                     return;
@@ -206,13 +244,32 @@ namespace Planc {
             var rest = trim_ws (line[sp:line.length]);
             if (dir == ".global" || dir == ".globl")
                 return;
+            if (dir == ".data") {
+                in_data = true;
+                return;
+            }
+            if (dir == ".text") {
+                in_data = false;
+                return;
+            }
             if (dir == ".align" || dir == ".p2align") {
                 int64 a = parse_int_val (rest, rel_line);
                 if (dir == ".p2align")
                     a = (int64) 1 << (int) a;
                 if (a > 1) {
-                    while ((emitter.here () % (int) a) != 0)
-                        emitter.code.u8 (0x90);
+                    while ((out_len () % (int) a) != 0)
+                        out_u8 (in_data ? 0 : 0x90);
+                }
+                return;
+            }
+            if (dir == ".zero" || dir == ".skip") {
+                int64 n = parse_int_val (rest, rel_line);
+                if (n < 0)
+                    fail (rel_line, @"$dir needs a non-negative count");
+                int64 k = 0;
+                while (k < n) {
+                    out_u8 (0);
+                    k = k + 1;
                 }
                 return;
             }
@@ -220,10 +277,18 @@ namespace Planc {
                 var parts = split_top_commas (rest);
                 foreach (var p in parts) {
                     int64 v = parse_int_val (trim_ws (p), rel_line);
-                    if (dir == ".byte") emitter.code.u8 ((uint8) v);
-                    else if (dir == ".word") emitter.code.u16le ((uint16) v);
-                    else if (dir == ".long") emitter.code.u32le ((uint32) v);
-                    else emitter.code.u64le ((uint64) v);
+                    if (dir == ".byte") out_u8 ((uint8) v);
+                    else if (dir == ".word") { out_u8 ((uint8) v); out_u8 ((uint8) (v >> 8)); }
+                    else if (dir == ".long") {
+                        out_u8 ((uint8) v); out_u8 ((uint8) (v >> 8));
+                        out_u8 ((uint8) (v >> 16)); out_u8 ((uint8) (v >> 24));
+                    } else {
+                        int s = 0;
+                        while (s < 8) {
+                            out_u8 ((uint8) (v >> (s * 8)));
+                            s = s + 1;
+                        }
+                    }
                 }
                 return;
             }
@@ -511,13 +576,20 @@ namespace Planc {
             if (rm_op.is_rip) {
                 emitter.code.u8 ((uint8) (((reg_field & 7) << 3) | 5));
                 if (rm_op.sym != "") {
-                    label_fixups.add (new AsmLabelFixup () {
-                        code_off = emitter.here (),
-                        label_name = rm_op.sym,
-                        line = rel_line,
-                        col = 0
-                    });
-                    emitter.code.u32le (0);
+                    int data_off = find_data_label (rm_op.sym);
+                    if (data_off >= 0) {
+                        // `.data` label: rip-relative displacement to a data
+                        // offset, resolved once the segment addresses exist.
+                        emitter.patch_rip_to (data_off, PatchSpace.DATA);
+                    } else {
+                        label_fixups.add (new AsmLabelFixup () {
+                            code_off = emitter.here (),
+                            label_name = rm_op.sym,
+                            line = rel_line,
+                            col = 0
+                        });
+                        emitter.code.u32le (0);
+                    }
                 } else {
                     emitter.code.u32le ((uint32) rm_op.disp);
                 }
@@ -562,7 +634,7 @@ namespace Planc {
 
         private static int infer_width (string mnem, AsmOp? a, AsmOp? b, out string stem) {
             stem = mnem;
-            if (mnem == "movzbq" || mnem == "movzbl" || mnem == "movzwq" || mnem == "movzx"
+            if (mnem == "movzbq" || mnem == "movzbl" || mnem == "movzwl" || mnem == "movzwq" || mnem == "movzx"
                 || mnem == "movsbq" || mnem == "movswq" || mnem == "movslq" || mnem == "movsx"
                 || mnem == "iretq" || mnem == "sysretq" || mnem == "pushfq" || mnem == "popfq"
                 || mnem == "inb" || mnem == "inw" || mnem == "inl"
@@ -911,9 +983,9 @@ namespace Planc {
                     emit_modrm_op (op1.reg, op0, rel_line);
                     return;
                 }
-                if ((stem == "movzbq" || stem == "movzbl" || stem == "movzwq" || stem == "movzx")
+                if ((stem == "movzbq" || stem == "movzbl" || stem == "movzwl" || stem == "movzwq" || stem == "movzx")
                     && op1.kind == AsmOpKind.REG) {
-                    bool is_w = (stem == "movzwq") || (op0.kind == AsmOpKind.REG && op0.width == 16);
+                    bool is_w = (stem == "movzwq" || stem == "movzwl") || (op0.kind == AsmOpKind.REG && op0.width == 16);
                     int dst_w = (stem == "movzbl") ? 32 : op1.width;
                     emit_prefix_and_rex (dst_w, op1.reg, op0);
                     emitter.code.u8 (0x0F);

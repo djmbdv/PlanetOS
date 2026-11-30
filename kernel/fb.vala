@@ -266,7 +266,7 @@ namespace Planet.Kernel {
             }
             mmio_write64 (KernelLayout.PDPT + pdpt_idx * 8, KernelLayout.PD3 | 0x03);
             int cur_cr3 = vmm_read_cr3 ();
-            if (cur_cr3 != 0 && cur_cr3 != KernelLayout.PAGE_TABLES) {
+            if (cur_cr3 != 0 && cur_cr3 != Vmm.kernel_cr3 ()) {
                 int cur_pdpt = mmio_read64 (cur_cr3) & ~0xFFF;
                 if (cur_pdpt != 0)
                     mmio_write64 (cur_pdpt + pdpt_idx * 8, KernelLayout.PD3 | 0x03);

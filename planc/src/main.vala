@@ -22,7 +22,7 @@ namespace Planc {
         }
     }
 
-    private const string USAGE = "usage: planc <source.plan|source.vala>... -o <output> [-D NAME] [--target=planetos|windows|spirv] [--freestanding] [--nostdlib] [--image-base=ADDR] [--format=elf|plan|dlib] [--import-lib=NAME] [--import-dlib=PATH] [--library-dir=DIR] [--dump-text] [--no-bounds-check] [--no-null-check] [--check-leaks] [--debug-memory] [--trace-alloc[=N]] [--strict-ownership] [--strict-visibility] [--enforce-visibility] [--allow-asm-anywhere] [--error-limit N] [--no-error-recovery] [--threads N]";
+    private const string USAGE = "usage: planc <source.plan|source.vala>... -o <output> [-D NAME] [--target=planetos|windows|spirv] [--freestanding] [--boot=multiboot1|limine] [--nostdlib] [--image-base=ADDR] [--format=elf|plan|dlib] [--import-lib=NAME] [--import-dlib=PATH] [--library-dir=DIR] [--dump-text] [--no-bounds-check] [--no-null-check] [--check-leaks] [--debug-memory] [--trace-alloc[=N]] [--strict-ownership] [--strict-visibility] [--enforce-visibility] [--allow-asm-anywhere] [--error-limit N] [--no-error-recovery] [--threads N]";
 
     private static int parse_uint (string s) {
         int v = 0;
@@ -89,6 +89,7 @@ namespace Planc {
         var check_overflow = false;
         var trace_alloc = -1; // --trace-alloc[=N]: report allocations of N bytes or more
         var freestanding = false;
+        var boot_limine = false;
         var error_recovery = true;
         var error_limit = 200;
         var target_planetos = (Host.getenv ("OS") == "PlanetOS" || Host.getenv ("PLANC_TARGET") == "planetos");
@@ -239,6 +240,10 @@ namespace Planc {
                     }
                 }
                 image_base = parsed;
+            } else if (a == "--boot=limine") {
+                boot_limine = true;
+            } else if (a == "--boot=multiboot1") {
+                boot_limine = false;
             } else if (a == "-h" || a == "--help") {
                 Host.println (USAGE);
                 return 0;
@@ -618,6 +623,19 @@ namespace Planc {
         uint64 base_addr = target_planetos ? (uint64) 0x800000 : Elf.BASE_ADDRESS;
         if (image_base != 0)
             base_addr = image_base;
+        if (boot_limine) {
+            // Limine's "Entry memory layout" mandates the image at or above
+            // 0xffffffff80000000: a lower-half kernel is refused at boot, so
+            // refuse it at build time with a message instead.
+            if (!freestanding) {
+                Host.eprintln ("--boot=limine requires --freestanding");
+                return 2;
+            }
+            if (base_addr < (uint64) 0xffffffff80000000) {
+                Host.eprintln ("--boot=limine needs --image-base >= 0xFFFFFFFF80000000 (the protocol refuses lower-half kernels)");
+                return 2;
+            }
+        }
         var layout = Elf.compute (text.length, rodata.length, data.length,
                                   codegen.emitter.bss_size, codegen.symbols, base_addr,
                                   used_imp_idx.length > 0);
@@ -783,10 +801,16 @@ namespace Planc {
 
         string entry_sym = "_start";
         if (freestanding) {
-            foreach (var sym in codegen.symbols) {
-                if (sym.name == "_kstart32") {
-                    entry_sym = "_kstart32";
-                    break;
+            if (boot_limine) {
+                // The Limine protocol enters in 64-bit long mode at `_start`:
+                // there is no 32-bit trampoline and no Multiboot1 header.
+                entry_sym = "_start";
+            } else {
+                foreach (var sym in codegen.symbols) {
+                    if (sym.name == "_kstart32") {
+                        entry_sym = "_kstart32";
+                        break;
+                    }
                 }
             }
         }

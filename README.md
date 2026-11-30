@@ -111,6 +111,7 @@ problems** and **creates six**:
 | [docs/07-risks-and-decisions.md](docs/07-risks-and-decisions.md) | Technical risks with signal and mitigation, open decisions with closing criterion |
 | [docs/08-io-data-path.md](docs/08-io-data-path.md) | **I/O data path**: per-process handles, grants, `Gio` byte streams and validated descriptor rings; the driver-layer roadmap and its exit criteria |
 | [docs/09-gio-planet.md](docs/09-gio-planet.md) | **`Gio.Planet` (`gio-planet-1.0`)**: PlanetOS-native handles, grants, rings, `PlanetIoArena`, `mercury`/`atlas` services, and `Gio` networking/subprocess/converter layers |
+| [docs/10-hardware-roadmap.md](docs/10-hardware-roadmap.md) | **Hardware roadmap**: from QEMU to a real machine — bootloader and framebuffer console, full memory map and the end of the contiguous-RAM assumption, AHCI/NVMe + partition tables, USB (xHCI/HID/MSC) with FAT32/exFAT, loadable drivers and kernel updates without reboot, graphics and audio |
 | [docs/experiments/](docs/experiments/README.md) | **Measurements made**, with the reproducible harness that produces them |
 | [docs/planc/slice-0.md](docs/planc/slice-0.md) | **Implemented slice 0**: what `planc` compiles today, which bytes it emits, what it deliberately does not do |
 | [docs/planc/slice-1.md](docs/planc/slice-1.md) | **Implemented slice 1**: variables, stack frame, the calling convention, `if`/`while`, semantic analysis |
@@ -282,6 +283,11 @@ terminal stays free.
 .\run-qemu.ps1 -Headless   # serial-only
 .\run-qemu.ps1 -NoBuild    # reuse the artifacts from the last build
 
+# UEFI path (docs/10 §4): higher-half kernel + Limine + FAT32 ESP + OVMF
+.\run-uefi.ps1             # build the --boot=limine kernel and boot it
+.\run-uefi.ps1 -NoBuild    # reuse build\planet-kernel-limine
+.\run-uefi.ps1 -Cpu Nehalem  # exercise the x86-64-v3 refusal over UEFI
+
 # Window plus a shell this terminal can type into (the framebuffer stays
 # visible, the keyboard goes to the guest): type the program at the prompt.
 .\run-qemu.ps1 -Sdl -Serial -NoBuild
@@ -422,3 +428,4 @@ when a case fails.
 | **`pcm4` & Desktop Apps** | Port `volume-manager` & `connect-server-dialog`, add multi-tab file browsing, image/code previews, and a built-in graphical terminal + text editor. | Full daily-driver file manager and desktop workflow inside PlanetOS. |
 | **I/O data path & IPC** | Phase A of [docs/08](docs/08-io-data-path.md): per-process handles with rights, `SYS_GRANT`, recoverable user copies; then `devfs` + `Gio` streams for byte devices (STREAMS-style filter chains in userland), validated descriptor rings for block/GPU, `virtio-net` + a LibOS TCP/IP stack, and audio. | Cross-process-safe handles, userland pipelines, networking and multimedia without moving physical drivers out of ring 0. |
 | **Self-Hosted SDK** | Compile GUI apps (`gtk_demo.elf`, `pcm4.elf`) directly inside PlanetOS using `planc.elf` with pre-indexed modular `stdlib/` packages. | Self-sufficient Vala OS capable of building its own desktop software on-target. |
+| **Real hardware** | [docs/10](docs/10-hardware-roadmap.md): memory map and contiguity, block layer (AHCI/NVMe) and partitions, USB with FAT32/exFAT, loadable modules and kernel updates without reboot, scanout and audio. | The system boots from a USB stick on a physical laptop, not only with `qemu -kernel`. |

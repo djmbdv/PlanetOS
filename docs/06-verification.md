@@ -110,6 +110,8 @@ serial output against `<case>.expect`.
 |---|---|
 | `system` | the kernel contract behind the process API: the errno table, `readdir`, the kernel log, `Cond`, `poll`, `sleep`, `wait`; handle guards (`fdguard`, `rights`, `stale`) and recoverable user copies (`guard`); threads and the pool (`thread`, `pool`); devfs plus `Gio` polling (`dev`); frame ownership and grants (`memguard`); the kernel-chosen mapping a client uses to attach a surface (`mapshared`); the validated descriptor ring (`ring`); and four virtio-blk reads, each completed by an MSI-X interrupt (`blk:irq=4/4`, `blk:late=0`, `blk=ok`) |
 | `fault` | a page fault in a user task is reported with tid, vector, error code, rip and cr2; the task exits 142 and the shell keeps running (`shell:alive=1`) |
+| `cpu` | the kernel states its x86-64-v3 verdict before any vector code runs (`cpu:v3=1 avx=1 … lzcnt=1`), reports the SIMD level, and never prints the refusal line; `-cpu Nehalem` by hand exercises the halt-with-diagnostic path (HW-04, D-20, [10 §4](10-hardware-roadmap.md)) |
+| `acpi` | firmware tables are discovered and classified before `Vmm.init` unmaps page 0: `acpi:ok=1` with FADT (`FACP`), MADT (`APIC`), HPET and the LAPIC base; `-M q35` by hand also reports MCFG/ECAM ([10 §4](10-hardware-roadmap.md)) |
 | `debug` | the kernel logger: level filter, per-category toggles, `dmesg` empty after a clear, PS/2 mouse resync counters, and the boot records (window verified, mouse on IRQ12, GPU fallback) |
 | `env` | `env`/`getenv` round-trip between parent and child plus the compiler demo values (`gcd=21`, `collatz(6)=8`) |
 | `time` | `date` prints UTC and `uptime` prints wall time and the tick count |

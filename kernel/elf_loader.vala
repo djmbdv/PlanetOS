@@ -626,10 +626,10 @@ namespace Planet.Kernel {
                 mmio_write8 (cmd_scratch + 1000, 0);
             }
             int saved_cr3 = vmm_read_cr3 ();
-            if (saved_cr3 != KernelLayout.PAGE_TABLES)
-                vmm_write_cr3 (KernelLayout.PAGE_TABLES);
+            if (saved_cr3 != Vmm.kernel_cr3 ())
+                vmm_write_cr3 (Vmm.kernel_cr3 ());
             defer {
-                if (saved_cr3 != KernelLayout.PAGE_TABLES)
+                if (saved_cr3 != Vmm.kernel_cr3 ())
                     vmm_write_cr3 (saved_cr3);
             }
 
