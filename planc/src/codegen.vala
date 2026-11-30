@@ -10930,7 +10930,7 @@ namespace Planc {
                     for (int k = 0; k < lbl.length; k++) {
                         char ch = lbl[k];
                         if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9'))
-                            sname = sname + ch.to_string ();
+                            sname = sname + lbl.substring (k, 1);
                         else
                             sname = sname + "_";
                     }
