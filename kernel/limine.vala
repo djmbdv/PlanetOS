@@ -131,30 +131,13 @@ namespace Planet.Kernel {
             // The console itself is installed from main () once the IDT is up,
             // so a bad framebuffer address shows up as a reported #PF instead
             // of a triple fault before main starts.
-            lm_fb_w = w;
-            lm_fb_h = h;
-            lm_fb_pitch = pitch;
-            lm_fb_ready = 1;
-            lm_hhdm_value = hhdm;
-        }
-
-        // Installs the framebuffer console (docs/10 §4, item 2). Called from
-        // main () after Hal.init_interrupts ().
-        public static void init_console () {
-            if (lm_fb_ready == 0) {
-                print ("fbcon:ready=0 no-framebuffer\n");
-                return;
-            }
-            if (Fbcon.init (lm_hhdm_value, lm_fb_base, lm_fb_w, lm_fb_h, lm_fb_pitch, lm_fb_bpp))
-                Fbcon.self_test ();
-            else
-                print ("fbcon:ready=0 unsupported-framebuffer\n");
+            Fbcon.stash (hhdm, lm_fb_base, w, h, pitch, (int) bpp);
         }
 
         // Called from `_start` (planetrt/boot_limine.vala) before the kernel's
         // own main (). The three arguments are the *responses*, not the request
         // structs: Limine writes one response pointer per request it accepts.
-        public static void boot (uint64 hhdm_resp, uint64 memmap_resp, uint64 fb_resp) {
+        public static void boot (uint64 hhdm_resp, uint64 memmap_resp, uint64 fb_resp, uint64 rsdp_resp) {
             serial_init ();
             print ("limine:base-revision-3\n");
             if (hhdm_resp == 0) {
@@ -168,6 +151,12 @@ namespace Planet.Kernel {
             // limine_hhdm_response: {revision, offset}
             uint64 hhdm = lm_rd64 (hhdm_resp + 8);
             lm_hhdm = 1;
+            // Firmware tables often live above the 1 GiB identity map; the ACPI
+            // parser reads them through the direct map from here on.
+            Acpi.set_hhdm (hhdm);
+            if (rsdp_resp != 0)
+                Acpi.set_hint ((int) lm_rd64 (rsdp_resp + 8));
+            print (@"limine:rsdp_hint=1\n");
             // Multiboot1 stores its info pointer here; with Limine there is no
             // Multiboot info, so clear it before Pmm.init reads it.
             lm_wr64 (hhdm + (uint64) KernelLayout.MB_INFO, 0);
@@ -192,8 +181,8 @@ namespace Planet.Kernel {
         }
     }
 
-    public void limine_boot (uint64 hhdm, uint64 memmap, uint64 fb) {
-        Limine.boot (hhdm, memmap, fb);
+    public void limine_boot (uint64 hhdm, uint64 memmap, uint64 fb, uint64 rsdp) {
+        Limine.boot (hhdm, memmap, fb, rsdp);
     }
 
     public void limine_bad_revision () {

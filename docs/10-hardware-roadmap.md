@@ -101,7 +101,7 @@ COM1.
 | 4. Verificación de CPU (HW-04) | **hecho y verificado en QEMU**: `Hal.report_cpu_level` imprime `cpu:v3=…` en serial y pantalla, y el kernel se detiene con diagnóstico si falta algo | `-cpu max` → `cpu:v3=1 …` y arranque completo (exit 1 de `isa-debug-exit`); `-cpu Nehalem` → `cpu:v3=0 …` + `cpu:unsupported … (D-20); halting` y parada sin `#UD`; con `-kernel` y por UEFI; caso `cpu` en `tests/cases/` |
 | 1. Medio arrancable UEFI | **hecho y verificado**: `planc --boot=limine` enlaza el kernel en la mitad alta, [planetrt/boot_limine.vala](../planetrt/boot_limine.vala) es la entrada de 64 bits, [tools/mkfat32.py](../tools/mkfat32.py) arma el ESP y [run-uefi.ps1](../run-uefi.ps1) arranca con OVMF | `.\run-uefi.ps1` llega a `kernel:ok` con `exit=1`; el camino Multiboot1 sigue verde (mismo `cpu:v3=1`, `acpi:ok=1`, `kernel:ok`) |
 | 2. Consola por framebuffer desde la primera línea | **hecho y verificado**: [kernel/fbcon.vala](../kernel/fbcon.vala) dibuja el mismo flujo de `print` en el framebuffer del firmware (fuente 10x20 ya existente, `pitch` real, scroll, ESC) y `__planet_console_write` lo llama tras COM1. Direcciones de 64 bits porque el framebuffer puede estar en identidad (<1 GiB), en la ventana MMIO o en el HHDM | `fbcon:ok=1 cols=128 rows=40 lit=168 hhdm=1` con `limine:fb=1280x800 pitch=5120`; el autotest cuenta píxeles encendidos, así que "dibujó algo" es un número |
-| 3. ACPI mínimo | **hecho y verificado en QEMU**: `kernel/acpi.vala` localiza el RSDP (EBDA y área `0xE0000..0xFFFFF`), recorre XSDT/RSDT y publica FADT (`FACP`), MADT (`APIC`), MCFG, HPET, LAPIC, IOAPIC e ISOs | `acpi:ok=1 tables=4 fadt=1 madt=1 hpet=1 ioapics=1 isos=5 lapic_ok=1` en `-M pc`; `mcfg=1 ecam_ok=1` en `-M q35`; sin `#PF` |
+| 3. ACPI mínimo | **hecho y verificado**: `kernel/acpi.vala` toma el RSDP del `rsdp_request` de Limine (UEFI no tiene EBDA) o lo busca en la EBDA y el área `0xE0000..0xFFFFF`, recorre XSDT/RSDT y publica FADT (`FACP`), MADT (`APIC`), MCFG, HPET, LAPIC, IOAPIC e ISOs. Direcciones de 64 bits: identidad bajo 1 GiB, HHDM por encima | `-M pc`: `acpi:ok=1 tables=4 … lapic_ok=1`; `-M q35`: `mcfg=1 ecam_ok=1`; **UEFI**: `acpi:ok=1 tables=6 fadt=1 madt=1 mcfg=1 hpet=1 ioapics=1 isos=5 lapic_ok=1 ecam_ok=1 reset_sup=1` |
 | 5. Log persistente | pendiente: necesita ESP (F3) o partición (F2) | — |
 
 ### 4.2 Lo que costó arrancar por UEFI (medido)
@@ -135,8 +135,9 @@ como un fallo concreto en QEMU:
 
 Dos límites de este hito, que pertenecen a F1:
 
-- Las tablas ACPI quedan fuera del alcance mientras el parser lea solo 1 GiB
-  (`IDENT_LIMIT`); el HHDM de A′ lo resuelve.
+- Las tablas ACPI se leen con direcciones de 64 bits: identidad por debajo
+  de 1 GiB y HHDM por encima, y el RSDP se pide a Limine porque UEFI no tiene
+  EBDA. Antes del arreglo el arranque UEFI informaba `acpi:ok=0 tables=0`.
 - `Vmm.create_user_space` clona solo la ventana baja, no el PML4 del kernel:
   bajo Limine un proceso no tendría el kernel mapeado. Por eso el hito llega a
   `kernel:ok` pero no al shell.
@@ -165,11 +166,11 @@ Dos reglas que salieron de medir el parser:
   ahora usa `tests/qemu.py`. Con eso, 6 arranques consecutivos dieron el mismo
   resultado.
 
-Nota de estado que sorprende al depurar: en `--freestanding`, `print` escribe
-**solo** a COM1 ([planetrt/serial.vala](../planetrt/serial.vala)); la pantalla
-solo ve lo que se manda a `Vga`/`VirtioGpu`. Hasta que exista la consola GOP,
-toda línea de diagnóstico nueva tiene que replicarse con `Vga.write_str` si
-tiene que verse en un equipo sin puerto serie.
+Estado de la consola: `print` escribe a COM1 y, cuando el firmware dio
+framebuffer, también a él ([kernel/fbcon.vala](../kernel/fbcon.vala) vía
+`__planet_console_tap`); `Vga` sigue siendo la ruta de texto del arranque
+Multiboot1. En un equipo sin puerto serie, lo que se ve en pantalla es el mismo
+flujo de `print`.
 
 ## 5. Fase 1 — mapa de memoria completo y fin de la contigüidad
 

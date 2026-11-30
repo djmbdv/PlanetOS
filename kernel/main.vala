@@ -75,7 +75,7 @@ int main () {
     }
     print (@"cpu:simd sse41=$(Hal.has_sse41 () ? 1 : 0) avx2=$(Hal.has_avx2 () ? 1 : 0)\n");
     Hal.init_interrupts ();
-    Limine.init_console ();
+    Fbcon.install ();
     Pmm.init ();
     // ACPI before Vmm.init: the EBDA pointer lives at 0x40E, inside page 0,
     // which Vmm.init unmaps on purpose to catch NULL dereferences. The boot

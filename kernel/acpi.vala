@@ -1,15 +1,15 @@
-// Minimal ACPI discovery for the boot path (F0 item 3, docs/10 §4).
+// Minimal ACPI discovery for the boot path (docs/10 §4, item 3).
 //
 // Finds the RSDP (EBDA first, then the 0xE0000..0xFFFFF BIOS area), walks the
-// XSDT (or the RSDT on ACPI 1.0), and records the four tables the next phases
-// need: FADT (shutdown/reset), MADT (LAPIC/IOAPIC/ISO), MCFG (PCIe ECAM) and
-// HPET. Nothing here programs a device: it only turns firmware tables into
-// integers the rest of the kernel can trust.
+// XSDT (or the RSDT on ACPI 1.0), and records the tables the later phases need:
+// FACP (shutdown/reset), APIC (LAPIC/IOAPIC/ISO), MCFG (PCIe ECAM) and HPET.
+// Nothing here programs a device: it turns firmware tables into values the rest
+// of the kernel can trust.
 //
-// Physical reads go through the identity map that planetrt/boot_mb2.vala
-// builds (0..1 GiB). A table above that limit is reported as skipped instead
-// of faulting; the HHDM of layout A' (D-21, docs/10 §5.3) removes the limit in
-// F1. Offsets below are from the ACPI 6.x specification tables.
+// Addressing is 64-bit and physical. Under Multiboot1 the low identity map
+// reaches 1 GiB and that is the limit; under Limine the firmware places its
+// tables above it, so the parser reads through the direct map (HHDM) that the
+// boot path arms with set_hhdm (). Offsets are from the ACPI 6.x tables.
 
 namespace Planet.Kernel {
 
@@ -17,29 +17,33 @@ namespace Planet.Kernel {
         movzbl (%rdi), %eax
         ret
     ")]
-    public extern int mmio_read8 (int addr);
+    public extern int acpi_rd8 (uint64 addr);
 
-    // Two byte reads instead of a `movzwl` body: the built-in assembler has no
-    // zero-extending word load (movzwl is rejected), so the Vala form is the
-    // portable one.
-    public static int mmio_read16 (int addr) {
-        return (mmio_read8 (addr) & 0xFF) | ((mmio_read8 (addr + 1) & 0xFF) << 8);
-    }
+    [AsmBody(@"
+        mov (%rdi), %eax
+        ret
+    ")]
+    public extern int acpi_rd32 (uint64 addr);
+
+    [AsmBody(@"
+        mov (%rdi), %rax
+        ret
+    ")]
+    public extern uint64 acpi_rd64 (uint64 addr);
 
     public sealed class Acpi : Object {
-        private const int IDENT_LIMIT = 0x40000000;   // 1 GiB identity map today
-        // ACPI signatures: the fixed ACPI description table is "FACP" and the
-        // multiple APIC description table is "APIC"; "FADT"/"MADT" are the
-        // document names, not the on-disk signatures.
-        private const int SIG_FADT = 0x50434146;      // "FACP"
-        private const int SIG_MADT = 0x43495041;      // "APIC"
-        private const int SIG_MCFG = 0x4746434D;      // "MCFG"
-        private const int SIG_HPET = 0x54455048;      // "HPET"
-        private const int FADT_FLAGS = 112;           // u32
-        private const int FADT_RESET_REG = 116;       // GAS (12 bytes)
-        private const int FADT_RESET_VALUE = 128;     // u8
+        private const uint64 IDENT_LIMIT = 0x40000000;   // 1 GiB identity map
+        private const int SIG_FADT = 0x50434146;         // "FACP"
+        private const int SIG_MADT = 0x43495041;         // "APIC"
+        private const int SIG_MCFG = 0x4746434D;         // "MCFG"
+        private const int SIG_HPET = 0x54455048;         // "HPET"
+        private const int FADT_FLAGS = 112;
+        private const int FADT_RESET_REG = 116;
+        private const int FADT_RESET_VALUE = 128;
 
-        private static int acpi_rsdp = 0;
+        private static uint64 acpi_hhdm = 0;
+        private static uint64 acpi_hint = 0;
+        private static uint64 acpi_rsdp = 0;
         private static int acpi_rev = 0;
         private static int acpi_tables = 0;
         private static int acpi_fadt = 0;
@@ -57,6 +61,19 @@ namespace Planet.Kernel {
         private static int acpi_reset_value = 0;
         private static bool acpi_reset_sup = false;
         private static bool acpi_skipped = false;
+        private static bool acpi_via_hhdm = false;
+
+        // The firmware's own RSDP address (Limine RSDP request). UEFI has no
+        // EBDA at 0x40E, so the scan alone does not find it.
+        public static void set_hint (int rsdp) {
+            if (rsdp > 0)
+                acpi_hint = (uint64) rsdp;
+        }
+
+        // Arms the direct map so tables above 1 GiB become readable.
+        public static void set_hhdm (uint64 hhdm_base) {
+            acpi_hhdm = hhdm_base;
+        }
 
         // --- accessors for F1 (reserve the tables) and F2 (ECAM/IRQ) --------
         public static bool is_present () { return acpi_rsdp != 0; }
@@ -70,30 +87,56 @@ namespace Planet.Kernel {
         public static int reset_register () { return acpi_reset_reg; }
         public static int reset_value () { return acpi_reset_value; }
         public static bool reset_supported () { return acpi_reset_sup; }
+        public static bool read_via_hhdm () { return acpi_via_hhdm; }
 
-        private static bool readable (int addr, int len) {
-            if (addr <= 0 || len <= 0)
-                return false;
-            return addr + len <= IDENT_LIMIT;
+        private static uint64 ptr (uint64 pa) {
+            if (pa >= IDENT_LIMIT && acpi_hhdm != 0)
+                return acpi_hhdm + pa;
+            return pa;
         }
 
-        private static bool checksum_ok (int addr, int len) {
+        private static int rd8 (uint64 pa) {
+            return acpi_rd8 (ptr (pa));
+        }
+
+        private static int rd16 (uint64 pa) {
+            uint64 p = ptr (pa);
+            return (acpi_rd8 (p) & 0xFF) | ((acpi_rd8 (p + 1) & 0xFF) << 8);
+        }
+
+        private static int rd32 (uint64 pa) {
+            return acpi_rd32 (ptr (pa));
+        }
+
+        private static uint64 rd64 (uint64 pa) {
+            return acpi_rd64 (ptr (pa));
+        }
+
+        private static bool readable (uint64 addr, int len) {
+            if (addr == 0 || len <= 0)
+                return false;
+            if (addr + (uint64) len <= IDENT_LIMIT)
+                return true;
+            return acpi_hhdm != 0;
+        }
+
+        private static bool checksum_ok (uint64 addr, int len) {
             int sum = 0;
             int i = 0;
             while (i < len) {
-                sum = (sum + mmio_read8 (addr + i)) & 0xFF;
+                sum = (sum + rd8 (addr + (uint64) i)) & 0xFF;
                 i = i + 1;
             }
             return sum == 0;
         }
 
         // "RSD PTR " little-endian, then the 20-byte v1 checksum.
-        private static int scan_rsdp (int start, int len) {
+        private static uint64 scan_rsdp (uint64 start, int len) {
             if (!readable (start, len))
                 return 0;
-            int addr = start;
-            while (addr + 20 <= start + len) {
-                if (mmio_read32 (addr) == 0x20445352 && mmio_read32 (addr + 4) == 0x20525450
+            uint64 addr = start;
+            while (addr + 20 <= start + (uint64) len) {
+                if (rd32 (addr) == 0x20445352 && rd32 (addr + 4) == 0x20525450
                         && checksum_ok (addr, 20))
                     return addr;
                 addr = addr + 16;
@@ -101,45 +144,42 @@ namespace Planet.Kernel {
             return 0;
         }
 
-        private static int find_rsdp () {
+        private static uint64 find_rsdp () {
             // EBDA pointer at 0x40E is a real-mode segment.
-            int ebda_seg = mmio_read16 (0x40E) & 0xFFFF;
+            int ebda_seg = rd16 (0x40E) & 0xFFFF;
             if (ebda_seg != 0) {
-                int found = scan_rsdp (ebda_seg * 16, 1024);
+                uint64 found = scan_rsdp ((uint64) ebda_seg * 16, 1024);
                 if (found != 0)
                     return found;
             }
             return scan_rsdp (0xE0000, 0x20000);
         }
 
-        private static void parse_fadt (int t, int len) {
+        private static void parse_fadt (uint64 t, int len) {
             acpi_fadt = 1;
-            // Every access is bounded by the table length: a short FACP (116
-            // bytes, no reset register) is normal and reading past it would
-            // pick up whatever the next table holds.
             if (len >= 48)
-                acpi_sci = mmio_read16 (t + 46) & 0xFFFF;
+                acpi_sci = rd16 (t + 46) & 0xFFFF;
             if (len >= 72) {
-                acpi_pm1a_cnt = mmio_read32 (t + 64);
-                acpi_pm1b_cnt = mmio_read32 (t + 68);
+                acpi_pm1a_cnt = rd32 (t + 64);
+                acpi_pm1b_cnt = rd32 (t + 68);
             }
             if (len >= 116) {
-                int flags = mmio_read32 (t + FADT_FLAGS);
+                int flags = rd32 (t + FADT_FLAGS);
                 acpi_reset_sup = (flags & 0x400) != 0;
             }
             if (len >= FADT_RESET_VALUE + 1 && acpi_reset_sup) {
-                acpi_reset_reg = mmio_read8 (t + FADT_RESET_REG) & 0xFF;
-                acpi_reset_value = mmio_read8 (t + FADT_RESET_VALUE) & 0xFF;
+                acpi_reset_reg = rd8 (t + FADT_RESET_REG) & 0xFF;
+                acpi_reset_value = rd8 (t + FADT_RESET_VALUE) & 0xFF;
             }
         }
 
-        private static void parse_madt (int t, int len) {
+        private static void parse_madt (uint64 t, int len) {
             acpi_madt = 1;
-            acpi_lapic = mmio_read32 (t + 36);
+            acpi_lapic = rd32 (t + 36);
             int pos = 44;
             while (pos + 2 <= len) {
-                int type = mmio_read8 (t + pos) & 0xFF;
-                int elen = mmio_read8 (t + pos + 1) & 0xFF;
+                int type = rd8 (t + (uint64) pos) & 0xFF;
+                int elen = rd8 (t + (uint64) pos + 1) & 0xFF;
                 if (elen < 2)
                     return;
                 if (type == 1)
@@ -150,22 +190,24 @@ namespace Planet.Kernel {
             }
         }
 
-        private static void parse_mcfg (int t, int len) {
+        private static void parse_mcfg (uint64 t, int len) {
             if (len < 60)
                 return;
             acpi_mcfg = 1;
-            acpi_ecam = mmio_read64 (t + 44);
+            acpi_ecam = (int) (rd64 (t + 44) & 0xFFFFFFFF);
         }
 
-        private static void parse_table (int t) {
+        private static void parse_table (uint64 t) {
             if (!readable (t, 36))
                 return;
-            int sig = mmio_read32 (t);
-            int len = mmio_read32 (t + 4);
+            int sig = rd32 (t);
+            int len = rd32 (t + 4);
             if (len < 36 || !readable (t, len)) {
                 acpi_skipped = true;
                 return;
             }
+            if (!acpi_via_hhdm && t >= IDENT_LIMIT)
+                acpi_via_hhdm = true;
             acpi_tables = acpi_tables + 1;
             if (sig == SIG_FADT)
                 parse_fadt (t, len);
@@ -179,36 +221,44 @@ namespace Planet.Kernel {
 
         // Returns true when an RSDP and at least one table were parsed.
         public static bool init () {
-            acpi_rsdp = find_rsdp ();
+            acpi_rsdp = acpi_hint;
+            if (acpi_rsdp == 0)
+                acpi_rsdp = find_rsdp ();
             if (acpi_rsdp == 0) {
                 report (0);
                 return false;
             }
-            acpi_rev = mmio_read8 (acpi_rsdp + 15) & 0xFF;
-            int rsdt = 0;
-            int xsdt = 0;
+            if (!checksum_ok (acpi_rsdp, 20)) {
+                acpi_skipped = true;
+                acpi_rsdp = 0;
+                report (0);
+                return false;
+            }
+            acpi_rev = rd8 (acpi_rsdp + 15) & 0xFF;
+            uint64 rsdt = 0;
+            uint64 xsdt = 0;
             if (acpi_rev >= 2 && readable (acpi_rsdp + 24, 8))
-                xsdt = mmio_read64 (acpi_rsdp + 24);
+                xsdt = rd64 (acpi_rsdp + 24);
             if (xsdt == 0)
-                rsdt = mmio_read32 (acpi_rsdp + 16);
+                rsdt = (uint64) rd32 (acpi_rsdp + 16);
 
             if (xsdt != 0 && readable (xsdt, 36)) {
-                int len = mmio_read32 (xsdt + 4);
+                int len = rd32 (xsdt + 4);
                 if (len >= 36 && readable (xsdt, len)) {
                     int entries = (len - 36) / 8;
                     int i = 0;
                     while (i < entries) {
-                        parse_table (mmio_read64 (xsdt + 36 + i * 8));
+                        parse_table (rd64 (xsdt + (uint64) (36 + i * 8)));
                         i = i + 1;
                     }
                 }
             } else if (rsdt != 0 && readable (rsdt, 36)) {
-                int len = mmio_read32 (rsdt + 4);
+                int len = rd32 (rsdt + 4);
                 if (len >= 36 && readable (rsdt, len)) {
                     int entries = (len - 36) / 4;
                     int i = 0;
                     while (i < entries) {
-                        parse_table (mmio_read32 (rsdt + 36 + i * 4));
+                        parse_table ((uint64) rd32 (rsdt + (uint64) (36 + i * 4)));
                         i = i + 1;
                     }
                 }
@@ -220,7 +270,7 @@ namespace Planet.Kernel {
         }
 
         private static void report (int ok) {
-            print (@"acpi:ok=$ok tables=$acpi_tables fadt=$acpi_fadt madt=$acpi_madt mcfg=$acpi_mcfg hpet=$acpi_hpet ioapics=$acpi_ioapics isos=$acpi_isos lapic_ok=$(acpi_lapic != 0 ? 1 : 0) ecam_ok=$(acpi_ecam != 0 ? 1 : 0) reset_sup=$(acpi_reset_sup ? 1 : 0) skipped=$(acpi_skipped ? 1 : 0)\n");
+            print (@"acpi:ok=$ok tables=$acpi_tables fadt=$acpi_fadt madt=$acpi_madt mcfg=$acpi_mcfg hpet=$acpi_hpet ioapics=$acpi_ioapics isos=$acpi_isos lapic_ok=$(acpi_lapic != 0 ? 1 : 0) ecam_ok=$(acpi_ecam != 0 ? 1 : 0) reset_sup=$(acpi_reset_sup ? 1 : 0) skipped=$(acpi_skipped ? 1 : 0) hhdm=$(acpi_via_hhdm ? 1 : 0)\n");
             if (ok == 1)
                 Klog.info (Klog.CAT_BOOT, "acpi tables parsed");
             else

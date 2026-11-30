@@ -49,6 +49,36 @@ namespace Planet.Kernel {
         private static int esc = 0;
         private static int ready = 0;
         private static int via_hhdm = 0;
+        // Stashed by the boot path and installed from main () once the IDT is
+        // up, so a bad address is a reported fault and not a triple fault.
+        private static int pend_ready = 0;
+        private static uint64 pend_hhdm = 0;
+        private static uint64 pend_pa = 0;
+        private static int pend_w = 0;
+        private static int pend_h = 0;
+        private static int pend_pitch = 0;
+        private static int pend_bpp = 0;
+
+        public static void stash (uint64 hhdm, uint64 pa, int w, int h, int pitch, int bpp) {
+            pend_hhdm = hhdm;
+            pend_pa = pa;
+            pend_w = w;
+            pend_h = h;
+            pend_pitch = pitch;
+            pend_bpp = bpp;
+            pend_ready = 1;
+        }
+
+        public static void install () {
+            if (pend_ready == 0) {
+                print ("fbcon:ready=0 no-framebuffer\n");
+                return;
+            }
+            if (init (pend_hhdm, pend_pa, pend_w, pend_h, pend_pitch, pend_bpp))
+                self_test ();
+            else
+                print ("fbcon:ready=0 unsupported-framebuffer\n");
+        }
 
         public static bool is_ready () { return ready != 0; }
         public static int width () { return fb_width; }
