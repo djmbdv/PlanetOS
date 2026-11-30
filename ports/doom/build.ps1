@@ -34,6 +34,7 @@ $Port = $PSScriptRoot
 $Root = Split-Path -Parent (Split-Path -Parent $Port)
 $Upstream = Join-Path $Port 'upstream'
 $Combined = Join-Path $Port 'doom.plan'
+$Tables = Join-Path $Port 'tables.plan'
 $Glue = Join-Path $Port 'doom_platform.plan'
 $Runtime = Join-Path $Root 'tools\c2plan_rt.plan'
 $Planc = Join-Path $Root 'planc\build\planc.exe'
@@ -67,7 +68,7 @@ $prev = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
 try {
     & $Planc -O2 --target=planetos ('--library-dir=' + (Join-Path $Out 'library')) `
-        --import-lib=cairo --import-lib=gdk $Runtime $Combined $Glue -o $elf
+        --import-lib=cairo --import-lib=gdk $Runtime $Combined $Tables $Glue -o $elf
     $plancExit = $LASTEXITCODE
 } finally {
     $ErrorActionPreference = $prev

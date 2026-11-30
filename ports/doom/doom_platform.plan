@@ -290,6 +290,7 @@ public int wipe_ScreenWipe (int wipeno, int x, int y, int w, int h, int ticks) {
 
 public int main (string[] args) {
     c2vala_init_globals ();
+    doom_init_tables ();
     if (args.length <= 1) {
         myargv = new string[] { "doom", "-iwad", "/freedoom1.wad" };
     } else {

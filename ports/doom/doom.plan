@@ -21537,8 +21537,8 @@ uint32 P_CrossSubsector (int num) {
             if (!((((int) line.flags) & 4) != 0)) {
                 return (uint32) 0;
             }
-            front = seg[_off_seg].frontsector;
-            back = seg[_off_seg].backsector;
+            front = segs[_off_seg].frontsector;
+            back = segs[_off_seg].backsector;
             if ((front.floorheight == back.floorheight) && (front.ceilingheight == back.ceilingheight)) {
                 {
                     _off_seg++;

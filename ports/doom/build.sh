@@ -12,6 +12,7 @@ PORT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$PORT/../.." && pwd)"
 UPSTREAM="$PORT/upstream"
 COMBINED="$PORT/doom.plan"
+TABLES="$PORT/tables.plan"
 GLUE="$PORT/doom_platform.plan"
 RUNTIME="$ROOT/tools/c2plan_rt.plan"
 # Same overrides as run-qemu.sh, so the port can be built by whichever compiler
@@ -65,7 +66,7 @@ fi
 echo "planc: compiling doom.elf..."
 # -O2 enables the register allocator and the bounds-check elimination.
 "$PLANC" -O2 --target=planetos "--library-dir=$OUT/library" \
-    --import-lib=cairo --import-lib=gdk "$RUNTIME" "$COMBINED" "$GLUE" -o "$OUT/doom.elf"
+    --import-lib=cairo --import-lib=gdk "$RUNTIME" "$COMBINED" "$TABLES" "$GLUE" -o "$OUT/doom.elf"
 
 echo
 echo "Built $OUT/doom.elf"
