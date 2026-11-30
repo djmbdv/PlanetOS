@@ -205,6 +205,17 @@ The reduced forms were checked against the `idiv` path for every operand in
   compiler built from the previous commit, and it needs a cache keyed by the
   `non_null_vars` generation (see [slice 51](slice-51-throughput.md)) — a slice of its
   own.
+
+  **Fixed without a cache.** `MethodCallExpr` resolution typed the receiver up to
+  three times per node: once in `expr_type_full_node`, again inside
+  `check_method_call`, and again inside `resolve_method_call_fn`. The type is now
+  computed once per call node (`method_receiver_type`) and passed to
+  `check_method_call_typed`/`resolve_method_call_fn_typed`/`resolve_member_delegate_typed`,
+  so a chain costs one receiver typing per link instead of a factor. The
+  `begin`/`connect`/`disconnect` pseudo receivers (`ping.begin()`, `Async.run()`,
+  `s.conn.connect()`) are excluded there and keep resolving by name, as before. An
+  eight-link chain went from 4.6 s to 0.17 s (≈28×) with identical output; the wrappers
+  without a precomputed receiver keep the previous behaviour.
 - **`enum BinOp` in the AST**: 440 `op`/`sop` string comparisons remain across
   `codegen`/`opt`/`puzzle_ra`; converting them is mechanical but touches every
   expression site, so only the hottest helpers were switched to character dispatch.

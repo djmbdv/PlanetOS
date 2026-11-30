@@ -44,6 +44,19 @@ The next honest win would be a per-expression type cache, but `expr_type_full`
 depends on the narrowing state (`non_null_vars`), so a cache must be keyed by that
 state; a naive cache is unsound. That is deliberate future work, not a quick fix.
 
+## Follow-up: the `[NoAlloc]` scan
+
+The analysis behind `[NoAlloc]` was quadratic and ran on every program, whether or
+not one existed: `is_known_non_string_in_fn` walked the whole body of the function
+for every `x + y` whose operands were not literals, and a program without a single
+`[NoAlloc]` still paid a full body scan plus a fixed point over the whole call
+graph. It now returns immediately when no function is `[NoAlloc]`, collects a
+function's callees only when it is reached from a `[NoAlloc]` root, and memoizes
+the declared locals of the function being scanned instead of re-walking its body.
+Measured on a 20 000-line, 300-function program with no `[NoAlloc]`: 438 ms → 370 ms
+(−16 %). The diagnostics are unchanged and checked against the previous compiler
+for a direct allocation, a direct allocating call and a two-step chain.
+
 ## Notes for future work
 
 - `Program.find_global`, `find_delegate` and `find_const` are still linear scans.

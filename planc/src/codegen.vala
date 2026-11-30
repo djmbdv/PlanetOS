@@ -1276,8 +1276,14 @@ namespace Planc {
                     if (f.params[i].name == vn)
                         return f.params[i].param_type != ValaType.STRING;
                 }
-                if (find_var_non_string_in_stmts (f.body, vn) == 1)
+                if (noalloc_locals_ready) {
+                    // The declared locals were collected once per function; the
+                    // old path walked the whole body here, for every `+`.
+                    if (noalloc_locals.lookup (vn) == 1)
+                        return true;
+                } else if (find_var_non_string_in_stmts (f.body, vn) == 1) {
                     return true;
+                }
                 if (field_non_string_in_fn (f, vn) == 1)
                     return true;
             }
@@ -1288,28 +1294,125 @@ namespace Planc {
 
         private Function? noalloc_scan_fn = null;
 
-        private void check_noalloc_functions () throws SemanticError {
-            var all_fns = new GenericArray<Function> ();
-            foreach (var f in program.functions) all_fns.add (f);
-            foreach (var cd in program.classes) {
-                if (cd.ctor != null) all_fns.add (cd.ctor);
-                foreach (var nc in cd.named_ctors) all_fns.add (nc);
-                foreach (var m in cd.methods) all_fns.add (m);
+        // Declared locals of the function currently being scanned, so the
+        // string-concatenation check does not walk the whole body per `+`.
+        // name -> 1 when the declared type cannot hold a string, 0 when it can.
+        private StrIndexMap noalloc_locals = new StrIndexMap ();
+        private bool noalloc_locals_ready = false;
+
+        private void noalloc_note_locals (Function f) {
+            noalloc_locals = new StrIndexMap ();
+            foreach (var st in f.body)
+                noalloc_note_locals_in_stmt (st);
+            noalloc_locals_ready = true;
+        }
+
+        // Same statement kinds as find_var_non_string_in_stmt: the first
+        // declaration found wins and an inferred `var` counts as a string.
+        private void noalloc_note_locals_in_stmt (Statement? s) {
+            if (s == null)
+                return;
+            if (s is VarDeclStatement) {
+                var vd = (VarDeclStatement) s;
+                if (noalloc_locals.lookup (vd.name) < 0)
+                    noalloc_locals.put (vd.name,
+                        (!vd.infer_type && vd.decl_type != ValaType.STRING) ? 1 : 0);
+            } else if (s is BlockStatement) {
+                foreach (var inner in ((BlockStatement) s).statements)
+                    noalloc_note_locals_in_stmt (inner);
+            } else if (s is IfStatement) {
+                var i = (IfStatement) s;
+                noalloc_note_locals_in_stmt (i.then_body);
+                noalloc_note_locals_in_stmt (i.else_body);
+            } else if (s is WhileStatement) {
+                noalloc_note_locals_in_stmt (((WhileStatement) s).body);
+            } else if (s is DoWhileStatement) {
+                noalloc_note_locals_in_stmt (((DoWhileStatement) s).body);
+            } else if (s is ForStatement) {
+                var fs = (ForStatement) s;
+                noalloc_note_locals_in_stmt (fs.init);
+                noalloc_note_locals_in_stmt (fs.body);
+            } else if (s is ForeachStatement) {
+                noalloc_note_locals_in_stmt (((ForeachStatement) s).body);
             }
-            var allocs = new bool[all_fns.length];
+        }
+
+        // `[NoAlloc]` is the only consumer of this analysis, so a program without
+        // one is not scanned at all. The call graph is collected lazily and only
+        // for functions reachable from a `[NoAlloc]` root: the old shape walked
+        // every body, then re-walked them on each round of a fixed point that
+        // covered the whole program.
+        private void check_noalloc_functions () throws SemanticError {
+            bool any_noalloc = false;
+            foreach (var f in program.functions) {
+                if (f.is_noalloc) {
+                    any_noalloc = true;
+                    break;
+                }
+            }
+            if (!any_noalloc)
+                return;
+
+            // prepare_value_methods/prepare_classes already put constructors,
+            // class methods and struct/enum methods into program.functions.
+            var all_fns = new GenericArray<Function> ();
+            foreach (var f in program.functions)
+                all_fns.add (f);
+            int n = all_fns.length;
+
             var fn_map = new StrIndexMap ();
-            for (int i = 0; i < all_fns.length; i++) {
+            for (int i = 0; i < n; i++) {
                 var f = all_fns[i];
                 if (fn_map.lookup (f.name) < 0)
                     fn_map.put (f.name, i + 1);
                 if (f.method_name != "" && fn_map.lookup (f.method_name) < 0)
                     fn_map.put (f.method_name, i + 1);
+            }
+
+            var callee_off = new int[n];
+            var callee_cnt = new int[n];
+            for (int i = 0; i < n; i++)
+                callee_off[i] = -1;
+            var callee_idx = new GenericArray<int> ();
+            var callee_name = new GenericArray<string> ();
+            var reachable = new bool[n + 1];
+            var work = new GenericArray<int> ();
+            for (int i = 0; i < n; i++) {
+                if (all_fns[i].is_noalloc) {
+                    reachable[i + 1] = true;
+                    work.add (i + 1);
+                }
+            }
+
+            // Breadth first from the [NoAlloc] roots, collecting a function's
+            // edges only when it is reached: a real program has thousands of
+            // functions and almost all of them allocate, so walking the whole
+            // call graph was the expensive part.
+            for (int qi = 0; qi < work.length; qi++) {
+                int u = work[qi];
+                noalloc_collect_callees (all_fns[u - 1], u - 1, fn_map,
+                                         callee_off, callee_cnt, callee_idx, callee_name);
+                for (int k = callee_off[u - 1]; k < callee_off[u - 1] + callee_cnt[u - 1]; k++) {
+                    int v = callee_idx[k];
+                    if (!reachable[v]) {
+                        reachable[v] = true;
+                        work.add (v);
+                    }
+                }
+            }
+
+            var allocs = new bool[n + 1];
+            for (int qi = 0; qi < work.length; qi++) {
+                int u = work[qi];
+                var f = all_fns[u - 1];
                 noalloc_scan_fn = f;
+                noalloc_note_locals (f);
                 foreach (var st in f.body) {
                     if (scan_stmt_heap (st)) {
-                        allocs[i] = true;
+                        allocs[u] = true;
                         if (f.is_noalloc) {
                             noalloc_scan_fn = null;
+                            noalloc_locals_ready = false;
                             throw new SemanticError.TYPE_MISMATCH (
                                 @"[NoAlloc] function '$(f.name)' allocates on the heap at $(f.line):$(f.column)");
                         }
@@ -1318,28 +1421,61 @@ namespace Planc {
                 }
                 noalloc_scan_fn = null;
             }
+            noalloc_locals_ready = false;
+
             bool changed = true;
             while (changed) {
                 changed = false;
-                for (int i = 0; i < all_fns.length; i++) {
-                    if (allocs[i]) continue;
-                    var callees = new GenericArray<string> ();
-                    foreach (var st in all_fns[i].body) collect_stmt_callees (st, callees);
-                    for (int ci = 0; ci < callees.length; ci++) {
-                        int idx = fn_map.lookup (callees[ci]);
-                        if (idx > 0 && allocs[idx - 1]) {
-                            allocs[i] = true;
-                            changed = true;
-                            if (all_fns[i].is_noalloc) {
-                                var f = all_fns[i];
-                                throw new SemanticError.TYPE_MISMATCH (
-                                    @"[NoAlloc] function '$(f.name)' calls allocating '$(callees[ci])' at $(f.line):$(f.column)");
-                            }
-                            break;
+                for (int qi = 0; qi < work.length; qi++) {
+                    int u = work[qi];
+                    if (allocs[u])
+                        continue;
+                    var f = all_fns[u - 1];
+                    for (int k = callee_off[u - 1]; k < callee_off[u - 1] + callee_cnt[u - 1]; k++) {
+                        int v = callee_idx[k];
+                        if (!allocs[v])
+                            continue;
+                        allocs[u] = true;
+                        changed = true;
+                        if (f.is_noalloc) {
+                            throw new SemanticError.TYPE_MISMATCH (
+                                @"[NoAlloc] function '$(f.name)' calls allocating '$(callee_name[k])' at $(f.line):$(f.column)");
                         }
+                        break;
                     }
                 }
             }
+        }
+
+        // Appends the resolved callees of `f` to the flat adjacency list, once.
+        private void noalloc_collect_callees (Function f, int fi, StrIndexMap fn_map,
+                                              int[] callee_off, int[] callee_cnt,
+                                              GenericArray<int> callee_idx,
+                                              GenericArray<string> callee_name) {
+            if (callee_off[fi] >= 0)
+                return;
+            var names = new GenericArray<string> ();
+            foreach (var st in f.body)
+                collect_stmt_callees (st, names);
+            int off = callee_idx.length;
+            callee_off[fi] = off;
+            for (int ci = 0; ci < names.length; ci++) {
+                int idx = fn_map.lookup (names[ci]);
+                if (idx <= 0)
+                    continue;
+                bool dup = false;
+                for (int k = off; k < callee_idx.length; k++) {
+                    if (callee_idx[k] == idx) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (dup)
+                    continue;
+                callee_idx.add (idx);
+                callee_name.add (names[ci]);
+            }
+            callee_cnt[fi] = callee_idx.length - off;
         }
 
         private bool may_be_string (Expr e) {
@@ -4301,6 +4437,13 @@ namespace Planc {
                 return null;
             string tt_name = "";
             var tt = expr_type_full (target, out tt_name);
+            return resolve_member_delegate_typed (target, member, tt, tt_name);
+        }
+
+        private unowned DelegateDecl? resolve_member_delegate_typed (Expr target, string member,
+                                                                    ValaType tt, string tt_name) {
+            if (target is VarRef && is_type_name (((VarRef) target).name))
+                return null;
             if (member == "") {
                 if (tt == ValaType.STRUCT)
                     return program.find_delegate (tt_name);
@@ -9305,7 +9448,36 @@ namespace Planc {
             return gi;
         }
 
+        // Type of a call's receiver, or false when the receiver is not a value
+        // expression: absent, a type name (a static call), `base`, or the pseudo
+        // receivers of `begin`/`connect`/`disconnect`, which are resolved by name
+        // before any type is needed. Resolving a method call used to re-derive
+        // this type at every step, which made a chain of calls cost a factor per
+        // link; every step now receives the value computed here.
+        private bool method_receiver_type (MethodCallExpr mc, out ValaType tt, out string tt_name)
+                throws SemanticError {
+            tt = ValaType.VOID;
+            tt_name = "";
+            if (mc.target == null || mc.is_base_call)
+                return false;
+            if (mc.method_name == "begin" || mc.method_name == "connect" || mc.method_name == "disconnect")
+                return false;
+            if (mc.target is VarRef && is_type_name (((VarRef) mc.target).name))
+                return false;
+            tt = expr_type_full (mc.target, out tt_name);
+            return true;
+        }
+
         private Function? resolve_method_call_fn (MethodCallExpr mc) throws SemanticError {
+            ValaType rc_t = ValaType.VOID;
+            string rc_tn = "";
+            bool has_rc = method_receiver_type (mc, out rc_t, out rc_tn);
+            return resolve_method_call_fn_typed (mc, has_rc, rc_t, rc_tn);
+        }
+
+        private Function? resolve_method_call_fn_typed (MethodCallExpr mc, bool has_rc,
+                                                        ValaType rc_t, string rc_tn)
+                throws SemanticError {
             if (mc.is_base_call) {
                 if (current_class == null || current_class.base_name == "")
                     throw new SemanticError.UNKNOWN_FUNCTION (
@@ -9337,8 +9509,12 @@ namespace Planc {
                     return m;
                 }
             }
-            string tt_name = "";
-            var tt = expr_type_full (mc.target, out tt_name);
+            // The eager path skips `begin`/`connect`/`disconnect`, so type the
+            // receiver here for those, exactly as before.
+            string tt_name = rc_tn;
+            var tt = rc_t;
+            if (!has_rc)
+                tt = expr_type_full (mc.target, out tt_name);
             unowned Function? m = null;
             if (tt == ValaType.CLASS) {
                 var cname = strip_null (tt_name);
@@ -9953,6 +10129,32 @@ namespace Planc {
         }
 
         private Function? check_method_call (MethodCallExpr mc, bool want_value) throws SemanticError {
+            return check_method_call_typed (mc, want_value, false, ValaType.VOID, "");
+        }
+
+        // `has_rc` is true only when the caller already typed the receiver.
+        // Otherwise every step derives it on its own, which is what the paths
+        // without a precomputed receiver need (and it keeps `begin`, `connect`
+        // and the pseudo receivers like `Async` unresolved by type).
+        private unowned DelegateDecl? member_delegate_of (MethodCallExpr mc, bool has_rc,
+                                                          ValaType rc_t, string rc_tn)
+                throws SemanticError {
+            if (has_rc)
+                return resolve_member_delegate_typed ((!) mc.target, mc.method_name, rc_t, rc_tn);
+            return resolve_member_delegate ((!) mc.target, mc.method_name);
+        }
+
+        private Function? method_call_fn_of (MethodCallExpr mc, bool has_rc,
+                                             ValaType rc_t, string rc_tn)
+                throws SemanticError {
+            if (has_rc)
+                return resolve_method_call_fn_typed (mc, true, rc_t, rc_tn);
+            return resolve_method_call_fn (mc);
+        }
+
+        private Function? check_method_call_typed (MethodCallExpr mc, bool want_value,
+                                                   bool has_rc, ValaType rc_t, string rc_tn)
+                throws SemanticError {
             string bi_kind = "";
             ValaType bi_ret = ValaType.VOID;
             if (is_builtin_method_call (mc, out bi_kind, out bi_ret)) {
@@ -9997,7 +10199,7 @@ namespace Planc {
                 return begin_fn;
             }
             if (mc.target != null && !mc.is_base_call) {
-                unowned DelegateDecl? md = resolve_member_delegate (mc.target, mc.method_name);
+                unowned DelegateDecl? md = member_delegate_of (mc, has_rc, rc_t, rc_tn);
                 if (md != null) {
                     string dlabel = (mc.method_name != "") ? mc.method_name : md.name;
                     if (want_value && md.return_type == ValaType.VOID)
@@ -10010,7 +10212,7 @@ namespace Planc {
                     throw new SemanticError.TYPE_MISMATCH (
                         @"expression is not callable as a delegate at $(mc.line):$(mc.column)");
             }
-            var m = resolve_method_call_fn (mc);
+            var m = method_call_fn_of (mc, has_rc, rc_t, rc_tn);
             if (m == null) {
                 Expr? sig_obj = null;
                 unowned SignalDecl? sd_emit = resolve_signal_access (mc.target, mc.method_name, out sig_obj);
@@ -10519,9 +10721,15 @@ namespace Planc {
                     }
                     return bi_ret;
                 }
-                if (mc.target != null && !mc.is_base_call && mc.method_name != "begin"
+                // The receiver is typed once here and handed to every resolution
+                // step below; each step used to derive it again, so a chained
+                // call (c.a().b()...) re-typed its receiver at every level.
+                ValaType rc_t = ValaType.VOID;
+                string rc_tn = "";
+                bool has_rc = method_receiver_type (mc, out rc_t, out rc_tn);
+                if (mc.target != null && has_rc && !mc.is_base_call && mc.method_name != "begin"
                     && mc.method_name != "connect" && mc.method_name != "disconnect") {
-                    unowned var md = resolve_member_delegate (mc.target, mc.method_name);
+                    unowned var md = resolve_member_delegate_typed ((!) mc.target, mc.method_name, rc_t, rc_tn);
                     if (md != null) {
                         string dlabel = (mc.method_name != "") ? mc.method_name : md.name;
                         if (md.return_type == ValaType.VOID)
@@ -10560,7 +10768,7 @@ namespace Planc {
                             @"void method 'disconnect' cannot be used as a value at $(mc.line):$(mc.column)");
                     }
                 }
-                var m = check_method_call (mc, true);
+                var m = check_method_call_typed (mc, true, has_rc, rc_t, rc_tn);
                 if (m == null) {
                     Expr? sig_obj_e = null;
                     unowned SignalDecl? sd_e = resolve_signal_access (mc.target, mc.method_name, out sig_obj_e);
@@ -18243,9 +18451,12 @@ namespace Planc {
                 }
                 return;
             }
-            if (mc.target != null && !mc.is_base_call && mc.method_name != "begin"
+            ValaType rc_t = ValaType.VOID;
+            string rc_tn = "";
+            bool has_rc = method_receiver_type (mc, out rc_t, out rc_tn);
+            if (mc.target != null && has_rc && !mc.is_base_call && mc.method_name != "begin"
                 && mc.method_name != "connect" && mc.method_name != "disconnect") {
-                unowned var md = resolve_member_delegate (mc.target, mc.method_name);
+                unowned var md = resolve_member_delegate_typed ((!) mc.target, mc.method_name, rc_t, rc_tn);
                 if (md != null) {
                     Expr del_expr = (mc.method_name == "")
                         ? mc.target
@@ -18259,7 +18470,7 @@ namespace Planc {
                     return;
                 }
             }
-            var m = resolve_method_call_fn (mc);
+            var m = resolve_method_call_fn_typed (mc, has_rc, rc_t, rc_tn);
             if (m == null) {
                 Expr? sig_obj_e = null;
                 unowned SignalDecl? sd_e = resolve_signal_access (mc.target, mc.method_name, out sig_obj_e);
