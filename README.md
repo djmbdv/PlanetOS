@@ -213,6 +213,7 @@ printf 'int fact(int n) {\n    if (n <= 1) { return 1; }\n    return n * fact(n 
 /tmp/fact; echo $?     # prints fact(5)=120 and exits 120 under the project ABI
 ./planc/tests/run.sh   # full compiler & runtime test suite (226/228 cases passing)
 ./planc/bootstrap.sh   # self-hosted fixed point: sha256(planc2) == sha256(planc3)
+./planc/selfbuild.sh planc/build/planc-self   # just the self-hosted compiler
 ```
 
 The accepted subset now covers `int`/`int8`–`int64`/`uint8`–`uint64`/`size_t`/
@@ -290,6 +291,25 @@ terminal stays free.
 .\run-qemu.ps1 -Headless -Add .\build\doom.elf,.\build\freedoom1.wad `
         -Run 'doom.elf -iwad /freedoom1.wad' -RunSeconds 60
 ```
+
+`run-qemu-self.sh` builds the same image with a **self-hosted** `planc` — the
+compiler compiled by itself — instead of the stage-0 binary `valac` produces.
+It builds stage 0 only if it is missing, caches stage 1 in
+`planc/build/planc-self` (rebuilt whenever a `planc/src` file changes), and then
+hands over to `run-qemu.sh` with `PLANC` and `PLANETOS_OUT` set, so every option
+below works unchanged. Artifacts land in `/tmp/planetos-qemu-self`:
+
+```sh
+./run-qemu-self.sh                    # build with planc-planc, boot it
+./run-qemu-self.sh --headless         # same, serial console only
+./run-qemu-self.sh --rebuild          # force the stage-1 self-build
+./run-qemu-self.sh --check            # assert the fixed point first
+```
+
+`--check` rebuilds `planc` with itself and stops with a non-zero status unless
+the two are byte-identical, which is the same invariant `planc/bootstrap.sh`
+verifies in full. The image is byte-identical to the one `run-qemu.sh` produces
+from the same sources.
 
 `-Add` (bash: `--add=FILE`) drops extra files in the image root and `-Run`
 (bash: `--run=CMD`, `--run-seconds=N`) types a command at the guest shell, so a

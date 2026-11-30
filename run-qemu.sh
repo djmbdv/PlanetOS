@@ -2,12 +2,19 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-PLANC="$ROOT/planc/build/planc"
+# PLANC and PLANETOS_OUT let a launcher pick which compiler builds the image and
+# where the artifacts go; run-qemu-self.sh uses both to build with a planc that
+# planc produced without a second copy of the build below.
+PLANC_FROM_ENV=0
+if [ -n "${PLANC:-}" ]; then
+    PLANC_FROM_ENV=1
+fi
+PLANC="${PLANC:-$ROOT/planc/build/planc}"
 # valac names the stage-0 binary planc.exe when built on Windows/MSYS2.
 if [ ! -x "$PLANC" ] && [ -x "$PLANC.exe" ]; then
     PLANC="$PLANC.exe"
 fi
-OUT="/tmp/planetos-qemu"
+OUT="${PLANETOS_OUT:-/tmp/planetos-qemu}"
 mkdir -p "$OUT"
 
 BUILD_ONLY=0
@@ -41,11 +48,17 @@ for arg in "$@"; do
 done
 
 if [ ! -x "$PLANC" ]; then
+    if [ "$PLANC_FROM_ENV" = "1" ]; then
+        echo "run-qemu: PLANC=$PLANC is not executable" >&2
+        exit 1
+    fi
     "$ROOT/planc/build.sh"
     if [ ! -x "$PLANC" ] && [ -x "$PLANC.exe" ]; then
         PLANC="$PLANC.exe"
     fi
 fi
+
+echo "Compiler: $PLANC"
 
 echo "Building PlanetOS kernel and userland..."
 OPT="${PLANC_OPT:--O2}"

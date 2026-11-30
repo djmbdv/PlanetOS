@@ -15,31 +15,11 @@ cleanup () {
 }
 trap cleanup EXIT
 
-SRCS="
-$HERE/src/buffer.vala
-$HERE/src/diag.vala
-$HERE/src/preproc.vala
-$HERE/src/lexer.vala
-$HERE/src/ast.vala
-$HERE/src/parser.vala
-$HERE/src/emitter.vala
-$HERE/src/asm.vala
-$HERE/src/dwarf.plan
-$HERE/src/elf.vala
-$HERE/src/spirv.vala
-$HERE/src/opt.vala
-$HERE/src/pe.plan
-$HERE/src/elem_layout.plan $HERE/src/effects.plan $HERE/src/puzzle_ra.vala
-$HERE/src/codegen.vala
-$HERE/src/main.vala
-$HERE/src/host_native.vala
-"
-
 echo "== stage 1: building planc1 via valac =="
 "$HERE/build.sh" "$WORK/planc1"
 
 echo "== stage 2: building planc2 via planc1 =="
-"$WORK/planc1" $SRCS -o "$WORK/planc2"
+"$HERE/selfbuild.sh" --stage0 "$WORK/planc1" "$WORK/planc2"
 
 echo "== checking planc2 ELF invariants =="
 readelf -h "$WORK/planc2" | grep -q 'Type:.*EXEC' || { echo "FAIL: planc2 not ET_EXEC" >&2; exit 1; }
@@ -55,7 +35,7 @@ if [ -n "$(nm -u "$WORK/planc2" 2>/dev/null)" ]; then
 fi
 
 echo "== stage 3: building planc3 via planc2 =="
-"$WORK/planc2" $SRCS -o "$WORK/planc3"
+"$HERE/selfbuild.sh" --stage0 "$WORK/planc2" "$WORK/planc3"
 
 h2=$(sha256sum "$WORK/planc2" | awk '{print $1}')
 h3=$(sha256sum "$WORK/planc3" | awk '{print $1}')
