@@ -14,10 +14,25 @@ UPSTREAM="$PORT/upstream"
 COMBINED="$PORT/doom.plan"
 GLUE="$PORT/doom_platform.plan"
 RUNTIME="$ROOT/tools/c2plan_rt.plan"
-PLANC="$ROOT/planc/build/planc"
+# Same overrides as run-qemu.sh, so the port can be built by whichever compiler
+# produced the SDK: PLANC selects it and PLANETOS_OUT the artifact directory.
+PLANC_FROM_ENV=0
+if [ -n "${PLANC:-}" ]; then
+    PLANC_FROM_ENV=1
+fi
+PLANC="${PLANC:-$ROOT/planc/build/planc}"
+
+# /tmp/planetos-qemu is where run-qemu.sh writes on Linux and macOS; MSYS2
+# keeps its artifacts under <msys64>\tmp, which $HOME/msys64 names here.
+default_out () {
+    case "$(uname -s 2>/dev/null || echo unknown)" in
+        MINGW*|MSYS*|CYGWIN*) echo "$HOME/msys64/tmp/planetos-qemu" ;;
+        *) echo "/tmp/planetos-qemu" ;;
+    esac
+}
 
 REGEN=0
-OUT="${PLANETOS_OUT:-$HOME/msys64/tmp/planetos-qemu}"
+OUT="${PLANETOS_OUT:-$(default_out)}"
 while [ $# -gt 0 ]; do
     case "$1" in
         --regenerate) REGEN=1 ;;
@@ -29,8 +44,15 @@ done
 
 die() { echo "build: $1" >&2; exit 1; }
 
-[ -x "$PLANC" ] || [ -x "$PLANC.exe" ] || die "missing $PLANC; run ./planc/build.sh"
-[ -x "$PLANC" ] || PLANC="$PLANC.exe"
+if [ ! -x "$PLANC" ] && [ -x "$PLANC.exe" ]; then
+    PLANC="$PLANC.exe"
+fi
+if [ ! -x "$PLANC" ]; then
+    if [ "$PLANC_FROM_ENV" = "1" ]; then
+        die "PLANC=$PLANC is not executable"
+    fi
+    die "missing $PLANC; run ./planc/build.sh"
+fi
 [ -d "$OUT/library" ] || die "no SDK in $OUT; run ./run-qemu.sh --build-only first (or pass --out=)"
 
 if [ "$REGEN" -eq 1 ]; then

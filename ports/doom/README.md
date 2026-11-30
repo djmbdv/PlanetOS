@@ -30,10 +30,24 @@ I_InitGraphics: framebuffer: RGBA: 8888, red_off: 16, green_off: 8, blue_off: 0
 .\ports\doom\build.ps1         # -> <msys64>\tmp\planetos-qemu\doom.elf
 ```
 
+```sh
+./run-qemu.sh --build-only     # the SDK the port links against
+./ports/doom/build.sh          # -> /tmp/planetos-qemu/doom.elf
+```
+
 `build.ps1` compiles `doom.plan` directly, so it does not need `c2vala`.
 `-Regenerate` is rejected: the port no longer matches c2vala's output, so
 re-translating `upstream/` would discard the fixes. To take a new upstream file,
 translate it with `c2vala` and port the result into `doom.plan` by hand.
+
+`build.sh` links against the SDK named by `PLANETOS_OUT` and compiles with the
+compiler named by `PLANC`, the same two overrides `run-qemu.sh` accepts, so the
+port can be built against an image that a different compiler produced:
+
+```sh
+./run-qemu-self.sh --build-only                        # SDK from planc-planc
+PLANC=$PWD/planc/build/planc-self ./ports/doom/build.sh # same compiler, same SDK
+```
 
 ## Run
 
