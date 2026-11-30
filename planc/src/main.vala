@@ -22,7 +22,7 @@ namespace Planc {
         }
     }
 
-    private const string USAGE = "usage: planc <source.plan|source.vala>... -o <output> [-D NAME] [--target=planetos|windows|spirv] [--freestanding] [--nostdlib] [--image-base=ADDR] [--format=elf|plan|dlib] [--import-lib=NAME] [--import-dlib=PATH] [--library-dir=DIR] [--dump-text] [--no-bounds-check] [--no-null-check] [--check-leaks] [--debug-memory] [--trace-alloc[=N]] [--strict-ownership] [--strict-visibility] [--enforce-visibility] [--allow-asm-anywhere] [--error-limit N] [--no-error-recovery]";
+    private const string USAGE = "usage: planc <source.plan|source.vala>... -o <output> [-D NAME] [--target=planetos|windows|spirv] [--freestanding] [--nostdlib] [--image-base=ADDR] [--format=elf|plan|dlib] [--import-lib=NAME] [--import-dlib=PATH] [--library-dir=DIR] [--dump-text] [--no-bounds-check] [--no-null-check] [--check-leaks] [--debug-memory] [--trace-alloc[=N]] [--strict-ownership] [--strict-visibility] [--enforce-visibility] [--allow-asm-anywhere] [--error-limit N] [--no-error-recovery] [--threads N]";
 
     private static int parse_uint (string s) {
         int v = 0;
@@ -95,6 +95,14 @@ namespace Planc {
         var target_spirv = false;
         var target_windows = false;
         var nostdlib = false;
+        // Code generation is single-threaded by default. Workers share one
+        // global allocator whose free lists sit behind a single spinlock, so on
+        // a many-core host every allocation in flight serialises on that cache
+        // line: measured on this compiler's own sources, 8 workers take 41 s of
+        // wall time where 1 worker takes 6.7 s, and 28 workers burn 1136 s of
+        // CPU to finish in 50 s. `--threads=N` re-enables the parallel paths
+        // once the allocator is sharded; see docs/planc/slice-57-threading.md.
+        var threads = 1;
         string library_dir = Host.getenv ("PLANETOS_LIBRARY_DIR");
         if (library_dir == "" && Host.getenv ("OS") == "PlanetOS")
             library_dir = "/library";
@@ -164,6 +172,18 @@ namespace Planc {
                 error_limit = parse_uint (args[++i]);
             } else if (a.has_prefix ("--error-limit=")) {
                 error_limit = parse_uint (a.substring (14));
+            } else if (a == "--threads") {
+                if (i + 1 >= args.length) {
+                    Host.eprintln (USAGE);
+                    return 2;
+                }
+                threads = parse_uint (args[++i]);
+                if (threads < 1)
+                    threads = 1;
+            } else if (a.has_prefix ("--threads=")) {
+                threads = parse_uint (a.substring (10));
+                if (threads < 1)
+                    threads = 1;
             } else if (a == "--no-error-recovery") {
                 error_recovery = false;
             } else if (a == "--check-leaks") {
@@ -343,8 +363,12 @@ namespace Planc {
 
         var sources = new GenericArray<string> ();
         int ncpus = Host.cpu_count ();
-        if (source_paths.length >= 2 && ncpus > 1) {
-            int nw = (ncpus < source_paths.length) ? ncpus : source_paths.length;
+        if (source_paths.length >= 2 && ncpus > 1 && threads > 1) {
+            int nw = (threads < ncpus) ? threads : ncpus;
+            if (nw < 1)
+                nw = 1;
+            if (nw > source_paths.length)
+                nw = source_paths.length;
             mt_src_paths = source_paths;
             mt_defines = defines;
             mt_src_out = new string[source_paths.length];
@@ -523,6 +547,7 @@ namespace Planc {
         codegen.target_planetos = target_planetos;
         codegen.target_windows = target_windows;
         codegen.opt_level = opt_level;
+        codegen.threads = threads;
         if (import_addrs.length > 0)
             codegen.imported_syms = import_map;
         codegen.abi_stable_classes = (emit_format == 2) || (import_addrs.length > 0);

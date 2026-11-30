@@ -5587,6 +5587,10 @@ namespace Planc {
                 var e = parse_expr ();
                 if (current.kind == TokenKind.COMMA) {
                     var tup = new TupleExpr () { line = l, column = c };
+                    // Codegen synthesizes the tuple's struct the first time it
+                    // types the expression, which mutates Program; the parallel
+                    // code generator cannot do that safely (slice-57).
+                    program.saw_tuple = true;
                     tup.elements.add (e);
                     while (current.kind == TokenKind.COMMA) {
                         advance ();

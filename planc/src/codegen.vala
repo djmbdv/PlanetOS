@@ -178,6 +178,10 @@ namespace Planc {
         public bool warn_unused { get; set; default = true; }
         public bool allow_asm { get; set; default = true; }
         public int opt_level { get; set; default = 0; }
+        // Code-generation worker count. 1 = single-threaded (the default);
+        // the parallel path shares one allocator and only pays off once that
+        // allocator is sharded (see --threads and slice-57).
+        public int threads { get; set; default = 1; }
         public bool check_leaks { get; set; default = false; }
         public bool check_overflow { get; set; default = false; }
         // --trace-alloc[=N]: report allocations of N bytes or more (-1 = off).
@@ -483,8 +487,9 @@ namespace Planc {
             emitter.target_windows = target_windows;
             int n_orig = program.functions.length;
             int ncpus = Host.cpu_count ();
-            if (n_orig >= 8 && ncpus > 1) {
-                int nw = (ncpus < n_orig) ? ncpus : n_orig;
+            int max_workers = (threads < ncpus) ? threads : ncpus;
+            if (n_orig >= 8 && max_workers > 1 && !program_needs_serial_codegen ()) {
+                int nw = (max_workers < n_orig) ? max_workers : n_orig;
                 mt_cg_master = this;
                 mt_cg_results = new CgFuncResult[n_orig];
                 mt_cg_n = n_orig;
@@ -625,6 +630,25 @@ namespace Planc {
             global_spaces = m.global_spaces;
             imported_syms = m.imported_syms;
             abi_stable_classes = m.abi_stable_classes;
+            threads = m.threads;
+        }
+
+        // Each worker gets a private Emitter, but the Program they share has to
+        // stay immutable while they run. Two constructs still mutate it lazily
+        // during code generation: calling a generic function clones it and
+        // re-runs monomorphization (`instantiate_function` appends to
+        // `functions` and can add classes/structs), and typing a tuple literal
+        // synthesizes its struct. A program that uses either keeps the
+        // single-threaded path, because a concurrent append to those arrays or
+        // to the lazy name indexes corrupts the heap.
+        private bool program_needs_serial_codegen () {
+            if (program.saw_tuple)
+                return true;
+            foreach (var f in program.functions) {
+                if (f.is_generic_template)
+                    return true;
+            }
+            return false;
         }
 
         private CgFuncResult compile_one_mt (int fi, Function fn) {

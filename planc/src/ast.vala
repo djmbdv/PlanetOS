@@ -1032,6 +1032,10 @@ namespace Planc {
         public GenericArray<InterfaceDecl> interfaces { get; private set; }
         public GenericArray<DelegateDecl> delegates { get; private set; }
         public GenericArray<GenericInstantiation> instantiations { get; private set; }
+        // True when the source used a tuple literal. Codegen synthesizes the
+        // tuple's struct on first use, so a program that has one cannot be
+        // lowered by the parallel code generator.
+        public bool saw_tuple { get; set; default = false; }
         private int monomorphized_cursor = 0;
         private const int MAX_GENERIC_INSTANTIATIONS = 4096;
 
