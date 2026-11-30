@@ -60,9 +60,19 @@ Write-Host 'planc: compiling doom.elf...'
 $elf = Join-Path $Out 'doom.elf'
 # -O2 enables the register allocator and the bounds-check elimination; the port
 # needs planc >= the fix that stops the -O2 backend from releasing returned arrays.
-& $Planc -O2 --target=planetos ('--library-dir=' + (Join-Path $Out 'library')) `
-    --import-lib=cairo --import-lib=gdk $Runtime $Combined $Glue -o $elf
-if ($LASTEXITCODE -ne 0 -or -not (Test-Path $elf)) { Fail 'planc failed' }
+# planc writes warnings to stderr; under $ErrorActionPreference = 'Stop' that
+# would become a terminating NativeCommandError, so only the exit code decides.
+$plancExit = 0
+$prev = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try {
+    & $Planc -O2 --target=planetos ('--library-dir=' + (Join-Path $Out 'library')) `
+        --import-lib=cairo --import-lib=gdk $Runtime $Combined $Glue -o $elf
+    $plancExit = $LASTEXITCODE
+} finally {
+    $ErrorActionPreference = $prev
+}
+if ($plancExit -ne 0 -or -not (Test-Path $elf)) { Fail 'planc failed' }
 
 Write-Host ''
 Write-Host ('Built ' + $elf)

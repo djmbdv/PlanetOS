@@ -226,7 +226,10 @@ if (-not $NeedPlanc -and -not $NoBuild) {
     $plancTime = (Get-Item $Planc).LastWriteTime
     $newestSrc = Get-ChildItem -Path @(
         (Join-Path $Root 'planc\src\*.vala'),
-        (Join-Path $Root 'planc\stage0\*.vala')
+        (Join-Path $Root 'planc\src\*.plan'),
+        (Join-Path $Root 'planc\stage0\*.vala'),
+        (Join-Path $Root 'tools\build-planc-host.sh'),
+        (Join-Path $Root 'tools\plan2vala\*.vala')
     ) -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending |
         Select-Object -First 1
