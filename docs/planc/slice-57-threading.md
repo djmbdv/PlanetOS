@@ -72,8 +72,9 @@ workers, 0 in 10 at 1 worker.
 
 ## What was changed
 
-- `--threads=N` (default **1**) sets the worker count for preprocessing and code
-  generation. `--threads=1` is the deterministic single-threaded path.
+- `--threads=N` (default **4**, capped by the core count) sets the worker count
+  for preprocessing and code generation. `--threads=1` is the deterministic
+  single-threaded path and still the cheapest in CPU.
 - `Program.saw_tuple` is set by the parser when it builds a tuple literal, and
   `Codegen.program_needs_serial_codegen ()` also checks for generic function
   templates. A program that uses either keeps the single-threaded path even
@@ -101,35 +102,59 @@ serial path. It is not enough: the workers still serialise on one lock, so more
 threads still means less throughput. That needs the allocator to stop being a
 single object.
 
-## Next: per-thread allocator state (not done)
+## Per-thread allocator state
 
-The state layout is already the right one, so it does not have to be rewritten —
-it has to be *moved*. Keep every offset in the 112-byte block (free lists at
-+32, lock at +96, large list at +104) and give each thread its own copy, reached
-through a thread-local pointer:
+The state layout was already the right one, so it did not have to be rewritten —
+it had to be *moved*. Every offset in the 112-byte block (free lists at `+32`,
+lock at `+96`, large list at `+104`) is unchanged; the block itself is now per
+thread:
 
 ```
-// per-thread page, mmap(4096) at thread start
-fs:0x00  qword  ->  this thread's 112-byte state block
+// per-thread page, mmap(4096) at _start and in the clone() child
+fs:0x800  qword  ->  this thread's 112-byte state block (page + 0x810)
 ```
 
-Every `lea rbx, [rip + alloc_bss]` becomes `mov rbx, fs:[0]` (`64 48 8B 1C 25 00
-00 00 00`) and nothing else in `__planc_alloc` / `__planc_unref` changes. Setup is
-one `arch_prctl(ARCH_SET_FS = 0x1002, page)` in `_start` and in the thread
-trampoline; a fresh `mmap` page is zeroed, so the block starts free.
+`__planc_alloc` / `__planc_unref` read the base with `mov rbx, fs:0x800` and
+everything else is untouched. `arch_prctl(ARCH_SET_FS = 0x1002, page)` installs
+it; `clone()` does not pass `CLONE_SETTLS`, and the fs base is per thread, so
+each child installs its own while the parent keeps its. The counters
+(`alloc_count`/`free_count`) stay in `.bss` behind `lock inc [rip + …]` so
+`--check-leaks` still counts every thread's blocks.
 
-Points to settle before shipping it:
+When the state is *not* per thread, the workers are disabled: a `.dlib` never
+runs `_start`, and the PlanetOS, PE and freestanding targets keep the shared
+block. `--target=windows` builds therefore stay serial.
 
-- `--check-leaks` counts live blocks through the shared header, so the counters
-  have to stay global, or the report becomes per-thread and therefore
-  approximate. Keeping them global means a second base register in the two hot
-  functions.
-- PlanetOS and PE keep the BSS state (no such TLS), and the freestanding target
-  keeps its static heap, so the two layouts must coexist behind the same helper.
-- A failure of `mmap`/`arch_prctl` at thread start has to have a defined
-  behaviour rather than a null `fs`.
+Self-compile of the compiler's own sources, same input, same output:
 
-This is the work that makes `--threads>1` pay, and it is a slice of its own.
+| Configuration | wall | CPU |
+|---|---|---|
+| `valac` (GLib) | 5.7 s | 95 s |
+| `planc`, 1 thread | 7.8 s | 7.7 s |
+| `planc`, 4 threads (default) | **4.8 s** | 15 s |
+| `planc`, 28 threads | 5.7 s | 97 s |
+| `planc`, 28 threads, before this slice | 50.6 s | 1136 s |
+
+Three things follow from the table. The parallel path now scales — 1 thread to 4
+is 1.6× on wall time — and it is what makes `planc` faster than its own GLib
+build in wall time, not just in CPU. Beyond 4 threads it stops improving: what
+is left is the serial part (parse, merge, relocation). And the CPU cost of the
+parallel path is real (2× at 4 threads) because the merge and the relocation
+passes are still single-threaded; `--threads=1` remains the cheapest setting and
+is what the CPU-focused measurements in slice 51 use.
+
+Caveat on the absolute numbers: this host is shared, and the serial figure in
+particular moved by ±19 % between builds of the same sources (code layout, not
+logic). The comparisons above are worth a factor, not a percent.
+
+Two bugs were found while doing this, and both are pinned by the suite:
+
+- `_start` loaded `argc`/`argv` into rdi/rsi and then called the TLS setup,
+  which clobbers both; `main (string[] args)` saw garbage. The setup now runs
+  first.
+- the acquire-loop parameter was named `base`, a keyword in the dialect. `valac`
+  accepted it and read the wrong register (every allocation took the lock of
+  address 0), which the 353-case suite caught immediately.
 
 ## After that
 

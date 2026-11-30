@@ -95,14 +95,12 @@ namespace Planc {
         var target_spirv = false;
         var target_windows = false;
         var nostdlib = false;
-        // Code generation is single-threaded by default. Workers share one
-        // global allocator whose free lists sit behind a single spinlock, so on
-        // a many-core host every allocation in flight serialises on that cache
-        // line: measured on this compiler's own sources, 8 workers take 41 s of
-        // wall time where 1 worker takes 6.7 s, and 28 workers burn 1136 s of
-        // CPU to finish in 50 s. `--threads=N` re-enables the parallel paths
-        // once the allocator is sharded; see docs/planc/slice-57-threading.md.
-        var threads = 1;
+        // Code-generation and preprocessing workers. Parallel code generation
+        // only pays with the per-thread allocator state (see
+        // docs/planc/slice-57-threading.md), so the workers are also gated on
+        // that below; 4 is where the self-compile stops improving much
+        // (6.5 s serial, 5.1 s at 4, 4.6 s at 28, on a 28-core host).
+        var threads = 4;
         string library_dir = Host.getenv ("PLANETOS_LIBRARY_DIR");
         if (library_dir == "" && Host.getenv ("OS") == "PlanetOS")
             library_dir = "/library";
@@ -363,7 +361,10 @@ namespace Planc {
 
         var sources = new GenericArray<string> ();
         int ncpus = Host.cpu_count ();
-        if (source_paths.length >= 2 && ncpus > 1 && threads > 1) {
+        // Preprocessing allocates, so it needs the same per-thread allocator
+        // state the code generator does: Linux ELF only.
+        bool sharded_alloc = !target_planetos && !target_windows && !freestanding;
+        if (source_paths.length >= 2 && ncpus > 1 && threads > 1 && sharded_alloc) {
             int nw = (threads < ncpus) ? threads : ncpus;
             if (nw < 1)
                 nw = 1;

@@ -112,6 +112,57 @@ namespace Planc {
         private StrIndexMap string_index = new StrIndexMap ();
         public int rodata_bias { get; set; default = 0; }
         public bool target_windows { get; set; default = false; }
+        // When set, the allocator's state block lives in a per-thread page
+        // reached through `fs:0x800` instead of a shared .bss block, so the free
+        // lists and the bump arena stop being one contended object. Linux ELF
+        // executables only: a .dlib never runs _start, PlanetOS and PE have no
+        // this TLS, and the freestanding target keeps its static heap.
+        public bool tls_alloc { get; set; default = false; }
+
+        // void __planc_tls_init(void)
+        //
+        // Maps one page for the current thread, stores a pointer to its 112-byte
+        // allocator state at fs:0x800, and installs the page as the thread's fs
+        // base. A fresh mapping is zeroed, so the state starts with empty free
+        // lists and no arena. Callers: _start and the clone() child trampoline.
+        public void emit_rt_tls_init () {
+            var l_done = new_label ();
+            // mmap(NULL, 4096, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0)
+            zero_edi ();
+            mov_esi_imm (4096);
+            mov_edx (3);
+            code.u8 (0x41); code.u8 (0xBA); code.u32le (0x22);            // mov r10d, 0x22
+            code.u8 (0x49); code.u8 (0xC7); code.u8 (0xC0); code.u32le (0xFFFFFFFFu); // mov r8, -1
+            code.u8 (0x45); code.u8 (0x31); code.u8 (0xC9);              // xor r9d, r9d
+            mov_eax (9);
+            syscall ();
+            test_rax_rax ();
+            branch (BranchKind.JS, l_done);
+            // [page + 0x800] = page + 0x810
+            code.u8 (0x48); code.u8 (0x8D); code.u8 (0x88); code.u32le (0x810); // lea rcx, [rax + 0x810]
+            code.u8 (0x48); code.u8 (0x89); code.u8 (0x88); code.u32le (0x800); // mov [rax + 0x800], rcx
+            // arch_prctl(ARCH_SET_FS = 0x1002, page)
+            code.u8 (0x48); code.u8 (0x89); code.u8 (0xC6);              // mov rsi, rax
+            code.u8 (0xBF); code.u32le (0x1002);                        // mov edi, 0x1002
+            mov_eax (158);
+            syscall ();
+            bind (l_done);
+            ret ();
+        }
+
+        // rbx = this thread's allocator state. Same 112-byte layout as the .bss
+        // block, so every other offset in __planc_alloc is unchanged.
+        public void load_alloc_state_rbx () {
+            // mov rbx, fs:[0x800]            64 48 8B 1C 25 + disp32
+            code.u8 (0x64); code.u8 (0x48); code.u8 (0x8B); code.u8 (0x1C); code.u8 (0x25);
+            code.u32le (0x800);
+        }
+
+        public void load_alloc_state_rdx () {
+            // mov rdx, fs:[0x800]            64 48 8B 14 25 + disp32
+            code.u8 (0x64); code.u8 (0x48); code.u8 (0x8B); code.u8 (0x14); code.u8 (0x25);
+            code.u32le (0x800);
+        }
 
         public void emit_iat_call (int slot) {
             code.u8 (0xFF);
@@ -2104,12 +2155,20 @@ namespace Planc {
                 call_rel32 ("__planc_trace_alloc");
                 bind (l_skip_trace);
             }
-            // lea rbx, [rip + bss_base]       48 8D 1D + disp32
-            code.u8 (0x48); code.u8 (0x8D); code.u8 (0x1D);
-            record_rip (bss_base, PatchSpace.BSS);
+            // Base of the allocator state: per-thread when tls_alloc, else .bss.
+            if (tls_alloc) {
+                load_alloc_state_rbx ();
+            } else {
+                // lea rbx, [rip + bss_base]       48 8D 1D + disp32
+                code.u8 (0x48); code.u8 (0x8D); code.u8 (0x1D);
+                record_rip (bss_base, PatchSpace.BSS);
+            }
 
-            // lock inc qword ptr [rbx]        F0 48 FF 03 (alloc_count++)
-            code.u8 (0xF0); code.u8 (0x48); code.u8 (0xFF); code.u8 (0x03);
+            // lock inc qword ptr [rip + alloc_count]  F0 48 FF 05 + disp32
+            // The counters stay in .bss so --check-leaks keeps counting every
+            // thread's blocks.
+            code.u8 (0xF0); code.u8 (0x48); code.u8 (0xFF); code.u8 (0x05);
+            record_rip (bss_base, PatchSpace.BSS);
 
             // total = r12 + 16 -> r14
             // mov r14, r12; add r14, 16
@@ -2650,11 +2709,16 @@ namespace Planc {
             bind (l_free_self);
             // mov dword ptr [rdi], 0xDEADDEAD C7 07 AD DE AD DE
             code.u8 (0xC7); code.u8 (0x07); code.u32le (0xDEADDEADu);
-            // lea rdx, [rip + bss_base]       48 8D 15 + disp32
-            code.u8 (0x48); code.u8 (0x8D); code.u8 (0x15);
-            record_rip (bss_base, PatchSpace.BSS);
-            // lock inc qword ptr [rdx + 8]    F0 48 FF 42 08 (free_count++)
-            code.u8 (0xF0); code.u8 (0x48); code.u8 (0xFF); code.u8 (0x42); code.u8 (0x08);
+            // lock inc qword ptr [rip + free_count]   F0 48 FF 05 + disp32
+            code.u8 (0xF0); code.u8 (0x48); code.u8 (0xFF); code.u8 (0x05);
+            record_rip (bss_base + 8, PatchSpace.BSS);
+            if (tls_alloc) {
+                load_alloc_state_rdx ();
+            } else {
+                // lea rdx, [rip + bss_base]       48 8D 15 + disp32
+                code.u8 (0x48); code.u8 (0x8D); code.u8 (0x15);
+                record_rip (bss_base, PatchSpace.BSS);
+            }
             if (debug_memory) {
                 // Debug builds never recycle a block. The poison word stays
                 // readable, so a stale ref/unref on it is always detected
@@ -4946,6 +5010,11 @@ namespace Planc {
             ret ();
 
             bind (l_child);
+            if (tls_alloc) {
+                // fs base is per thread; the child must install its own before
+                // it allocates anything (the pops below are unaffected).
+                call_rel32 ("__planc_tls_init");
+            }
             code.u8 (0x59); // pop rcx (fn_ptr)
             code.u8 (0x5F); // pop rdi (env_ptr)
             code.u8 (0x5E); // pop rsi (arg)

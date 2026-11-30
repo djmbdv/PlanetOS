@@ -485,10 +485,17 @@ namespace Planc {
             // Set before the function bodies: helpers emitted mid-body dispatch
             // on it to choose the target's syscall/exit sequence.
             emitter.target_windows = target_windows;
+            // A .dlib is loaded into a process that already has its own _start,
+            // so it never installs the per-thread allocator state this build
+            // would read from fs:0x800; it keeps the shared .bss block.
+            bool alloc_sharded = !target_planetos && !target_windows && !freestanding && !abi_stable_classes;
             int n_orig = program.functions.length;
             int ncpus = Host.cpu_count ();
             int max_workers = (threads < ncpus) ? threads : ncpus;
-            if (n_orig >= 8 && max_workers > 1 && !program_needs_serial_codegen ()) {
+            // The workers share one address space; without the per-thread
+            // allocator state they serialise on the allocator's lock, and
+            // without an immutable Program they corrupt its name indexes.
+            if (n_orig >= 8 && max_workers > 1 && alloc_sharded && !program_needs_serial_codegen ()) {
                 int nw = (max_workers < n_orig) ? max_workers : n_orig;
                 mt_cg_master = this;
                 mt_cg_results = new CgFuncResult[n_orig];
@@ -574,6 +581,7 @@ namespace Planc {
             }
 
             emitter.target_windows = target_windows;
+            emitter.tls_alloc = alloc_sharded;
             emit_start ();
             emit_runtime ();
         }
@@ -659,6 +667,7 @@ namespace Planc {
             // sequence, so it has to be set before any body is generated.
             emitter.target_windows = target_windows;
             emitter.rodata_bias = mt_cg_rodata_end;
+            emitter.tls_alloc = !target_planetos && !target_windows && !freestanding && !abi_stable_classes;
             symbols = new GenericArray<Symbol> ();
             debug_lines = new GenericArray<DebugLineEntry> ();
             debug_funcs = new GenericArray<DebugFunc> ();
@@ -3206,6 +3215,11 @@ namespace Planc {
                 emitter.emit_rt_lock_backoff (target_planetos || target_windows);
                 symbols.add (new Symbol ("__planc_lock_backoff", start_lb, emitter.here () - start_lb));
             }
+            if (emitter.tls_alloc) {
+                var start_tls = emitter.here ();
+                emitter.emit_rt_tls_init ();
+                symbols.add (new Symbol ("__planc_tls_init", start_tls, emitter.here () - start_tls));
+            }
             emit_panic_sym (need_bounds_panic, bounds_panic_label, "__planc_bounds_panic",
                             "planc: panic: index out of bounds\n");
             emit_panic_sym (need_mem_panic, mem_panic_label, "__planc_mem_panic",
@@ -3236,6 +3250,11 @@ namespace Planc {
 
         private void emit_start () {
             var start = emitter.here ();
+
+            // First, before anything can allocate or before rdi/rsi are loaded
+            // with argc/argv (this call clobbers both).
+            if (emitter.tls_alloc)
+                emitter.call_rel32 ("__planc_tls_init");
 
             if (main_takes_args) {
                 // Save argc ([rsp]) and argv (&[rsp + 8]) before aligning rsp.
