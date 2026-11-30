@@ -1,7 +1,8 @@
 // PlanetOS backend for doomgeneric: the equivalent of doomgeneric_<platform>.c.
 //
 // Frames are converted from 320x200 indexed colour into DG_ScreenBuffer
-// (640x400 ARGB32) and presented via Gdk.Window.present_argb32 (zero-copy
+// (640x480 ARGB32, 2x across and 6/5x down so the 4:3 picture Doom was drawn
+// for is not stretched) and presented via Gdk.Window.present_argb32 (zero-copy
 // standalone blit, or shared-surface copy under the compositor). Sound, music
 // and wipes are stubbed: the port builds with -D PLANETOS_NOSOUND.
 using GLib;
@@ -14,9 +15,10 @@ private Window? _doom_win = null;
 private int _doom_src_addr = 0;
 private uint32[]? _doom_pal = null;
 // One 640-pixel scanline (two pixels per uint64) built from the palette, then
-// copied into both destination rows. Filling 320 uint64 per source row is ~8x
-// cheaper than 1280 scattered uint32 stores, which is what made a full-frame
-// present starve the compositor under TCG.
+// copied into two or three destination rows (12/5 rows per source row, which is
+// the 2x scale plus the 6/5x aspect correction). Filling 320 uint64 per source
+// row is ~8x cheaper than 1280 scattered uint32 stores, which is what made a
+// full-frame present starve the compositor under TCG.
 private uint64[]? _doom_row64 = null;
 private int _doom_row64_addr = 0;
 private int _doom_t0 = 0;
@@ -36,7 +38,7 @@ public void DG_Init () {
         return;
     _held_keys = new uint8[MAX_HELD_KEYS];
     _held_deadlines = new int[MAX_HELD_KEYS];
-    _doom_win = Display.open_window (640, 400);
+    _doom_win = Display.open_window (640, 480);
     if (_doom_win == null) {
         print ("[doom] failed to open window\n");
         GLib.Process.exit (1);
@@ -50,7 +52,7 @@ public void DG_Init () {
         GLib.Process.exit (1);
         return;
     }
-    if (DG_ScreenBuffer == null || DG_ScreenBuffer.length < 640 * 400) {
+    if (DG_ScreenBuffer == null || DG_ScreenBuffer.length < 640 * 480) {
         print ("[doom] invalid screen buffer\n");
         win.close ();
         _doom_win = null;
@@ -79,7 +81,7 @@ public void DG_DrawFrame () {
         print (@"[doom] frame $(_doom_frames) tic=$(gametic) free=$(Sys.free_pages ())\n");
     if (_doom_win == null || _doom_src_addr == 0)
         return;
-    ((!) _doom_win).present_argb32 (_doom_src_addr, 640, 400);
+    ((!) _doom_win).present_argb32 (_doom_src_addr, 640, 480);
 }
 
 public void DG_FinishUpdate () {
@@ -107,11 +109,18 @@ public void DG_FinishUpdate () {
             uint32 col = pal[src[sr + x]];
             row[x] = ((uint64) col << 32) | (uint64) col;
         }
-        int dr = _doom_src_addr + y * 2 * row_bytes;
-        GLib.Memory.copy (dr, _doom_row64_addr, (size_t) row_bytes);
-        GLib.Memory.copy (dr + row_bytes, _doom_row64_addr, (size_t) row_bytes);
+        // Aspect correction: Doom is drawn for a 4:3 display, so a 320x200
+        // frame is 2x across and 6/5x down with square pixels (320x200 shown at
+        // 4:3 is 320x240, doubled to 640x480). Each source row therefore fills
+        // 12/5 = 2 or 3 destination rows (200 * 12/5 = 480).
+        int dy0 = (y * 12) / 5;
+        int dy1 = ((y + 1) * 12) / 5;
+        for (int dy = dy0; dy < dy1; dy++) {
+            int dr = _doom_src_addr + dy * row_bytes;
+            GLib.Memory.copy (dr, _doom_row64_addr, (size_t) row_bytes);
+        }
     }
-    ((!) _doom_win).present_argb32 (_doom_src_addr, 640, 400);
+    ((!) _doom_win).present_argb32 (_doom_src_addr, 640, 480);
 }
 
 public void DG_SleepMs (uint32 ms) {
@@ -302,7 +311,7 @@ public int main (string[] args) {
     print ("[doom] init\n");
     _doom_t0 = Sys.ticks () * 10;
     M_FindResponseFile ();
-    DG_ScreenBuffer = new uint32[640 * 400];
+    DG_ScreenBuffer = new uint32[640 * 480];
     D_DoomMain ();
     print ("[doom] loop\n");
     while (true) {

@@ -80,10 +80,12 @@ Without `-Run`, boot normally, put the WAD in the image with `-Add`, and type
 key events; `doom_platform.plan` provides those and stubs the rest:
 
 * **Frames** — `I_VideoBuffer` (320x200 indices) is expanded into
-  `DG_ScreenBuffer` (640x400 ARGB) by building one 640-pixel scanline per source
-  row and copying it twice, and then handed to the window with
-  `present_argb32`. When the window content is exactly 640x400 (the compositor
-  sizes the doom window that way) the hand-off is a single linear blit.
+  `DG_ScreenBuffer` (640x480 ARGB) by building one 640-pixel scanline per source
+  row and copying it into one or two destination rows: 2x across, 6/5x down, so
+  the 4:3 picture Doom was drawn for is not stretched by the square pixels. It
+  is then handed to the window with `present_argb32`. When the window content is
+  exactly 640x480 (the compositor sizes the doom window that way) the hand-off
+  is a single linear blit.
 * **Zone** — `Z_Malloc` returns a planc array; `Z_Free` is a no-op because the
   runtime frees by refcount, and `W_CacheLumpNum` caches each lump once.
 * **Sound/music/joystick/wipes** — built with `-D PLANETOS_NOSOUND` and stubbed.

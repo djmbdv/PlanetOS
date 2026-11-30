@@ -2381,12 +2381,13 @@ namespace Wm {
                         string ex = fw.term.want_gui_exec;
                         string tt = fw.term.want_gui_title;
                         fw.term.want_gui_exec = "";
-                        // Doom presents 640x400 and the client surface is the
-                        // window minus the chrome, so ask for exactly that: the
-                        // frame then lands 1:1 and the shared-surface copy is a
-                        // single linear blit instead of a per-row rescale.
+                        // Doom presents 640x480 (320x200 aspect-corrected to
+                        // 4:3) and the client surface is the window minus the
+                        // chrome, so ask for exactly that: the frame then lands
+                        // 1:1 and the shared-surface copy is a single linear
+                        // blit instead of a per-row rescale.
                         int gw = (ex == "saturn.elf") ? 720 : ((ex == "doom.elf") ? (640 + 2 * BORDER) : 560);
-                        int gh = (ex == "saturn.elf") ? 460 : ((ex == "doom.elf") ? (400 + 2 * BORDER + TITLE_H) : 380);
+                        int gh = (ex == "saturn.elf") ? 460 : ((ex == "doom.elf") ? (480 + 2 * BORDER + TITLE_H) : 380);
                         launch_gui_app (ex, tt, gw, gh);
                     }
                     damage_window (fw.id);

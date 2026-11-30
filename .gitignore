@@ -23,6 +23,9 @@
 __pycache__/
 *.pyc
 
+# Doom port: the IWAD is downloaded, never committed (see ports/doom/README.md)
+/freedoom1.wad
+
 # c2vala: third-party corpus fetched on demand
 tools/c2vala_tests/cases/jsmn/jsmn.h
 tools/c2vala/build/

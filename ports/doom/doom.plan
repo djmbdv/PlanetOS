@@ -11158,7 +11158,7 @@ void I_InitGraphics () {
     s_Fb.blue = new FB_BitField ();
     s_Fb.transp = new FB_BitField ();
     s_Fb.xres = (uint32) 640;
-    s_Fb.yres = (uint32) 400;
+    s_Fb.yres = (uint32) 480;
     s_Fb.xres_virtual = s_Fb.xres;
     s_Fb.yres_virtual = s_Fb.yres;
     gfxmodeparm = M_CheckParmWithArgs ("-gfxmode", 1);
@@ -25743,7 +25743,15 @@ void R_StoreWallRange (int start, int stop) {
     linedef = curline.linedef;
     linedef.flags |= (int16) 256;
     rw_normalangle = (curline.angle + ((uint32) 0x40000000));
-    offsetangle = (uint32) (int.abs ((int) ((rw_normalangle - ((uint32) rw_angle1)))));
+    // C's abs(rw_normalangle-rw_angle1) relies on a 32-bit int: the unsigned
+    // difference wraps and abs() of the signed view gives the smaller angle.
+    // planc's int is 64-bit, so the same cast would keep the full unsigned
+    // value and clamp to ANG90 for any line behind the view, flattening every
+    // rw_distance to ~0. Negate in uint32 instead.
+    offsetangle = (rw_normalangle - ((uint32) rw_angle1));
+    if (offsetangle > ((uint32) 0x80000000)) {
+        offsetangle = ((uint32) 0 - offsetangle);
+    }
     if (offsetangle > ((uint32) 0x40000000)) {
         offsetangle = (uint32) 0x40000000;
     }
