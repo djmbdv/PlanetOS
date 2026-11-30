@@ -28,6 +28,7 @@ $HERE/src/dwarf.plan
 $HERE/src/elf.vala
 $HERE/src/spirv.vala
 $HERE/src/opt.vala
+$HERE/src/pe.plan
 $HERE/src/elem_layout.plan $HERE/src/effects.plan $HERE/src/puzzle_ra.vala
 $HERE/src/codegen.vala
 $HERE/src/main.vala
