@@ -2237,17 +2237,8 @@ namespace Planc {
 
             // Small/medium class 0..7: acquire allocator spinlock [rbx + 96]
             bind (l_found_class);
-            var l_alloc_lock = new_label ();
             var l_alloc_locked = new_label ();
-            bind (l_alloc_lock);
-            // mov eax, 1; xchg [rbx + 96], eax; test eax, eax; je l_alloc_locked
-            code.u8 (0xB8); code.u32le (1);
-            code.u8 (0x87); code.u8 (0x43); code.u8 (0x60);
-            code.u8 (0x85); code.u8 (0xC0);
-            branch (BranchKind.JE, l_alloc_locked);
-            // pause                           F3 90
-            code.u8 (0xF3); code.u8 (0x90);
-            branch (BranchKind.JMP, l_alloc_lock);
+            emit_spin_acquire (Reg.RBX, 0x60, l_alloc_locked);
             bind (l_alloc_locked);
 
             // Check free_lists[rcx]
@@ -2699,17 +2690,8 @@ namespace Planc {
             code.u8 (0x83); code.u8 (0xF9); code.u8 (0x08);
             branch (BranchKind.JAE, l_push_large);
             // Acquire allocator spinlock [rdx + 96]
-            var l_unref_lock = new_label ();
             var l_unref_locked = new_label ();
-            bind (l_unref_lock);
-            // mov eax, 1; xchg [rdx + 96], eax; test eax, eax; je l_unref_locked
-            code.u8 (0xB8); code.u32le (1);
-            code.u8 (0x87); code.u8 (0x42); code.u8 (0x60);
-            code.u8 (0x85); code.u8 (0xC0);
-            branch (BranchKind.JE, l_unref_locked);
-            // pause
-            code.u8 (0xF3); code.u8 (0x90);
-            branch (BranchKind.JMP, l_unref_lock);
+            emit_spin_acquire (Reg.RDX, 0x60, l_unref_locked);
             bind (l_unref_locked);
 
             // Push block onto free_lists[rcx]
@@ -2727,15 +2709,8 @@ namespace Planc {
             // Blocks above 4096 bytes (class byte 255) go on a single LIFO list
             // so their pages can be handed out again; the page count stored at
             // [+12] is what the allocator matches against.
-            var l_large_lock = new_label ();
             var l_large_locked = new_label ();
-            bind (l_large_lock);
-            code.u8 (0xB8); code.u32le (1);
-            code.u8 (0x87); code.u8 (0x42); code.u8 (0x60);
-            code.u8 (0x85); code.u8 (0xC0);
-            branch (BranchKind.JE, l_large_locked);
-            code.u8 (0xF3); code.u8 (0x90);
-            branch (BranchKind.JMP, l_large_lock);
+            emit_spin_acquire (Reg.RDX, 0x60, l_large_locked);
             bind (l_large_locked);
             code.u8 (0x48); code.u8 (0x8B); code.u8 (0x82); code.u32le (104); // mov rax, [rdx + 104]
             code.u8 (0x48); code.u8 (0x89); code.u8 (0x47); code.u8 (0x08);   // mov [rdi + 8], rax
@@ -5044,18 +5019,80 @@ namespace Planc {
         }
 
         // void __planc_spin_lock(int[] lock_arr rdi)
+        // void __planc_lock_backoff(void)
+        //
+        // Called by an acquire loop after a bounded run of `pause` attempts.
+        // `sched_yield` hands the core to whoever holds the lock, instead of
+        // leaving every waiter spinning on the lock's cache line: measured on
+        // the compiler's own sources, 28 workers spent 1136 s of CPU to finish
+        // in 50 s of wall time, where one worker needs 6.6 s. Every
+        // caller-saved register is preserved because the acquire sites keep
+        // live values in rcx/rdx/r8-r11 across the attempt.
+        public void emit_rt_lock_backoff (bool disable) {
+            if (disable) {
+                ret ();
+                return;
+            }
+            push_reg (Reg.RAX);
+            push_reg (Reg.RCX);
+            push_reg (Reg.RDX);
+            push_reg (Reg.RSI);
+            push_reg (Reg.RDI);
+            push_reg (Reg.R8);
+            push_reg (Reg.R9);
+            push_reg (Reg.R10);
+            push_reg (Reg.R11);
+            mov_eax (24); // sched_yield
+            syscall ();
+            pop_reg (Reg.R11);
+            pop_reg (Reg.R10);
+            pop_reg (Reg.R9);
+            pop_reg (Reg.R8);
+            pop_reg (Reg.RDI);
+            pop_reg (Reg.RSI);
+            pop_reg (Reg.RDX);
+            pop_reg (Reg.RCX);
+            pop_reg (Reg.RAX);
+            ret ();
+        }
+
+        // Acquires the 32-bit lock word at [base + disp], branching to `acquired`
+        // once it holds it. Test-and-test-and-set: a waiter first reads the word
+        // (shared cache line, no traffic) and only attempts `xchg` when it looks
+        // free; after 64 failed attempts it yields. r11d is the attempt counter
+        // and eax the scratch value, both caller-saved and dead at every call
+        // site that uses this.
+        private void emit_spin_acquire (Reg rb, int disp, Label acquired) {
+            var l_retry = new_label ();
+            var l_spin = new_label ();
+            var l_pause = new_label ();
+            int modrm = 0x40 | ((int) rb & 7); // mod=01 (disp8), reg=000 (eax)
+            code.u8 (0x45); code.u8 (0x31); code.u8 (0xDB); // xor r11d, r11d
+            bind (l_retry);
+            code.u8 (0x8B); code.u8 ((uint8) modrm); code.u8 ((uint8) disp); // mov eax, [rb+disp]
+            code.u8 (0x85); code.u8 (0xC0);                                  // test eax, eax
+            branch (BranchKind.JNE, l_spin);
+            code.u8 (0xB8); code.u32le (1);                                  // mov eax, 1
+            code.u8 (0x87); code.u8 ((uint8) modrm); code.u8 ((uint8) disp); // xchg [rb+disp], eax
+            code.u8 (0x85); code.u8 (0xC0);                                  // test eax, eax
+            branch (BranchKind.JE, acquired);
+            bind (l_spin);
+            code.u8 (0x41); code.u8 (0xFF); code.u8 (0xC3);                  // inc r11d
+            code.u8 (0x41); code.u8 (0x83); code.u8 (0xFB); code.u8 (64);    // cmp r11d, 64
+            branch (BranchKind.JB, l_pause);
+            code.u8 (0x45); code.u8 (0x31); code.u8 (0xDB);                  // xor r11d, r11d
+            call_rel32 ("__planc_lock_backoff");
+            branch (BranchKind.JMP, l_retry);
+            bind (l_pause);
+            code.u8 (0xF3); code.u8 (0x90);                                  // pause
+            branch (BranchKind.JMP, l_retry);
+        }
+
         public void emit_rt_spin_lock () {
-            var l_loop = new_label ();
             var l_ret = new_label ();
             code.u8 (0x48); code.u8 (0x85); code.u8 (0xFF);
             branch (BranchKind.JE, l_ret);
-            bind (l_loop);
-            code.u8 (0xB8); code.u32le (1);
-            code.u8 (0x87); code.u8 (0x47); code.u8 (0x10); // xchg [rdi + 16], eax
-            code.u8 (0x85); code.u8 (0xC0);
-            branch (BranchKind.JE, l_ret);
-            code.u8 (0xF3); code.u8 (0x90); // pause
-            branch (BranchKind.JMP, l_loop);
+            emit_spin_acquire (Reg.RDI, 0x10, l_ret);
             bind (l_ret);
             ret ();
         }

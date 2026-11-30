@@ -3199,6 +3199,13 @@ namespace Planc {
                 emitter.emit_rt_spin_unlock ();
                 symbols.add (new Symbol ("__planc_spin_unlock", start, emitter.here () - start));
             }
+            // Emitted unconditionally: every acquire loop can reach it, and it is
+            // a handful of bytes plus a yield.
+            {
+                var start_lb = emitter.here ();
+                emitter.emit_rt_lock_backoff (target_planetos || target_windows);
+                symbols.add (new Symbol ("__planc_lock_backoff", start_lb, emitter.here () - start_lb));
+            }
             emit_panic_sym (need_bounds_panic, bounds_panic_label, "__planc_bounds_panic",
                             "planc: panic: index out of bounds\n");
             emit_panic_sym (need_mem_panic, mem_panic_label, "__planc_mem_panic",

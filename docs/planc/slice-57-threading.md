@@ -78,19 +78,64 @@ workers, 0 in 10 at 1 worker.
   `Codegen.program_needs_serial_codegen ()` also checks for generic function
   templates. A program that uses either keeps the single-threaded path even
   when `--threads>1` is asked for, so the mutation above cannot happen.
+- The acquire loops (allocator, `unref` free list, large-block list and
+  `lock (obj)`) are test-and-test-and-set with a bounded pause and a
+  `sched_yield` backoff (`__planc_lock_backoff`) instead of a bare `xchg`/`pause`
+  spin, so a waiter that loses stops hammering the lock's cache line.
 - Verified: `planc/tests/run.sh` 353/353; fixed-point bootstrap
   `sha256(planc2) == sha256(planc3)`; `--threads=28` is deterministic across runs
   (but produces a different, equally valid image: the per-worker emitters
   intern strings privately, so `.rodata` differs from the serial build).
 
-## Next, in order
+Effect of the backoff alone, same self-compile:
 
-1. **Shard the allocator** (per-thread free lists and slabs). This is what makes
-   `--threads>1` worth having; the measurement above says a working 28-worker
-   path would finish the self-compile in about a second of wall time.
-2. **Freeze the `Program` before the workers start** instead of falling back to
+| Workers | before | after |
+|---|---|---|
+| 1 | 6.6 s / 6.6 s CPU | 6.6 s / 6.6 s CPU |
+| 4 | 24.1 s / 93 s | 20.5 s / 79 s |
+| 8 | 41.0 s / 315 s | 28.7 s / 208 s |
+| 28 | 50.6 s / 1136 s | 34.5 s / 700 s |
+
+29 % less wall time and 38 % less CPU at 28 workers, with nothing changed on the
+serial path. It is not enough: the workers still serialise on one lock, so more
+threads still means less throughput. That needs the allocator to stop being a
+single object.
+
+## Next: per-thread allocator state (not done)
+
+The state layout is already the right one, so it does not have to be rewritten —
+it has to be *moved*. Keep every offset in the 112-byte block (free lists at
++32, lock at +96, large list at +104) and give each thread its own copy, reached
+through a thread-local pointer:
+
+```
+// per-thread page, mmap(4096) at thread start
+fs:0x00  qword  ->  this thread's 112-byte state block
+```
+
+Every `lea rbx, [rip + alloc_bss]` becomes `mov rbx, fs:[0]` (`64 48 8B 1C 25 00
+00 00 00`) and nothing else in `__planc_alloc` / `__planc_unref` changes. Setup is
+one `arch_prctl(ARCH_SET_FS = 0x1002, page)` in `_start` and in the thread
+trampoline; a fresh `mmap` page is zeroed, so the block starts free.
+
+Points to settle before shipping it:
+
+- `--check-leaks` counts live blocks through the shared header, so the counters
+  have to stay global, or the report becomes per-thread and therefore
+  approximate. Keeping them global means a second base register in the two hot
+  functions.
+- PlanetOS and PE keep the BSS state (no such TLS), and the freestanding target
+  keeps its static heap, so the two layouts must coexist behind the same helper.
+- A failure of `mmap`/`arch_prctl` at thread start has to have a defined
+  behaviour rather than a null `fs`.
+
+This is the work that makes `--threads>1` pay, and it is a slice of its own.
+
+## After that
+
+1. **Freeze the `Program` before the workers start** instead of falling back to
    serial: pre-instantiate generic functions and pre-synthesize tuple structs,
    then assert that nothing appends while the workers run.
-3. Only then raise the default. Note that step 1 also fixes the 4× CPU overhead
+2. Only then raise the default. Note that step 1 also fixes the 4× CPU overhead
    the GLib build pays, so the honest target is "faster than `valac` in both wall
    and CPU time", not just the former.
