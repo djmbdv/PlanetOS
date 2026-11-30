@@ -9,8 +9,6 @@ using GLib;
 using Planet;
 using Gdk;
 
-private const int MAX_HELD_KEYS = 16;
-
 private Window? _doom_win = null;
 private int _doom_src_addr = 0;
 private uint32[]? _doom_pal = null;
@@ -23,8 +21,6 @@ private uint64[]? _doom_row64 = null;
 private int _doom_row64_addr = 0;
 private int _doom_t0 = 0;
 private int _last_present_tick = -10;
-private uint8[]? _held_keys = null;
-private int[]? _held_deadlines = null;
 private int _mouse_dx = 0;
 private int _mouse_dy = 0;
 private int _mouse_btn = 0;
@@ -36,8 +32,6 @@ private bool _has_mouse_pos = false;
 public void DG_Init () {
     if (_doom_win != null)
         return;
-    _held_keys = new uint8[MAX_HELD_KEYS];
-    _held_deadlines = new int[MAX_HELD_KEYS];
     _doom_win = Display.open_window (640, 480);
     if (_doom_win == null) {
         print ("[doom] failed to open window\n");
@@ -77,8 +71,6 @@ public int _doom_frames = 0;
 
 public void DG_DrawFrame () {
     _doom_frames++;
-    if (_doom_frames % 25 == 0)
-        print (@"[doom] frame $(_doom_frames) tic=$(gametic) free=$(Sys.free_pages ())\n");
     if (_doom_win == null || _doom_src_addr == 0)
         return;
     ((!) _doom_win).present_argb32 (_doom_src_addr, 640, 480);
@@ -91,8 +83,6 @@ public void DG_FinishUpdate () {
     }
     _last_present_tick = now_tick;
     _doom_frames++;
-    if (_doom_frames % 25 == 0)
-        print (@"[doom] frame $(_doom_frames) tic=$(gametic) free=$(Sys.free_pages ())\n");
     if (_doom_win == null || _doom_pal == null || I_VideoBuffer == null || DG_ScreenBuffer == null)
         return;
     var pal = (!) _doom_pal;
@@ -153,26 +143,6 @@ private uint8 map_doom_key (uint kv) {
     return (uint8) (kv & 0xFF);
 }
 
-private void track_held_key (uint8 k, int deadline_ms) {
-    if (_held_keys == null || _held_deadlines == null || k == 0)
-        return;
-    var keys = (!) _held_keys;
-    var deadlines = (!) _held_deadlines;
-    int free_slot = -1;
-    for (int i = 0; i < MAX_HELD_KEYS; i++) {
-        if (keys[i] == k) {
-            deadlines[i] = deadline_ms;
-            return;
-        }
-        if (keys[i] == 0 && free_slot < 0)
-            free_slot = i;
-    }
-    if (free_slot >= 0) {
-        keys[free_slot] = k;
-        deadlines[free_slot] = deadline_ms;
-    }
-}
-
 public int DG_GetKey (int[] pressed, uint8[] key) {
     if (_doom_win == null)
         return 0;
@@ -182,16 +152,14 @@ public int DG_GetKey (int[] pressed, uint8[] key) {
         GLib.Process.exit (0);
         return 0;
     }
-    int now_ms = (int) DG_GetTicksMs ();
     while (true) {
         var ev = win.poll_event ();
         if (ev.type == EventType.NONE)
             break;
-        if (ev.type == EventType.KEY_PRESS) {
+        if (ev.type == EventType.KEY_PRESS || ev.type == EventType.KEY_RELEASE) {
             uint8 k = map_doom_key ((uint) ev.keyval);
             if (k != 0) {
-                track_held_key (k, now_ms + 180);
-                pressed[0] = 1;
+                pressed[0] = (ev.type == EventType.KEY_PRESS) ? 1 : 0;
                 key[0] = k;
                 return 1;
             }
@@ -209,19 +177,11 @@ public int DG_GetKey (int[] pressed, uint8[] key) {
             _last_mx = ev.x;
             _last_my = ev.y;
             _has_mouse_pos = true;
-        }
-    }
-    if (_held_keys != null && _held_deadlines != null) {
-        var keys = (!) _held_keys;
-        var deadlines = (!) _held_deadlines;
-        for (int i = 0; i < MAX_HELD_KEYS; i++) {
-            if (keys[i] != 0 && now_ms >= deadlines[i]) {
-                pressed[0] = 0;
-                key[0] = keys[i];
-                keys[i] = 0;
-                deadlines[i] = 0;
-                return 1;
-            }
+        } else if (ev.type == EventType.ENTER_NOTIFY || ev.type == EventType.LEAVE_NOTIFY
+                   || ev.type == EventType.FOCUS_OUT) {
+            // The pointer may have moved while it was outside the window, so the
+            // next sample must not be reported as a delta from the stale one.
+            _has_mouse_pos = false;
         }
     }
     return 0;

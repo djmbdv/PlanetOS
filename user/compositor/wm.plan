@@ -633,6 +633,8 @@ namespace Wm {
                         had_motion = false;
                     }
                     key_press_mod (ev.keyval, mods);
+                } else if (ev.type == EventType.KEY_RELEASE) {
+                    key_release_mod (ev.keyval, mods);
                 } else if (ev.type == EventType.BUTTON_PRESS) {
                     if (had_motion) {
                         pointer_motion (mot_x, mot_y);
@@ -2395,7 +2397,7 @@ namespace Wm {
                 }
             }
             if (fw != null && fw.kind == Kind.EXT) {
-                fw.push_ext_event (1, k, m, 0);
+                fw.push_ext_event (SharedSurface.EV_KEY, k, m, 1);
                 return;
             }
             if (k == 'q' || k == 'Q') {
@@ -2443,6 +2445,14 @@ namespace Wm {
             if (k == 0x82 || k == 'j') { move_by (focused_id, 0, MOVE_STEP); return; }
             if (k == 0x83 || k == 'h') { move_by (focused_id, -MOVE_STEP, 0); return; }
             if (k == 0x84 || k == 'l') { move_by (focused_id, MOVE_STEP, 0); return; }
+        }
+
+        // Releases only matter to shared-surface clients; every accelerator and
+        // widget above reacts to the press alone.
+        public void key_release_mod (int k, int m) {
+            var fw = find (focused_id);
+            if (fw != null && fw.kind == Kind.EXT)
+                fw.push_ext_event (SharedSurface.EV_KEY, k, m, 0);
         }
 
         // --- shader ---------------------------------------------------

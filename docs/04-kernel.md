@@ -279,7 +279,7 @@ The two I/O contracts of [08](08-io-data-path.md) decide the interface. Byte dev
 |---|---|---|---|
 | UART 1650 | kernel log, `/dev/serial0` | A: byte stream | implemented; user handle through devfs (B1), readiness-driven `cat` (B2) |
 | Framebuffer + 8×16 font | text console | kernel-only | implemented |
-| PS/2 keyboard | shell input | A: raw scancodes after B2, ASCII via `SYS_READ_KEY` meanwhile | implemented |
+| PS/2 keyboard | shell input | A: raw scancodes after B2, ASCII via `SYS_READ_KEY` meanwhile (a release comes back as `-(ch + 0x100)`, so text consumers can ignore negatives) | implemented |
 | PCI enumeration | discover virtio | kernel | implemented |
 | ATA PIO | disk (legacy) | B: validated ring, PIO fallback | implemented, polled |
 | virtio-blk | disk | B: validated ring | implemented, completion by MSI-X |

@@ -15,7 +15,8 @@ namespace Gdk {
         DELETE_EVENT,
         // Appended so the numeric values of the existing types (which cross the
         // dlib boundary) do not shift.
-        DROP
+        DROP,
+        KEY_RELEASE
     }
 
     /**

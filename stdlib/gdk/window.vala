@@ -964,7 +964,8 @@ namespace Gdk {
             int32 p3 = ev_q[base_i + 3];
             ev_q_pos++;
             if (etype == SharedSurface.EV_KEY) {
-                ev.type = EventType.KEY_PRESS;
+                // p3 carries the key direction: 1 = press, 0 = release.
+                ev.type = (p3 != 0) ? EventType.KEY_PRESS : EventType.KEY_RELEASE;
                 ev.keyval = p1;
                 ev.state = (uint8) p2;
             } else if (etype == SharedSurface.EV_PRESS) {
@@ -1119,6 +1120,13 @@ namespace Gdk {
             if (composited ())
                 return poll_comp_event ();
             int key = Sys.read_key ();
+            // Releases arrive negated past -0x100 (see SYS_READ_KEY).
+            if (key <= -0x100) {
+                ev.type = EventType.KEY_RELEASE;
+                ev.keyval = -key - 0x100;
+                ev.state = cur_mask;
+                return ev;
+            }
             if (key > 0) {
                 ev.type = EventType.KEY_PRESS;
                 ev.keyval = key;

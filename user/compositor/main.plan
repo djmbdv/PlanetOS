@@ -399,7 +399,7 @@ private int self_test_run (Compositor comp) {
             wkw2.push_ext_event (SharedSurface.EV_MOTION, 3, 4, 0);
             check (Unsafe.peek32 (wkshm + SharedSurface.OFF_EV_SEQ) == 1, "wake-motion-coalesced");
             check (Unsafe.peek32 (wkshm + SharedSurface.OFF_EV_WAKE) == 2, "wake-coalesced-bumped");
-            wkw2.push_ext_event (SharedSurface.EV_KEY, 'k', 0, 0);
+            wkw2.push_ext_event (SharedSurface.EV_KEY, 'k', 0, 1);
             check (Unsafe.peek32 (wkshm + SharedSurface.OFF_EV_SEQ) == 2, "wake-key-queued");
             check (Unsafe.peek32 (wkshm + SharedSurface.OFF_EV_WAKE) == 3, "wake-key-bumped");
             // A stale predicate returns at once (the word already moved): this

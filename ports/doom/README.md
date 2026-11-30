@@ -91,7 +91,10 @@ key events; `doom_platform.plan` provides those and stubs the rest:
   runtime frees by refcount, and `W_CacheLumpNum` caches each lump once.
 * **Sound/music/joystick/wipes** — built with `-D PLANETOS_NOSOUND` and stubbed.
 * **Keys** — `DG_GetKey` maps GDK keyvals to Doom key codes (arrows, use, fire,
-  run, enter, escape).
+  run, enter, escape) and reports both edges: presses and releases come from
+  `EventType.KEY_PRESS`/`KEY_RELEASE`, so a held key keeps moving for as long as
+  it is held. Mouse motion is accumulated into deltas and posted as one
+  `ev_mouse` per tic.
 
 ## Port notes
 

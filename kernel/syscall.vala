@@ -881,7 +881,7 @@ namespace Planet.Kernel {
                     Vmm.unmap_user_4k (ucr3, a0);
                 }
                 return 0;
-            case 5: // SYS_READ_KEY() -> ASCII char or -1
+            case 5: // SYS_READ_KEY() -> ASCII char, -(char+0x100) on release, or -1
                 int in_fd = Sched.get_stdio_in ();
                 if (in_fd > 2 && fd_check (in_fd, R_READ) == 0) {
                     int slot = handle_slot (in_fd);
@@ -906,9 +906,12 @@ namespace Planet.Kernel {
                     int sc = Keyboard.poll_scancode ();
                     if (sc == -1)
                         break;
-                    int ch = Keyboard.scancode_to_ascii (sc);
+                    bool down = true;
+                    int ch = Keyboard.decode_scancode (sc, out down);
+                    // Releases are reported as -(ch + 0x100) so callers that
+                    // only want typed text keep ignoring negative returns.
                     if (ch != 0)
-                        return ch;
+                        return down ? ch : -(ch + 0x100);
                 }
                 return serial_try_read ();
             case 6: // SYS_OPEN(name_ptr, name_len)
