@@ -35,7 +35,7 @@ if (-not $NoBuild) {
     $srcs = @(
         'planetrt\boot_limine.vala', 'planetrt\serial.vala',
         'kernel\layout.vala', 'kernel\klog.vala', 'kernel\cpu.vala', 'kernel\vga.vala',
-        'kernel\fb.vala', 'kernel\pmm.vala', 'kernel\vmm.vala', 'kernel\acpi.vala', 'kernel\fbcon.vala',
+        'kernel\fb.vala', 'kernel\pmm.vala', 'kernel\vmm.vala', 'kernel\acpi.vala', 'kernel\memmap.vala', 'kernel\fbcon.vala',
         'kernel\limine.vala', 'kernel\console_font.vala', 'kernel\virtio_gpu.vala',
         'kernel\virtio_blk.vala', 'kernel\virtio_net.vala', 'kernel\env.vala',
         'kernel\ramfs.plan', 'kernel\keyboard.vala', 'kernel\rtc.vala', 'kernel\mouse.vala',

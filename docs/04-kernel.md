@@ -10,11 +10,14 @@ The only thing that is not generated code is the `planc` assembler, which encode
 
 ### 2.1 Limine protocol
 
-> **Implemented today:** the kernel boots through a Multiboot1 a.out-kludge
-> header ([planetrt/boot_mb2.vala](../planetrt/boot_mb2.vala)) loaded by
-> `qemu -kernel`, with a 1 GiB identity map and `mem_upper` as the only memory
-> source. Limine/Multiboot2 and the requests below are the target of phase 0/1
-> in [10](10-hardware-roadmap.md); until then this section is design, not state.
+> **Implemented today:** both paths work. `qemu -kernel` uses the Multiboot1
+> a.out-kludge header ([planetrt/boot_mb2.vala](../planetrt/boot_mb2.vala)) and
+> its `mmap` (falling back to `mem_upper` when the map is absent); UEFI uses
+> [planetrt/boot_limine.vala](../planetrt/boot_limine.vala) and Limine's
+> `memmap`. Both feed [kernel/memmap.vala](../kernel/memmap.vala) and the frame
+> allocator takes its usable ranges from there (1 GiB identity map and
+> `MAX_BYTES = 1 GiB` are still hard limits; see F1 in
+> [10](10-hardware-roadmap.md) §5.8).
 
 The Limine protocol is used through four requests:
 

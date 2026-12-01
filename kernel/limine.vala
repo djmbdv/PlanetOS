@@ -49,8 +49,63 @@ namespace Planet.Kernel {
         private static int lm_fb_pitch = 0;
         private static int lm_fb_ready = 0;
         private static uint64 lm_hhdm_value = 0;
+        private static uint64 lm_memmap = 0;
 
         public static bool has_hhdm () { return lm_hhdm != 0; }
+
+        // --- usable physical ranges, for the frame allocator -----------------
+        // Limine's memmap is the only source that distinguishes firmware,
+        // ACPI, MMIO and usable RAM; `mem_upper` cannot. The response stays
+        // valid for the lifetime of the kernel, so the allocator walks it
+        // directly instead of copying it into a fixed window.
+        public static int usable_count () {
+            if (lm_memmap == 0)
+                return 0;
+            uint64 count = lm_rd64 (lm_memmap + 8);
+            uint64 entries = lm_rd64 (lm_memmap + 16);
+            int n = 0;
+            uint64 i = 0;
+            while (i < count) {
+                uint64 e = lm_rd64 (entries + i * 8);
+                if (lm_rd64 (e + 16) == 0 && lm_rd64 (e + 8) > 0)
+                    n = n + 1;
+                i = i + 1;
+            }
+            return n;
+        }
+
+        public static uint64 usable_base (int index) {
+            uint64 e = usable_entry (index);
+            if (e == 0)
+                return 0;
+            return lm_rd64 (e);
+        }
+
+        public static uint64 usable_len (int index) {
+            uint64 e = usable_entry (index);
+            if (e == 0)
+                return 0;
+            return lm_rd64 (e + 8);
+        }
+
+        private static uint64 usable_entry (int index) {
+            if (lm_memmap == 0 || index < 0)
+                return 0;
+            uint64 count = lm_rd64 (lm_memmap + 8);
+            uint64 entries = lm_rd64 (lm_memmap + 16);
+            int n = 0;
+            uint64 i = 0;
+            while (i < count) {
+                uint64 e = lm_rd64 (entries + i * 8);
+                if (lm_rd64 (e + 16) == 0 && lm_rd64 (e + 8) > 0) {
+                    if (n == index)
+                        return e;
+                    n = n + 1;
+                }
+                i = i + 1;
+            }
+            return 0;
+        }
 
         private static void halt_now () {
             while (true) {
@@ -151,6 +206,8 @@ namespace Planet.Kernel {
             // limine_hhdm_response: {revision, offset}
             uint64 hhdm = lm_rd64 (hhdm_resp + 8);
             lm_hhdm = 1;
+            lm_memmap = memmap_resp;
+            MemMap.set_response (memmap_resp);
             // Firmware tables often live above the 1 GiB identity map; the ACPI
             // parser reads them through the direct map from here on.
             Acpi.set_hhdm (hhdm);

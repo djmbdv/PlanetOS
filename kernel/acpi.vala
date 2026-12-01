@@ -95,29 +95,54 @@ namespace Planet.Kernel {
             return pa;
         }
 
+        // Every reader checks the mapping first: firmware tables can sit above the
+        // low identity map, on a page the bootloader's HHDM did not cover, and a
+        // stray dereference there kills the boot.
         private static int rd8 (uint64 pa) {
+            if (!readable (pa, 1)) {
+                acpi_skipped = true;
+                return 0;
+            }
             return acpi_rd8 (ptr (pa));
         }
 
         private static int rd16 (uint64 pa) {
+            if (!readable (pa, 2)) {
+                acpi_skipped = true;
+                return 0;
+            }
             uint64 p = ptr (pa);
             return (acpi_rd8 (p) & 0xFF) | ((acpi_rd8 (p + 1) & 0xFF) << 8);
         }
 
         private static int rd32 (uint64 pa) {
+            if (!readable (pa, 4)) {
+                acpi_skipped = true;
+                return 0;
+            }
             return acpi_rd32 (ptr (pa));
         }
 
         private static uint64 rd64 (uint64 pa) {
+            if (!readable (pa, 8)) {
+                acpi_skipped = true;
+                return 0;
+            }
             return acpi_rd64 (ptr (pa));
         }
 
+        // A read is only safe when the byte is inside the low identity map or inside
+        // memory the bootloader's direct map is guaranteed to cover. Firmware tables
+        // above 1 GiB sometimes sit in ACPI/NVS regions that are not mapped, and a
+        // stray dereference there kills the boot (docs/10 §4.2).
         private static bool readable (uint64 addr, int len) {
             if (addr == 0 || len <= 0)
                 return false;
             if (addr + (uint64) len <= IDENT_LIMIT)
                 return true;
-            return acpi_hhdm != 0;
+            if (acpi_hhdm == 0)
+                return false;
+            return MemMap.covers_usable (addr, (uint64) len);
         }
 
         private static bool checksum_ok (uint64 addr, int len) {

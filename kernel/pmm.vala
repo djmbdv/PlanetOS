@@ -55,6 +55,8 @@ namespace Planet.Kernel {
         private static int pmm_total_frames = 0;
         private static int pmm_free_count = 0;
         private static int pmm_double_free_count = 0;
+        private static int pmm_ram_bytes = 0;
+        private static int pmm_from_map = 0;
         private const int PAGE_SIZE = 4096;
         private const int MAX_BYTES = 0x40000000;  // 1 GiB cap (262144 frames)
         private const int MAX_FRAMES = MAX_BYTES / PAGE_SIZE;
@@ -198,6 +200,46 @@ namespace Planet.Kernel {
             }
         }
 
+        // Adds one usable physical range, clipped to the frame cap and to the
+        // windows this kernel keeps out of the pool (8-16 MiB user images,
+        // 24-32 MiB shared .dlibs), as frames.
+        private static void add_usable_range (uint64 rbase, uint64 len) {
+            if (len == 0)
+                return;
+            uint64 lo = rbase;
+            uint64 hi = rbase + len;
+            if (hi > MAX_BYTES)
+                hi = MAX_BYTES;
+            if (lo < KernelLayout.RESERVED_END)
+                lo = KernelLayout.RESERVED_END;
+            if (lo >= hi)
+                return;
+            uint64 win1_lo = 0x800000;
+            uint64 win1_hi = 0x1000000;
+            uint64 win2_lo = 0x1800000;
+            uint64 win2_hi = 0x2000000;
+            if (hi <= win1_lo || lo >= win2_hi) {
+                add_free_frames (lo, hi);
+                return;
+            }
+            if (lo < win1_lo)
+                add_free_frames (lo, win1_lo);
+            uint64 s1 = (lo > win1_hi) ? lo : win1_hi;
+            uint64 e1 = (hi < win2_lo) ? hi : win2_lo;
+            if (s1 < e1)
+                add_free_frames (s1, e1);
+            uint64 s2 = (lo > win2_hi) ? lo : win2_hi;
+            if (s2 < hi)
+                add_free_frames (s2, hi);
+        }
+
+        private static void add_free_frames (uint64 lo, uint64 hi) {
+            int first = (int) ((lo + 0xFFF) / PAGE_SIZE);
+            int last = (int) (hi / PAGE_SIZE);
+            if (first < last)
+                add_free_range (first, last);
+        }
+
         public static void init () {
             int mb = mmio_read32 (KernelLayout.MB_INFO);
             int mem_bytes = 0x2000000; // default 32 MiB fallback
@@ -215,6 +257,14 @@ namespace Planet.Kernel {
 
             pmm_total_frames = mem_bytes / PAGE_SIZE;
             pmm_free_count = 0;
+            pmm_ram_bytes = mem_bytes;
+            pmm_from_map = 0;
+
+            // Multiboot1 carries the map too (bit 6 of the flags): use it when
+            // there is no Limine response, so both boot paths feed the same
+            // allocator from the same kind of source.
+            if (mb != 0 && (mmio_read32 (mb) & 0x40) != 0)
+                MemMap.set_multiboot (mmio_read32 (mb + 48), mmio_read32 (mb + 44));
 
             // Precompute Fibonacci sizes F[0]=1, F[1]=1, F[k]=F[k-1]+F[k-2]
             mmio_write32 (FIB_BASE, 1);
@@ -234,26 +284,76 @@ namespace Planet.Kernel {
             int res_start = 0x800000 / PAGE_SIZE;
             int res_end = 0x1000000 / PAGE_SIZE;
 
-            // Add free ranges excluding reserved 8..16 MiB static userland ELF load bases
-            if (first_free < res_start) {
-                int top1 = (pmm_total_frames < res_start) ? pmm_total_frames : res_start;
-                add_free_range (first_free, top1);
-            }
-            if (pmm_total_frames > res_end) {
-                int bot2 = (first_free > res_end) ? first_free : res_end;
-                int dlib_start = 0x1800000 / PAGE_SIZE;
-                int dlib_end = 0x2000000 / PAGE_SIZE;
-                if (bot2 < dlib_start) {
-                    int top2 = (pmm_total_frames < dlib_start) ? pmm_total_frames : dlib_start;
-                    add_free_range (bot2, top2);
+            // Prefer the bootloader's memory map: it is the only source that
+            // knows which holes are firmware, ACPI or MMIO. Multiboot1 carries
+            // its own map in the info structure; `mem_upper` remains as the
+            // fallback for a loader that gives none.
+            int map_entries = MemMap.usable_count ();
+            if (map_entries > 0) {
+                pmm_from_map = 1;
+                uint64 top = 0;
+                int j = 0;
+                while (j < map_entries) {
+                    uint64 hi = MemMap.usable_base (j) + MemMap.usable_len (j);
+                    if (hi > top)
+                        top = hi;
+                    j = j + 1;
                 }
-                if (pmm_total_frames > dlib_end) {
-                    int bot3 = (bot2 > dlib_end) ? bot2 : dlib_end;
-                    add_free_range (bot3, pmm_total_frames);
+                if (top > MAX_BYTES)
+                    top = MAX_BYTES;
+                pmm_ram_bytes = (int) top;
+                pmm_total_frames = (int) (top / PAGE_SIZE);
+                int i = 0;
+                while (i < map_entries) {
+                    add_usable_range (MemMap.usable_base (i), MemMap.usable_len (i));
+                    i = i + 1;
+                }
+            } else if (MemMap.mb_count () > 0) {
+                pmm_from_map = 2;
+                int mbc = MemMap.mb_count ();
+                uint64 top = 0;
+                int j = 0;
+                while (j < mbc) {
+                    uint64 hi = MemMap.mb_base (j) + MemMap.mb_len (j);
+                    if (hi > top)
+                        top = hi;
+                    j = j + 1;
+                }
+                if (top > MAX_BYTES)
+                    top = MAX_BYTES;
+                pmm_ram_bytes = (int) top;
+                pmm_total_frames = (int) (top / PAGE_SIZE);
+                int i = 0;
+                while (i < mbc) {
+                    add_usable_range (MemMap.mb_base (i), MemMap.mb_len (i));
+                    i = i + 1;
+                }
+            } else {
+                // Add free ranges excluding reserved 8..16 MiB static userland ELF load bases
+                if (first_free < res_start) {
+                    int top1 = (pmm_total_frames < res_start) ? pmm_total_frames : res_start;
+                    add_free_range (first_free, top1);
+                }
+                if (pmm_total_frames > res_end) {
+                    int bot2 = (first_free > res_end) ? first_free : res_end;
+                    int dlib_start = 0x1800000 / PAGE_SIZE;
+                    int dlib_end = 0x2000000 / PAGE_SIZE;
+                    if (bot2 < dlib_start) {
+                        int top2 = (pmm_total_frames < dlib_start) ? pmm_total_frames : dlib_start;
+                        add_free_range (bot2, top2);
+                    }
+                    if (pmm_total_frames > dlib_end) {
+                        int bot3 = (bot2 > dlib_end) ? bot2 : dlib_end;
+                        add_free_range (bot3, pmm_total_frames);
+                    }
                 }
             }
             reserve_arena ();
+            print (@"pmm:source=$(pmm_from_map) ram_mb=$(pmm_ram_bytes >> 20) total_frames=$pmm_total_frames\n");
         }
+
+        public static bool from_map () { return pmm_from_map != 0; }
+        public static int ram_bytes () { return pmm_ram_bytes; }
 
         // Split block `frame` of `order` into 1-page leaves for the first `want` pages
         // (marked allocated) and return any remaining `F[order] - want` pages to AVAIL.

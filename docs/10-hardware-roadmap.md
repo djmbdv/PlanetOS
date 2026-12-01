@@ -148,8 +148,11 @@ Dos reglas que salieron de medir el parser:
   `0x40E`, dentro de la página 0, que `Vmm.init` desmapea a propósito. Llamarlo
   después produjo `#PF cr2=0x40e` en la primera prueba.
 - **El parser solo lee hasta 1 GiB** (`IDENT_LIMIT`), el alcance del mapa
-  identidad actual. Con `-m 8G` las tablas quedan por encima y el kernel
-  informa `acpi:ok=0` en vez de fallar; el HHDM de A′ (F1) elimina el límite.
+  identidad actual. Con `-m 2048M` las tablas quedan por encima (medido:
+  RSDP en `0x7fb7e000`, en una región ACPI que el HHDM de Limine no cubre) y el
+  kernel informa `acpi:ok=0 … skipped=1` en vez de fallar, porque `Acpi`
+  comprueba el mapa antes de cada lectura (§5.8); el mapa directo propio de A′
+  (F1) elimina el límite.
 - Las firmas en disco no son las siglas del documento: la tabla fija es
   **`FACP`** y la de APIC es **`APIC`** (`FADT`/`MADT` son los nombres en la
   especificación). Comparar contra `FADT`/`MADT` da `fadt=0 madt=0` con tablas
@@ -381,6 +384,52 @@ que quedan y que hoy producen fallos intermitentes:
 `map_user_*` sobre un `cr3` que no es el actual necesita *shootdown* (IPI en F4)
 o recarga de CR3 documentada; hoy solo hace `invlpg` si el CR3 coincide
 (`docs/paging-analysis.md`, defecto 4).
+
+### 5.8 Rebanada 1: el asignador come del mapa real (medido)
+
+`Pmm` ya no inventa la RAM a partir de `mem_upper`: [kernel/memmap.vala](../kernel/memmap.vala)
+normaliza el mapa de las dos rutas de arranque y [kernel/pmm.vala](../kernel/pmm.vala)
+construye la lista de marcos libres recorriendo esa lista.
+
+- **UEFI (Limine `memmap`).** `MemMap.set_response` guarda la respuesta;
+  `pmm:source=1`. Con `-m 1024M` → `ram_mb=1022 total_frames=261702` y
+  `pmm:free=237242` (≈926 MiB utilizables, contra 1535 marcos del modelo
+  contiguo anterior). Con `-m 2048M` → `ram_mb=1024 total_frames=262144`
+  porque el techo `MAX_BYTES` sigue en 1 GiB: los marcos por encima existen en
+  el mapa pero todavía no se usan (F1.4).
+- **Multiboot1 (`mmap` del bloque de información).** `pmm:source=2`; con
+  `-m 512M` → `ram_mb=511 total_frames=131040 pmm:free=117215`, con `-m 1024M`
+  → `ram_mb=1023 total_frames=262112 pmm:free=248287`. Si el bloque no trae
+  `mmap` (bit 6 a cero) `Pmm` cae a `mem_upper` y lo informa como `source=0`.
+- **El paso entre entradas no es el que dice la especificación.** Las entradas
+  Multiboot1 se documentan como `{size, base, len, type}` con `size=20` y paso
+  `size+4`; QEMU/SeaBIOS entrega 20 bytes por entrada, así que ese paso leía
+  basura (`size=2810351720595476`) y solo la primera entrada era válida:
+  `ram_mb=0 total_frames=159 pmm:free=0`, arranque sin memoria. `MemMap` ahora
+  deduce el paso de los datos (`mb_step`): si los bytes en `+24` parecen un
+  `size` válido usa 24, si no usa 20.
+- **Cortes que aplica el asignador.** Cada rango usable se recorta a
+  `[RESERVED_END, MAX_BYTES]` y se le restan las dos ventanas que el kernel
+  reserva (8–16 MiB para imágenes de usuario, 24–32 MiB para `.dlib`s
+  compartidos) antes de entrar en las listas buddy; el bitmap de 2 bytes por
+  marco sigue viviendo en `KernelLayout.PMM_BITMAP`. Que la ventana de `.dlib`
+  se colara se vio al comparar: sin restarla `pmm:free` daba 119263 en vez de
+  117215 con `-m 512M`, es decir 8 MiB de más en el pool.
+- **Cobertura de memoria >1 GiB (límite nuevo, medido).** Con `-m 2048M` por
+  UEFI el firmware deja el RSDP y las tablas en `0x7fb7e000`, por encima del
+  mapa identidad de 1 GiB y en una región ACPI que el HHDM de Limine no cubre:
+  el primer intento murió con `#PF … cr2=0xffff80007fb7e014` en `acpi_rd8`.
+  Ahora `Acpi.readable` solo acepta direcciones dentro del mapa identidad o
+  dentro de un rango *usable* del mapa, y cada lector (`rd8`, `rd16`, `rd32`,
+  `rd64`) lo comprueba antes de desreferenciar: `-m 2048M` arranca hasta
+  `kernel:ok` con `acpi:ok=0 … skipped=1` en vez de morir. Leer esas tablas
+  exige un mapa directo propio que cubra todo el mapa de memoria (siguiente
+  rebanada de F1, y requisito de F1.4 al subir `MAX_BYTES`).
+
+Verificación de esta rebanada (todas con `-cpu max`/`Haswell`, `accel=tcg`):
+`python tests/qemu.py` → 26/27 (`binary-ext` ya fallaba antes de la rebanada:
+el shell no llega al prompt en este entorno); `check_layout.py` sigue limpio
+(22 regiones, imagen `0x4000e8..0x4858b0`).
 
 **Aceptación.**
 
