@@ -70,7 +70,12 @@ namespace Planet.Kernel {
         public const int PD = PAGE_TABLES + 0x2000;   // 2 MiB PD entries the Vmm splits
         public const int PD3 = PAGE_TABLES + 0x3000;  // Fb framebuffer PD
         public const int GDT = PAGE_TABLES + PAGE_TABLES_SIZE;
-        public const int GDTR = GDT + 0x40;
+        // Not GDT+0x40: the 64-bit TSS descriptor is 16 bytes at GDT+0x38, so a
+        // GDTR there overwrote its upper half and gave the TSS a garbage base.
+        // `ltr` accepts that happily; the first interrupt taken from ring 3 then
+        // reads rsp0 through the bad base, raises #GP, #DF and triple faults
+        // (measured: TR base 0x104000004f00104100, docs/10 §5.11).
+        public const int GDTR = GDT + 0x50;
         public const int TSS = GDT + 0x100;
         public const int TSS_RSP0 = TSS + 4;          // kernel rsp0, rewritten per exec
         public const int GDT_TSS_SIZE = 0x200;

@@ -707,13 +707,21 @@ namespace Planet.Kernel {
             }
             mmio_write64 (KernelLayout.TSS_RSP0, KernelLayout.STACK_TOP);
             mmio_write16 (KernelLayout.TSS + 102, 104); // iomap_base
-            int tss_lo = (103 & 0xFFFF)
-                | ((KernelLayout.TSS & 0xFFFFFF) << 16)
-                | (0x89 << 40)
-                | (((KernelLayout.TSS >> 24) & 0xFF) << 56);
-            int tss_hi = (KernelLayout.TSS >> 32) & 0xFFFFFFFF;
-            mmio_write64 (KernelLayout.GDT + 0x38, tss_lo);
-            mmio_write64 (KernelLayout.GDT + 0x40, tss_hi);
+            // The descriptor is written field by field: a 64-bit fold of a 32-bit
+            // constant is not reliable in this compiler (R-37), and a wrong base
+            // here fails silently — `ltr` accepts it, and only the first
+            // exception or interrupt *from ring 3* dies, because that is when the
+            // CPU reads rsp0 through the base (measured: TR base
+            // 0x4000004f00104100, so the first timer interrupt in ring 3 raised
+            // #GP, then #DF, then a triple fault).
+            int tss = KernelLayout.TSS;
+            mmio_write16 (KernelLayout.GDT + 0x38, 103);                    // limit 15:0
+            mmio_write16 (KernelLayout.GDT + 0x3A, tss & 0xFFFF);           // base 15:0
+            mmio_write8 (KernelLayout.GDT + 0x3C, (tss >> 16) & 0xFF);      // base 23:16
+            mmio_write8 (KernelLayout.GDT + 0x3D, 0x89);                    // type: 64-bit TSS, present
+            mmio_write8 (KernelLayout.GDT + 0x3E, 0x00);                    // limit 19:16, flags
+            mmio_write8 (KernelLayout.GDT + 0x3F, (tss >> 24) & 0xFF);      // base 31:24
+            mmio_write64 (KernelLayout.GDT + 0x40, 0);                      // base 63:32: below 4 GiB
             mmio_write16 (KernelLayout.GDTR + 0, 0x4F);
             mmio_write64 (KernelLayout.GDTR + 2, KernelLayout.GDT);
             load_gdt_tss (KernelLayout.GDTR, 0x38);

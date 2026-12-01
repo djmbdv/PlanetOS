@@ -516,17 +516,51 @@ monta XFS y llega al mismo punto que el de BIOS. El disco tiene que ir por ATA
 (el driver y por tanto XFS son PIIX IDE), así que esas corridas usan
 `-Machine pc` — con `q35` no hay IDE y el arranque se queda en `xfs:mounted=0`.
 
-**Lo que sigue sin funcionar, y no es esto.** Con disco, el arranque llega a
-`kernel:ok` y el shell **no** llega al prompt: en ring 3, con `CR3` de usuario,
-la primera instrucción que se ejecuta en `0x805229` es `test byte ptr [rdx], cl`
-con `rdx` no canónico → `#GP(0)`, y la entrega de ese `#GP` vuelve a fallar
-(`check_exception old: 0xd new 0xd`) → `#DF` → triple fault, sin línea
-`[fault]` porque el manejador no llega a correr. Se reprodujo **igual sobre el
-árbol commiteado sin estos cambios** y también por Multiboot1, así que es un
-defecto previo del arranque del shell (puntero no inicializado) y no del clon
-del PML4: es el siguiente bloqueante de F1, con el `IP` y los bytes ya
-identificados. En el arnés el shell sí arranca casi siempre: `tests/qemu.py` →
-27/28 con un caso de shell distinto fallando en cada pasada.
+**El shell tardó más, pero la causa no era el clon.** Con disco, el arranque
+llegaba a `kernel:ok` y el shell no imprimía el prompt: en ring 3, en
+`0x805229` (la entrada de `banner.elf`), llegaba `#GP(0)` y su entrega volvía a
+fallar (`check_exception old: 0xd new: 0xd`) → `#DF` → triple fault, sin línea
+`[fault]` porque el manejador no llegaba a correr. Se reproducía igual sobre el
+árbol sin estos cambios y también por Multiboot1: el culpable era el descriptor
+del TSS, en §5.11.
+
+### 5.11 El TSS tenía una base basura: el GDTR caía encima de su descriptor
+
+`QEMU -d int` fue lo que lo destapó: el registro de tarea se imprimía como
+`TR =0038 4000004f00104100 …`, es decir el TSS —que vive en `0x104100`— se
+describía con una base basura en su mitad alta.
+
+[kernel/layout.vala](../kernel/layout.vala) tenía
+
+```
+GDT  = 0x104000
+GDTR = GDT + 0x40     <-- justo donde va la mitad alta del descriptor del TSS
+TSS  = GDT + 0x100
+```
+
+y el descriptor de TSS de 64 bits ocupa **16 bytes**: `GDT+0x38..0x47`.
+`Hal.init_gdt_tss` escribía el descriptor y a continuación el GDTR
+(`GDT+0x40`, límite `0x4F` + base `0x104000`), que pisaba esos 8 bytes y dejaba
+la base del TSS no canónica. `ltr` acepta ese descriptor sin quejarse, así que el
+fallo no aparece hasta que **la CPU lee `rsp0` para entrar a ring 0**, y eso solo
+pasa con la primera excepción o interrupción tomada desde ring 3: `#GP`, `#DF`,
+triple fault. De ahí que el shell arrancara "casi siempre" y fallara según cuándo
+llegaba el timer: la carrera que hacía fallar un caso distinto en cada pasada del
+arnés.
+
+Arreglo: `GDTR = GDT + 0x50` (zona libre, el TSS empieza en `GDT+0x100`) y el
+descriptor se escribe campo a campo con su mitad alta explícitamente a cero, sin
+folds de 64 bits sobre constantes de 32 (R-37). Verificado con `-d int`:
+`TR =0038 0000000000104100 00000067 …`.
+
+**Resultado medido.** Con el arreglo:
+
+- `tests/qemu.py` → **28/28** (antes 26/27 y 27/28, con un caso de shell distinto
+  fallando en cada pasada: era este mismo defecto).
+- UEFI con disco (`.\run-uefi.ps1 -Machine pc -Disk …`), 1 GiB y 2 GiB: llega al
+  banner y al prompt `PlanetOS Shell v0.2 … 🪐 :`, y se queda esperando entrada.
+  El camino UEFI ejecuta código de usuario de verdad, en ring 3, con el kernel
+  mapeado por el clon de §5.10.
 
 **Aceptación.**
 
