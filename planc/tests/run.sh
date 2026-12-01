@@ -808,6 +808,117 @@ else
     fi
 fi
 
+echo "== stdlib_str_rt =="
+cat >"$WORK/str_rt_driver.plan" <<'EOF'
+int main () {
+    string s = "  \t Hello, \xc3\xb1\xe2\x82\xac! \r\n "
+    string st = s.strip ()
+    if (!st.has_prefix ("Hello")) return 1
+    if (!st.has_suffix ("!")) return 2
+    if (st.has_prefix ("World")) return 3
+    if (st.has_suffix ("Hello")) return 4
+    if ("Hello".ascii_casecmp ("hELLo") != 0) return 5
+    if ("abc".ascii_casecmp ("abd") >= 0) return 6
+    if ("HelloWorld".ascii_ncasecmp ("hELLoThere", 5) != 0) return 7
+    if (st.index_of ("llo", 0) != 2) return 8
+    if (st.index_of ("xyz", 0) != -1) return 9
+    if ("ababa".last_index_of ("ab", 0) != 2) return 10
+    if (st.index_of_char ('e', 0) != 1) return 11
+    if (st.last_index_of_char ('l', 0) != 3) return 12
+    if (st.index_of_char (0x20ACu, 0) < 0) return 13
+    if (st.last_index_of_char (0xF1u, 0) < 0) return 14
+    if (!st.validate ()) return 15
+    if ("\xff\xfe".validate ()) return 16
+    if ("a\xc3\xb1\xe2\x82\xac".char_count () != 3) return 17
+    if ("\xe2\x82\xac".get_char (0) != 0x20ACu) return 18
+    if (int.parse ("  -42xyz") != -42) return 19
+    if (int.parse ("+77") != 77) return 20
+    return 0
+}
+EOF
+for opt_f in "" "-O2"; do
+    tag="stdlib_str_rt${opt_f}"
+    if ! "$PLANC" $TARGET_FLAGS $opt_f --check-leaks "$HERE/../../stdlib/glib/str_rt.plan" "$WORK/str_rt_driver.plan" -o "$WORK/str_rt${opt_f}${BIN_EXT}" 2>"$WORK/str_rt.err"; then
+        ko "$tag" "compile failed: $(cat "$WORK/str_rt.err")"
+    else
+        run_bin "$WORK/str_rt${opt_f}${BIN_EXT}" >"$WORK/str_rt.out" 2>"$WORK/str_rt.runerr"
+        code=$?
+        if [ "$code" != "0" ]; then
+            ko "$tag" "exit $code, expected 0 ($(cat "$WORK/str_rt.runerr"))"
+        else
+            ok "$tag"
+        fi
+    fi
+done
+
+echo "== stdlib_float_rt_and_math =="
+for opt_f in "" "-O2"; do
+    tag="stdlib_float_rt${opt_f}"
+    if ! "$PLANC" $TARGET_FLAGS $opt_f --check-leaks "$HERE/../../stdlib/glib/float_rt.plan" "$HERE/valid/double_format.vala" -o "$WORK/dbl_fmt${opt_f}${BIN_EXT}" 2>"$WORK/flt.err"; then
+        ko "$tag" "compile failed: $(cat "$WORK/flt.err")"
+    else
+        run_bin "$WORK/dbl_fmt${opt_f}${BIN_EXT}" >"$WORK/flt.out" 2>"$WORK/flt.runerr"
+        code=$?
+        if [ "$code" != "0" ]; then
+            ko "$tag" "exit $code, expected 0 ($(cat "$WORK/flt.runerr"))"
+        elif ! files_equal "$WORK/flt.out" "$HERE/valid/double_format.out"; then
+            ko "$tag" "unexpected stdout: $(cat "$WORK/flt.out")"
+        else
+            ok "$tag"
+        fi
+    fi
+done
+
+cat >"$WORK/math_intr_driver.plan" <<'EOF'
+int main () {
+    double s = Math.sqrt (9.0)
+    float sf = Math.sqrtf (16.0f)
+    double fl = Math.floor (3.7)
+    double ce = Math.ceil (3.2)
+    double tr = Math.trunc (-3.7)
+    double rd = Math.round (2.6)
+    if (s != 3.0) return 1
+    if (sf != 4.0f) return 2
+    if (fl != 3.0) return 3
+    if (ce != 4.0) return 4
+    if (tr != -3.0) return 5
+    if (rd != 3.0) return 6
+    return 0
+}
+EOF
+for opt_f in "" "-O2"; do
+    tag="math_intrinsics${opt_f}"
+    if ! "$PLANC" $TARGET_FLAGS $opt_f "$WORK/math_intr_driver.plan" -o "$WORK/math_intr${opt_f}${BIN_EXT}" 2>"$WORK/mi.err"; then
+        ko "$tag" "compile failed: $(cat "$WORK/mi.err")"
+    else
+        run_bin "$WORK/math_intr${opt_f}${BIN_EXT}" >"$WORK/mi.out" 2>"$WORK/mi.runerr"
+        code=$?
+        if [ "$code" != "0" ]; then
+            ko "$tag" "exit $code, expected 0 ($(cat "$WORK/mi.runerr"))"
+        else
+            ok "$tag"
+        fi
+    fi
+done
+
+cat >"$WORK/spv_math.plan" <<'EOF'
+void main () {
+    float x = frag_coord_x ()
+    float a = Math.sqrt (x)
+    float b = Math.floor (a)
+    float c = Math.ceil (b)
+    float d = Math.trunc (c)
+    float e = Math.round (d)
+    float f = Math.fma (e, 2.0f, 1.0f)
+    frag_color (f, 0.0f, 0.0f, 1.0f)
+}
+EOF
+if ! "$PLANC" --target=spirv "$WORK/spv_math.plan" -o "$WORK/spv_math.spv" 2>"$WORK/spv.err"; then
+    ko "spirv_math_intrinsics" "compile failed: $(cat "$WORK/spv.err")"
+else
+    ok "spirv_math_intrinsics"
+fi
+
 echo "== dwarf =="
 if command -v readelf >/dev/null 2>&1; then
     dw_bin="$WORK/dwarf_rec"

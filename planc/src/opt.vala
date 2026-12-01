@@ -191,6 +191,7 @@ namespace Planc {
 
         private static bool expr_only_uses_scope (Expr? e, Function fn, ClassDecl? cd) {
             if (e == null) return true;
+            if (e is LambdaExpr || e is YieldExpr || e is AddrOfExpr) return false;
             if (e is VarRef) {
                 string name = ((VarRef) e).name;
                 for (int i = 0; i < fn.params.length; i++) {
@@ -387,6 +388,7 @@ namespace Planc {
 
         private static bool expr_only_uses_multi_scope (Program prog, Expr? e, Function fn, ClassDecl? cd, GenericArray<string> lnames) {
             if (e == null) return true;
+            if (e is LambdaExpr || e is YieldExpr || e is AddrOfExpr) return false;
             if (e is VarRef) {
                 string name = ((VarRef) e).name;
                 for (int i = 0; i < fn.params.length; i++) {
@@ -2320,6 +2322,8 @@ namespace Planc {
             var cnames = new GenericArray<string> ();
             var cvals = new GenericArray<Expr?> ();
             var ctracked = new GenericArray<bool> ();
+            var tmp_mod = new GenericArray<string> ();
+            bool saw_closure = false;
             int arr_mark = arr_vnames.length;
             for (int i = 0; i < stmts.length; i++) {
                 var s = stmts[i];
@@ -2388,6 +2392,13 @@ namespace Planc {
                     } else if (opt_s is IfStatement || opt_s is WhileStatement || opt_s is DoWhileStatement
                                || opt_s is ForStatement || opt_s is ForeachStatement || opt_s is SwitchStatement
                                || opt_s is TryStatement || opt_s is BlockStatement) {
+                        invalidate_all_consts (cvals);
+                    }
+                    tmp_mod.length = 0;
+                    if (!Effects.collect_stmt (opt_s, tmp_mod, true)) {
+                        saw_closure = true;
+                        invalidate_all_consts (cvals);
+                    } else if (saw_closure) {
                         invalidate_all_consts (cvals);
                     }
                     if (opt_s is ExprStatement && is_pure_atom (((ExprStatement) opt_s).expr))

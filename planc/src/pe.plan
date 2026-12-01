@@ -255,7 +255,7 @@ namespace Planc {
             hdr.u32le (0);          // CheckSum
             hdr.u16le (3);          // Subsystem = WINDOWS_CUI
             hdr.u16le (0x0100);     // DllCharacteristics = NX_COMPAT (fixed base)
-            hdr.u64le (0x100000);   // SizeOfStackReserve
+            hdr.u64le (0x800000);   // SizeOfStackReserve (8 MiB, matching Linux default)
             hdr.u64le (0x1000);     // SizeOfStackCommit
             hdr.u64le (0x100000);   // SizeOfHeapReserve
             hdr.u64le (0x1000);     // SizeOfHeapCommit

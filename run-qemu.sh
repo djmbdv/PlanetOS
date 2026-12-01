@@ -80,7 +80,7 @@ wait_wave() {
     wave_pids=()
 }
 
-GLIB_SRCS=("$ROOT/stdlib/glib/core.vala" "$ROOT/stdlib/glib/filestream.vala" "$ROOT/stdlib/glib/utils.vala" "$ROOT/stdlib/glib/test_option.vala" "$ROOT/stdlib/glib/math.vala" "$ROOT/stdlib/glib/process.vala" "$ROOT/stdlib/glib/keyfile.vala" "$ROOT/stdlib/glib/mainloop.vala" "$ROOT/stdlib/glib/regex.vala" "$ROOT/stdlib/glib/variant.vala" "$ROOT/stdlib/glib/time.plan" "$ROOT/stdlib/glib/thread.vala" "$ROOT/stdlib/glib/uuid.plan" "$ROOT/stdlib/glib/bit.plan" "$ROOT/stdlib/glib/memory.vala" "$ROOT/stdlib/glib/slice.plan" "$ROOT/stdlib/glib/atomic.vala" "$ROOT/stdlib/glib/bytes.plan" "$ROOT/stdlib/glib/codec.vala" "$ROOT/stdlib/glib/hashtable.vala" "$ROOT/stdlib/glib/queue.plan" "$ROOT/stdlib/glib/uri.plan" "$ROOT/stdlib/glib/bookmark.vala" "$ROOT/stdlib/glib/arena.plan" "$ROOT/stdlib/glib/simd.plan")
+GLIB_SRCS=("$ROOT/stdlib/glib/core.vala" "$ROOT/stdlib/glib/filestream.vala" "$ROOT/stdlib/glib/utils.vala" "$ROOT/stdlib/glib/test_option.vala" "$ROOT/stdlib/glib/math.vala" "$ROOT/stdlib/glib/process.vala" "$ROOT/stdlib/glib/keyfile.vala" "$ROOT/stdlib/glib/mainloop.vala" "$ROOT/stdlib/glib/regex.vala" "$ROOT/stdlib/glib/variant.vala" "$ROOT/stdlib/glib/time.plan" "$ROOT/stdlib/glib/thread.vala" "$ROOT/stdlib/glib/uuid.plan" "$ROOT/stdlib/glib/bit.plan" "$ROOT/stdlib/glib/memory.vala" "$ROOT/stdlib/glib/slice.plan" "$ROOT/stdlib/glib/atomic.vala" "$ROOT/stdlib/glib/bytes.plan" "$ROOT/stdlib/glib/codec.vala" "$ROOT/stdlib/glib/hashtable.vala" "$ROOT/stdlib/glib/queue.plan" "$ROOT/stdlib/glib/uri.plan" "$ROOT/stdlib/glib/bookmark.vala" "$ROOT/stdlib/glib/arena.plan" "$ROOT/stdlib/glib/simd.plan" "$ROOT/stdlib/glib/str_rt.plan" "$ROOT/stdlib/glib/float_rt.plan")
 GEE_SRCS=("$ROOT/stdlib/gee/base.vala" "$ROOT/stdlib/gee/lists.plan" "$ROOT/stdlib/gee/maps.vala" "$ROOT/stdlib/gee/queues.vala" "$ROOT/stdlib/gee/trees.vala")
 GIO_SRCS=("$ROOT/stdlib/gio/types.vala" "$ROOT/stdlib/gio/streams.plan" "$ROOT/stdlib/gio/converter.vala" "$ROOT/stdlib/gio/file.vala" "$ROOT/stdlib/gio/models.vala" "$ROOT/stdlib/gio/planet.vala" "$ROOT/stdlib/gio/stack.vala" "$ROOT/stdlib/gio/net.vala" "$ROOT/stdlib/gio/tls.vala" "$ROOT/stdlib/gio/dns.vala" "$ROOT/stdlib/gio/subprocess.vala")
 CAIRO_SRCS=("$ROOT/stdlib/cairo/surface.vala" "$ROOT/stdlib/cairo/context.vala")
@@ -147,6 +147,7 @@ run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS \
 run_job "$PLANC" $OPT --freestanding \
     "$ROOT/planetrt/boot_mb2.vala" \
     "$ROOT/planetrt/serial.vala" \
+    "$ROOT/stdlib/glib/str_rt.plan" \
     "$ROOT/kernel/layout.vala" \
     "$ROOT/kernel/klog.vala" \
     "$ROOT/kernel/cpu.vala" \

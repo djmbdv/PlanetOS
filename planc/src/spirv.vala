@@ -186,8 +186,12 @@ namespace Planc {
         // is not one of them.
         private static int ext_opcode (string name, out int argc) {
             argc = 0;
-            if (name == "abs") { argc = 1; return 4; }
+            if (name == "round") { argc = 1; return 1; }
+            if (name == "round_even") { argc = 1; return 2; }
+            if (name == "trunc") { argc = 1; return 3; }
+            if (name == "abs" || name == "fabs") { argc = 1; return 4; }
             if (name == "floor") { argc = 1; return 8; }
+            if (name == "ceil") { argc = 1; return 9; }
             if (name == "fract") { argc = 1; return 10; }
             if (name == "sin") { argc = 1; return 13; }
             if (name == "cos") { argc = 1; return 14; }
@@ -198,13 +202,29 @@ namespace Planc {
             if (name == "exp2") { argc = 1; return 29; }
             if (name == "log2") { argc = 1; return 30; }
             if (name == "sqrt") { argc = 1; return 31; }
+            if (name == "rsqrt" || name == "inversesqrt") { argc = 1; return 32; }
             if (name == "min") { argc = 2; return 37; }
             if (name == "max") { argc = 2; return 38; }
             if (name == "clamp") { argc = 3; return 43; }
             if (name == "mix") { argc = 3; return 46; }
             if (name == "step") { argc = 2; return 48; }
             if (name == "smoothstep") { argc = 3; return 49; }
+            if (name == "fma") { argc = 3; return 50; }
             return 0;
+        }
+
+        private uint32 gen_ext_call (int ext_op, int ext_argc, string name, GenericArray<Expr> args, int line, int col, out uint32 out_ty) throws SemanticError {
+            if (args.length != ext_argc)
+                throw new SemanticError.TYPE_MISMATCH (
+                    @"[spirv] $(name)() expects $ext_argc argument(s) at $(line):$(col)");
+            var arg_ids = new uint32[ext_argc];
+            for (int k = 0; k < ext_argc; k++) {
+                uint32 at = 0;
+                uint32 av = gen_expr (args[k], out at);
+                arg_ids[k] = to_f32 (av, at);
+            }
+            out_ty = ty_f32;
+            return gen_ext (ext_op, arg_ids);
         }
 
         private uint32 gen_ext (int ext_op, uint32[] args) {
@@ -308,6 +328,37 @@ namespace Planc {
                 emit_op (fn_words, opc, new uint32[] { lt, res, lv, rv });
                 return res;
             }
+            if (e is MethodCallExpr) {
+                var mc = (MethodCallExpr) e;
+                bool is_math_recv = false;
+                if (mc.target is VarRef) {
+                    string vn = ((VarRef) mc.target).name;
+                    is_math_recv = (vn == "Math" || vn == "double" || vn == "float");
+                } else if (mc.target is MemberAccessExpr) {
+                    is_math_recv = (((MemberAccessExpr) mc.target).member == "Math");
+                }
+                if (is_math_recv) {
+                    string mn = mc.method_name;
+                    if (mn == "sqrtf") mn = "sqrt";
+                    else if (mn == "floorf") mn = "floor";
+                    else if (mn == "ceilf") mn = "ceil";
+                    else if (mn == "truncf") mn = "trunc";
+                    else if (mn == "roundf") mn = "round";
+                    else if (mn == "fabsf") mn = "fabs";
+                    else if (mn == "fmax" || mn == "fmaxf") mn = "max";
+                    else if (mn == "fmin" || mn == "fminf") mn = "min";
+                    else if (mn == "powf") mn = "pow";
+                    else if (mn == "expf") mn = "exp";
+                    else if (mn == "logf") mn = "log";
+                    else if (mn == "sinf") mn = "sin";
+                    else if (mn == "cosf") mn = "cos";
+                    else if (mn == "tanf") mn = "tan";
+                    int ext_argc = 0;
+                    int ext_op = ext_opcode (mn, out ext_argc);
+                    if (ext_op != 0)
+                        return gen_ext_call (ext_op, ext_argc, mc.method_name, mc.args, mc.line, mc.column, out out_ty);
+                }
+            }
             if (e is CallExpr) {
                 var ce = (CallExpr) e;
                 if ((ce.callee == "frag_coord_x" || ce.callee == "frag_coord_y"
@@ -347,19 +398,8 @@ namespace Planc {
                 }
                 int ext_argc = 0;
                 int ext_op = ext_opcode (ce.callee, out ext_argc);
-                if (ext_op != 0) {
-                    if (ce.args.length != ext_argc)
-                        throw new SemanticError.TYPE_MISMATCH (
-                            @"[spirv] $(ce.callee)() expects $ext_argc argument(s) at $(ce.line):$(ce.column)");
-                    var arg_ids = new uint32[ext_argc];
-                    for (int k = 0; k < ext_argc; k++) {
-                        uint32 at = 0;
-                        uint32 av = gen_expr (ce.args[k], out at);
-                        arg_ids[k] = to_f32 (av, at);
-                    }
-                    out_ty = ty_f32;
-                    return gen_ext (ext_op, arg_ids);
-                }
+                if (ext_op != 0)
+                    return gen_ext_call (ext_op, ext_argc, ce.callee, ce.args, ce.line, ce.column, out out_ty);
                 if (ce.callee == "vec4" && ce.args.length == 4) {
                     var comps = new uint32[4];
                     for (int k = 0; k < 4; k++) {

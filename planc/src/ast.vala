@@ -310,6 +310,7 @@ namespace Planc {
         public GenericArray<string> captured_names { get; private set; }
         public GenericArray<ValaType> captured_types { get; private set; }
         public GenericArray<string> captured_type_names { get; private set; }
+        public GenericArray<bool> captured_is_box { get; private set; }
         public int ref_cap_count { get; set; default = 0; }
 
         public LambdaExpr () {
@@ -318,6 +319,7 @@ namespace Planc {
             captured_names = new GenericArray<string> ();
             captured_types = new GenericArray<ValaType> ();
             captured_type_names = new GenericArray<string> ();
+            captured_is_box = new GenericArray<bool> ();
         }
     }
 

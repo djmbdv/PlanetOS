@@ -32,11 +32,12 @@ namespace Planet.Kernel {
     private const int RING_ST_DONE = 2;
     private const int RING_ST_ERROR = 3;
     private const int RING_MAX_XFER = 16384;
-    // A2 frame ownership: one entry per SYS_ALLOC_PAGE block, and up to four
-    // task ids allowed to map a grant handle.
-    private const int ALLOC_SLOTS = KernelLayout.ALLOC_TABLE_SIZE / 16;
-    // Set when a block could not be tracked (table full); reported once. A
-    // block that is handed out but untracked is never released on exit.
+    // A2 per-frame ownership (R-40): one 32-bit owner CR3 per 4 KiB frame
+    // (0 = kernel/unowned), allocated contiguously from Pmm at boot so
+    // tracking is O(1) per frame and never overflows a fixed block list.
+    private static int owner_table_base = 0;
+    private static int owner_table_frames = 0;
+    private static int owner_hi_frame = 0;
     private static int alloc_track_full = 0;
     private const int GRANT_TASKS = 4;
 
@@ -406,43 +407,31 @@ namespace Planet.Kernel {
     // map or free them without a capability (A2, IO-02). The owner is the task
     // that called SYS_ALLOC_PAGE: a thread of the same process inherits the
     // mapping, not the ownership.
-    private static int alloc_slot (int i) {
-        return KernelLayout.ALLOC_TABLE + i * 16;
-    }
-
     private static int acl_addr (int index) {
         return KernelLayout.GRANT_ACL + index * 16;
     }
 
     public static void alloc_track_for (int owner_cr3, uint64 phys, uint32 pages) {
         uint32 owner = (uint32) owner_cr3;
-        if (owner == 0)
+        if (owner == 0 || phys == 0 || pages == 0 || owner_table_base == 0)
             return;
-        if (phys == 0 || pages == 0)
+        uint64 start_f = phys >> 12;
+        uint64 end_f = start_f + (uint64) pages;
+        if (end_f > (uint64) owner_table_frames) {
+            if (alloc_track_full == 0) {
+                alloc_track_full = 1;
+                print (@"pmm:alloc_track_full phys=$phys pages=$pages\n");
+            }
             return;
-        int i = 0;
-        while (i < ALLOC_SLOTS) {
-            int a = alloc_slot (i);
-            uint64 cur = (uint64) mmio_read64 (a);
-            if (cur == 0) {
-                mmio_write64 (a, (int) phys);
-                mmio_write32 (a + 8, (int) pages);
-                mmio_write32 (a + 12, (int) owner);
-                return;
-            }
-            if (cur == phys) {
-                mmio_write32 (a + 8, (int) pages);
-                mmio_write32 (a + 12, (int) owner);
-                return;
-            }
-            i = i + 1;
         }
-        // No free slot: the block is handed out but untracked, so it is never
-        // released when the task exits. Report it once instead of leaking silently.
-        if (alloc_track_full == 0) {
-            alloc_track_full = 1;
-            print (@"pmm:alloc_track_full phys=$phys pages=$pages\n");
+        int f = (int) start_f;
+        int ef = (int) end_f;
+        while (f < ef) {
+            mmio_write32 (owner_table_base + f * 4, (int) owner);
+            f = f + 1;
         }
+        if (ef > owner_hi_frame)
+            owner_hi_frame = ef;
     }
 
     private static void alloc_track (uint64 phys, uint32 pages) {
@@ -450,77 +439,36 @@ namespace Planet.Kernel {
     }
 
     private static void alloc_untrack_page (int addr, int owner_cr3) {
-        int i = 0;
-        while (i < ALLOC_SLOTS) {
-            int a = alloc_slot (i);
-            int phys = mmio_read64 (a);
-            if (phys != 0 && mmio_read32 (a + 12) == owner_cr3) {
-                int npages = mmio_read32 (a + 8);
-                if (addr >= phys && addr < phys + npages * 0x1000) {
-                    if (npages <= 1) {
-                        mmio_write64 (a, 0);
-                        mmio_write32 (a + 8, 0);
-                        mmio_write32 (a + 12, 0);
-                    } else if (addr == phys) {
-                        mmio_write64 (a, phys + 0x1000);
-                        mmio_write32 (a + 8, npages - 1);
-                    } else if (addr == phys + (npages - 1) * 0x1000) {
-                        mmio_write32 (a + 8, npages - 1);
-                    } else {
-                        int left_pages = (addr - phys) / 0x1000;
-                        int right_phys = addr + 0x1000;
-                        int right_pages = npages - left_pages - 1;
-                        mmio_write32 (a + 8, left_pages);
-                        alloc_track_for (owner_cr3, (uint64) right_phys, (uint32) right_pages);
-                    }
-                    return;
-                }
-            }
-            i = i + 1;
-        }
+        if (owner_table_base == 0 || addr < 0)
+            return;
+        int f = addr >> 12;
+        if (f < 0 || f >= owner_table_frames)
+            return;
+        if (mmio_read32 (owner_table_base + f * 4) == owner_cr3)
+            mmio_write32 (owner_table_base + f * 4, 0);
     }
 
-    // 1 when `addr` falls inside a block owned by `cr3`, 0 otherwise.
+    // 1 when `addr` is owned by `cr3`, 0 otherwise.
     private static int page_owned_by (int addr, int cr3) {
-        int found = 0;
-        int i = 0;
-        while (i < ALLOC_SLOTS) {
-            int a = alloc_slot (i);
-            int phys = mmio_read64 (a);
-            if (phys != 0) {
-                if (mmio_read32 (a + 12) == cr3) {
-                    int npages = mmio_read32 (a + 8);
-                    if (addr >= phys) {
-                        if (addr < phys + npages * 0x1000)
-                            found = 1;
-                    }
-                }
-            }
-            i = i + 1;
-        }
-        return found;
+        if (owner_table_base == 0 || addr < 0 || cr3 == 0)
+            return 0;
+        int f = addr >> 12;
+        if (f < 0 || f >= owner_table_frames)
+            return 0;
+        return (mmio_read32 (owner_table_base + f * 4) == cr3) ? 1 : 0;
     }
 
-    // 1 when `addr` falls inside a block owned by somebody else.
+    // 1 when `addr` is owned by another task.
     private static int page_owned_by_other (int addr) {
-        int me = Sched.current_cr3 ();
-        int found = 0;
-        int i = 0;
-        while (i < ALLOC_SLOTS) {
-            int a = alloc_slot (i);
-            int phys = mmio_read64 (a);
-            if (phys != 0) {
-                int npages = mmio_read32 (a + 8);
-                if (addr >= phys) {
-                    if (addr < phys + npages * 0x1000) {
-                        if (mmio_read32 (a + 12) != me)
-                            found = 1;
-                    }
-                }
-            }
-            i = i + 1;
-        }
-        return found;
+        if (owner_table_base == 0 || addr < 0)
+            return 0;
+        int f = addr >> 12;
+        if (f < 0 || f >= owner_table_frames)
+            return 0;
+        int owner = mmio_read32 (owner_table_base + f * 4);
+        if (owner == 0)
+            return 0;
+        return (owner != Sched.current_cr3 ()) ? 1 : 0;
     }
 
     // True when the caller owns every page of [start, start+len). Kernel callers
@@ -679,28 +627,19 @@ namespace Planet.Kernel {
         return 1;
     }
 
-    // Called when an address space dies: its blocks go back to the Pmm.
+    // Called when an address space dies: its frames go back to the Pmm.
     public static void release_allocs (int ucr3) {
-        if (ucr3 == 0)
+        if (ucr3 == 0 || owner_table_base == 0)
             return;
-        int i = 0;
-        while (i < ALLOC_SLOTS) {
-            int a = alloc_slot (i);
-            int phys = mmio_read64 (a);
-            if (phys != 0) {
-                if (mmio_read32 (a + 12) == ucr3) {
-                    int npages = mmio_read32 (a + 8);
-                    int p = 0;
-                    while (p < npages) {
-                        Pmm.free_frame (phys + p * 0x1000);
-                        p = p + 1;
-                    }
-                    mmio_write64 (a, 0);
-                    mmio_write32 (a + 8, 0);
-                    mmio_write32 (a + 12, 0);
-                }
+        int f = 0;
+        int limit = owner_hi_frame;
+        while (f < limit) {
+            int slot = owner_table_base + f * 4;
+            if (mmio_read32 (slot) == ucr3) {
+                mmio_write32 (slot, 0);
+                Pmm.free_frame (f * 0x1000);
             }
-            i = i + 1;
+            f = f + 1;
         }
     }
 
@@ -2001,9 +1940,19 @@ namespace Planet.Kernel {
                 mmio_write64 (KernelLayout.FD_TABLE + slot * 32 + 16, 0);
                 mmio_write64 (KernelLayout.FD_TABLE + slot * 32 + 24, 0);
             }
-            for (int i = 0; i < ALLOC_SLOTS; i++) {
-                mmio_write64 (KernelLayout.ALLOC_TABLE + i * 16 + 0, 0);
-                mmio_write64 (KernelLayout.ALLOC_TABLE + i * 16 + 8, 0);
+            int total_f = Pmm.total_frames ();
+            if (total_f <= 0)
+                total_f = 262144;
+            int opages = (total_f * 4 + 4095) / 4096;
+            int obase = Pmm.alloc_contiguous (opages);
+            if (obase == 0) {
+                print ("pmm:owner_table_alloc_failed\n");
+            } else {
+                for (int op = 0; op < opages; op++)
+                    zero_page_4k (obase + op * 4096);
+                owner_table_base = obase;
+                owner_table_frames = total_f;
+                owner_hi_frame = 0;
             }
             for (int i = 0; i < MAX_FDS * GRANT_TASKS; i++)
                 mmio_write32 (KernelLayout.GRANT_ACL + i * 4, 0);

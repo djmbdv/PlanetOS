@@ -5316,6 +5316,10 @@ namespace Planc {
         public void cvttss2si_rax_xmm0 () { code.u8 (0xF3); code.u8 (0x48); code.u8 (0x0F); code.u8 (0x2C); code.u8 (0xC0); }
         public void cvtss2sd_xmm0_xmm0 () { code.u8 (0xF3); code.u8 (0x0F); code.u8 (0x5A); code.u8 (0xC0); }
         public void cvtsd2ss_xmm0_xmm0 () { code.u8 (0xF2); code.u8 (0x0F); code.u8 (0x5A); code.u8 (0xC0); }
+        public void sqrtsd_xmm0 () { code.u8 (0xF2); code.u8 (0x0F); code.u8 (0x51); code.u8 (0xC0); }
+        public void sqrtss_xmm0 () { code.u8 (0xF3); code.u8 (0x0F); code.u8 (0x51); code.u8 (0xC0); }
+        public void roundsd_xmm0 (uint8 mode) { code.u8 (0x66); code.u8 (0x0F); code.u8 (0x3A); code.u8 (0x0B); code.u8 (0xC0); code.u8 (mode); }
+        public void roundss_xmm0 (uint8 mode) { code.u8 (0x66); code.u8 (0x0F); code.u8 (0x3A); code.u8 (0x0A); code.u8 (0xC0); code.u8 (mode); }
 
         // double __planc_str_to_double(string* rdi) -> xmm0
         public void emit_rt_str_to_double () {

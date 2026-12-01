@@ -591,5 +591,9 @@ namespace Planet.Kernel {
         public static int free_frames () {
             return pmm_free_count;
         }
+
+        public static int total_frames () {
+            return pmm_total_frames;
+        }
     }
 }

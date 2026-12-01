@@ -340,7 +340,9 @@ if (-not $NoBuild) {
         (Join-Path $StdDir 'glib\uri.plan'),
         (Join-Path $StdDir 'glib\bookmark.vala'),
         (Join-Path $StdDir 'glib\arena.plan'),
-        (Join-Path $StdDir 'glib\simd.plan')
+        (Join-Path $StdDir 'glib\simd.plan'),
+        (Join-Path $StdDir 'glib\str_rt.plan'),
+        (Join-Path $StdDir 'glib\float_rt.plan')
     )
     $GeeSrcs = @(
         (Join-Path $StdDir 'gee\base.vala'),
@@ -541,6 +543,7 @@ if (-not $NoBuild) {
         (Join-Path $KernelDir 'elf_loader.vala'),
         (Join-Path $KernelDir 'sched.vala'),
         (Join-Path $KernelDir 'main.vala'),
+        (Join-Path $StdDir 'glib\str_rt.plan'),
         '-o', (Out-Path 'planet-kernel')
     )
 

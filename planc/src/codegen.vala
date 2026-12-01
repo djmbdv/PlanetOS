@@ -244,6 +244,7 @@ namespace Planc {
         private GenericArray<string> cg_bce_idxs = new GenericArray<string> ();
         private GenericArray<string> cg_len_alias_vars = new GenericArray<string> ();
         private GenericArray<string> cg_len_alias_arrs = new GenericArray<string> ();
+        private GenericArray<string> cur_boxed_names = new GenericArray<string> ();
         private bool in_check_pass = false;
         private int next_var_slot;
         private GenericArray<Expr> pending_struct_exprs;
@@ -2928,6 +2929,16 @@ namespace Planc {
             }
         }
 
+        private bool has_runtime_sym (string name) {
+            if (imported_syms != null && imported_syms.lookup (name) >= 0)
+                return true;
+            for (int i = 0; i < program.functions.length; i++) {
+                if (program.functions[i].name == name)
+                    return true;
+            }
+            return false;
+        }
+
         private void emit_runtime () {
             if (debug_memory) {
                 need_alloc = true;
@@ -3024,7 +3035,7 @@ namespace Planc {
                 emitter.emit_rt_str_slice (emitter.add_string (""), bounds_check, bounds_panic_label);
                 symbols.add (new Symbol ("__planc_str_slice", start, emitter.here () - start));
             }
-            if (need_str_strip) {
+            if (need_str_strip && !has_runtime_sym ("__planc_str_strip")) {
                 var start = emitter.here ();
                 emitter.emit_rt_str_strip ();
                 symbols.add (new Symbol ("__planc_str_strip", start, emitter.here () - start));
@@ -3087,17 +3098,18 @@ namespace Planc {
                 emitter.emit_rt_build_args ();
                 symbols.add (new Symbol ("__planc_build_args", start, emitter.here () - start));
             }
-            if (need_str_has_prefix) {
+            if (need_str_has_prefix && !has_runtime_sym ("__planc_str_has_prefix")) {
                 var start = emitter.here ();
                 emitter.emit_rt_str_has_prefix ();
                 symbols.add (new Symbol ("__planc_str_has_prefix", start, emitter.here () - start));
             }
-            if (need_str_has_suffix) {
+            if (need_str_has_suffix && !has_runtime_sym ("__planc_str_has_suffix")) {
                 var start = emitter.here ();
                 emitter.emit_rt_str_has_suffix ();
                 symbols.add (new Symbol ("__planc_str_has_suffix", start, emitter.here () - start));
             }
-            if (need_str_ascii_casecmp || need_str_ascii_ncasecmp) {
+            if ((need_str_ascii_casecmp || need_str_ascii_ncasecmp)
+                && (!has_runtime_sym ("__planc_str_ascii_casecmp") || !has_runtime_sym ("__planc_str_ascii_ncasecmp"))) {
                 var start_c = emitter.here ();
                 emitter.emit_rt_str_ascii_casecmp ();
                 symbols.add (new Symbol ("__planc_str_ascii_casecmp", start_c, emitter.here () - start_c));
@@ -3105,52 +3117,52 @@ namespace Planc {
                 emitter.emit_rt_str_ascii_ncasecmp ();
                 symbols.add (new Symbol ("__planc_str_ascii_ncasecmp", start_n, emitter.here () - start_n));
             }
-            if (need_utf8_char_count) {
+            if (need_utf8_char_count && !has_runtime_sym ("__planc_utf8_char_count")) {
                 var start = emitter.here ();
                 emitter.emit_rt_utf8_char_count ();
                 symbols.add (new Symbol ("__planc_utf8_char_count", start, emitter.here () - start));
             }
-            if (need_utf8_get_char) {
+            if (need_utf8_get_char && !has_runtime_sym ("__planc_utf8_get_char")) {
                 var start = emitter.here ();
                 emitter.emit_rt_utf8_get_char ();
                 symbols.add (new Symbol ("__planc_utf8_get_char", start, emitter.here () - start));
             }
-            if (need_utf8_validate) {
+            if (need_utf8_validate && !has_runtime_sym ("__planc_utf8_validate")) {
                 var start = emitter.here ();
                 emitter.emit_rt_utf8_validate ();
                 symbols.add (new Symbol ("__planc_utf8_validate", start, emitter.here () - start));
             }
-            if (need_str_index_of) {
+            if (need_str_index_of && !has_runtime_sym ("__planc_str_index_of")) {
                 var start = emitter.here ();
                 emitter.emit_rt_str_index_of ();
                 symbols.add (new Symbol ("__planc_str_index_of", start, emitter.here () - start));
             }
-            if (need_str_last_index_of) {
+            if (need_str_last_index_of && !has_runtime_sym ("__planc_str_last_index_of")) {
                 var start = emitter.here ();
                 emitter.emit_rt_str_last_index_of ();
                 symbols.add (new Symbol ("__planc_str_last_index_of", start, emitter.here () - start));
             }
-            if (need_str_index_of_char) {
+            if (need_str_index_of_char && !has_runtime_sym ("__planc_str_index_of_char")) {
                 var start = emitter.here ();
                 emitter.emit_rt_str_index_of_char ();
                 symbols.add (new Symbol ("__planc_str_index_of_char", start, emitter.here () - start));
             }
-            if (need_str_last_index_of_char) {
+            if (need_str_last_index_of_char && !has_runtime_sym ("__planc_str_last_index_of_char")) {
                 var start = emitter.here ();
                 emitter.emit_rt_str_last_index_of_char ();
                 symbols.add (new Symbol ("__planc_str_last_index_of_char", start, emitter.here () - start));
             }
-            if (need_str_to_int) {
+            if (need_str_to_int && !has_runtime_sym ("__planc_str_to_int")) {
                 var start = emitter.here ();
                 emitter.emit_rt_str_to_int ();
                 symbols.add (new Symbol ("__planc_str_to_int", start, emitter.here () - start));
             }
-            if (need_double_to_str) {
+            if (need_double_to_str && !has_runtime_sym ("__planc_double_to_str")) {
                 var start = emitter.here ();
                 emitter.emit_rt_double_to_str ();
                 symbols.add (new Symbol ("__planc_double_to_str", start, emitter.here () - start));
             }
-            if (need_str_to_double) {
+            if (need_str_to_double && !has_runtime_sym ("__planc_str_to_double")) {
                 var start = emitter.here ();
                 emitter.emit_rt_str_to_double ();
                 symbols.add (new Symbol ("__planc_str_to_double", start, emitter.here () - start));
@@ -4926,6 +4938,360 @@ namespace Planc {
             return false;
         }
 
+        private bool is_boxed_name (string name) {
+            for (int i = 0; i < cur_boxed_names.length; i++) {
+                if (cur_boxed_names[i] == name)
+                    return true;
+            }
+            return false;
+        }
+
+        private void add_unique_str (GenericArray<string> arr, string s) {
+            for (int i = 0; i < arr.length; i++) {
+                if (arr[i] == s)
+                    return;
+            }
+            arr.add (s);
+        }
+
+        private void collect_unbound_names_expr (Expr? e, GenericArray<string> bound, GenericArray<string> out_names) {
+            if (e == null) return;
+            if (e is VarRef) {
+                var vn = ((VarRef) e).name;
+                if (!list_contains (bound, vn)) add_unique_str (out_names, vn);
+            } else if (e is UnaryExpr) { collect_unbound_names_expr (((UnaryExpr) e).operand, bound, out_names); }
+            else if (e is BinaryExpr) {
+                var b = (BinaryExpr) e;
+                collect_unbound_names_expr (b.left, bound, out_names);
+                collect_unbound_names_expr (b.right, bound, out_names);
+            } else if (e is TernaryExpr) {
+                var te = (TernaryExpr) e;
+                collect_unbound_names_expr (te.condition, bound, out_names);
+                collect_unbound_names_expr (te.then_expr, bound, out_names);
+                collect_unbound_names_expr (te.else_expr, bound, out_names);
+            } else if (e is CoalesceExpr) {
+                var ce = (CoalesceExpr) e;
+                collect_unbound_names_expr (ce.left, bound, out_names);
+                collect_unbound_names_expr (ce.right, bound, out_names);
+            } else if (e is CallExpr) {
+                foreach (var a in ((CallExpr) e).args)
+                    collect_unbound_names_expr (a, bound, out_names);
+            } else if (e is MethodCallExpr) {
+                var mc = (MethodCallExpr) e;
+                collect_unbound_names_expr (mc.target, bound, out_names);
+                foreach (var a in mc.args)
+                    collect_unbound_names_expr (a, bound, out_names);
+            } else if (e is MemberAccessExpr) { collect_unbound_names_expr (((MemberAccessExpr) e).target, bound, out_names); }
+            else if (e is IndexExpr) {
+                var ix = (IndexExpr) e;
+                collect_unbound_names_expr (ix.target, bound, out_names);
+                collect_unbound_names_expr (ix.index, bound, out_names);
+            } else if (e is SliceExpr) {
+                var se = (SliceExpr) e;
+                collect_unbound_names_expr (se.target, bound, out_names);
+                collect_unbound_names_expr (se.start, bound, out_names);
+                collect_unbound_names_expr (se.end, bound, out_names);
+            } else if (e is TypeCheckExpr) { collect_unbound_names_expr (((TypeCheckExpr) e).operand, bound, out_names); }
+            else if (e is DerefExpr) { collect_unbound_names_expr (((DerefExpr) e).target, bound, out_names); }
+            else if (e is AddrOfExpr) { collect_unbound_names_expr (((AddrOfExpr) e).target, bound, out_names); }
+            else if (e is ClassNewExpr) {
+                foreach (var a in ((ClassNewExpr) e).args)
+                    collect_unbound_names_expr (a, bound, out_names);
+            } else if (e is ArrayNewExpr) { collect_unbound_names_expr (((ArrayNewExpr) e).length_expr, bound, out_names); }
+            else if (e is ArrayNew2Expr) {
+                var an2 = (ArrayNew2Expr) e;
+                collect_unbound_names_expr (an2.dim0, bound, out_names);
+                collect_unbound_names_expr (an2.dim1, bound, out_names);
+            } else if (e is LengthDimExpr) {
+                var ld = (LengthDimExpr) e;
+                collect_unbound_names_expr (ld.target, bound, out_names);
+                collect_unbound_names_expr (ld.dim, bound, out_names);
+            } else if (e is ArrayLiteralExpr) {
+                foreach (var el in ((ArrayLiteralExpr) e).elements)
+                    collect_unbound_names_expr (el, bound, out_names);
+            } else if (e is StructLiteral) {
+                foreach (var fv in ((StructLiteral) e).field_values)
+                    collect_unbound_names_expr (fv, bound, out_names);
+            } else if (e is TupleExpr) {
+                foreach (var el in ((TupleExpr) e).elements)
+                    collect_unbound_names_expr (el, bound, out_names);
+            } else if (e is TemplateExpr) {
+                foreach (var p in ((TemplateExpr) e).parts)
+                    collect_unbound_names_expr (p, bound, out_names);
+            } else if (e is IncDecExpr) { collect_unbound_names_expr (((IncDecExpr) e).target, bound, out_names); }
+            else if (e is YieldExpr) { collect_unbound_names_expr (((YieldExpr) e).value, bound, out_names); }
+            else if (e is LambdaExpr) {
+                var inner = (LambdaExpr) e;
+                int saved = bound.length;
+                foreach (var pn in inner.param_names) bound.add (pn);
+                if (inner.expr_body != null)
+                    collect_unbound_names_expr (inner.expr_body, bound, out_names);
+                foreach (var st in inner.body)
+                    collect_unbound_names_stmt (st, bound, out_names);
+                while (bound.length > saved) bound.remove_index (bound.length - 1);
+            }
+        }
+
+        private void collect_unbound_names_stmt (Statement? s, GenericArray<string> bound, GenericArray<string> out_names) {
+            if (s == null) return;
+            if (s is PrintStatement) collect_unbound_names_expr (((PrintStatement) s).value, bound, out_names);
+            else if (s is ExitStatement) collect_unbound_names_expr (((ExitStatement) s).value, bound, out_names);
+            else if (s is ReturnStatement) collect_unbound_names_expr (((ReturnStatement) s).value, bound, out_names);
+            else if (s is VarDeclStatement) {
+                var d = (VarDeclStatement) s;
+                collect_unbound_names_expr (d.init, bound, out_names);
+                bound.add (d.name);
+            } else if (s is AssignStatement) {
+                var a = (AssignStatement) s;
+                collect_unbound_names_expr (a.value, bound, out_names);
+                if (!list_contains (bound, a.name)) add_unique_str (out_names, a.name);
+            } else if (s is FieldAssignStatement) {
+                var fa = (FieldAssignStatement) s;
+                collect_unbound_names_expr (fa.target, bound, out_names);
+                collect_unbound_names_expr (fa.value, bound, out_names);
+            } else if (s is IndexAssignStatement) {
+                var ia = (IndexAssignStatement) s;
+                collect_unbound_names_expr (ia.target, bound, out_names);
+                collect_unbound_names_expr (ia.index, bound, out_names);
+                collect_unbound_names_expr (ia.value, bound, out_names);
+            } else if (s is ExprStatement) collect_unbound_names_expr (((ExprStatement) s).expr, bound, out_names);
+            else if (s is BlockStatement) {
+                int saved = bound.length;
+                foreach (var inner in ((BlockStatement) s).statements)
+                    collect_unbound_names_stmt (inner, bound, out_names);
+                while (bound.length > saved) bound.remove_index (bound.length - 1);
+            } else if (s is IfStatement) {
+                var i = (IfStatement) s;
+                collect_unbound_names_expr (i.condition, bound, out_names);
+                int saved = bound.length;
+                collect_unbound_names_stmt (i.then_body, bound, out_names);
+                while (bound.length > saved) bound.remove_index (bound.length - 1);
+                collect_unbound_names_stmt (i.else_body, bound, out_names);
+                while (bound.length > saved) bound.remove_index (bound.length - 1);
+            } else if (s is WhileStatement) {
+                var w = (WhileStatement) s;
+                collect_unbound_names_expr (w.condition, bound, out_names);
+                int saved = bound.length;
+                collect_unbound_names_stmt (w.body, bound, out_names);
+                while (bound.length > saved) bound.remove_index (bound.length - 1);
+            } else if (s is DoWhileStatement) {
+                var dw = (DoWhileStatement) s;
+                int saved = bound.length;
+                collect_unbound_names_stmt (dw.body, bound, out_names);
+                while (bound.length > saved) bound.remove_index (bound.length - 1);
+                collect_unbound_names_expr (dw.condition, bound, out_names);
+            } else if (s is ForStatement) {
+                var fs = (ForStatement) s;
+                int saved = bound.length;
+                collect_unbound_names_stmt (fs.init, bound, out_names);
+                collect_unbound_names_expr (fs.condition, bound, out_names);
+                collect_unbound_names_stmt (fs.step, bound, out_names);
+                collect_unbound_names_stmt (fs.body, bound, out_names);
+                while (bound.length > saved) bound.remove_index (bound.length - 1);
+            } else if (s is ForeachStatement) {
+                var fe = (ForeachStatement) s;
+                collect_unbound_names_expr (fe.collection, bound, out_names);
+                int saved = bound.length;
+                bound.add (fe.var_name);
+                collect_unbound_names_stmt (fe.body, bound, out_names);
+                while (bound.length > saved) bound.remove_index (bound.length - 1);
+            } else if (s is SwitchStatement) {
+                var sw = (SwitchStatement) s;
+                collect_unbound_names_expr (sw.target, bound, out_names);
+                foreach (var c in sw.cases) {
+                    int saved = bound.length;
+                    foreach (var st in c.body) collect_unbound_names_stmt (st, bound, out_names);
+                    while (bound.length > saved) bound.remove_index (bound.length - 1);
+                }
+                int saved_d = bound.length;
+                foreach (var st in sw.default_body) collect_unbound_names_stmt (st, bound, out_names);
+                while (bound.length > saved_d) bound.remove_index (bound.length - 1);
+            } else if (s is TryStatement) {
+                var ts = (TryStatement) s;
+                int saved = bound.length;
+                foreach (var st in ts.try_body) collect_unbound_names_stmt (st, bound, out_names);
+                while (bound.length > saved) bound.remove_index (bound.length - 1);
+                foreach (var cc in ts.catches) {
+                    int saved_c = bound.length;
+                    if (cc.var_name != "") bound.add (cc.var_name);
+                    foreach (var st in cc.body) collect_unbound_names_stmt (st, bound, out_names);
+                    while (bound.length > saved_c) bound.remove_index (bound.length - 1);
+                }
+                int saved_f = bound.length;
+                foreach (var st in ts.finally_body) collect_unbound_names_stmt (st, bound, out_names);
+                while (bound.length > saved_f) bound.remove_index (bound.length - 1);
+            } else if (s is LockStatement) {
+                var ls = (LockStatement) s;
+                collect_unbound_names_expr (ls.target, bound, out_names);
+                int saved = bound.length;
+                collect_unbound_names_stmt (ls.body, bound, out_names);
+                while (bound.length > saved) bound.remove_index (bound.length - 1);
+            } else if (s is DeferStatement) {
+                collect_unbound_names_stmt (((DeferStatement) s).body, bound, out_names);
+            }
+        }
+
+        private void collect_lambda_caps_expr (Expr? e, GenericArray<string> caps) {
+            if (e == null) return;
+            if (e is LambdaExpr) {
+                var lam = (LambdaExpr) e;
+                var bound = new GenericArray<string> ();
+                foreach (var pn in lam.param_names)
+                    bound.add (pn);
+                if (lam.expr_body != null)
+                    collect_unbound_names_expr (lam.expr_body, bound, caps);
+                foreach (var st in lam.body)
+                    collect_unbound_names_stmt (st, bound, caps);
+                return;
+            }
+            if (e is UnaryExpr) { collect_lambda_caps_expr (((UnaryExpr) e).operand, caps); }
+            else if (e is BinaryExpr) {
+                var b = (BinaryExpr) e;
+                collect_lambda_caps_expr (b.left, caps);
+                collect_lambda_caps_expr (b.right, caps);
+            } else if (e is TernaryExpr) {
+                var te = (TernaryExpr) e;
+                collect_lambda_caps_expr (te.condition, caps);
+                collect_lambda_caps_expr (te.then_expr, caps);
+                collect_lambda_caps_expr (te.else_expr, caps);
+            } else if (e is CoalesceExpr) {
+                var ce = (CoalesceExpr) e;
+                collect_lambda_caps_expr (ce.left, caps);
+                collect_lambda_caps_expr (ce.right, caps);
+            } else if (e is CallExpr) {
+                foreach (var a in ((CallExpr) e).args)
+                    collect_lambda_caps_expr (a, caps);
+            } else if (e is MethodCallExpr) {
+                var mc = (MethodCallExpr) e;
+                collect_lambda_caps_expr (mc.target, caps);
+                foreach (var a in mc.args)
+                    collect_lambda_caps_expr (a, caps);
+            } else if (e is MemberAccessExpr) { collect_lambda_caps_expr (((MemberAccessExpr) e).target, caps); }
+            else if (e is IndexExpr) {
+                var ix = (IndexExpr) e;
+                collect_lambda_caps_expr (ix.target, caps);
+                collect_lambda_caps_expr (ix.index, caps);
+            } else if (e is SliceExpr) {
+                var se = (SliceExpr) e;
+                collect_lambda_caps_expr (se.target, caps);
+                collect_lambda_caps_expr (se.start, caps);
+                collect_lambda_caps_expr (se.end, caps);
+            } else if (e is TypeCheckExpr) { collect_lambda_caps_expr (((TypeCheckExpr) e).operand, caps); }
+            else if (e is DerefExpr) { collect_lambda_caps_expr (((DerefExpr) e).target, caps); }
+            else if (e is AddrOfExpr) { collect_lambda_caps_expr (((AddrOfExpr) e).target, caps); }
+            else if (e is ArrayNew2Expr) {
+                var an2 = (ArrayNew2Expr) e;
+                collect_lambda_caps_expr (an2.dim0, caps);
+                collect_lambda_caps_expr (an2.dim1, caps);
+            } else if (e is LengthDimExpr) {
+                var ld = (LengthDimExpr) e;
+                collect_lambda_caps_expr (ld.target, caps);
+                collect_lambda_caps_expr (ld.dim, caps);
+            }
+            else if (e is ClassNewExpr) {
+                foreach (var a in ((ClassNewExpr) e).args)
+                    collect_lambda_caps_expr (a, caps);
+            } else if (e is ArrayNewExpr) { collect_lambda_caps_expr (((ArrayNewExpr) e).length_expr, caps); }
+            else if (e is ArrayLiteralExpr) {
+                foreach (var el in ((ArrayLiteralExpr) e).elements)
+                    collect_lambda_caps_expr (el, caps);
+            } else if (e is StructLiteral) {
+                foreach (var fv in ((StructLiteral) e).field_values)
+                    collect_lambda_caps_expr (fv, caps);
+            } else if (e is TupleExpr) {
+                foreach (var el in ((TupleExpr) e).elements)
+                    collect_lambda_caps_expr (el, caps);
+            } else if (e is TemplateExpr) {
+                foreach (var p in ((TemplateExpr) e).parts)
+                    collect_lambda_caps_expr (p, caps);
+            } else if (e is IncDecExpr) { collect_lambda_caps_expr (((IncDecExpr) e).target, caps); }
+            else if (e is YieldExpr) { collect_lambda_caps_expr (((YieldExpr) e).value, caps); }
+        }
+
+        private void collect_lambda_caps_stmt (Statement? s, GenericArray<string> caps) {
+            if (s == null) return;
+            if (s is PrintStatement) collect_lambda_caps_expr (((PrintStatement) s).value, caps);
+            else if (s is ExitStatement) collect_lambda_caps_expr (((ExitStatement) s).value, caps);
+            else if (s is ReturnStatement) collect_lambda_caps_expr (((ReturnStatement) s).value, caps);
+            else if (s is VarDeclStatement) collect_lambda_caps_expr (((VarDeclStatement) s).init, caps);
+            else if (s is AssignStatement) collect_lambda_caps_expr (((AssignStatement) s).value, caps);
+            else if (s is FieldAssignStatement) {
+                var fa = (FieldAssignStatement) s;
+                collect_lambda_caps_expr (fa.target, caps);
+                collect_lambda_caps_expr (fa.value, caps);
+            } else if (s is IndexAssignStatement) {
+                var ia = (IndexAssignStatement) s;
+                collect_lambda_caps_expr (ia.target, caps);
+                collect_lambda_caps_expr (ia.index, caps);
+                collect_lambda_caps_expr (ia.value, caps);
+            } else if (s is ExprStatement) collect_lambda_caps_expr (((ExprStatement) s).expr, caps);
+            else if (s is BlockStatement) {
+                foreach (var inner in ((BlockStatement) s).statements)
+                    collect_lambda_caps_stmt (inner, caps);
+            } else if (s is IfStatement) {
+                var i = (IfStatement) s;
+                collect_lambda_caps_expr (i.condition, caps);
+                collect_lambda_caps_stmt (i.then_body, caps);
+                collect_lambda_caps_stmt (i.else_body, caps);
+            } else if (s is WhileStatement) {
+                var w = (WhileStatement) s;
+                collect_lambda_caps_expr (w.condition, caps);
+                collect_lambda_caps_stmt (w.body, caps);
+            } else if (s is DoWhileStatement) {
+                var dw = (DoWhileStatement) s;
+                collect_lambda_caps_stmt (dw.body, caps);
+                collect_lambda_caps_expr (dw.condition, caps);
+            } else if (s is ForStatement) {
+                var fs = (ForStatement) s;
+                collect_lambda_caps_stmt (fs.init, caps);
+                collect_lambda_caps_expr (fs.condition, caps);
+                collect_lambda_caps_stmt (fs.step, caps);
+                collect_lambda_caps_stmt (fs.body, caps);
+            } else if (s is ForeachStatement) {
+                var fe = (ForeachStatement) s;
+                collect_lambda_caps_expr (fe.collection, caps);
+                collect_lambda_caps_stmt (fe.body, caps);
+            } else if (s is SwitchStatement) {
+                var sw = (SwitchStatement) s;
+                collect_lambda_caps_expr (sw.target, caps);
+                foreach (var c in sw.cases) {
+                    foreach (var st in c.body)
+                        collect_lambda_caps_stmt (st, caps);
+                }
+                foreach (var st in sw.default_body)
+                    collect_lambda_caps_stmt (st, caps);
+            } else if (s is TryStatement) {
+                var ts = (TryStatement) s;
+                foreach (var st in ts.try_body)
+                    collect_lambda_caps_stmt (st, caps);
+                foreach (var cc in ts.catches) {
+                    foreach (var st in cc.body)
+                        collect_lambda_caps_stmt (st, caps);
+                }
+                foreach (var st in ts.finally_body)
+                    collect_lambda_caps_stmt (st, caps);
+            } else if (s is LockStatement) {
+                var ls = (LockStatement) s;
+                collect_lambda_caps_expr (ls.target, caps);
+                collect_lambda_caps_stmt (ls.body, caps);
+            } else if (s is DeferStatement) {
+                collect_lambda_caps_stmt (((DeferStatement) s).body, caps);
+            }
+        }
+
+        private void compute_boxed_captures (Function f) {
+            cur_boxed_names = new GenericArray<string> ();
+            var caps = new GenericArray<string> ();
+            foreach (var st in f.body)
+                collect_lambda_caps_stmt (st, caps);
+            for (int i = 0; i < caps.length; i++) {
+                var name = caps[i];
+                if (name == "this") continue;
+                if (stmts_write_name (f.body, name))
+                    cur_boxed_names.add (name);
+            }
+        }
+
         // Rejects a lambda that captures a value-type local the enclosing
         // function (or a sibling closure) also writes: both sides would edit
         // their own copy. A field or a global is the supported way to share
@@ -5569,6 +5935,7 @@ namespace Planc {
             non_null_vars = new GenericArray<string> ();
             reset_locals ();
             next_var_slot = 0;
+            compute_boxed_captures (f);
 
             for (int i = 0; i < f.params.length; i++) {
                 var p = f.params[i];
@@ -5580,14 +5947,30 @@ namespace Planc {
                     var_slot = next_var_slot;
                     next_var_slot += n;
                 }
-                push_local (p.name, p.param_type, p.type_name, var_slot, p.unmanaged || by_ref, by_ref);
+                if (!by_ref && p.param_type != ValaType.STRUCT && !p.unmanaged && is_boxed_name (p.name)) {
+                    var box_slot = next_var_slot++;
+                    push_local ("#box_" + p.name, ValaType.ARRAY, "int[]", box_slot, false, false);
+                    local_used[locals.length - 1] = true;
+                    push_local (p.name, p.param_type, p.type_name, var_slot, true, true);
+                } else {
+                    push_local (p.name, p.param_type, p.type_name, var_slot, p.unmanaged || by_ref, by_ref);
+                }
             }
             if (f.from_lambda != null) {
                 var lam = f.from_lambda;
                 for (int ci = 0; ci < lam.captured_names.length; ci++) {
-                    var cslot = next_var_slot++;
-                    push_local (lam.captured_names[ci], lam.captured_types[ci],
-                                lam.captured_type_names[ci], cslot, false);
+                    if (ci < lam.captured_is_box.length && lam.captured_is_box[ci]) {
+                        var box_slot = next_var_slot++;
+                        push_local ("#box_" + lam.captured_names[ci], ValaType.ARRAY, "int[]", box_slot, false, false);
+                        local_used[locals.length - 1] = true;
+                        var cslot = next_var_slot++;
+                        push_local (lam.captured_names[ci], lam.captured_types[ci],
+                                    lam.captured_type_names[ci], cslot, true, true);
+                    } else {
+                        var cslot = next_var_slot++;
+                        push_local (lam.captured_names[ci], lam.captured_types[ci],
+                                    lam.captured_type_names[ci], cslot, false);
+                    }
                 }
             }
             err_prop_slot = next_var_slot++;
@@ -5721,7 +6104,14 @@ namespace Planc {
                     eval_const_int_expr (an_p.length_expr, out len_p);
                     next_var_slot += stack_array_slots (an_p, len_p);
                 }
-                push_local (d.name, vt, vtname, slot, false, false, d.is_weak);
+                if (!d.stack_alloc && vt != ValaType.STRUCT && !d.is_weak && !d.is_unowned && is_boxed_name (d.name)) {
+                    var box_slot = next_var_slot++;
+                    push_local ("#box_" + d.name, ValaType.ARRAY, "int[]", box_slot, false, false);
+                    local_used[locals.length - 1] = true;
+                    push_local (d.name, vt, vtname, slot, true, true, false);
+                } else {
+                    push_local (d.name, vt, vtname, slot, false, false, d.is_weak);
+                }
                 int uidx = locals.length - 1;
                 local_is_user[uidx] = (!d.name.has_prefix ("_") && !d.name.has_prefix ("#"));
                 local_decl_line[uidx] = d.line;
@@ -6755,6 +7145,7 @@ namespace Planc {
                     var ref_names = new GenericArray<string> ();
                     var ref_types = new GenericArray<ValaType> ();
                     var ref_tnames = new GenericArray<string> ();
+                    var ref_is_box = new GenericArray<bool> ();
                     var val_names = new GenericArray<string> ();
                     var val_types = new GenericArray<ValaType> ();
                     var val_tnames = new GenericArray<string> ();
@@ -6765,13 +7156,15 @@ namespace Planc {
                             ref_names.add ("this");
                             ref_types.add (ValaType.CLASS);
                             ref_tnames.add (current_class.name);
+                            ref_is_box.add (false);
                             continue;
                         }
                         var lslot = lookup (fv);
                         if (lslot < 0)
                             continue;
                         local_used[lslot] = true;
-                        if (local_by_ref[lslot])
+                        bool is_boxed = (lookup ("#box_" + fv) >= 0);
+                        if (local_by_ref[lslot] && !is_boxed)
                             throw new SemanticError.TYPE_MISMATCH (
                                 @"lambda cannot capture 'ref'/'out' parameter '$(fv)' at $(lam.line):$(lam.column)");
                         var ct = local_types[lslot];
@@ -6779,17 +7172,17 @@ namespace Planc {
                         if (ct == ValaType.STRUCT)
                             throw new SemanticError.TYPE_MISMATCH (
                                 @"lambda cannot capture value struct '$(fv)' at $(lam.line):$(lam.column)");
-                        if (is_ref_type (ct)) {
+                        if (is_boxed) {
                             ref_names.add (fv);
                             ref_types.add (ct);
                             ref_tnames.add (ctn);
+                            ref_is_box.add (true);
+                        } else if (is_ref_type (ct)) {
+                            ref_names.add (fv);
+                            ref_types.add (ct);
+                            ref_tnames.add (ctn);
+                            ref_is_box.add (false);
                         } else {
-                            // A value-type local is captured by copy, so a write
-                            // either side of the closure would go to a different
-                            // variable than the reader sees. Compiling that
-                            // silently is worse than rejecting it: Vala boxes the
-                            // local, this compiler does not, and the program
-                            // would look like it ran.
                             ensure_not_written_after_capture (fv, lam);
                             val_names.add (fv);
                             val_types.add (ct);
@@ -6801,11 +7194,13 @@ namespace Planc {
                         lam.captured_names.add (ref_names[ri]);
                         lam.captured_types.add (ref_types[ri]);
                         lam.captured_type_names.add (ref_tnames[ri]);
+                        lam.captured_is_box.add (ref_is_box[ri]);
                     }
                     for (int vi = 0; vi < val_names.length; vi++) {
                         lam.captured_names.add (val_names[vi]);
                         lam.captured_types.add (val_types[vi]);
                         lam.captured_type_names.add (val_tnames[vi]);
+                        lam.captured_is_box.add (false);
                     }
 
                     lam.synth_func_name = (mt_extra_funcs != null)
@@ -7623,6 +8018,26 @@ namespace Planc {
             }
         }
 
+        // Allocates a 1-slot heap box (24 bytes, kind=1) for a mutable captured
+        // local/parameter whose initial value is in `rax`, stores `box` into
+        // `box_slot`, and returns `box + 16` in `rax`.
+        private void emit_alloc_closure_box (bool is_ref, int box_slot) {
+            emitter.push_rax ();
+            push_depth++;
+            emitter.mov_rdi_imm (24);
+            emitter.mov_esi_imm (1);
+            call_aligned ("__planc_alloc");
+            emitter.store_local (box_slot);
+            emitter.mov_rcx_rax ();
+            emitter.mov_rax_imm (is_ref ? 1 : 0);
+            emitter.store_rcx_disp_rax (8);
+            emitter.pop_rax ();
+            push_depth--;
+            emitter.store_rcx_disp_rax (16);
+            emitter.load_local (box_slot);
+            emitter.add_rax_imm (16);
+        }
+
         private void generate_function_impl (Function f) throws SemanticError {
             if (imported_syms != null && imported_syms.lookup (f.name) >= 0)
                 return;
@@ -7698,6 +8113,7 @@ namespace Planc {
             continue_scope_marks = new GenericArray<int> ();
             break_defer_marks = new GenericArray<int> ();
             continue_defer_marks = new GenericArray<int> ();
+            compute_boxed_captures (f);
 
             var start = emitter.here ();
 
@@ -7803,7 +8219,16 @@ namespace Planc {
                     emitter.mov_rdi_rax ();
                     emitter.call_rel32 ("__planc_ref");
                 }
-                push_local (p.name, p.param_type, p.type_name, param_final_slots[i], p.unmanaged || by_ref || borrowed_this, by_ref);
+                if (!by_ref && p.param_type != ValaType.STRUCT && !p.unmanaged && !borrowed_this && is_boxed_name (p.name)) {
+                    var box_slot = next_var_slot++;
+                    emitter.load_local (param_final_slots[i]);
+                    emit_alloc_closure_box (is_ref_type (p.param_type), box_slot);
+                    emitter.store_local (param_final_slots[i]);
+                    push_local ("#box_" + p.name, ValaType.ARRAY, "int[]", box_slot, false, false);
+                    push_local (p.name, p.param_type, p.type_name, param_final_slots[i], true, true);
+                } else {
+                    push_local (p.name, p.param_type, p.type_name, param_final_slots[i], p.unmanaged || by_ref || borrowed_this, by_ref);
+                }
             }
 
             if (f.from_lambda != null) {
@@ -7811,15 +8236,32 @@ namespace Planc {
                 for (int ci = 0; ci < lam.captured_names.length; ci++) {
                     var ct = lam.captured_types[ci];
                     var ctn = lam.captured_type_names[ci];
-                    var cslot = next_var_slot++;
-                    emitter.load_local (0); // #env
-                    emitter.load_rax_disp (16 + 8 * ci);
-                    emitter.store_local (cslot);
-                    if (program_uses_heap && is_ref_type (ct)) {
-                        emitter.mov_rdi_rax ();
-                        call_aligned ("__planc_ref");
+                    if (ci < lam.captured_is_box.length && lam.captured_is_box[ci]) {
+                        var box_slot = next_var_slot++;
+                        var cslot = next_var_slot++;
+                        emitter.load_local (0); // #env
+                        emitter.load_rax_disp (16 + 8 * ci);
+                        emitter.store_local (box_slot);
+                        if (program_uses_heap) {
+                            emitter.mov_rdi_rax ();
+                            call_aligned ("__planc_ref");
+                        }
+                        emitter.load_local (box_slot);
+                        emitter.add_rax_imm (16);
+                        emitter.store_local (cslot);
+                        push_local ("#box_" + lam.captured_names[ci], ValaType.ARRAY, "int[]", box_slot, false, false);
+                        push_local (lam.captured_names[ci], ct, ctn, cslot, true, true);
+                    } else {
+                        var cslot = next_var_slot++;
+                        emitter.load_local (0); // #env
+                        emitter.load_rax_disp (16 + 8 * ci);
+                        emitter.store_local (cslot);
+                        if (program_uses_heap && is_ref_type (ct)) {
+                            emitter.mov_rdi_rax ();
+                            call_aligned ("__planc_ref");
+                        }
+                        push_local (lam.captured_names[ci], ct, ctn, cslot, false);
                     }
-                    push_local (lam.captured_names[ci], ct, ctn, cslot, false);
                 }
             }
             // Allocated after the capture slots so the generation layout
@@ -8588,6 +9030,17 @@ namespace Planc {
                     }
                     if (mc.method_name == "abs") {
                         kind = is_f32 ? "float_abs_static" : "double_abs_static";
+                        ret_t = is_f32 ? ValaType.FLOAT : ValaType.DOUBLE;
+                        return true;
+                    }
+                }
+                if (vn == "Math") {
+                    string m = mc.method_name;
+                    bool is_f32 = (m == "sqrtf" || m == "floorf" || m == "ceilf" || m == "truncf" || m == "roundf");
+                    if (m == "sqrt" || m == "sqrtf" || m == "floor" || m == "floorf"
+                        || m == "ceil" || m == "ceilf" || m == "trunc" || m == "truncf"
+                        || m == "round" || m == "roundf") {
+                        kind = "math_" + m;
                         ret_t = is_f32 ? ValaType.FLOAT : ValaType.DOUBLE;
                         return true;
                     }
@@ -12850,11 +13303,17 @@ namespace Planc {
                     // Approved by the definite-assignment pass; the slot is
                     // zeroed (null) below and never read before assignment.
                 }
+                bool is_boxed_var = (!d.stack_alloc && vtype != ValaType.STRUCT && !d.is_weak && !d.is_unowned && is_boxed_name (d.name));
                 var nslots = type_slots (vtype, vtname);
                 var slot = next_var_slot;
                 next_var_slot += nslots;
-                if (nslots == 1 && vtype != ValaType.STRUCT)
+                if (nslots == 1 && vtype != ValaType.STRUCT && !is_boxed_var)
                     try_alloc_reg_slot (slot, vtype, d.name);
+                int box_slot = -1;
+                if (is_boxed_var) {
+                    box_slot = next_var_slot++;
+                    push_local ("#box_" + d.name, ValaType.ARRAY, "int[]", box_slot, false, false);
+                }
 
                 if (d.stack_alloc && d.init is ClassNewExpr) {
                     var cn_s = (ClassNewExpr) d.init;
@@ -12920,6 +13379,34 @@ namespace Planc {
                         if (sd != null)
                             init_struct_at_rcx (sd, 0);
                     }
+                } else if (is_boxed_var) {
+                    if (is_ref_type (vtype)) {
+                        if (d.init != null) {
+                            gen_expr (d.init);
+                            consume_ref_expr (d.init);
+                            cleanup_expr_temps (d.init);
+                        } else if (vtype == ValaType.STRING && !is_nullable_type (vtype, vtname)) {
+                            emitter.lea_rax_rip (emitter.add_string (""));
+                        } else {
+                            emitter.xor_eax ();
+                        }
+                    } else {
+                        if (d.init != null) {
+                            gen_expr (d.init);
+                            if (is_fp_type (vtype)) {
+                                emit_fp_coerce (init_t, vtype);
+                                emitter.movq_rax_xmm (0);
+                            } else if (vtype == ValaType.INT) {
+                                emit_int_narrow (vtname);
+                            }
+                            cleanup_expr_temps (d.init);
+                        } else {
+                            emitter.xor_eax ();
+                        }
+                    }
+                    emit_alloc_closure_box (is_ref_type (vtype), box_slot);
+                    emitter.store_local (slot);
+                    push_local (d.name, vtype, vtname, slot, true, true, false);
                 } else if (is_ref_type (vtype)) {
                     if (d.init != null) {
                         gen_expr (d.init);
@@ -12951,7 +13438,7 @@ namespace Planc {
                         emitter.zero_local (slot);
                     }
                 }
-                if (!d.stack_alloc)
+                if (!d.stack_alloc && !is_boxed_var)
                     push_local (d.name, vtype, vtname, slot, d.is_unowned, false, d.is_weak);
                 if (d.init is MemberAccessExpr) {
                     var ma_l = (MemberAccessExpr) d.init;
@@ -16636,11 +17123,14 @@ namespace Planc {
                     emitter.store_rcx_disp_rax (8);
 
                     for (int ci = 0; ci < ncap; ci++) {
+                        bool cap_is_box = (ci < lam.captured_is_box.length && lam.captured_is_box[ci]);
                         if (lam.captured_names[ci] == "this")
                             load_this_slot ();
+                        else if (cap_is_box)
+                            emitter.load_local (local_slots[lookup ("#box_" + lam.captured_names[ci])]);
                         else
                             emitter.load_local (local_slots[lookup (lam.captured_names[ci])]);
-                        if (program_uses_heap && is_ref_type (lam.captured_types[ci])) {
+                        if (program_uses_heap && (cap_is_box || is_ref_type (lam.captured_types[ci]))) {
                             emitter.mov_rdi_rax ();
                             call_aligned ("__planc_ref");
                         }
@@ -17566,6 +18056,34 @@ namespace Planc {
                 emitter.bind (l_null_p);
                 emitter.xor_eax ();
                 emitter.bind (l_done_p);
+                return;
+            }
+            if (kind == "math_sqrt" || kind == "math_sqrtf"
+                || kind == "math_floor" || kind == "math_floorf"
+                || kind == "math_ceil" || kind == "math_ceilf"
+                || kind == "math_trunc" || kind == "math_truncf"
+                || kind == "math_round" || kind == "math_roundf") {
+                bool is_f32 = kind.has_suffix ("f");
+                if (mc.args.length != 1)
+                    throw new SemanticError.WRONG_ARG_COUNT (
+                        @"Math.$(mc.method_name)() expects 1 argument at $(mc.line):$(mc.column)");
+                string at_name = "";
+                var at = expr_type_full (mc.args[0], out at_name);
+                if (!is_int_like (at) && !is_fp_type (at))
+                    throw new SemanticError.TYPE_MISMATCH (
+                        @"Math.$(mc.method_name)() expects numeric argument at $(mc.line):$(mc.column)");
+                gen_expr (mc.args[0]);
+                emit_fp_coerce (at, is_f32 ? ValaType.FLOAT : ValaType.DOUBLE);
+                if (kind == "math_sqrt") emitter.sqrtsd_xmm0 ();
+                else if (kind == "math_sqrtf") emitter.sqrtss_xmm0 ();
+                else if (kind == "math_floor") emitter.roundsd_xmm0 (0x09);
+                else if (kind == "math_floorf") emitter.roundss_xmm0 (0x09);
+                else if (kind == "math_ceil") emitter.roundsd_xmm0 (0x0A);
+                else if (kind == "math_ceilf") emitter.roundss_xmm0 (0x0A);
+                else if (kind == "math_trunc") emitter.roundsd_xmm0 (0x0B);
+                else if (kind == "math_truncf") emitter.roundss_xmm0 (0x0B);
+                else if (kind == "math_round") emitter.roundsd_xmm0 (0x08);
+                else if (kind == "math_roundf") emitter.roundss_xmm0 (0x08);
                 return;
             }
             if (kind == "float_parse" || kind == "double_parse") {

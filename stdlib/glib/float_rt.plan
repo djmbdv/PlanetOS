@@ -1,0 +1,242 @@
+// Freestanding IEEE-754 double parsing and formatting helpers for PlanetOS
+// and standalone Plan programs.
+//
+// When linked (via glib.dlib or directly), planc uses these .plan
+// implementations instead of the hand-assembled fallback blobs in emitter.vala.
+
+private double __planc_rt_pow10 (int k) {
+    if (k == 0) return 1e1;
+    if (k == 1) return 1e2;
+    if (k == 2) return 1e4;
+    if (k == 3) return 1e8;
+    if (k == 4) return 1e16;
+    if (k == 5) return 1e32;
+    if (k == 6) return 1e64;
+    if (k == 7) return 1e128;
+    return 1e256;
+}
+
+public double __planc_str_to_double (in string? s) {
+    if (s == null) return 0.0;
+    int len = s.length;
+    int i = 0;
+    while (i < len) {
+        uint8 c = s[i];
+        if (c != ' ' && (c < '\t' || c > '\r')) break;
+        i++;
+    }
+    if (i >= len) return 0.0;
+
+    bool neg = false;
+    if (s[i] == '-') {
+        neg = true;
+        i++;
+    } else if (s[i] == '+') {
+        i++;
+    }
+
+    uint64 mant = 0u;
+    int sig = 0;
+    int exp10 = 0;
+
+    while (i < len) {
+        uint8 d = s[i];
+        if (d < '0' || d > '9') break;
+        i++;
+        if (sig < 18) {
+            if (mant != 0u || d != '0') {
+                mant = mant * 10u + (uint64) (d - '0');
+                sig++;
+            }
+        } else {
+            exp10++;
+        }
+    }
+
+    if (i < len && s[i] == '.') {
+        i++;
+        while (i < len) {
+            uint8 d = s[i];
+            if (d < '0' || d > '9') break;
+            i++;
+            if (sig < 18) {
+                if (mant != 0u || d != '0') {
+                    mant = mant * 10u + (uint64) (d - '0');
+                    sig++;
+                }
+                exp10--;
+            }
+        }
+    }
+
+    if (i < len && (s[i] == 'e' || s[i] == 'E')) {
+        i++;
+        bool eneg = false;
+        if (i < len && s[i] == '-') {
+            eneg = true;
+            i++;
+        } else if (i < len && s[i] == '+') {
+            i++;
+        }
+        int ev = 0;
+        while (i < len) {
+            uint8 d = s[i];
+            if (d < '0' || d > '9') break;
+            if (ev < 10000) ev = ev * 10 + (int) (d - '0');
+            i++;
+        }
+        exp10 += eneg ? -ev : ev;
+    }
+
+    double v = (double) (int64) mant;
+    if (v != 0.0 && exp10 != 0) {
+        if (exp10 > 0) {
+            int e = exp10;
+            for (int k = 8; k >= 0; k--) {
+                int p = 1 << k;
+                while (e >= p) {
+                    v *= __planc_rt_pow10 (k);
+                    e -= p;
+                }
+            }
+        } else {
+            int e = -exp10;
+            for (int k = 8; k >= 0; k--) {
+                int p = 1 << k;
+                while (e >= p) {
+                    v /= __planc_rt_pow10 (k);
+                    e -= p;
+                }
+            }
+        }
+    }
+    return neg ? -v : v;
+}
+
+public string __planc_double_to_str (double x) {
+    if (x.is_nan ()) return "nan";
+    if (x == double.INFINITY) return "inf";
+    if (x == -double.INFINITY) return "-inf";
+
+    bool neg = (x < 0.0) || (x == 0.0 && (1.0 / x) < 0.0);
+    if (x < 0.0) x = -x;
+    if (x == 0.0) return neg ? "-0" : "0";
+
+    int exp10 = 0;
+    for (int k = 8; k >= 0; k--) {
+        double p10 = __planc_rt_pow10 (k);
+        int step = 1 << k;
+        while (x >= p10) {
+            x /= p10;
+            exp10 += step;
+        }
+    }
+    for (int k = 8; k >= 0; k--) {
+        double p10 = __planc_rt_pow10 (k);
+        int step = 1 << k;
+        while (x * p10 < 10.0) {
+            x *= p10;
+            exp10 -= step;
+        }
+    }
+    while (x >= 10.0) {
+        x /= 10.0;
+        exp10++;
+    }
+    while (x < 1.0) {
+        x *= 10.0;
+        exp10--;
+    }
+
+    uint8[] digits = new uint8[15];
+    for (int i = 0; i < 15; i++) {
+        int d = (int) x;
+        if (d > 9) d = 9;
+        x = (x - (double) d) * 10.0;
+        digits[i] = (uint8) ('0' + d);
+    }
+
+    if (x >= 5.0) {
+        int ci = 14;
+        while (ci >= 0) {
+            digits[ci]++;
+            if (digits[ci] <= '9') break;
+            digits[ci] = '0';
+            ci--;
+        }
+        if (ci < 0) {
+            digits[0] = '1';
+            exp10++;
+        }
+    }
+
+    int len_d = 15;
+    while (len_d > 1 && digits[len_d - 1] == '0') {
+        len_d--;
+    }
+
+    uint8[] out_buf = new uint8[40];
+    int pos = 0;
+    if (neg) {
+        out_buf[pos++] = '-';
+    }
+
+    if (exp10 >= -4 && exp10 < 15) {
+        if (exp10 < 0) {
+            out_buf[pos++] = '0';
+            out_buf[pos++] = '.';
+            int zeros = -exp10 - 1;
+            for (int z = 0; z < zeros; z++) {
+                out_buf[pos++] = '0';
+            }
+            for (int j = 0; j < len_d; j++) {
+                out_buf[pos++] = digits[j];
+            }
+        } else {
+            int int_digits = exp10 + 1;
+            int first_copy = (int_digits < len_d) ? int_digits : len_d;
+            for (int j = 0; j < first_copy; j++) {
+                out_buf[pos++] = digits[j];
+            }
+            for (int z = first_copy; z < int_digits; z++) {
+                out_buf[pos++] = '0';
+            }
+            if (len_d > int_digits) {
+                out_buf[pos++] = '.';
+                for (int j = int_digits; j < len_d; j++) {
+                    out_buf[pos++] = digits[j];
+                }
+            }
+        }
+    } else {
+        out_buf[pos++] = digits[0];
+        if (len_d > 1) {
+            out_buf[pos++] = '.';
+            for (int j = 1; j < len_d; j++) {
+                out_buf[pos++] = digits[j];
+            }
+        }
+        out_buf[pos++] = 'e';
+        int ae = exp10;
+        if (ae < 0) {
+            out_buf[pos++] = '-';
+            ae = -ae;
+        } else {
+            out_buf[pos++] = '+';
+        }
+        if (ae >= 100) {
+            out_buf[pos++] = (uint8) ('0' + (ae / 100));
+            out_buf[pos++] = (uint8) ('0' + ((ae / 10) % 10));
+            out_buf[pos++] = (uint8) ('0' + (ae % 10));
+        } else {
+            out_buf[pos++] = (uint8) ('0' + (ae / 10));
+            out_buf[pos++] = (uint8) ('0' + (ae % 10));
+        }
+    }
+
+    uint8[] res = new uint8[pos];
+    for (int k = 0; k < pos; k++) {
+        res[k] = out_buf[k];
+    }
+    return (string) res;
+}

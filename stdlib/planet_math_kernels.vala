@@ -7,26 +7,17 @@
 namespace Planet {
 
 
-        // SSE2 sqrtsd
-        [AsmBody(@"
-            .byte 0xf2, 0x0f, 0x51, 0xc0
-            ret
-        ")]
-        private extern double __sqrt (double x);
+        private double __sqrt (double x) {
+            return Math.sqrt (x);
+        }
 
-        // SSE4.1 roundsd $0x09 (floor)
-        [AsmBody(@"
-            .byte 0x66, 0x0f, 0x3a, 0x0b, 0xc0, 0x09
-            ret
-        ")]
-        private extern double __floor (double x);
+        private double __floor (double x) {
+            return Math.floor (x);
+        }
 
-        // SSE4.1 roundsd $0x0a (ceil)
-        [AsmBody(@"
-            .byte 0x66, 0x0f, 0x3a, 0x0b, 0xc0, 0x0a
-            ret
-        ")]
-        private extern double __ceil (double x);
+        private double __ceil (double x) {
+            return Math.ceil (x);
+        }
 
         // FMA3 vfmadd213sd (a * b + c)
         [AsmBody(@"
