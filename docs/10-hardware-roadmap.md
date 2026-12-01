@@ -147,12 +147,15 @@ Dos reglas que salieron de medir el parser:
 - **`Acpi.init ()` va antes de `Vmm.init ()`**: el puntero de la EBDA vive en
   `0x40E`, dentro de la página 0, que `Vmm.init` desmapea a propósito. Llamarlo
   después produjo `#PF cr2=0x40e` en la primera prueba.
-- **El parser solo lee hasta 1 GiB** (`IDENT_LIMIT`), el alcance del mapa
-  identidad actual. Con `-m 2048M` las tablas quedan por encima (medido:
-  RSDP en `0x7fb7e000`, en una región ACPI que el HHDM de Limine no cubre) y el
-  kernel informa `acpi:ok=0 … skipped=1` en vez de fallar, porque `Acpi`
-  comprueba el mapa antes de cada lectura (§5.8); el mapa directo propio de A′
-  (F1) elimina el límite.
+- **El parser ya no tiene techo de 1 GiB.** Antes solo leía hasta
+  `IDENT_LIMIT` (el alcance del mapa identidad de la entrada); con `-m 2048M`
+  las tablas quedan por encima (medido: RSDP en `0x7fb7e000`, en una región ACPI
+  que el HHDM de Limine no cubre) y el kernel informaba `acpi:ok=0 …
+  skipped=1` en vez de morir, porque `Acpi` comprueba el mapa antes de cada
+  lectura (§5.8). El mapa directo propio de §5.9 lo resuelve: hoy esas mismas
+  tablas se leen en identidad y el informe dice `acpi:ok=1 … high=1` (el campo
+  `high` sustituye al viejo `hhdm` y significa "alguna tabla estaba por encima
+  de 1 GiB").
 - Las firmas en disco no son las siglas del documento: la tabla fija es
   **`FACP`** y la de APIC es **`APIC`** (`FADT`/`MADT` son los nombres en la
   especificación). Comparar contra `FADT`/`MADT` da `fadt=0 madt=0` con tablas
@@ -415,21 +418,69 @@ construye la lista de marcos libres recorriendo esa lista.
   marco sigue viviendo en `KernelLayout.PMM_BITMAP`. Que la ventana de `.dlib`
   se colara se vio al comparar: sin restarla `pmm:free` daba 119263 en vez de
   117215 con `-m 512M`, es decir 8 MiB de más en el pool.
-- **Cobertura de memoria >1 GiB (límite nuevo, medido).** Con `-m 2048M` por
-  UEFI el firmware deja el RSDP y las tablas en `0x7fb7e000`, por encima del
+- **Cobertura de memoria >1 GiB: el límite que motivó §5.9.** Con `-m 2048M`
+  por UEFI el firmware deja el RSDP y las tablas en `0x7fb7e000`, por encima del
   mapa identidad de 1 GiB y en una región ACPI que el HHDM de Limine no cubre:
   el primer intento murió con `#PF … cr2=0xffff80007fb7e014` en `acpi_rd8`.
-  Ahora `Acpi.readable` solo acepta direcciones dentro del mapa identidad o
-  dentro de un rango *usable* del mapa, y cada lector (`rd8`, `rd16`, `rd32`,
-  `rd64`) lo comprueba antes de desreferenciar: `-m 2048M` arranca hasta
-  `kernel:ok` con `acpi:ok=0 … skipped=1` en vez de morir. Leer esas tablas
-  exige un mapa directo propio que cubra todo el mapa de memoria (siguiente
-  rebanada de F1, y requisito de F1.4 al subir `MAX_BYTES`).
+  Se contuvo con `Acpi.readable`, que solo acepta direcciones dentro del mapa
+  identidad o de un rango del mapa, comprobado por cada lector (`rd8`, `rd16`,
+  `rd32`, `rd64`) antes de desreferenciar (`acpi:ok=0 … skipped=1` en vez de
+  morir). El mapa directo de §5.9 lo cierra del todo: hoy ese arranque informa
+  `acpi:ok=1 tables=6 … high=1`.
 
-Verificación de esta rebanada (todas con `-cpu max`/`Haswell`, `accel=tcg`):
-`python tests/qemu.py` → 26/27 (`binary-ext` ya fallaba antes de la rebanada:
-el shell no llega al prompt en este entorno); `check_layout.py` sigue limpio
-(22 regiones, imagen `0x4000e8..0x4858b0`).
+### 5.9 Mapa directo propio: identidad sobre todo el mapa (medido)
+
+[kernel/dmap.vala](../kernel/dmap.vala) recorre el mapa **después** de
+`Pmm.init` —necesita marcos para las tablas intermedias— y **antes** de
+`Acpi.init`, y rellena páginas de 2 MiB para cada región del mapa en su propia
+dirección física, asignando las tablas que falten de `Pmm` y sin reescribir
+nunca una entrada presente (el 1 GiB bajo, la imagen del kernel y la ventana
+MMIO del framebuffer quedan como estaban).
+
+Se eligió **identidad y no HHDM** por una razón medida, no estética: las páginas
+que describen el mapa se alcanzan por dirección física. Extender el subárbol de
+HHDM del bootloader exige leer sus tablas, que viven por encima de 1 GiB, a
+través de ese mismo HHDM que no cubre todas las regiones (el sondeo dio
+`hhdm_1g=1 hhdm_2g=0` con el RSDP justo en el hueco). La identidad, en cambio,
+se construye con tablas propias por debajo de 1 GiB, alcanzables sin ayuda. El
+HHDM del bootloader se conserva solo para dos cosas: leer las respuestas de
+Limine al principio y alcanzar las tablas que él creó arriba.
+
+Medido (`accel=tcg`):
+
+| Arranque | RAM | `dmap:` | `acpi:` |
+|---|---|---|---|
+| UEFI | 1 GiB | `pages=130 tables=1 top_mb=3840` | `ok=1 tables=6 … high=0` |
+| UEFI | 2 GiB | `pages=642 tables=2 top_mb=3840` | `ok=1 tables=6 … high=1` |
+| UEFI | 4 GiB | `pages=1666 tables=4 top_mb=6144` | `ok=1 tables=6 … high=1` |
+| Multiboot1 | 512 MiB / 1 GiB | `pages=0 tables=0` (todo bajo 1 GiB) | `ok=1 tables=4` |
+| Multiboot1 | 2 GiB | `pages=512 tables=1 top_mb=2048` | `ok=1 tables=4 … high=1` |
+| Multiboot1 | 4 GiB | `pages=1024 tables=2 top_mb=3072` | `ok=0 tables=0` |
+
+`pages` cuenta páginas de 2 MiB nuevas, `tables` las tablas intermedias
+asignadas (≈1 por GiB de RAM más 1 por entrada de PML4 alta). Los dos casos
+`Multiboot1` de 512 MiB y 1 GiB dan `pages=0` porque la entrada ya mapeaba la
+identidad completa: el mapa no añade nada, que es justo lo que debe pasar.
+
+Dos límites que siguen en pie, y a quién pertenecen:
+
+- **`MAX_BYTES` sigue en 1 GiB** (`total_frames=262144` con `-m 2048M`): ahora
+  los marcos de arriba *se pueden direccionar*, pero el bitmap de 2 bytes por
+  marco no cabe en `PMM_BITMAP` (`0x80200`) para 4 GiB. Subir el techo exige
+  mover/ampliar esa ventana en `KernelLayout` — es F1.4.
+- **Multiboot1 con 4 GiB no encuentra el RSDP**: su mapa lista 4 regiones y el
+  firmware deja el RSDP fuera de la EBDA y del área `0xE0000..0xFFFFF` que se
+  escanea, así que informa `acpi:ok=0` y el arranque continúa. Es una
+  limitación heredada del camino BIOS, no del mapa directo; el camino objetivo
+  (UEFI) sí lo encuentra.
+
+Verificación de las dos rebanadas (todas con `-cpu max`/`Haswell`, `accel=tcg`):
+`python tests/qemu.py` → 26/27 en dos pasadas seguidas, con un caso distinto
+fallando cada vez (`binary-ext`, `directories`, `c2plan`): los tres son casos de
+shell y fallan también aislados y sobre el árbol sin estos cambios, así que es
+una carrera del arnés en este equipo (el shell no llega al prompt), no una
+regresión. `check_layout.py` sigue limpio (22 regiones, imagen
+`0x4000e8..0x4868d0`).
 
 **Aceptación.**
 

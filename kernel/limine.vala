@@ -208,9 +208,10 @@ namespace Planet.Kernel {
             lm_hhdm = 1;
             lm_memmap = memmap_resp;
             MemMap.set_response (memmap_resp);
-            // Firmware tables often live above the 1 GiB identity map; the ACPI
-            // parser reads them through the direct map from here on.
-            Acpi.set_hhdm (hhdm);
+            // Firmware tables often live above the 1 GiB identity map; Dmap extends
+            // the identity map over the whole memory map in main, before Acpi.init,
+            // and the bootloader HHDM is kept only to reach its own page tables.
+            Dmap.set_hhdm (hhdm);
             if (rsdp_resp != 0)
                 Acpi.set_hint ((int) lm_rd64 (rsdp_resp + 8));
             print (@"limine:rsdp_hint=1\n");

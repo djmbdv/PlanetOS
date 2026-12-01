@@ -6,10 +6,11 @@
 // Nothing here programs a device: it turns firmware tables into values the rest
 // of the kernel can trust.
 //
-// Addressing is 64-bit and physical. Under Multiboot1 the low identity map
-// reaches 1 GiB and that is the limit; under Limine the firmware places its
-// tables above it, so the parser reads through the direct map (HHDM) that the
-// boot path arms with set_hhdm (). Offsets are from the ACPI 6.x tables.
+// Addressing is 64-bit and physical. Firmware places its tables wherever it
+// likes — above 1 GiB on a UEFI machine with 2 GiB of RAM — so the parser runs
+// after Dmap has identity-mapped every region of the memory map, and every
+// reader checks that an address is inside a mapped region before touching it.
+// Offsets are from the ACPI 6.x tables.
 
 namespace Planet.Kernel {
 
@@ -41,7 +42,7 @@ namespace Planet.Kernel {
         private const int FADT_RESET_REG = 116;
         private const int FADT_RESET_VALUE = 128;
 
-        private static uint64 acpi_hhdm = 0;
+
         private static uint64 acpi_hint = 0;
         private static uint64 acpi_rsdp = 0;
         private static int acpi_rev = 0;
@@ -71,9 +72,6 @@ namespace Planet.Kernel {
         }
 
         // Arms the direct map so tables above 1 GiB become readable.
-        public static void set_hhdm (uint64 hhdm_base) {
-            acpi_hhdm = hhdm_base;
-        }
 
         // --- accessors for F1 (reserve the tables) and F2 (ECAM/IRQ) --------
         public static bool is_present () { return acpi_rsdp != 0; }
@@ -87,17 +85,19 @@ namespace Planet.Kernel {
         public static int reset_register () { return acpi_reset_reg; }
         public static int reset_value () { return acpi_reset_value; }
         public static bool reset_supported () { return acpi_reset_sup; }
-        public static bool read_via_hhdm () { return acpi_via_hhdm; }
+        // True when a table lived above the 1 GiB window, i.e. when the direct
+        // map (Dmap) was what made it readable.
+        public static bool read_above_1g () { return acpi_via_hhdm; }
 
+        // Dmap identity-maps every region of the memory map before this runs, so
+        // a firmware table is read at its physical address.
         private static uint64 ptr (uint64 pa) {
-            if (pa >= IDENT_LIMIT && acpi_hhdm != 0)
-                return acpi_hhdm + pa;
             return pa;
         }
 
-        // Every reader checks the mapping first: firmware tables can sit above the
-        // low identity map, on a page the bootloader's HHDM did not cover, and a
-        // stray dereference there kills the boot.
+        // Every reader checks the mapping first: a firmware table can sit above
+        // the 1 GiB window the entry code maps, and a stray dereference into a
+        // hole kills the boot (docs/10 §4.2).
         private static int rd8 (uint64 pa) {
             if (!readable (pa, 1)) {
                 acpi_skipped = true;
@@ -131,18 +131,15 @@ namespace Planet.Kernel {
             return acpi_rd64 (ptr (pa));
         }
 
-        // A read is only safe when the byte is inside the low identity map or inside
-        // memory the bootloader's direct map is guaranteed to cover. Firmware tables
-        // above 1 GiB sometimes sit in ACPI/NVS regions that are not mapped, and a
-        // stray dereference there kills the boot (docs/10 §4.2).
+        // A read is only safe inside the low identity map or inside a region the
+        // direct map covers (Dmap maps every region, identity and HHDM). Anything
+        // else is a hole and a dereference there kills the boot (docs/10 §4.2).
         private static bool readable (uint64 addr, int len) {
             if (addr == 0 || len <= 0)
                 return false;
             if (addr + (uint64) len <= IDENT_LIMIT)
                 return true;
-            if (acpi_hhdm == 0)
-                return false;
-            return MemMap.covers_usable (addr, (uint64) len);
+            return MemMap.covers_any (addr, (uint64) len);
         }
 
         private static bool checksum_ok (uint64 addr, int len) {
@@ -295,7 +292,7 @@ namespace Planet.Kernel {
         }
 
         private static void report (int ok) {
-            print (@"acpi:ok=$ok tables=$acpi_tables fadt=$acpi_fadt madt=$acpi_madt mcfg=$acpi_mcfg hpet=$acpi_hpet ioapics=$acpi_ioapics isos=$acpi_isos lapic_ok=$(acpi_lapic != 0 ? 1 : 0) ecam_ok=$(acpi_ecam != 0 ? 1 : 0) reset_sup=$(acpi_reset_sup ? 1 : 0) skipped=$(acpi_skipped ? 1 : 0) hhdm=$(acpi_via_hhdm ? 1 : 0)\n");
+            print (@"acpi:ok=$ok tables=$acpi_tables fadt=$acpi_fadt madt=$acpi_madt mcfg=$acpi_mcfg hpet=$acpi_hpet ioapics=$acpi_ioapics isos=$acpi_isos lapic_ok=$(acpi_lapic != 0 ? 1 : 0) ecam_ok=$(acpi_ecam != 0 ? 1 : 0) reset_sup=$(acpi_reset_sup ? 1 : 0) skipped=$(acpi_skipped ? 1 : 0) high=$(acpi_via_hhdm ? 1 : 0)\n");
             if (ok == 1)
                 Klog.info (Klog.CAT_BOOT, "acpi tables parsed");
             else

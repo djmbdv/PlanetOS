@@ -1,0 +1,144 @@
+// Kernel-wide direct map (docs/10 §5): identity over the whole memory map.
+//
+// The entry code identity-maps 1 GiB and the bootloader maps a direct map of
+// its own, but both stop where the firmware reports RAM above 1 GiB, which is
+// where the ACPI tables and (F1.4) most frames live. This walks the memory map
+// after Pmm.init and fills in 2 MiB pages at the physical address itself,
+// allocating the missing intermediate tables from Pmm.
+//
+// Identity, not HHDM, on purpose: the pages that describe the map are reached
+// by physical address, so the map it builds is the one it can trust — the
+// bootloader's direct map covers only the regions it chose, and extending a
+// subtree it owns needs those very pages to be reachable.
+//
+// Nothing present is ever rewritten: the low 1 GiB, the kernel image and the
+// MMIO window the framebuffer may use stay as their owners left them.
+
+namespace Planet.Kernel {
+
+    public sealed class Dmap : Object {
+        private const uint64 TWO_MIB = 0x200000;
+        private const uint64 IDENT_LIMIT = 0x40000000;
+        // present | writable | 2 MiB page
+        private const uint64 DIRECT_FLAGS = 0x83;
+        // Only used to read page tables the bootloader placed above 1 GiB.
+        private static uint64 dmap_hhdm = 0;
+        private static int dmap_pages = 0;
+        private static int dmap_tables = 0;
+        private static uint64 dmap_top = 0;
+        private static int dmap_failed = 0;
+
+        public static void set_hhdm (uint64 hhdm) {
+            dmap_hhdm = hhdm;
+        }
+
+        public static int pages () { return dmap_pages; }
+        public static int tables () { return dmap_tables; }
+        public static int top_mb () { return (int) (dmap_top >> 20); }
+        public static int failed () { return dmap_failed; }
+
+        // Page tables live wherever the loader put them: usually RAM above 1 GiB
+        // under Limine, so they are reached through the HHDM when there is one.
+        private static uint64 at (uint64 pa) {
+            if (pa >= IDENT_LIMIT && dmap_hhdm != 0)
+                return dmap_hhdm + pa;
+            return pa;
+        }
+
+        private static uint64 rd_table (uint64 pa) {
+            return (uint64) mmio_read64 ((int) at (pa));
+        }
+
+        private static void wr_table (uint64 pa, uint64 value) {
+            mmio_write64 ((int) at (pa), value);
+        }
+
+        private static void zero_page (int addr) {
+            int k = 0;
+            while (k < 0x1000) {
+                mmio_write64 (addr + k, 0);
+                k = k + 8;
+            }
+        }
+
+        private static int new_table () {
+            int t = Pmm.alloc_frame ();
+            if (t == 0)
+                return 0;
+            zero_page (t);
+            dmap_tables = dmap_tables + 1;
+            return t;
+        }
+
+        // One 2 MiB page for physical `pa`, reachable at `offset + pa`.
+        private static void map_2m (uint64 offset, uint64 pa) {
+            uint64 aligned = pa & ~(TWO_MIB - 1);
+            uint64 va = offset + aligned;
+            int cr3 = vmm_read_cr3 () & ~0xFFF;
+            int pml4_idx = (int) ((va >> 39) & 0x1FF);
+            uint64 pml4e = rd_table ((uint64) (cr3 + pml4_idx * 8));
+            int pdpt = 0;
+            if ((pml4e & 1) == 0) {
+                pdpt = new_table ();
+                if (pdpt == 0) {
+                    dmap_failed = dmap_failed + 1;
+                    return;
+                }
+                wr_table ((uint64) (cr3 + pml4_idx * 8), ((uint64) pdpt) | 0x03);
+            } else {
+                pdpt = (int) (pml4e & ~0xFFF);
+            }
+            int pdpt_idx = (int) ((va >> 30) & 0x1FF);
+            uint64 pdpte = rd_table ((uint64) (pdpt + pdpt_idx * 8));
+            int pd = 0;
+            if ((pdpte & 1) != 0) {
+                if ((pdpte & 0x80) != 0)
+                    return;  // already a 1 GiB page
+                pd = (int) (pdpte & ~0xFFF);
+            } else {
+                pd = new_table ();
+                if (pd == 0) {
+                    dmap_failed = dmap_failed + 1;
+                    return;
+                }
+                wr_table ((uint64) (pdpt + pdpt_idx * 8), ((uint64) pd) | 0x03);
+            }
+            int pd_idx = (int) ((va >> 21) & 0x1FF);
+            if ((rd_table ((uint64) (pd + pd_idx * 8)) & 1) != 0)
+                return;
+            wr_table ((uint64) (pd + pd_idx * 8), aligned | DIRECT_FLAGS);
+            dmap_pages = dmap_pages + 1;
+        }
+
+        private static void map_range (uint64 offset, uint64 lo, uint64 hi) {
+            uint64 pa = lo & ~(TWO_MIB - 1);
+            while (pa < hi) {
+                map_2m (offset, pa);
+                if (pa + TWO_MIB > dmap_top)
+                    dmap_top = pa + TWO_MIB;
+                pa = pa + TWO_MIB;
+            }
+        }
+
+        public static void init () {
+            int n = MemMap.region_count ();
+            if (n <= 0) {
+                print ("dmap:none\n");
+                return;
+            }
+            int i = 0;
+            while (i < n) {
+                uint64 lo = MemMap.region_base (i);
+                uint64 hi = lo + MemMap.region_len (i);
+                if (hi == lo) {
+                    i = i + 1;
+                    continue;
+                }
+                map_range (0, lo, hi);
+                i = i + 1;
+            }
+            vmm_write_cr3 (vmm_read_cr3 ());
+            print (@"dmap:ok=1 regions=$n pages=$dmap_pages tables=$dmap_tables top_mb=$(top_mb ()) failed=$dmap_failed\n");
+        }
+    }
+}

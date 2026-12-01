@@ -71,19 +71,93 @@ namespace Planet.Kernel {
             return n;
         }
 
-        // True when [pa, pa + len) lies inside a single usable region. Callers use
-        // it to decide whether an address is safe to read through the bootloader's
-        // direct map: with Limine the HHDM is only guaranteed for usable memory,
-        // so firmware tables parked in ACPI/NVS regions above 1 GiB are not
-        // necessarily mapped.
-        public static bool covers_usable (uint64 pa, uint64 len) {
+        // --- every RAM region, for the direct map ----------------------------
+        // Limine describes RAM and nothing else (usable, reserved, ACPI, loader,
+        // framebuffer), so all of its entries count. Multiboot1 interleaves them
+        // with MMIO holes: types 1..4 are memory (5 is "bad memory").
+        private static uint64 region_entry (int index) {
+            if (map_resp == 0 || index < 0)
+                return 0;
+            uint64 count = rd (map_resp + 8);
+            if ((uint64) index >= count)
+                return 0;
+            uint64 entries = rd (map_resp + 16);
+            uint64 e = rd (entries + (uint64) index * 8);
+            if (rd (e + 8) == 0)
+                return 0;
+            return e;
+        }
+
+        private static int mb_region_offset (int index) {
+            if (mb_mmap == 0 || index < 0)
+                return -1;
+            int pos = 0;
+            int n = 0;
+            while (pos + 20 <= mb_mmap_len) {
+                int size = (int) rd (mb_mmap + (uint64) pos);
+                if (size < 20 || pos + mb_step (pos) > mb_mmap_len)
+                    return -1;
+                uint64 type = rd (mb_mmap + (uint64) pos + 20) & 0xFFFFFFFF;
+                if (type >= 1 && type <= 4) {
+                    if (n == index)
+                        return pos;
+                    n = n + 1;
+                }
+                pos = pos + mb_step (pos);
+            }
+            return -1;
+        }
+
+        public static int region_count () {
+            if (map_resp != 0) {
+                uint64 count = rd (map_resp + 8);
+                uint64 entries = rd (map_resp + 16);
+                int n = 0;
+                uint64 i = 0;
+                while (i < count) {
+                    if (rd (rd (entries + i * 8) + 8) > 0)
+                        n = n + 1;
+                    i = i + 1;
+                }
+                return n;
+            }
+            if (mb_mmap != 0) {
+                int n = 0;
+                while (mb_region_offset (n) >= 0)
+                    n = n + 1;
+                return n;
+            }
+            return 0;
+        }
+
+        public static uint64 region_base (int index) {
+            if (map_resp != 0) {
+                uint64 e = region_entry (index);
+                return (e == 0) ? 0 : rd (e);
+            }
+            int pos = mb_region_offset (index);
+            return (pos < 0) ? 0 : rd (mb_mmap + (uint64) pos + 4);
+        }
+
+        public static uint64 region_len (int index) {
+            if (map_resp != 0) {
+                uint64 e = region_entry (index);
+                return (e == 0) ? 0 : rd (e + 8);
+            }
+            int pos = mb_region_offset (index);
+            return (pos < 0) ? 0 : rd (mb_mmap + (uint64) pos + 12);
+        }
+
+        // True when [pa, pa + len) lies inside a single region of the map, i.e.
+        // inside memory the direct map covers.
+        public static bool covers_any (uint64 pa, uint64 len) {
             if (len == 0)
                 return false;
-            int n = usable_count ();
+            int n = region_count ();
             int i = 0;
             while (i < n) {
-                uint64 lo = usable_base (i);
-                uint64 hi = lo + usable_len (i);
+                uint64 lo = region_base (i);
+                uint64 hi = lo + region_len (i);
                 if (pa >= lo && pa + len <= hi)
                     return true;
                 i = i + 1;

@@ -77,6 +77,10 @@ int main () {
     Hal.init_interrupts ();
     Fbcon.install ();
     Pmm.init ();
+    // The direct map goes right after the allocator (it needs frames for the
+    // intermediate tables) and before anything that reads firmware memory above
+    // the 1 GiB identity map: ACPI tables live there on a 2 GiB machine.
+    Dmap.init ();
     // ACPI before Vmm.init: the EBDA pointer lives at 0x40E, inside page 0,
     // which Vmm.init unmaps on purpose to catch NULL dereferences. The boot
     // page tables still map it here, and the parser needs nothing else.
