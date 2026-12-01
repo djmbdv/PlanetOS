@@ -26,20 +26,6 @@ namespace GLib {
         ")]
         private static extern double bits_to_dbl (uint64 b);
 
-        [AsmBody(@"
-            # sqrtsd %xmm0, %xmm0
-            .byte 0xf2, 0x0f, 0x51, 0xc0
-            ret
-        ")]
-        private static extern double hw_sqrt (double x);
-
-        [AsmBody(@"
-            # sqrtss %xmm0, %xmm0
-            .byte 0xf3, 0x0f, 0x51, 0xc0
-            ret
-        ")]
-        private static extern float hw_sqrtf (float x);
-
         private static double nan_val () {
             return bits_to_dbl (0x7FF8000000000000UL);
         }
@@ -169,50 +155,27 @@ namespace GLib {
         // ---- Rounding, min/max, remainder ----
 
         public static double trunc (double x) {
-            if (finite (x) == 0)
-                return x;
-            double ax = fabs (x);
-            if (ax >= 4503599627370496.0) // 2^52: already integer
-                return x;
-            int64 i = (int64) x;
-            double r = (double) i;
-            return (r == 0.0) ? copysign (0.0, x) : r;
+            return Math.trunc (x);
         }
 
         public static float truncf (float x) {
-            return (float) trunc ((double) x);
+            return Math.truncf (x);
         }
 
         public static double floor (double x) {
-            if (finite (x) == 0)
-                return x;
-            double ax = fabs (x);
-            if (ax >= 4503599627370496.0)
-                return x;
-            double t = trunc (x);
-            if (t > x)
-                t = t - 1.0;
-            return (t == 0.0) ? copysign (0.0, x) : t;
+            return Math.floor (x);
         }
 
         public static float floorf (float x) {
-            return (float) floor ((double) x);
+            return Math.floorf (x);
         }
 
         public static double ceil (double x) {
-            if (finite (x) == 0)
-                return x;
-            double ax = fabs (x);
-            if (ax >= 4503599627370496.0)
-                return x;
-            double t = trunc (x);
-            if (t < x)
-                t = t + 1.0;
-            return (t == 0.0) ? copysign (0.0, x) : t;
+            return Math.ceil (x);
         }
 
         public static float ceilf (float x) {
-            return (float) ceil ((double) x);
+            return Math.ceilf (x);
         }
 
         public static double round (double x) {
@@ -221,7 +184,7 @@ namespace GLib {
             double ax = fabs (x);
             if (ax >= 4503599627370496.0)
                 return x;
-            double t = floor (ax + 0.5);
+            double t = Math.floor (ax + 0.5);
             return copysign (t, x);
         }
 
@@ -230,23 +193,11 @@ namespace GLib {
         }
 
         public static double rint (double x) {
-            if (finite (x) == 0)
-                return x;
-            double ax = fabs (x);
-            if (ax >= 4503599627370496.0)
-                return x;
-            double fl = floor (ax);
-            double frac = ax - fl;
-            double res = fl;
-            if (frac > 0.5)
-                res = fl + 1.0;
-            else if (frac == 0.5 && fmod (fl, 2.0) != 0.0)
-                res = fl + 1.0;
-            return copysign (res, x);
+            return Math.round (x);
         }
 
         public static float rintf (float x) {
-            return (float) rint ((double) x);
+            return Math.roundf (x);
         }
 
         public static long lrint (double x) {
@@ -331,11 +282,11 @@ namespace GLib {
         // ---- Roots & hypotenuse ----
 
         public static double sqrt (double x) {
-            return hw_sqrt (x);
+            return Math.sqrt (x);
         }
 
         public static float sqrtf (float x) {
-            return hw_sqrtf (x);
+            return Math.sqrtf (x);
         }
 
         public static double cbrt (double x) {
@@ -373,7 +324,7 @@ namespace GLib {
             if (ax == 0.0)
                 return 0.0;
             double r = ay / ax;
-            return ax * hw_sqrt (1.0 + r * r);
+            return ax * Math.sqrt (1.0 + r * r);
         }
 
         public static float hypotf (float x, float y) {
@@ -659,7 +610,7 @@ namespace GLib {
                 return nan_val ();
             if (x == 1.0) return PI_2;
             if (x == -1.0) return -PI_2;
-            return atan2 (x, hw_sqrt (1.0 - x * x));
+            return atan2 (x, Math.sqrt (1.0 - x * x));
         }
 
         public static float asinf (float x) {
@@ -696,13 +647,13 @@ namespace GLib {
         }
 
         public static double asinh (double x) {
-            return log (x + hw_sqrt (x * x + 1.0));
+            return log (x + Math.sqrt (x * x + 1.0));
         }
 
         public static double acosh (double x) {
             if (x < 1.0)
                 return nan_val ();
-            return log (x + hw_sqrt (x * x - 1.0));
+            return log (x + Math.sqrt (x * x - 1.0));
         }
 
         public static double atanh (double x) {

@@ -50,7 +50,6 @@ REGIONS = [
     ("scheduler variables", "SCHED_CUR", "SCHED_VARS_SIZE"),
     ("TCB table", "TCB_TABLE", "TCB_TABLE_SIZE"),
     ("FXSAVE area", "FXSAVE_AREA", "FXSAVE_AREA_SIZE"),
-    ("alloc table", "ALLOC_TABLE", "ALLOC_TABLE_SIZE"),
     ("grant acl", "GRANT_ACL", "GRANT_ACL_SIZE"),
     ("pmm bitmap", "PMM_BITMAP", "PMM_BITMAP_SIZE"),
 ]
