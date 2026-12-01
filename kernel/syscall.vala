@@ -34,7 +34,7 @@ namespace Planet.Kernel {
     private const int RING_MAX_XFER = 16384;
     // A2 frame ownership: one entry per SYS_ALLOC_PAGE block, and up to four
     // task ids allowed to map a grant handle.
-    private const int ALLOC_SLOTS = 4096; // KernelLayout.ALLOC_TABLE_SIZE / 16
+    private const int ALLOC_SLOTS = KernelLayout.ALLOC_TABLE_SIZE / 16;
     // Set when a block could not be tracked (table full); reported once. A
     // block that is handed out but untracked is never released on exit.
     private static int alloc_track_full = 0;

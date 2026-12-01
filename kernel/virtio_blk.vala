@@ -129,7 +129,6 @@ namespace Planet.Kernel {
 
         public static bool init () {
             int found_dev = -1;
-            int dev_id = 0;
             for (int dev = 0; dev < 32; dev++) {
                 int id = pci_cfg_read32 (cfg_addr (dev, 0));
                 int vendor = id & 0xFFFF;
@@ -137,12 +136,10 @@ namespace Planet.Kernel {
                 if (vendor == VENDOR_VIRTIO) {
                     if (device == DEV_BLK_MODERN) {
                         found_dev = dev;
-                        dev_id = device;
                         break;
                     }
                     if (device == DEV_BLK_LEGACY) {
                         found_dev = dev;
-                        dev_id = device;
                     }
                 }
             }
@@ -229,8 +226,7 @@ namespace Planet.Kernel {
             mmio_write8 (blk_common_base + 20, ST_ACK);
             mmio_write8 (blk_common_base + 20, ST_ACK | ST_DRIVER);
 
-            mmio_write32 (blk_common_base + 0, 0);
-            int features_lo = mmio_read32 (blk_common_base + 4);
+            // Only the high feature word is consumed (VIRTIO_F_VERSION_1).
             mmio_write32 (blk_common_base + 0, 1);
             int features_hi = mmio_read32 (blk_common_base + 4);
             int want_hi = features_hi & 1; // VIRTIO_F_VERSION_1
@@ -300,7 +296,6 @@ namespace Planet.Kernel {
         private static void issue_read (int lba, int buf, int count) {
             int desc = blk_vq_page;
             int avail = blk_vq_page + 512;
-            int used = blk_vq_page + 1024;
             int req = blk_req_page;
             blk_issue_tick = (int) mmio_read64 (KernelLayout.TICK);
 
@@ -332,7 +327,8 @@ namespace Planet.Kernel {
             mmio_write16 (avail + 2, blk_avail_idx & 0xFFFF);
 
             mmio_write16 (blk_notify_base + blk_q_notify_off * blk_notify_mult, 0);
-            // The used ring lives at `used`; keep the reference explicit.
+            // The used ring (blk_vq_page + 1024) is only read on a watchdog
+            // expiry, in await_completion.
         }
 
         // Waits for completion. The device publishes it through the MSI-X

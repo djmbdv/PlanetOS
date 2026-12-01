@@ -2381,7 +2381,6 @@ uint16[] stbi__load_and_postprocess_16bit (stbi__context? s, int[] x, int[] y, i
     }
     if (stbi__vertically_flip_on_load_global != 0) 
     {
-        int channels = ((req_comp != 0) ? req_comp : comp[0]);
         
     }
     return new uint16[0];
@@ -4966,8 +4965,10 @@ uint8[] stbi__tga_load (stbi__context? s, int[] x, int[] y, int[] comp, int req_
     int tga_palette_start = stbi__get16le (s);
     int tga_palette_len = stbi__get16le (s);
     int tga_palette_bits = (int) (stbi__get8 (s));
-    int tga_x_origin = stbi__get16le (s);
-    int tga_y_origin = stbi__get16le (s);
+    // The TGA header carries the image origin here; only the stream position
+    // matters, so the two fields are read and discarded.
+    stbi__get16le (s);
+    stbi__get16le (s);
     int tga_width = stbi__get16le (s);
     int tga_height = stbi__get16le (s);
     int tga_bits_per_pixel = (int) (stbi__get8 (s));
