@@ -4345,10 +4345,19 @@ private static mapthing_t[] _c2v_box_mapthing_t_arr (mapthing_t? v) {
     return r;
 }
 
-
-
-
-
+// `mapthing_t` is a C struct: an assignment copies the fields. In Plan it is a
+// class, so a bare assignment aliases. The player/deathmatch starts outlive the
+// thing they came from (spawnthing, or a view into the WAD buffer that is
+// released), so they have to own their fields.
+private static mapthing_t copy_mapthing (mapthing_t src) {
+    mapthing_t r = new mapthing_t ();
+    r.x = src.x;
+    r.y = src.y;
+    r.angle = src.angle;
+    r.type = src.type;
+    r.options = src.options;
+    return r;
+}
 
 private static mobj_s[] _c2v_box_mobj_s_arr (mobj_s? v) {
     if (v == null) return new mobj_s[0];
@@ -18551,7 +18560,7 @@ void P_NightmareRespawn (mobj_s[] mobj) {
         z = (-2147483647 - 1);
     }
     mo = P_SpawnMobj (x, y, z, mobj[0].type);
-    mo[0].spawnpoint = mobj[0].spawnpoint;
+    mo[0].spawnpoint = copy_mapthing (mobj[0].spawnpoint);
     mo[0].angle = (uint32) ((0x20000000 * (((int) mthing.angle) / 45)));
     if ((((int) mthing.options) & 8) != 0) {
         mo[0].flags |= (int) mobjflag_t.MF_AMBUSH;
@@ -18743,7 +18752,7 @@ void P_RespawnSpecials () {
         z = (-2147483647 - 1);
     }
     mo = P_SpawnMobj (x, y, z, (mobjtype_t) i);
-    mo[0].spawnpoint = mthing[0];
+    mo[0].spawnpoint = copy_mapthing (mthing[0]);
     mo[0].angle = (uint32) ((0x20000000 * (((int) mthing[0].angle) / 45)));
     iquetail = ((iquetail + 1) & (128 - 1));
 }
@@ -18811,7 +18820,7 @@ void P_SpawnMapThing (mapthing_t[] mthing) {
     {
         if (deathmatch_p < deathmatchstarts.length) 
         {
-            deathmatchstarts[deathmatch_p] = mthing[0];
+            deathmatchstarts[deathmatch_p] = copy_mapthing (mthing[0]);
             deathmatch_p++;
         }
         return;
@@ -18822,7 +18831,7 @@ void P_SpawnMapThing (mapthing_t[] mthing) {
     }
     if (((int) mthing[0].type) <= 4) 
     {
-        playerstarts[(int) ((((int) mthing[0].type) - 1))] = mthing[0];
+        playerstarts[(int) ((((int) mthing[0].type) - 1))] = copy_mapthing (mthing[0]);
         if (!(deathmatch != 0)) {
             P_SpawnPlayer (mthing);
         }
@@ -18868,7 +18877,7 @@ void P_SpawnMapThing (mapthing_t[] mthing) {
         z = (-2147483647 - 1);
     }
     mobj = P_SpawnMobj (x, y, z, (mobjtype_t) i);
-    mobj[0].spawnpoint = mthing[0];
+    mobj[0].spawnpoint = copy_mapthing (mthing[0]);
     if (mobj[0].tics > 0) {
         mobj[0].tics = (1 + (P_Random () % mobj[0].tics));
     }
@@ -20969,15 +20978,16 @@ void P_LoadThings (int lump) {
                         break;
                 }
             }
-            if (spawn == ((uint32) 0)) {
-                break;
+            // C skips this thing with `continue`; the loop increments after the
+            // body, so a `break` here would drop every later thing on the map.
+            if (spawn != ((uint32) 0)) {
+                spawnthing.x = mt[_off_mt].x;
+                spawnthing.y = mt[_off_mt].y;
+                spawnthing.angle = mt[_off_mt].angle;
+                spawnthing.type = mt[_off_mt].type;
+                spawnthing.options = mt[_off_mt].options;
+                P_SpawnMapThing (_c2v_box_mapthing_t_arr (spawnthing));
             }
-            spawnthing.x = mt[_off_mt].x;
-            spawnthing.y = mt[_off_mt].y;
-            spawnthing.angle = mt[_off_mt].angle;
-            spawnthing.type = mt[_off_mt].type;
-            spawnthing.options = mt[_off_mt].options;
-            P_SpawnMapThing (_c2v_box_mapthing_t_arr (spawnthing));
         }
         i++;
         _off_mt++;
