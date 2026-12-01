@@ -90,6 +90,23 @@ int main () {
     Ramfs.init ();
     Syscalls.init ();
 
+    // Every address space has to see the kernel, or the first syscall from a
+    // user task faults (docs/10 §5.10). Build one and run on it: the print
+    // itself is the test, because the code, the console buffers, the stack and
+    // the framebuffer (HHDM or identity) all have to be reachable from it.
+    int usp = Vmm.create_user_space ();
+    if (usp == 0) {
+        print ("usp:ok=0\n");
+    } else {
+        int saved_cr3 = vmm_read_cr3 ();
+        vmm_write_cr3 (usp);
+        Vmm.self_test_mark ();
+        int reads = Vmm.self_test_reads ();
+        vmm_write_cr3 (saved_cr3);
+        Vmm.destroy_user_space (usp);
+        print (@"usp:ok=1 kernel_reads=$reads high=$(Vmm.high_entries ())\n");
+    }
+
     int g1 = invoke_syscall (6, 0, 0, 0);
     int g2 = invoke_syscall (15, 3, 0, 16);
     int g3 = invoke_syscall (30, 0x10, 4, 0);

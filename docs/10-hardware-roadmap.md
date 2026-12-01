@@ -482,6 +482,52 @@ una carrera del arnés en este equipo (el shell no llega al prompt), no una
 regresión. `check_layout.py` sigue limpio (22 regiones, imagen
 `0x4000e8..0x4868d0`).
 
+### 5.10 Espacios de usuario con el kernel dentro (medido)
+
+`Vmm.create_user_space` clonaba solo la ventana baja: el PML4 nuevo se quedaba
+con la entrada 0 y nada más. Bajo Multiboot1 eso bastaba porque el kernel vive
+en esa misma ventana; bajo Limine no, porque la imagen está en la mitad alta
+(`PML4[511]`), y los marcos que `Pmm` entrega por encima de 1 GiB tampoco eran
+alcanzables desde un `CR3` de usuario. El primer `syscall` de una tarea en ring 3
+moría ahí.
+
+Ahora [kernel/vmm.vala](../kernel/vmm.vala) copia además, con el bit de usuario
+apagado:
+
+- las entradas `1..511` del PDPT bajo (`KernelLayout.PDPT`), que son el mapa
+  directo por encima de 1 GiB que construye Dmap (§5.9);
+- **todas** las entradas presentes del PML4 del kernel (`PML4[1..511]`):
+  la imagen en la mitad alta y el HHDM que el bootloader mapeó.
+
+Esas entradas apuntan a tablas del kernel y se comparten: nunca se liberan en
+`destroy_user_space`, y la ventana baja sigue siendo privada (copias de sus
+tablas con el bit de usuario limpio, que solo `map_user_*` concede).
+
+**Prueba de arranque, no de fe.** `main` construye un espacio, se cambia a él y
+sigue imprimiendo: el `print` es el test, porque para llegar a la consola hacen
+falta el código del kernel, su pila, sus buffers y el framebuffer (HHDM o
+identidad). Medido: `usp:on-user-cr3=1` y `usp:ok=1 kernel_reads=1 high=2` con
+UEFI a 1 GiB y 2 GiB (`high=2` = imagen en la mitad alta + HHDM), y
+`high=0` con Multiboot1, donde el kernel ya estaba en la ventana baja. Caso
+nuevo `usp` en `tests/cases/`.
+
+`run-uefi.ps1` gana `-Disk` y `-Machine`: con un disco de datos el camino UEFI
+monta XFS y llega al mismo punto que el de BIOS. El disco tiene que ir por ATA
+(el driver y por tanto XFS son PIIX IDE), así que esas corridas usan
+`-Machine pc` — con `q35` no hay IDE y el arranque se queda en `xfs:mounted=0`.
+
+**Lo que sigue sin funcionar, y no es esto.** Con disco, el arranque llega a
+`kernel:ok` y el shell **no** llega al prompt: en ring 3, con `CR3` de usuario,
+la primera instrucción que se ejecuta en `0x805229` es `test byte ptr [rdx], cl`
+con `rdx` no canónico → `#GP(0)`, y la entrega de ese `#GP` vuelve a fallar
+(`check_exception old: 0xd new 0xd`) → `#DF` → triple fault, sin línea
+`[fault]` porque el manejador no llega a correr. Se reprodujo **igual sobre el
+árbol commiteado sin estos cambios** y también por Multiboot1, así que es un
+defecto previo del arranque del shell (puntero no inicializado) y no del clon
+del PML4: es el siguiente bloqueante de F1, con el `IP` y los bytes ya
+identificados. En el arnés el shell sí arranca casi siempre: `tests/qemu.py` →
+27/28 con un caso de shell distinto fallando en cada pasada.
+
 **Aceptación.**
 
 - `-m 8G` (QEMU q35) reporta ~2 M marcos y `Pmm.free_frames` coincide con el

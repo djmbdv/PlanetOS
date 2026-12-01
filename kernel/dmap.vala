@@ -45,12 +45,23 @@ namespace Planet.Kernel {
             return pa;
         }
 
-        private static uint64 rd_table (uint64 pa) {
+        // Read/write a physical address the way page tables have to be touched.
+        // Public because Vmm walks tables the bootloader owns when it clones the
+        // kernel's PML4 entries into a user address space.
+        public static uint64 read_phys (uint64 pa) {
             return (uint64) mmio_read64 ((int) at (pa));
         }
 
-        private static void wr_table (uint64 pa, uint64 value) {
+        public static void write_phys (uint64 pa, uint64 value) {
             mmio_write64 ((int) at (pa), value);
+        }
+
+        private static uint64 rd_table (uint64 pa) {
+            return read_phys (pa);
+        }
+
+        private static void wr_table (uint64 pa, uint64 value) {
+            write_phys (pa, value);
         }
 
         private static void zero_page (int addr) {

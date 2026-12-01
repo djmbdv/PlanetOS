@@ -32,9 +32,17 @@ namespace Planet.Kernel {
         // with Limine it is the bootloader's own PML4 (docs/10 §4). Every
         // "am I in kernel space?" test compares against this value.
         private static int vmm_kernel_cr3 = 0;
+        // Kernel PML4 entries above slot 0 that the last user space inherited:
+        // 0 under Multiboot1 (the kernel is in the low window) and at least one
+        // under Limine (the higher-half image).
+        private static int vmm_high_entries = 0;
 
         public static int kernel_cr3 () {
             return vmm_kernel_cr3;
+        }
+
+        public static int high_entries () {
+            return vmm_high_entries;
         }
 
         // Records the CR3 the kernel boots on. Called before anything can
@@ -87,6 +95,16 @@ namespace Planet.Kernel {
             return ensure_pt_in_pd (KernelLayout.PD, addr, false, out pt_base);
         }
 
+        // A user address space is the low window plus the kernel's own high
+        // PML4 entries, so a task runs with the kernel mapped: under Limine the
+        // image lives in the higher half (PML4[511]) and Pmm frames can sit
+        // above the 1 GiB identity map, and without those entries the first
+        // syscall from a user task would fault (docs/10 §5.10).
+        //
+        // The low window is private: it gets copies of the low page tables with
+        // the user bit cleared, and a mapping only becomes user-accessible when
+        // map_user_* grants it. Everything above is shared with the kernel and
+        // supervisor-only, so destroy_user_space never frees it.
         public static int create_user_space () {
             int pml4 = Pmm.alloc_frame ();
             int pdpt = Pmm.alloc_frame ();
@@ -116,10 +134,24 @@ namespace Planet.Kernel {
                 }
             }
             mmio_write64 (pdpt + 0, pd | 0x07);
+            // The rest of the low PDPT is the direct map above 1 GiB (Dmap), so
+            // frames allocated up there stay addressable from a user task.
             for (int i = 1; i < 512; i++) {
-                mmio_write64 (pdpt + i * 8, mmio_read64 (0x101000 + i * 8) & ~0x04);
+                uint64 e = Dmap.read_phys ((uint64) (KernelLayout.PDPT + i * 8));
+                mmio_write64 (pdpt + i * 8, (int) (e & ~PTE_USER));
             }
             mmio_write64 (pml4 + 0, pdpt | 0x07);
+            vmm_high_entries = 0;
+            int kernel = vmm_kernel_cr3;
+            if (kernel != 0) {
+                for (int i = 1; i < 512; i++) {
+                    uint64 e = Dmap.read_phys ((uint64) (kernel + i * 8));
+                    if ((e & PTE_PRESENT) != 0) {
+                        mmio_write64 (pml4 + i * 8, (int) (e & ~PTE_USER));
+                        vmm_high_entries = vmm_high_entries + 1;
+                    }
+                }
+            }
             return pml4;
         }
 
@@ -143,6 +175,21 @@ namespace Planet.Kernel {
                 Pmm.free_frame (pdpt);
             }
             Pmm.free_frame (cr3);
+        }
+
+        // Boot-time proof that a user address space can run kernel code: called
+        // while the CPU is on a freshly built PML4, so the print (kernel code,
+        // stack, console buffers, framebuffer) is the test.
+        public static void self_test_mark () {
+            print ("usp:on-user-cr3=1\n");
+        }
+
+        // A write/read roundtrip on kernel memory from this space.
+        public static int self_test_reads () {
+            mmio_write32 (KernelLayout.TICK, 0x5A5A1234);
+            if (mmio_read32 (KernelLayout.TICK) == 0x5A5A1234)
+                return 1;
+            return 0;
         }
 
         public static int virt_to_phys (int cr3, int vaddr) {

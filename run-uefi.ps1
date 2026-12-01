@@ -18,7 +18,13 @@ param(
     [switch]$NoBuild,
     [string]$Cpu = 'Haswell',
     [string]$Mem = '1024M',
-    [int]$Seconds = 180
+    [int]$Seconds = 180,
+    # Data disk built by run-qemu.ps1 (XFS root, shell.elf, demos). Without it the
+    # kernel reaches kernel:ok and stops: there is nothing to run.
+    [string]$Disk = '',
+    # OVMF boots on both chipsets; pc is the one with the PIIX IDE controller the
+    # ATA driver (and therefore XFS) needs, so -Disk runs want -Machine pc.
+    [string]$Machine = 'q35'
 )
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -97,7 +103,7 @@ Remove-Item $serial -Force -ErrorAction SilentlyContinue
 
 function To-Q([string]$p) { return ($p -replace '\\', '/') }
 $qemuArgs = @(
-    '-M', 'q35,accel=tcg',
+    '-M', ($Machine + ',accel=tcg'),
     '-cpu', $Cpu,
     '-m', $Mem,
     '-drive', ('if=pflash,format=raw,readonly=on,file=' + (To-Q $code)),
@@ -109,6 +115,11 @@ $qemuArgs = @(
     '-no-reboot',
     '-device', 'isa-debug-exit,iobase=0xf4,iosize=0x04'
 )
+if ($Disk -ne '') {
+    if (-not (Test-Path $Disk)) { throw ('missing disk image: ' + $Disk) }
+    $qemuArgs += @('-drive', ('file=' + (To-Q (Resolve-Path $Disk).Path) + ',format=raw,if=ide,file.locking=off'))
+    Write-Host ('data disk: ' + $Disk)
+}
 Write-Host ('booting through UEFI: ' + $Cpu + ' ' + $Mem + ' (serial: ' + $serial + ')')
 $psi = New-Object System.Diagnostics.ProcessStartInfo
 $psi.FileName = $Qemu
