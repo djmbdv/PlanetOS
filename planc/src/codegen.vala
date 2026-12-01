@@ -3370,7 +3370,11 @@ namespace Planc {
 
         private void deactivate_from (int saved_len) throws SemanticError {
             for (int i = saved_len; i < local_active.length; i++) {
-                if (in_check_pass && local_active[i] && local_is_user[i] && !local_used[i]) {
+                // The optimizer runs before codegen, so a read can be gone from
+                // the AST (folded to a constant, inlined, or inside a loop it
+                // proved dead). Only report a local the source never read.
+                if (in_check_pass && local_active[i] && local_is_user[i] && !local_used[i]
+                    && !Effects.holds (current.source_reads, locals[i])) {
                     string loc = (current_file != "")
                         ? @"$current_file:$(local_decl_line[i]):$(local_decl_col[i])"
                         : @"$(local_decl_line[i]):$(local_decl_col[i])";

@@ -1037,7 +1037,7 @@ img[sd_start * 4096:sd_start * 4096 + len(sd_bytes)] = sd_bytes
 
 open(sys.argv[1], "wb").write(img)
 PYEOF
-    if (! "$PLANC" --freestanding "$ROOT/planetrt/boot_mb2.vala" "$ROOT/planetrt/serial.vala" "$ROOT/kernel/layout.vala" "$ROOT/kernel/klog.vala" "$ROOT/kernel/cpu.vala" "$ROOT/kernel/vga.vala" "$ROOT/kernel/fb.vala" "$ROOT/kernel/pmm.vala" "$ROOT/kernel/vmm.vala" "$ROOT/kernel/acpi.vala" "$ROOT/kernel/memmap.vala" "$ROOT/kernel/dmap.vala" "$ROOT/kernel/fbcon.vala" "$ROOT/kernel/console_font.vala" "$ROOT/kernel/virtio_gpu.vala" "$ROOT/kernel/virtio_blk.vala" "$ROOT/kernel/virtio_net.vala" "$ROOT/kernel/env.vala" "$ROOT/kernel/ramfs.plan" "$ROOT/kernel/keyboard.vala" "$ROOT/kernel/rtc.vala" "$ROOT/kernel/mouse.vala" "$ROOT/kernel/ata.vala" "$ROOT/kernel/xfs.vala" "$ROOT/kernel/vfs.plan" "$ROOT/kernel/syscall.vala" "$ROOT/kernel/elf_loader.vala" "$ROOT/kernel/sched.vala" "$ROOT/kernel/main.vala" -o "$k_bin" 2>"$WORK/k.err"; then
+    if ! "$PLANC" --freestanding "$ROOT/planetrt/boot_mb2.vala" "$ROOT/planetrt/serial.vala" "$ROOT/kernel/layout.vala" "$ROOT/kernel/klog.vala" "$ROOT/kernel/cpu.vala" "$ROOT/kernel/vga.vala" "$ROOT/kernel/fb.vala" "$ROOT/kernel/pmm.vala" "$ROOT/kernel/vmm.vala" "$ROOT/kernel/acpi.vala" "$ROOT/kernel/memmap.vala" "$ROOT/kernel/dmap.vala" "$ROOT/kernel/fbcon.vala" "$ROOT/kernel/console_font.vala" "$ROOT/kernel/virtio_gpu.vala" "$ROOT/kernel/virtio_blk.vala" "$ROOT/kernel/virtio_net.vala" "$ROOT/kernel/env.vala" "$ROOT/kernel/ramfs.plan" "$ROOT/kernel/keyboard.vala" "$ROOT/kernel/rtc.vala" "$ROOT/kernel/mouse.vala" "$ROOT/kernel/ata.vala" "$ROOT/kernel/xfs.vala" "$ROOT/kernel/vfs.plan" "$ROOT/kernel/syscall.vala" "$ROOT/kernel/elf_loader.vala" "$ROOT/kernel/sched.vala" "$ROOT/kernel/main.vala" -o "$k_bin" 2>"$WORK/k.err"; then
         ko "freestanding_qemu" "compile failed: $(cat "$WORK/k.err")"
     else
         printf '\nhelp\nls\ncat hello.txt\nwrite nota.txt hola ?? ???\ncat nota.txt\nFOO=planet; echo "var=$FOO" > r.txt; cat < r.txt\ntrue && echo ok-and\nfalse || echo ok-or\nls | cat\nexec wc.elf hello.txt\nexec cairo_demo.elf --once\nexec spv_demo.elf --once\nexec worker.elf &\nps\nexec init.elf\nwait 1\nticks\nexit\n' | timeout 6 qemu-system-x86_64 -cpu max -kernel "$k_bin" -drive file="$k_disk",format=raw,if=ide -display none -serial stdio -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 >"$k_ser" 2>/dev/null
@@ -1201,6 +1201,23 @@ elif ! files_equal "$WORK/opt_o2.stdout" "$HERE/valid/opt_o2.out"; then
     ko "opt_o2_flag" "stdout differs from opt_o2.out"
 else
     ok "opt_o2_flag"
+fi
+
+# Folding, inlining and dead-loop deletion must not make the unused-variable
+# check fire on a local the source reads. Only the one unused local in the
+# fixture may be reported.
+if ! "$PLANC" $TARGET_FLAGS -O2 "$HERE/valid/unused_after_opt.vala" -o "$WORK/unused_opt_bin${BIN_EXT}" 2>"$WORK/unused_opt.err"; then
+    ko "unused_after_opt" "compile failed: $(cat "$WORK/unused_opt.err")"
+elif [ "$(grep -c 'unused variable' "$WORK/unused_opt.err")" != "1" ]; then
+    ko "unused_after_opt" "expected one unused-variable warning, got: $(cat "$WORK/unused_opt.err")"
+elif ! grep -q "unused variable 'z'" "$WORK/unused_opt.err"; then
+    ko "unused_after_opt" "the genuinely unused local 'z' was not reported: $(cat "$WORK/unused_opt.err")"
+elif ! run_bin "$WORK/unused_opt_bin${BIN_EXT}" >"$WORK/unused_opt.stdout" 2>&1; then
+    ko "unused_after_opt" "non-zero exit"
+elif ! files_equal "$WORK/unused_opt.stdout" "$HERE/valid/unused_after_opt.out"; then
+    ko "unused_after_opt" "stdout differs from unused_after_opt.out"
+else
+    ok "unused_after_opt"
 fi
 
 for lv in 1 2; do

@@ -225,6 +225,252 @@ namespace Planc {
             return holds (mod, vname);
         }
 
+        // Which locals this code reads. Unlike `collect_expr`, the write targets
+        // (the variable an assignment or `++` stores into) do not count, so a
+        // local that is only ever written stays "unused"; everything else that
+        // reads a value does, including `&x`, because the callee may read it.
+        public static bool collect_reads_expr (Expr? e, GenericArray<string> reads) {
+            if (e == null) return true;
+            if (e is VarRef) {
+                add (reads, ((VarRef) e).name);
+                return true;
+            }
+            if (e is UnaryExpr) return collect_reads_expr (((UnaryExpr) e).operand, reads);
+            if (e is BinaryExpr) {
+                var b = (BinaryExpr) e;
+                return collect_reads_expr (b.left, reads)
+                    && collect_reads_expr (b.right, reads);
+            }
+            if (e is TernaryExpr) {
+                var te = (TernaryExpr) e;
+                return collect_reads_expr (te.condition, reads)
+                    && collect_reads_expr (te.then_expr, reads)
+                    && collect_reads_expr (te.else_expr, reads);
+            }
+            if (e is CoalesceExpr) {
+                var ce = (CoalesceExpr) e;
+                return collect_reads_expr (ce.left, reads)
+                    && collect_reads_expr (ce.right, reads);
+            }
+            if (e is IndexExpr) {
+                var ix = (IndexExpr) e;
+                return collect_reads_expr (ix.target, reads)
+                    && collect_reads_expr (ix.index, reads);
+            }
+            if (e is MemberAccessExpr) return collect_reads_expr (((MemberAccessExpr) e).target, reads);
+            if (e is DerefExpr) return collect_reads_expr (((DerefExpr) e).target, reads);
+            if (e is AddrOfExpr) return collect_reads_expr (((AddrOfExpr) e).target, reads);
+            if (e is SliceExpr) {
+                var se = (SliceExpr) e;
+                return collect_reads_expr (se.target, reads)
+                    && collect_reads_expr (se.start, reads)
+                    && collect_reads_expr (se.end, reads);
+            }
+            if (e is ArrayNewExpr) return collect_reads_expr (((ArrayNewExpr) e).length_expr, reads);
+            if (e is ArrayNew2Expr) {
+                var an2 = (ArrayNew2Expr) e;
+                return collect_reads_expr (an2.dim0, reads)
+                    && collect_reads_expr (an2.dim1, reads);
+            }
+            if (e is LengthDimExpr) {
+                var ld = (LengthDimExpr) e;
+                return collect_reads_expr (ld.target, reads)
+                    && collect_reads_expr (ld.dim, reads);
+            }
+            if (e is CallExpr) {
+                var c = (CallExpr) e;
+                for (int i = 0; i < c.args.length; i++) {
+                    if (!collect_reads_expr (c.args[i], reads)) return false;
+                }
+                return true;
+            }
+            if (e is MethodCallExpr) {
+                var mc = (MethodCallExpr) e;
+                if (!collect_reads_expr (mc.target, reads)) return false;
+                for (int i = 0; i < mc.args.length; i++) {
+                    if (!collect_reads_expr (mc.args[i], reads)) return false;
+                }
+                return true;
+            }
+            if (e is ClassNewExpr) {
+                var cn = (ClassNewExpr) e;
+                for (int i = 0; i < cn.args.length; i++) {
+                    if (!collect_reads_expr (cn.args[i], reads)) return false;
+                }
+                for (int i = 0; i < cn.init_values.length; i++) {
+                    if (!collect_reads_expr (cn.init_values[i], reads)) return false;
+                }
+                return true;
+            }
+            if (e is StructLiteral) {
+                var sl = (StructLiteral) e;
+                for (int i = 0; i < sl.field_values.length; i++) {
+                    if (!collect_reads_expr (sl.field_values[i], reads)) return false;
+                }
+                return true;
+            }
+            if (e is ArrayLiteralExpr) {
+                var al = (ArrayLiteralExpr) e;
+                for (int i = 0; i < al.elements.length; i++) {
+                    if (!collect_reads_expr (al.elements[i], reads)) return false;
+                }
+                return true;
+            }
+            if (e is TupleExpr) {
+                var tp = (TupleExpr) e;
+                for (int i = 0; i < tp.elements.length; i++) {
+                    if (!collect_reads_expr (tp.elements[i], reads)) return false;
+                }
+                return true;
+            }
+            if (e is TemplateExpr) {
+                var te = (TemplateExpr) e;
+                for (int i = 0; i < te.parts.length; i++) {
+                    if (!collect_reads_expr (te.parts[i], reads)) return false;
+                }
+                return true;
+            }
+            if (e is TypeCheckExpr) return collect_reads_expr (((TypeCheckExpr) e).operand, reads);
+            if (e is SizeofExpr) return collect_reads_expr (((SizeofExpr) e).operand, reads);
+            if (e is VaArgExpr) return collect_reads_expr (((VaArgExpr) e).target, reads);
+            if (e is IncDecExpr) return collect_write_target_reads (((IncDecExpr) e).target, reads);
+            if (e is YieldExpr) return collect_reads_expr (((YieldExpr) e).value, reads);
+            if (e is LambdaExpr) {
+                var le = (LambdaExpr) e;
+                if (!collect_reads_expr (le.expr_body, reads)) return false;
+                for (int i = 0; i < le.body.length; i++) {
+                    if (!collect_reads_stmt (le.body[i], reads)) return false;
+                }
+                return true;
+            }
+            return true;
+        }
+
+        // A write target is not read, but the expression around it may be:
+        // `a[i]++` reads `a` and `i`.
+        private static bool collect_write_target_reads (Expr? target, GenericArray<string> reads) {
+            if (target == null) return true;
+            if (target is VarRef) return true;
+            if (target is IndexExpr) {
+                var ix = (IndexExpr) target;
+                return collect_reads_expr (ix.target, reads)
+                    && collect_reads_expr (ix.index, reads);
+            }
+            if (target is MemberAccessExpr) return collect_reads_expr (((MemberAccessExpr) target).target, reads);
+            if (target is DerefExpr) return collect_reads_expr (((DerefExpr) target).target, reads);
+            return collect_reads_expr (target, reads);
+        }
+
+        public static bool collect_reads_stmt (Statement? s, GenericArray<string> reads) {
+            if (s == null) return true;
+            if (s is BlockStatement) {
+                var blk = (BlockStatement) s;
+                for (int i = 0; i < blk.statements.length; i++) {
+                    if (!collect_reads_stmt (blk.statements[i], reads)) return false;
+                }
+                return true;
+            }
+            if (s is VarDeclStatement) return collect_reads_expr (((VarDeclStatement) s).init, reads);
+            if (s is AssignStatement) return collect_reads_expr (((AssignStatement) s).value, reads);
+            if (s is FieldAssignStatement) {
+                var fa = (FieldAssignStatement) s;
+                return collect_reads_expr (fa.target, reads)
+                    && collect_reads_expr (fa.value, reads);
+            }
+            if (s is IndexAssignStatement) {
+                var ia = (IndexAssignStatement) s;
+                return collect_reads_expr (ia.target, reads)
+                    && collect_reads_expr (ia.index, reads)
+                    && collect_reads_expr (ia.value, reads);
+            }
+            if (s is DerefAssignStatement) {
+                var da = (DerefAssignStatement) s;
+                return collect_reads_expr (da.target, reads)
+                    && collect_reads_expr (da.value, reads);
+            }
+            if (s is PrintStatement) return collect_reads_expr (((PrintStatement) s).value, reads);
+            if (s is ExitStatement) return collect_reads_expr (((ExitStatement) s).value, reads);
+            if (s is ReturnStatement) return collect_reads_expr (((ReturnStatement) s).value, reads);
+            if (s is ExprStatement) return collect_reads_expr (((ExprStatement) s).expr, reads);
+            if (s is ThrowStatement) return collect_reads_expr (((ThrowStatement) s).message, reads);
+            if (s is IfStatement) {
+                var ifs = (IfStatement) s;
+                return collect_reads_expr (ifs.condition, reads)
+                    && collect_reads_stmt (ifs.then_body, reads)
+                    && collect_reads_stmt (ifs.else_body, reads);
+            }
+            if (s is WhileStatement) {
+                var ws = (WhileStatement) s;
+                return collect_reads_expr (ws.condition, reads)
+                    && collect_reads_stmt (ws.body, reads);
+            }
+            if (s is DoWhileStatement) {
+                var dw = (DoWhileStatement) s;
+                return collect_reads_stmt (dw.body, reads)
+                    && collect_reads_expr (dw.condition, reads);
+            }
+            if (s is ForStatement) {
+                var fs = (ForStatement) s;
+                return collect_reads_stmt (fs.init, reads)
+                    && collect_reads_expr (fs.condition, reads)
+                    && collect_reads_stmt (fs.step, reads)
+                    && collect_reads_stmt (fs.body, reads);
+            }
+            if (s is ForeachStatement) {
+                var fe = (ForeachStatement) s;
+                return collect_reads_expr (fe.collection, reads)
+                    && collect_reads_stmt (fe.body, reads);
+            }
+            if (s is LockStatement) {
+                var lk = (LockStatement) s;
+                return collect_reads_expr (lk.target, reads)
+                    && collect_reads_stmt (lk.body, reads);
+            }
+            if (s is DeferStatement) return collect_reads_stmt (((DeferStatement) s).body, reads);
+            if (s is CtorChainStatement) {
+                var cc = (CtorChainStatement) s;
+                for (int i = 0; i < cc.args.length; i++) {
+                    if (!collect_reads_expr (cc.args[i], reads)) return false;
+                }
+                return true;
+            }
+            if (s is SwitchStatement) {
+                var sw = (SwitchStatement) s;
+                if (!collect_reads_expr (sw.target, reads)) return false;
+                for (int i = 0; i < sw.cases.length; i++) {
+                    var sc = sw.cases[i];
+                    for (int j = 0; j < sc.values.length; j++) {
+                        if (!collect_reads_expr (sc.values[j], reads)) return false;
+                    }
+                    for (int j = 0; j < sc.body.length; j++) {
+                        if (!collect_reads_stmt (sc.body[j], reads)) return false;
+                    }
+                }
+                for (int i = 0; i < sw.default_body.length; i++) {
+                    if (!collect_reads_stmt (sw.default_body[i], reads)) return false;
+                }
+                return true;
+            }
+            if (s is TryStatement) {
+                var ts = (TryStatement) s;
+                for (int i = 0; i < ts.try_body.length; i++) {
+                    if (!collect_reads_stmt (ts.try_body[i], reads)) return false;
+                }
+                for (int i = 0; i < ts.catches.length; i++) {
+                    var cc = ts.catches[i];
+                    for (int j = 0; j < cc.body.length; j++) {
+                        if (!collect_reads_stmt (cc.body[j], reads)) return false;
+                    }
+                }
+                for (int i = 0; i < ts.finally_body.length; i++) {
+                    if (!collect_reads_stmt (ts.finally_body[i], reads)) return false;
+                }
+                return true;
+            }
+            return true;
+        }
+
+
         private static void add (GenericArray<string> mod, in string name) {
             for (int i = 0; i < mod.length; i++) {
                 if (mod[i] == name) return;

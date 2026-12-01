@@ -1284,13 +1284,8 @@ namespace Planc {
             }
         }
 
-        public static void optimize (Program prog, int opt_level, int max_threads, bool allow_mt) {
-            if (opt_level <= 0)
-                return;
-            if (opt_level >= 2)
-                inline_program (prog);
-            var funcs = new GenericArray<Function> ();
-            var owners = new GenericArray<string> ();
+        private static void collect_functions (Program prog, GenericArray<Function> funcs,
+                                              GenericArray<string> owners) {
             for (int i = 0; i < prog.functions.length; i++) {
                 funcs.add (prog.functions[i]);
                 owners.add ("");
@@ -1322,6 +1317,33 @@ namespace Planc {
                     owners.add (ed.name);
                 }
             }
+        }
+
+        // Records which locals every function reads, before any pass can take a
+        // read out of the AST. The unused-variable diagnostic needs it: the
+        // inliner devirtualizes a call to a base method and keeps only the
+        // substituted body, and folding replaces a local by its value.
+        private static void collect_source_reads (Program prog) {
+            var funcs = new GenericArray<Function> ();
+            collect_functions (prog, funcs, new GenericArray<string> ());
+            for (int i = 0; i < funcs.length; i++) {
+                unowned var f = funcs[i];
+                if (f.body == null || f.source_reads.length > 0)
+                    continue;
+                for (int j = 0; j < f.body.length; j++)
+                    Effects.collect_reads_stmt (f.body[j], f.source_reads);
+            }
+        }
+
+        public static void optimize (Program prog, int opt_level, int max_threads, bool allow_mt) {
+            if (opt_level <= 0)
+                return;
+            collect_source_reads (prog);
+            if (opt_level >= 2)
+                inline_program (prog);
+            var funcs = new GenericArray<Function> ();
+            var owners = new GenericArray<string> ();
+            collect_functions (prog, funcs, owners);
             int ncpus = Host.cpu_count ();
             int limit = (max_threads < ncpus) ? max_threads : ncpus;
             if (allow_mt && limit > 1 && funcs.length >= 16) {

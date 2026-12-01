@@ -635,6 +635,12 @@ namespace Planc {
         public GenericArray<Expr> requires_exprs { get; private set; }
         public GenericArray<Expr> ensures_exprs { get; private set; }
         public GenericArray<Statement> body { get; private set; }
+        // Locals the body reads, recorded before the optimizer runs. Folding a
+        // constant, inlining a default method body or deleting a loop whose
+        // condition became provably false all remove reads from the AST; the
+        // unused-variable check runs on the optimized AST, so it consults this
+        // list to keep reporting only variables the source never read.
+        public GenericArray<string> source_reads { get; private set; }
         public int line { get; set; }
         public int column { get; set; }
 
@@ -646,6 +652,7 @@ namespace Planc {
             base_args = new GenericArray<Expr> ();
             throws_domains = new GenericArray<string> ();
             type_params = new GenericArray<string> ();
+            source_reads = new GenericArray<string> ();
         }
     }
 
