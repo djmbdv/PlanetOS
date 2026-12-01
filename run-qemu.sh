@@ -155,7 +155,8 @@ run_job "$PLANC" $OPT --freestanding \
     "$ROOT/kernel/pmm.vala" \
     "$ROOT/kernel/vmm.vala" \
     "$ROOT/kernel/acpi.vala" \
-    "$ROOT/kernel/memmap.vala kernel/dmap.vala" \
+    "$ROOT/kernel/memmap.vala" \
+    "$ROOT/kernel/dmap.vala" \
     "$ROOT/kernel/fbcon.vala" \
     "$ROOT/kernel/console_font.vala" \
     "$ROOT/kernel/virtio_gpu.vala" \
@@ -226,8 +227,24 @@ python3 "$ROOT/tools/check_layout.py" "$OUT/planet-kernel"
 
 MK_ADD=()
 for add_file in ${ADD_FILES+"${ADD_FILES[@]}"}; do
-    if [ ! -f "$add_file" ]; then echo "run-qemu: --add: missing $add_file" >&2; exit 1; fi
-    MK_ADD+=(--add "$(basename "$add_file")=$add_file")
+    # Ports are built into the artifact directory, so a bare name like
+    # `--add=doom.elf` works from the repository root, matching run-qemu.ps1.
+    add_tried=""
+    add_resolved=""
+    add_candidates=("$add_file")
+    case "$add_file" in
+        /*) ;;
+        *) add_candidates+=("$ROOT/$add_file" "$OUT/$add_file") ;;
+    esac
+    for add_cand in "${add_candidates[@]}"; do
+        add_tried="$add_tried${add_tried:+, }$add_cand"
+        if [ -f "$add_cand" ]; then add_resolved="$add_cand"; break; fi
+    done
+    if [ -z "$add_resolved" ]; then
+        echo "run-qemu: --add: file not found: $add_file (tried: $add_tried; pass an absolute path if it lives elsewhere)" >&2
+        exit 1
+    fi
+    MK_ADD+=(--add "$(basename "$add_resolved")=$add_resolved")
 done
 python3 "$ROOT/tools/mkdisk.py" "$OUT/disk.img" \
     "$OUT/init.elf" "$OUT/shell.elf" "$OUT/planc.elf" "$OUT/banner.elf" \
