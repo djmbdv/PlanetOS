@@ -65,6 +65,10 @@ namespace PJS {
             return v;
         }
 
+        public static JSValue from_double (double d) {
+            return from_float (d);
+        }
+
         public static JSValue from_string (string s) {
             var v = new JSValue ();
             v.tag = JSTag.STRING;
@@ -84,6 +88,7 @@ namespace PJS {
         public bool is_nullish () { return tag == JSTag.UNDEFINED || tag == JSTag.NULL; }
         public bool is_exception () { return tag == JSTag.EXCEPTION; }
         public bool is_object () { return tag == JSTag.OBJECT && obj_val != null; }
+        public bool is_bool () { return tag == JSTag.BOOL; }
         public bool is_number () { return tag == JSTag.INT || tag == JSTag.FLOAT; }
         public bool is_string () { return tag == JSTag.STRING; }
 
@@ -186,6 +191,172 @@ namespace PJS {
             }
             if (i != n) return 0.0 / 0.0;
             return neg ? -val : val;
+        }
+
+        // ES7 §7.1.4 ToInteger
+        public double to_integer () {
+            double number = to_number ();
+            if (Math.isnan (number)) return 0.0;
+            if (number == 0.0 || Math.isinf (number)) return number;
+            return (number < 0.0) ? -Math.floor (-number) : Math.floor (number);
+        }
+
+        // ES7 §7.1.5 ToInt32
+        public int32 to_int32 () {
+            double number = to_number ();
+            if (Math.isnan (number) || number == 0.0 || Math.isinf (number)) {
+                return 0;
+            }
+            double pos_int = (number < 0.0) ? -Math.floor (-number) : Math.floor (number);
+            double int32bit = Math.fmod (pos_int, 4294967296.0);
+            if (int32bit < 0.0) int32bit += 4294967296.0;
+            if (int32bit >= 2147483648.0) {
+                return (int32) (int32bit - 4294967296.0);
+            }
+            return (int32) int32bit;
+        }
+
+        // ES7 §7.1.6 ToUint32
+        public uint32 to_uint32 () {
+            return (uint32) to_int32 ();
+        }
+
+        // ES7 §12.5.5 typeof operator
+        public string type_of () {
+            switch (tag) {
+                case JSTag.UNDEFINED:
+                    return "undefined";
+                case JSTag.NULL:
+                    return "object";
+                case JSTag.BOOL:
+                    return "boolean";
+                case JSTag.INT:
+                case JSTag.FLOAT:
+                    return "number";
+                case JSTag.STRING:
+                    return "string";
+                case JSTag.OBJECT:
+                    if (obj_val != null && ((!) obj_val).class_id == JSClassId.FUNCTION) {
+                        return "function";
+                    }
+                    return "object";
+                case JSTag.EXCEPTION:
+                    return "undefined";
+            }
+            return "undefined";
+        }
+
+        // ES7 §7.2.9 SameValue / §7.2.10 SameValueZero
+        public static bool same_value (JSValue x, JSValue y, bool zero_equal = false) {
+            if (x.tag != y.tag) {
+                if (x.is_number () && y.is_number ()) {
+                    double dx = x.to_number ();
+                    double dy = y.to_number ();
+                    if (dx == dy) {
+                        if (!zero_equal && dx == 0.0) {
+                            return Math.signbit (dx) == Math.signbit (dy);
+                        }
+                        return true;
+                    }
+                    return false;
+                }
+                return false;
+            }
+            switch (x.tag) {
+                case JSTag.UNDEFINED:
+                case JSTag.NULL:
+                    return true;
+                case JSTag.BOOL:
+                    return x.bool_val == y.bool_val;
+                case JSTag.INT:
+                    return x.int_val == y.int_val;
+                case JSTag.FLOAT:
+                    {
+                        double dx = x.float_val;
+                        double dy = y.float_val;
+                        if (Math.isnan (dx) && Math.isnan (dy)) return true;
+                        if (dx == dy) {
+                            if (!zero_equal && dx == 0.0) {
+                                return Math.signbit (dx) == Math.signbit (dy);
+                            }
+                            return true;
+                        }
+                        return false;
+                    }
+                case JSTag.STRING:
+                    return x.str_val == y.str_val;
+                case JSTag.OBJECT:
+                    return x.obj_val == y.obj_val;
+                default:
+                    return false;
+            }
+        }
+
+        // ES7 §7.2.10 SameValueZero
+        public static bool same_value_zero (JSValue x, JSValue y) {
+            if (x.is_number () && y.is_number ()) {
+                double dx = x.to_number ();
+                double dy = y.to_number ();
+                if (Math.isnan (dx) != 0 && Math.isnan (dy) != 0) return true;
+                return dx == dy;
+            }
+            return strict_equals (x, y);
+        }
+
+        // ES7 §7.2.14 Strict Equality Comparison (===)
+        public static bool strict_equals (JSValue x, JSValue y) {
+            if (x.tag != y.tag) {
+                if (x.is_number () && y.is_number ()) {
+                    return x.to_number () == y.to_number ();
+                }
+                return false;
+            }
+            switch (x.tag) {
+                case JSTag.UNDEFINED:
+                case JSTag.NULL:
+                    return true;
+                case JSTag.BOOL:
+                    return x.bool_val == y.bool_val;
+                case JSTag.INT:
+                    return x.int_val == y.int_val;
+                case JSTag.FLOAT:
+                    return x.float_val == y.float_val;
+                case JSTag.STRING:
+                    return x.str_val == y.str_val;
+                case JSTag.OBJECT:
+                    return x.obj_val == y.obj_val;
+                default:
+                    return false;
+            }
+        }
+
+        // ES7 §7.2.13 Abstract Equality Comparison (==)
+        public static bool abstract_equals (JSValue x, JSValue y) {
+            if (x.tag == y.tag || (x.is_number () && y.is_number ())) {
+                return strict_equals (x, y);
+            }
+            if ((x.is_null () && y.is_undefined ()) || (x.is_undefined () && y.is_null ())) {
+                return true;
+            }
+            if (x.is_number () && y.is_string ()) {
+                return x.to_number () == y.to_number ();
+            }
+            if (x.is_string () && y.is_number ()) {
+                return x.to_number () == y.to_number ();
+            }
+            if (x.tag == JSTag.BOOL) {
+                return abstract_equals (JSValue.from_float (x.to_number ()), y);
+            }
+            if (y.tag == JSTag.BOOL) {
+                return abstract_equals (x, JSValue.from_float (y.to_number ()));
+            }
+            if ((x.is_string () || x.is_number ()) && y.is_object ()) {
+                return abstract_equals (x, JSValue.from_string (y.to_js_string ()));
+            }
+            if (x.is_object () && (y.is_string () || y.is_number ())) {
+                return abstract_equals (JSValue.from_string (x.to_js_string ()), y);
+            }
+            return false;
         }
 
         public string to_js_string () {

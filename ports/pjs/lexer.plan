@@ -1,0 +1,502 @@
+// PlanetOS JS Engine (PJS) - Lexical Scanner (ECMA-262 7.0 §11)
+// Supports ES7 tokens, numbers (dec/hex/bin/oct/float), strings with escapes,
+// template literals, comments, and newline tracking for ASI (§11.9).
+
+using GLib;
+
+namespace PJS {
+
+    public enum TokKind {
+        EOF = 0,
+        NUMBER,
+        STRING,
+        TEMPLATE_HEAD,
+        TEMPLATE_MID,
+        TEMPLATE_TAIL,
+        TEMPLATE_NO_SUB,
+        IDENT,
+
+        // Keywords
+        KW_BREAK,
+        KW_CASE,
+        KW_CATCH,
+        KW_CLASS,
+        KW_CONST,
+        KW_CONTINUE,
+        KW_DEBUGGER,
+        KW_DEFAULT,
+        KW_DELETE,
+        KW_DO,
+        KW_ELSE,
+        KW_EXPORT,
+        KW_EXTENDS,
+        KW_FALSE,
+        KW_FINALLY,
+        KW_FOR,
+        KW_FUNCTION,
+        KW_IF,
+        KW_IMPORT,
+        KW_IN,
+        KW_INSTANCEOF,
+        KW_LET,
+        KW_NEW,
+        KW_NULL,
+        KW_RETURN,
+        KW_SUPER,
+        KW_SWITCH,
+        KW_THIS,
+        KW_THROW,
+        KW_TRUE,
+        KW_TRY,
+        KW_TYPEOF,
+        KW_VAR,
+        KW_VOID,
+        KW_WHILE,
+        KW_WITH,
+        KW_YIELD,
+        KW_AWAIT,
+
+        // Punctuators
+        LPAREN,      // (
+        RPAREN,      // )
+        LBRACE,      // {
+        RBRACE,      // }
+        LBRACKET,    // [
+        RBRACKET,    // ]
+        DOT,         // .
+        ELLIPSIS,    // ...
+        SEMI,        // ;
+        COMMA,       // ,
+        COLON,       // :
+        QUESTION,    // ?
+        ARROW,       // =>
+
+        PLUS,        // +
+        MINUS,       // -
+        STAR,        // *
+        STARSTAR,    // ** (ES7 §12.6)
+        SLASH,       // /
+        PERCENT,     // %
+        PLUSPLUS,    // ++
+        MINUSMINUS,  // --
+
+        LT,          // <
+        LTE,         // <=
+        GT,          // >
+        GTE,         // >=
+        EQ,          // ==
+        NEQ,         // !=
+        STRICT_EQ,   // ===
+        STRICT_NEQ,  // !==
+
+        BANG,        // !
+        TILDE,       // ~
+        ANDAND,      // &&
+        OROR,        // ||
+        AMP,         // &
+        PIPE,        // |
+        CARET,       // ^
+        SHL,         // <<
+        SHR,         // >>
+        USHR,        // >>>
+
+        ASSIGN,      // =
+        PLUS_EQ,     // +=
+        MINUS_EQ,    // -=
+        STAR_EQ,     // *=
+        STARSTAR_EQ, // **= (ES7 §12.15)
+        SLASH_EQ,    // /=
+        PERCENT_EQ,  // %=
+        AMP_EQ,      // &=
+        PIPE_EQ,     // |=
+        CARET_EQ,    // ^=
+        SHL_EQ,      // <<=
+        SHR_EQ,      // >>=
+        USHR_EQ,     // >>>=
+
+        ERROR
+    }
+
+    public sealed class Token : Object {
+        public TokKind kind = TokKind.EOF;
+        public string text = "";
+        public double num_val = 0.0;
+        public int line = 1;
+        public int col = 1;
+        public bool had_newline_before = false;
+
+        public Token (TokKind kind, int line, int col, bool nl) {
+            this.kind = kind;
+            this.line = line;
+            this.col = col;
+            this.had_newline_before = nl;
+        }
+    }
+
+    public sealed class Lexer : Object {
+        private string src;
+        private int len;
+        public int pos = 0;
+        public int line = 1;
+        public int col = 1;
+        private HashTable<string, TokKind> keywords;
+
+        public string error_msg = "";
+
+        public Lexer (string source) {
+            this.src = source;
+            this.len = source.length;
+            this.keywords = new HashTable<string, TokKind> (str_hash, str_equal);
+            init_keywords ();
+        }
+
+        private void init_keywords () {
+            keywords.insert ("break", TokKind.KW_BREAK);
+            keywords.insert ("case", TokKind.KW_CASE);
+            keywords.insert ("catch", TokKind.KW_CATCH);
+            keywords.insert ("class", TokKind.KW_CLASS);
+            keywords.insert ("const", TokKind.KW_CONST);
+            keywords.insert ("continue", TokKind.KW_CONTINUE);
+            keywords.insert ("debugger", TokKind.KW_DEBUGGER);
+            keywords.insert ("default", TokKind.KW_DEFAULT);
+            keywords.insert ("delete", TokKind.KW_DELETE);
+            keywords.insert ("do", TokKind.KW_DO);
+            keywords.insert ("else", TokKind.KW_ELSE);
+            keywords.insert ("export", TokKind.KW_EXPORT);
+            keywords.insert ("extends", TokKind.KW_EXTENDS);
+            keywords.insert ("false", TokKind.KW_FALSE);
+            keywords.insert ("finally", TokKind.KW_FINALLY);
+            keywords.insert ("for", TokKind.KW_FOR);
+            keywords.insert ("function", TokKind.KW_FUNCTION);
+            keywords.insert ("if", TokKind.KW_IF);
+            keywords.insert ("import", TokKind.KW_IMPORT);
+            keywords.insert ("in", TokKind.KW_IN);
+            keywords.insert ("instanceof", TokKind.KW_INSTANCEOF);
+            keywords.insert ("let", TokKind.KW_LET);
+            keywords.insert ("new", TokKind.KW_NEW);
+            keywords.insert ("null", TokKind.KW_NULL);
+            keywords.insert ("return", TokKind.KW_RETURN);
+            keywords.insert ("super", TokKind.KW_SUPER);
+            keywords.insert ("switch", TokKind.KW_SWITCH);
+            keywords.insert ("this", TokKind.KW_THIS);
+            keywords.insert ("throw", TokKind.KW_THROW);
+            keywords.insert ("true", TokKind.KW_TRUE);
+            keywords.insert ("try", TokKind.KW_TRY);
+            keywords.insert ("typeof", TokKind.KW_TYPEOF);
+            keywords.insert ("var", TokKind.KW_VAR);
+            keywords.insert ("void", TokKind.KW_VOID);
+            keywords.insert ("while", TokKind.KW_WHILE);
+            keywords.insert ("with", TokKind.KW_WITH);
+            keywords.insert ("yield", TokKind.KW_YIELD);
+            keywords.insert ("await", TokKind.KW_AWAIT);
+        }
+
+        private uint8 peek (int offset = 0) {
+            int idx = pos + offset;
+            if (idx < 0 || idx >= len) return 0;
+            return (uint8) src[idx];
+        }
+
+        private uint8 advance () {
+            if (pos >= len) return 0;
+            uint8 ch = (uint8) src[pos++];
+            if (ch == '\n') {
+                line++;
+                col = 1;
+            } else {
+                col++;
+            }
+            return ch;
+        }
+
+        private bool match_char (uint8 expected) {
+            if (peek () == expected) {
+                advance ();
+                return true;
+            }
+            return false;
+        }
+
+        private static bool is_ident_start (uint8 c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$' || c >= 0x80;
+        }
+
+        private static bool is_ident_part (uint8 c) {
+            return is_ident_start (c) || (c >= '0' && c <= '9');
+        }
+
+        private static bool is_digit (uint8 c) {
+            return c >= '0' && c <= '9';
+        }
+
+        private static int hex_val (uint8 c) {
+            if (c >= '0' && c <= '9') return (int) (c - '0');
+            if (c >= 'a' && c <= 'f') return (int) (c - 'a') + 10;
+            if (c >= 'A' && c <= 'F') return (int) (c - 'A') + 10;
+            return -1;
+        }
+
+        // ES7 §11.2-§11.4 Skip whitespace & comments, recording if a LineTerminator was seen
+        private bool skip_ws_and_comments () {
+            bool saw_nl = false;
+            while (pos < len) {
+                uint8 c = peek ();
+                if (c == ' ' || c == '\t' || c == '\v' || c == '\f') {
+                    advance ();
+                } else if (c == '\n' || c == '\r') {
+                    saw_nl = true;
+                    advance ();
+                } else if (c == '/' && peek (1) == '/') {
+                    advance ();
+                    advance ();
+                    while (pos < len && peek () != '\n' && peek () != '\r') {
+                        advance ();
+                    }
+                } else if (c == '/' && peek (1) == '*') {
+                    advance ();
+                    advance ();
+                    while (pos < len) {
+                        if (peek () == '*' && peek (1) == '/') {
+                            advance ();
+                            advance ();
+                            break;
+                        }
+                        if (peek () == '\n' || peek () == '\r') {
+                            saw_nl = true;
+                        }
+                        advance ();
+                    }
+                } else {
+                    break;
+                }
+            }
+            return saw_nl;
+        }
+
+        public Token next_token () {
+            bool nl = skip_ws_and_comments ();
+            int tok_line = line;
+            int tok_col = col;
+            if (pos >= len) {
+                return new Token (TokKind.EOF, tok_line, tok_col, nl);
+            }
+
+            uint8 c = peek ();
+
+            // Identifiers & Keywords (ES7 §11.6)
+            if (is_ident_start (c)) {
+                int start = pos;
+                advance ();
+                while (pos < len && is_ident_part (peek ())) {
+                    advance ();
+                }
+                string word = src.substring (start, pos - start);
+                TokKind kind = TokKind.IDENT;
+                if (keywords.contains (word)) {
+                    kind = keywords.lookup (word);
+                }
+                var tok = new Token (kind, tok_line, tok_col, nl);
+                tok.text = word;
+                return tok;
+            }
+
+            // Numeric Literals (ES7 §11.8.3)
+            if (is_digit (c) || (c == '.' && is_digit (peek (1)))) {
+                return scan_number (tok_line, tok_col, nl);
+            }
+
+            // String Literals (ES7 §11.8.4)
+            if (c == '"' || c == '\'') {
+                return scan_string (c, tok_line, tok_col, nl);
+            }
+
+            // Punctuators (ES7 §11.7)
+            advance ();
+            switch (c) {
+                case '(': return new Token (TokKind.LPAREN, tok_line, tok_col, nl);
+                case ')': return new Token (TokKind.RPAREN, tok_line, tok_col, nl);
+                case '{': return new Token (TokKind.LBRACE, tok_line, tok_col, nl);
+                case '}': return new Token (TokKind.RBRACE, tok_line, tok_col, nl);
+                case '[': return new Token (TokKind.LBRACKET, tok_line, tok_col, nl);
+                case ']': return new Token (TokKind.RBRACKET, tok_line, tok_col, nl);
+                case ';': return new Token (TokKind.SEMI, tok_line, tok_col, nl);
+                case ',': return new Token (TokKind.COMMA, tok_line, tok_col, nl);
+                case ':': return new Token (TokKind.COLON, tok_line, tok_col, nl);
+                case '?': return new Token (TokKind.QUESTION, tok_line, tok_col, nl);
+                case '~': return new Token (TokKind.TILDE, tok_line, tok_col, nl);
+                case '.':
+                    if (peek () == '.' && peek (1) == '.') {
+                        advance ();
+                        advance ();
+                        return new Token (TokKind.ELLIPSIS, tok_line, tok_col, nl);
+                    }
+                    return new Token (TokKind.DOT, tok_line, tok_col, nl);
+                case '+':
+                    if (match_char ('+')) return new Token (TokKind.PLUSPLUS, tok_line, tok_col, nl);
+                    if (match_char ('=')) return new Token (TokKind.PLUS_EQ, tok_line, tok_col, nl);
+                    return new Token (TokKind.PLUS, tok_line, tok_col, nl);
+                case '-':
+                    if (match_char ('-')) return new Token (TokKind.MINUSMINUS, tok_line, tok_col, nl);
+                    if (match_char ('=')) return new Token (TokKind.MINUS_EQ, tok_line, tok_col, nl);
+                    return new Token (TokKind.MINUS, tok_line, tok_col, nl);
+                case '*':
+                    if (match_char ('*')) {
+                        if (match_char ('=')) return new Token (TokKind.STARSTAR_EQ, tok_line, tok_col, nl);
+                        return new Token (TokKind.STARSTAR, tok_line, tok_col, nl);
+                    }
+                    if (match_char ('=')) return new Token (TokKind.STAR_EQ, tok_line, tok_col, nl);
+                    return new Token (TokKind.STAR, tok_line, tok_col, nl);
+                case '/':
+                    if (match_char ('=')) return new Token (TokKind.SLASH_EQ, tok_line, tok_col, nl);
+                    return new Token (TokKind.SLASH, tok_line, tok_col, nl);
+                case '%':
+                    if (match_char ('=')) return new Token (TokKind.PERCENT_EQ, tok_line, tok_col, nl);
+                    return new Token (TokKind.PERCENT, tok_line, tok_col, nl);
+                case '&':
+                    if (match_char ('&')) return new Token (TokKind.ANDAND, tok_line, tok_col, nl);
+                    if (match_char ('=')) return new Token (TokKind.AMP_EQ, tok_line, tok_col, nl);
+                    return new Token (TokKind.AMP, tok_line, tok_col, nl);
+                case '|':
+                    if (match_char ('|')) return new Token (TokKind.OROR, tok_line, tok_col, nl);
+                    if (match_char ('=')) return new Token (TokKind.PIPE_EQ, tok_line, tok_col, nl);
+                    return new Token (TokKind.PIPE, tok_line, tok_col, nl);
+                case '^':
+                    if (match_char ('=')) return new Token (TokKind.CARET_EQ, tok_line, tok_col, nl);
+                    return new Token (TokKind.CARET, tok_line, tok_col, nl);
+                case '=':
+                    if (match_char ('>')) return new Token (TokKind.ARROW, tok_line, tok_col, nl);
+                    if (match_char ('=')) {
+                        if (match_char ('=')) return new Token (TokKind.STRICT_EQ, tok_line, tok_col, nl);
+                        return new Token (TokKind.EQ, tok_line, tok_col, nl);
+                    }
+                    return new Token (TokKind.ASSIGN, tok_line, tok_col, nl);
+                case '!':
+                    if (match_char ('=')) {
+                        if (match_char ('=')) return new Token (TokKind.STRICT_NEQ, tok_line, tok_col, nl);
+                        return new Token (TokKind.NEQ, tok_line, tok_col, nl);
+                    }
+                    return new Token (TokKind.BANG, tok_line, tok_col, nl);
+                case '<':
+                    if (match_char ('<')) {
+                        if (match_char ('=')) return new Token (TokKind.SHL_EQ, tok_line, tok_col, nl);
+                        return new Token (TokKind.SHL, tok_line, tok_col, nl);
+                    }
+                    if (match_char ('=')) return new Token (TokKind.LTE, tok_line, tok_col, nl);
+                    return new Token (TokKind.LT, tok_line, tok_col, nl);
+                case '>':
+                    if (match_char ('>')) {
+                        if (match_char ('>')) {
+                            if (match_char ('=')) return new Token (TokKind.USHR_EQ, tok_line, tok_col, nl);
+                            return new Token (TokKind.USHR, tok_line, tok_col, nl);
+                        }
+                        if (match_char ('=')) return new Token (TokKind.SHR_EQ, tok_line, tok_col, nl);
+                        return new Token (TokKind.SHR, tok_line, tok_col, nl);
+                    }
+                    if (match_char ('=')) return new Token (TokKind.GTE, tok_line, tok_col, nl);
+                    return new Token (TokKind.GT, tok_line, tok_col, nl);
+            }
+
+            error_msg = @"Unexpected character at $(tok_line):$(tok_col)";
+            return new Token (TokKind.ERROR, tok_line, tok_col, nl);
+        }
+
+        private Token scan_number (int tok_line, int tok_col, bool nl) {
+            if (peek () == '0') {
+                uint8 p1 = peek (1);
+                if (p1 == 'x' || p1 == 'X') {
+                    return scan_radix_int (16, tok_line, tok_col, nl);
+                } else if (p1 == 'b' || p1 == 'B') {
+                    return scan_radix_int (2, tok_line, tok_col, nl);
+                } else if (p1 == 'o' || p1 == 'O') {
+                    return scan_radix_int (8, tok_line, tok_col, nl);
+                }
+            }
+            int start = pos;
+            while (is_digit (peek ())) advance ();
+            if (peek () == '.') {
+                advance ();
+                while (is_digit (peek ())) advance ();
+            }
+            if (peek () == 'e' || peek () == 'E') {
+                advance ();
+                if (peek () == '+' || peek () == '-') advance ();
+                while (is_digit (peek ())) advance ();
+            }
+            string num_str = src.substring (start, pos - start);
+            var tok = new Token (TokKind.NUMBER, tok_line, tok_col, nl);
+            tok.text = num_str;
+            tok.num_val = JSValue.from_string (num_str).to_number ();
+            return tok;
+        }
+
+        private Token scan_radix_int (int radix, int tok_line, int tok_col, bool nl) {
+            advance (); // '0'
+            advance (); // 'x'/'b'/'o'
+            double val = 0.0;
+            int digits = 0;
+            while (pos < len) {
+                int d = hex_val (peek ());
+                if (d < 0 || d >= radix) break;
+                val = val * (double) radix + (double) d;
+                digits++;
+                advance ();
+            }
+            if (digits == 0) {
+                error_msg = @"Invalid numeric literal at $(tok_line):$(tok_col)";
+                return new Token (TokKind.ERROR, tok_line, tok_col, nl);
+            }
+            var tok = new Token (TokKind.NUMBER, tok_line, tok_col, nl);
+            tok.num_val = val;
+            return tok;
+        }
+
+        private Token scan_string (uint8 quote, int tok_line, int tok_col, bool nl) {
+            advance (); // opening quote
+            var sb = new StringBuilder ();
+            while (pos < len) {
+                uint8 c = peek ();
+                if (c == quote) {
+                    advance ();
+                    var tok = new Token (TokKind.STRING, tok_line, tok_col, nl);
+                    tok.text = sb.str;
+                    return tok;
+                }
+                if (c == '\n' || c == '\r') {
+                    error_msg = @"Unterminated string literal at $(tok_line):$(tok_col)";
+                    return new Token (TokKind.ERROR, tok_line, tok_col, nl);
+                }
+                if (c == '\\') {
+                    advance ();
+                    uint8 esc = advance ();
+                    switch (esc) {
+                        case 'n': sb.append_c ('\n'); break;
+                        case 'r': sb.append_c ('\r'); break;
+                        case 't': sb.append_c ('\t'); break;
+                        case 'b': sb.append_c ('\b'); break;
+                        case 'f': sb.append_c ('\f'); break;
+                        case '\\': sb.append_c ('\\'); break;
+                        case '\'': sb.append_c ('\''); break;
+                        case '"': sb.append_c ('"'); break;
+                        case '0': sb.append_c ('\0'); break;
+                        case 'x':
+                            {
+                                int h1 = hex_val (advance ());
+                                int h2 = hex_val (advance ());
+                                if (h1 >= 0 && h2 >= 0) {
+                                    sb.append_c ((char) ((h1 << 4) | h2));
+                                }
+                            }
+                            break;
+                        default:
+                            sb.append_c ((char) esc);
+                            break;
+                    }
+                } else {
+                    sb.append_c ((char) advance ());
+                }
+            }
+            error_msg = @"Unterminated string literal at $(tok_line):$(tok_col)";
+            return new Token (TokKind.ERROR, tok_line, tok_col, nl);
+        }
+    }
+}

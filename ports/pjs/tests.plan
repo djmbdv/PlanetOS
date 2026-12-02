@@ -1,0 +1,93 @@
+// PlanetOS JS Engine (PJS) - ES7 Regression Test Suite
+
+using GLib;
+
+namespace PJS {
+
+    public sealed class TestSuite : Object {
+
+        private static int passed = 0;
+        private static int failed = 0;
+
+        private static void check (string name, string source, string expected) {
+            var ctx = new JSContext ();
+            Builtins.install (ctx);
+            var comp = new Compiler (ctx, source);
+            var bc = comp.compile_program ();
+            if (bc == null) {
+                print (@"FAIL [$(name)]: compile error\n");
+                failed++;
+                return;
+            }
+            var res = VM.exec_bytecode (ctx, (!) bc, null, JSValue.from_object (ctx.global_obj), new JSValue[0]);
+            if (res.is_exception ()) {
+                print (@"FAIL [$(name)]: uncaught $(ctx.current_exception.to_js_string ())\n");
+                failed++;
+                return;
+            }
+            string actual = res.to_js_string ();
+            if (actual == expected) {
+                print (@"PASS [$(name)]\n");
+                passed++;
+            } else {
+                print (@"FAIL [$(name)]: expected '$(expected)', got '$(actual)'\n");
+                failed++;
+            }
+        }
+
+        public static int run_all () {
+            passed = 0;
+            failed = 0;
+
+            // 1. ES7 Types, Coercion & Equality (§7.1, §7.2)
+            check ("equality_abstract_strict", "(1 == '1') + ':' + (1 === '1') + ':' + (null == undefined) + ':' + (null === undefined)", "true:false:true:false");
+            check ("nan_inequality", "(NaN === NaN) + ':' + (NaN !== NaN) + ':' + isNaN(NaN)", "false:true:true");
+            check ("typeof_ops", "typeof 42 + ',' + typeof 'a' + ',' + typeof true + ',' + typeof undefined + ',' + typeof null + ',' + typeof {} + ',' + typeof (() => {})", "number,string,boolean,undefined,object,object,function");
+
+            // 2. ES7 Operators (§12)
+            check ("exponentiation", "let x = 3; x **= 3; (2 ** 10) + ':' + x", "1024:27");
+            check ("bitwise_shift", "(5 & 3) + ',' + (5 | 2) + ',' + (5 ^ 1) + ',' + (1 << 4) + ',' + (16 >> 2) + ',' + (-1 >>> 28)", "1,7,4,16,4,15");
+            check ("ternary_shortcircuit", "let c = 0; (false && (c = 1)); (true || (c = 2)); (c === 0 ? 'ok' : 'bad')", "ok");
+
+            // 3. Control Flow & Exceptions (§13)
+            check ("loops_break_continue", "let s = 0; for (let i = 0; i < 10; i++) { if (i % 2 === 0) continue; if (i > 7) break; s += i; } s", "16");
+            check ("switch_case", "function f(x) { switch (x) { case 1: return 'one'; case 2: return 'two'; default: return 'other'; } } f(1) + ',' + f(2) + ',' + f(9)", "one,two,other");
+            check ("try_catch_throw", "let out = ''; try { throw new TypeError('bad'); } catch (e) { out = e.name + ':' + e.message; } out", "TypeError:bad");
+
+            // 4. Functions, Closures, Constructors & Function.prototype (§14, §19.2)
+            check ("recursion_fib", "function fib(n) { return n <= 1 ? n : fib(n - 1) + fib(n - 2); } fib(10)", "55");
+            check ("closure_counter", "function mk(n) { return () => ++n; } let c = mk(10); c() + ',' + c()", "11,12");
+            check ("constructor_proto", "function Vec(x, y) { this.x = x; this.y = y; } Vec.prototype.len2 = function() { return this.x * this.x + this.y * this.y; }; let v = new Vec(3, 4); v.len2()", "25");
+            check ("fn_call_apply_bind", "function add(a, b) { return this.base + a + b; } let o = { base: 100 }; let b = add.bind(o, 5); add.call(o, 1, 2) + ',' + add.apply(o, [3, 4]) + ',' + b(6)", "103,107,111");
+
+            // 5. Global & Number & Math (§18, §20)
+            check ("parse_int_float", "parseInt('0xff') + ',' + parseInt('101', 2) + ',' + parseFloat('3.5e1')", "255,5,35");
+            check ("number_methods", "Number.isInteger(4.0) + ',' + Number.isInteger(4.5) + ',' + (255).toString(16) + ',' + (3.14159).toFixed(2)", "true,false,ff,3.14");
+            check ("math_ops", "Math.abs(-7) + ',' + Math.floor(3.9) + ',' + Math.ceil(3.1) + ',' + Math.sqrt(81) + ',' + Math.max(3, 9, 2) + ',' + Math.min(3, 9, 2) + ',' + Math.sign(-42)", "7,3,4,9,9,2,-1");
+
+            // 6. Object (§19.1)
+            check ("object_builtins", "let a = { x: 1, y: 2 }; let b = Object.assign({}, a, { z: 3 }); Object.keys(b).join(',') + '|' + Object.values(b).join(',') + '|' + b.hasOwnProperty('y')", "x,y,z|1,2,3|true");
+            check ("object_create", "let p = { greet: () => 'hi' }; let c = Object.create(p); c.greet() + ':' + c.hasOwnProperty('greet') + ':' + (Object.getPrototypeOf(c) === p)", "hi:false:true");
+
+            // 7. String.prototype (§21.1)
+            check ("string_methods", "'  PlanetOS  '.trim().toUpperCase() + '|' + 'abc'.repeat(2) + '|' + 'hello'.includes('ell') + '|' + 'a-b-c'.split('-').join(':')", "PLANETOS|abcabc|true|a:b:c");
+            check ("string_slice_code", "'PlanetOS'.slice(0, 6) + '|' + 'PlanetOS'.endsWith('OS') + '|' + String.fromCharCode(65, 66)", "Planet|true|AB");
+
+            // 8. Array & Array.prototype (§22.1, incl. ES7 includes)
+            check ("array_mutators", "let a = [1, 2]; a.push(3, 4); let p = a.pop(); let s = a.shift(); a.unshift(9); a.join('-') + '|' + p + ',' + s", "9-2-3|4,1");
+            check ("array_es7_includes", "[1, 2, NaN].includes(NaN) + ',' + [1, 2, 3].includes(2, 2) + ',' + Array.isArray([1]) + ',' + Array.isArray('x')", "true,false,true,false");
+            check ("array_hof", "let a = [1, 2, 3, 4, 5]; let sum = a.filter(x => x % 2 === 1).map(x => x * x).reduce((acc, x) => acc + x, 0); sum + ',' + a.find(x => x > 3) + ',' + a.some(x => x > 4) + ',' + a.every(x => x > 0)", "35,4,true,true");
+
+            // 9. JSON (§24.3)
+            check ("json_roundtrip", "let s = JSON.stringify({ ok: true, n: 42, arr: [1, 'two', null] }); let o = JSON.parse(s); o.ok + ',' + o.n + ',' + o.arr[1] + ',' + (o.arr[2] === null)", "true,42,two,true");
+            check ("json_syntax_error", "let err = ''; try { JSON.parse('{bad}'); } catch (e) { err = e.name; } err", "SyntaxError");
+
+            print (@"PJS Regression Suite: $(passed) passed, $(failed) failed\n");
+            if (failed == 0) {
+                print ("ALL TESTS PASSED\n");
+                return 0;
+            }
+            return 1;
+        }
+    }
+}

@@ -56,8 +56,10 @@ namespace PJS {
         public int elem_count = 0;
         public int elem_cap = 0;
 
-        // Native function payload (for JSClassId.FUNCTION)
+        // Native or JS bytecode function payload (for JSClassId.FUNCTION)
         public JSNativeFunc? native_fn = null;
+        public JSFunctionBytecode? js_func = null;
+        public JSVarRef[]? var_refs = null;
         public string func_name = "";
 
         public JSObject (JSClassId class_id = JSClassId.OBJECT, JSObject? proto = null) {
@@ -80,6 +82,14 @@ namespace PJS {
             var obj = new JSObject (JSClassId.FUNCTION, func_proto);
             obj.func_name = name;
             obj.native_fn = fn;
+            return obj;
+        }
+
+        public static JSObject new_js_func (JSFunctionBytecode bc, JSVarRef[]? var_refs, JSObject? func_proto = null) {
+            var obj = new JSObject (JSClassId.FUNCTION, func_proto);
+            obj.func_name = bc.func_name;
+            obj.js_func = bc;
+            obj.var_refs = var_refs;
             return obj;
         }
 
@@ -190,6 +200,10 @@ namespace PJS {
         public JSObject object_proto;
         public JSObject array_proto;
         public JSObject function_proto;
+        public JSObject string_proto;
+        public JSObject number_proto;
+        public JSObject boolean_proto;
+        public JSObject error_proto;
         public JSValue current_exception = JSValue.undefined ();
         public bool has_exception = false;
 
@@ -198,11 +212,15 @@ namespace PJS {
             object_proto = new JSObject (JSClassId.OBJECT, null);
             array_proto = new JSObject (JSClassId.OBJECT, object_proto);
             function_proto = new JSObject (JSClassId.OBJECT, object_proto);
+            string_proto = new JSObject (JSClassId.OBJECT, object_proto);
+            number_proto = new JSObject (JSClassId.OBJECT, object_proto);
+            boolean_proto = new JSObject (JSClassId.OBJECT, object_proto);
+            error_proto = new JSObject (JSClassId.OBJECT, object_proto);
             global_obj = new JSObject (JSClassId.OBJECT, object_proto);
         }
 
         public JSValue throw_error (string kind, string msg) {
-            var err = new JSObject (JSClassId.ERROR, object_proto);
+            var err = new JSObject (JSClassId.ERROR, error_proto);
             err.set_own_property (atoms.atom_name, JSValue.from_string (kind));
             err.set_own_property (atoms.atom_message, JSValue.from_string (msg));
             current_exception = JSValue.from_object (err);

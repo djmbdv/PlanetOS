@@ -1,18 +1,93 @@
-// PlanetOS JS Engine (PJS) - Entry Point / Smoke Test
+// PlanetOS JS Engine (PJS) - Entry Point & CLI
 
 using GLib;
 
 namespace PJS {
 
-    public static int main (string[] args) {
-        var ctx = new JSContext ();
-        var arr = JSObject.new_array (ctx.array_proto);
-        arr.set_element (0, JSValue.from_int (10));
-        arr.set_element (1, JSValue.from_string ("PlanetOS"));
-        arr.set_element (2, JSValue.from_bool (true));
+    private static JSValue eval_js (JSContext ctx, string source) {
+        var comp = new Compiler (ctx, source);
+        var bc = comp.compile_program ();
+        if (bc == null) {
+            return JSValue.exception ();
+        }
+        return VM.exec_bytecode (ctx, (!) bc, null, JSValue.from_object (ctx.global_obj), new JSValue[0]);
+    }
 
-        var len_val = arr.get_property (ctx.atoms, ctx.atoms.atom_length);
-        print (@"PJS initialized: arr.length = $(len_val.to_js_string ()), arr[1] = $(arr.get_element (1).to_js_string ())\n");
+    public static int main (string[] args) {
+        if (args.length >= 2 && args[1] == "--test") {
+            return TestSuite.run_all ();
+        }
+
+        var ctx = new JSContext ();
+        Builtins.install (ctx);
+
+        if (args.length >= 3 && args[1] == "-e") {
+            var res = eval_js (ctx, args[2]);
+            if (res.is_exception ()) {
+                print (@"Uncaught $(ctx.current_exception.to_js_string ())\n");
+                return 1;
+            }
+            if (!res.is_undefined ()) {
+                print (@"$(res.to_js_string ())\n");
+            }
+            return 0;
+        }
+
+        if (args.length >= 2 && args[1] != "--smoke") {
+            string path = args[1];
+            string contents;
+            if (!FileUtils.get_contents (path, out contents)) {
+                print (@"pjs: cannot open '$(path)'\n");
+                return 1;
+            }
+            var res = eval_js (ctx, contents);
+            if (res.is_exception ()) {
+                print (@"Uncaught $(ctx.current_exception.to_js_string ())\n");
+                return 1;
+            }
+            return 0;
+        }
+
+        string script = """
+            let a = 2 ** 10;
+            let eq = (1 == '1') && !(1 === '1');
+            let obj = { name: 'PlanetOS', ver: 2 };
+            let arr = [10, 20, 30];
+            let sum = arr.reduce((acc, x) => acc + x, 0);
+
+            function makeCounter(start) {
+                let n = start;
+                return () => {
+                    n = n + 1;
+                    return n;
+                };
+            }
+            let c = makeCounter(5);
+            let c1 = c();
+            let c2 = c();
+
+            function Point(x, y) {
+                this.x = x;
+                this.y = y;
+            }
+            let p = new Point(3, 4);
+            let caught = '';
+            try {
+                throw 'boom';
+            } catch (e) {
+                caught = e;
+            }
+
+            console.log(obj.name, a, eq, sum, c1, c2, p.x + p.y, caught);
+            a + sum + c2;
+        """;
+
+        var res = eval_js (ctx, script);
+        if (res.is_exception ()) {
+            print (@"Uncaught $(ctx.current_exception.to_js_string ())\n");
+            return 1;
+        }
+        print (@"Result: $(res.to_js_string ())\n");
         return 0;
     }
 }

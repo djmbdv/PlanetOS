@@ -1,0 +1,197 @@
+// PlanetOS JS Engine (PJS) - Bytecode Definitions (QuickJS-inspired)
+// Clean stack-based bytecode using managed arrays instead of raw C pointers.
+
+using GLib;
+
+namespace PJS {
+
+    public enum OpCode {
+        NOP = 0,
+        PUSH_UNDEF,
+        PUSH_NULL,
+        PUSH_TRUE,
+        PUSH_FALSE,
+        PUSH_THIS,
+        PUSH_CONST,     // u16 cpool_idx
+        PUSH_INT,       // i32 imm
+        DUP,
+        POP,
+        SWAP,
+
+        // Locals, arguments, closures & globals (ES7 §8.1)
+        GET_LOCAL,      // u16 idx
+        SET_LOCAL,      // u16 idx
+        GET_ARG,        // u16 idx
+        SET_ARG,        // u16 idx
+        GET_VAR_REF,    // u16 idx
+        SET_VAR_REF,    // u16 idx
+        GET_GLOBAL,     // u32 atom
+        SET_GLOBAL,     // u32 atom
+        CLOSURE,        // u16 cpool_idx (JSFunctionBytecode)
+
+        // Objects & Arrays (ES7 §9, §12.2.5-§12.2.6)
+        MAKE_OBJECT,
+        MAKE_ARRAY,     // u16 count
+        GET_PROP,       // u32 atom
+        SET_PROP,       // u32 atom
+        GET_ELEM,
+        SET_ELEM,
+
+        // Arithmetic & Bitwise (ES7 §12.6-§12.9)
+        ADD,
+        SUB,
+        MUL,
+        DIV,
+        MOD,
+        POW,            // ES7 §12.6 Exponentiation (**)
+        NEG,
+        PLUS,
+        NOT,
+        BIT_NOT,
+        BIT_AND,
+        BIT_OR,
+        BIT_XOR,
+        SHL,
+        SHR,
+        USHR,
+
+        // Comparisons (ES7 §7.2, §12.10-§12.11)
+        EQ,
+        NEQ,
+        STRICT_EQ,
+        STRICT_NEQ,
+        LT,
+        LTE,
+        GT,
+        GTE,
+        TYPEOF,
+        INSTANCEOF,
+        IN,
+
+        // Control Flow & Exceptions (ES7 §13)
+        JUMP,           // i32 rel_offset
+        JUMP_IF_FALSE,  // i32 rel_offset
+        JUMP_IF_TRUE,   // i32 rel_offset
+        CALL,           // u16 argc
+        CALL_METHOD,    // u16 argc
+        NEW,            // u16 argc
+        RETURN,
+        RETURN_UNDEF,
+        THROW,
+        PUSH_CATCH,     // i32 rel_offset
+        POP_CATCH
+    }
+
+    public sealed class JSClosureVarDef : Object {
+        public int atom = 0;
+        public bool is_local = false;
+        public bool is_arg = false;
+        public int var_idx = 0;
+
+        public JSClosureVarDef (int atom, bool is_local, bool is_arg, int var_idx) {
+            this.atom = atom;
+            this.is_local = is_local;
+            this.is_arg = is_arg;
+            this.var_idx = var_idx;
+        }
+    }
+
+    // Lexical closure cell (QuickJS JSVarRef equivalent)
+    public sealed class JSVarRef : Object {
+        public JSValue val = JSValue.undefined ();
+
+        public JSVarRef (JSValue? initial = null) {
+            if (initial != null) {
+                this.val = (!) initial;
+            }
+        }
+    }
+
+    public sealed class JSFunctionBytecode : Object {
+        public string func_name = "<anonymous>";
+        public int arg_count = 0;
+        public int local_count = 0;
+        public bool is_strict = false;
+
+        public uint8[] code;
+        public int code_len = 0;
+        private int code_cap = 0;
+
+        public JSValue[] cpool;
+        public int cpool_len = 0;
+        private int cpool_cap = 0;
+
+        public JSClosureVarDef[] closure_vars;
+        public int closure_count = 0;
+
+        public JSFunctionBytecode (string name = "<anonymous>") {
+            this.func_name = name;
+            this.code_cap = 64;
+            this.code = new uint8[code_cap];
+            this.cpool_cap = 16;
+            this.cpool = new JSValue[cpool_cap];
+            this.closure_vars = new JSClosureVarDef[0];
+        }
+
+        public void emit_u8 (uint8 b) {
+            if (code_len >= code_cap) {
+                int next_cap = code_cap * 2;
+                var next = new uint8[next_cap];
+                for (int i = 0; i < code_len; i++) next[i] = code[i];
+                code = next;
+                code_cap = next_cap;
+            }
+            code[code_len++] = b;
+        }
+
+        public void emit_op (OpCode op) {
+            emit_u8 ((uint8) op);
+        }
+
+        public void emit_u16 (uint16 v) {
+            emit_u8 ((uint8) (v & 0xff));
+            emit_u8 ((uint8) ((v >> 8) & 0xff));
+        }
+
+        public void emit_i32 (int32 v) {
+            uint32 u = (uint32) v;
+            emit_u8 ((uint8) (u & 0xff));
+            emit_u8 ((uint8) ((u >> 8) & 0xff));
+            emit_u8 ((uint8) ((u >> 16) & 0xff));
+            emit_u8 ((uint8) ((u >> 24) & 0xff));
+        }
+
+        public void patch_i32 (int pos, int32 v) {
+            uint32 u = (uint32) v;
+            code[pos]     = (uint8) (u & 0xff);
+            code[pos + 1] = (uint8) ((u >> 8) & 0xff);
+            code[pos + 2] = (uint8) ((u >> 16) & 0xff);
+            code[pos + 3] = (uint8) ((u >> 24) & 0xff);
+        }
+
+        public int add_const (JSValue val) {
+            if (cpool_len >= cpool_cap) {
+                int next_cap = cpool_cap * 2;
+                var next = new JSValue[next_cap];
+                for (int i = 0; i < cpool_len; i++) next[i] = cpool[i];
+                cpool = next;
+                cpool_cap = next_cap;
+            }
+            int idx = cpool_len++;
+            cpool[idx] = val;
+            return idx;
+        }
+
+        public uint16 read_u16 (int pc) {
+            return (uint16) code[pc] | ((uint16) code[pc + 1] << 8);
+        }
+
+        public int32 read_i32 (int pc) {
+            uint32 u = (uint32) code[pc]
+                | ((uint32) code[pc + 1] << 8)
+                | ((uint32) code[pc + 2] << 16)
+                | ((uint32) code[pc + 3] << 24);
+            return (int32) u;
+        }
+    }
+}

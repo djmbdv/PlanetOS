@@ -1,0 +1,771 @@
+// PlanetOS JS Engine (PJS) - Stack Bytecode Virtual Machine (ES7 §8, §12-§14)
+// Executes JSFunctionBytecode with lexical VarRefs, dynamic stack, and try/catch unwinding.
+
+using GLib;
+
+namespace PJS {
+
+    private sealed class CatchEntry : Object {
+        public int catch_pc = 0;
+        public int sp = 0;
+
+        public CatchEntry (int catch_pc, int sp) {
+            this.catch_pc = catch_pc;
+            this.sp = sp;
+        }
+    }
+
+    public sealed class VM : Object {
+
+        public static JSValue call_value (JSContext ctx, JSValue callee, JSValue this_val, JSValue[] args) {
+            if (!callee.is_object ()) {
+                return ctx.throw_error ("TypeError", "value is not a function");
+            }
+            var fn_obj = (!) callee.obj_val;
+            if (fn_obj.class_id != JSClassId.FUNCTION) {
+                return ctx.throw_error ("TypeError", "value is not a function");
+            }
+            if (fn_obj.native_fn != null) {
+                var cb = (!) fn_obj.native_fn;
+                return cb (ctx, this_val, args);
+            }
+            if (fn_obj.js_func != null) {
+                return exec_bytecode (ctx, (!) fn_obj.js_func, fn_obj.var_refs, this_val, args);
+            }
+            return JSValue.undefined ();
+        }
+
+        // ES7 §7.3.13 Construct
+        public static JSValue construct_value (JSContext ctx, JSValue callee, JSValue[] args) {
+            if (!callee.is_object ()) {
+                return ctx.throw_error ("TypeError", "value is not a constructor");
+            }
+            var fn_obj = (!) callee.obj_val;
+            if (fn_obj.class_id != JSClassId.FUNCTION) {
+                return ctx.throw_error ("TypeError", "value is not a constructor");
+            }
+            JSObject? proto = ctx.object_proto;
+            var pval = fn_obj.get_property (ctx.atoms, ctx.atoms.atom_prototype);
+            if (pval.is_object ()) {
+                proto = pval.obj_val;
+            }
+            var instance = new JSObject (JSClassId.OBJECT, proto);
+            var this_val = JSValue.from_object (instance);
+            var res = call_value (ctx, callee, this_val, args);
+            if (res.is_exception ()) return res;
+            if (res.is_object ()) return res;
+            return this_val;
+        }
+
+        private static JSValue num_result (double d) {
+            if (!Math.isnan (d) && !Math.isinf (d) && d >= -2147483648.0 && d <= 2147483647.0) {
+                int32 i = (int32) d;
+                if ((double) i == d && !(d == 0.0 && Math.signbit (d))) {
+                    return JSValue.from_int (i);
+                }
+            }
+            return JSValue.from_float (d);
+        }
+
+        private static JSValue get_prop_val (JSContext ctx, JSValue obj_val, int atom) {
+            if (obj_val.is_nullish ()) {
+                return ctx.throw_error ("TypeError", @"Cannot read property '$(ctx.atoms.get_name (atom))' of $(obj_val.to_js_string ())");
+            }
+            if (obj_val.is_string ()) {
+                if (atom == ctx.atoms.atom_length) {
+                    return JSValue.from_int (obj_val.str_val.length);
+                }
+                return ctx.string_proto.get_property (ctx.atoms, atom);
+            }
+            if (obj_val.is_number ()) {
+                return ctx.number_proto.get_property (ctx.atoms, atom);
+            }
+            if (obj_val.is_bool ()) {
+                return ctx.boolean_proto.get_property (ctx.atoms, atom);
+            }
+            if (obj_val.is_object ()) {
+                return ((!) obj_val.obj_val).get_property (ctx.atoms, atom);
+            }
+            return JSValue.undefined ();
+        }
+
+        private static JSValue set_prop_val (JSContext ctx, JSValue obj_val, int atom, JSValue val) {
+            if (!obj_val.is_object ()) {
+                return ctx.throw_error ("TypeError", @"Cannot set property '$(ctx.atoms.get_name (atom))' on $(obj_val.to_js_string ())");
+            }
+            ((!) obj_val.obj_val).set_own_property (atom, val);
+            return val;
+        }
+
+        private static JSValue get_elem_val (JSContext ctx, JSValue obj_val, JSValue key_val) {
+            if (obj_val.is_nullish ()) {
+                return ctx.throw_error ("TypeError", @"Cannot read property '$(key_val.to_js_string ())' of $(obj_val.to_js_string ())");
+            }
+            if (obj_val.is_object ()) {
+                var obj = (!) obj_val.obj_val;
+                if (obj.class_id == JSClassId.ARRAY && key_val.is_number ()) {
+                    double d = key_val.to_number ();
+                    int idx = (int) d;
+                    if ((double) idx == d && idx >= 0) {
+                        return obj.get_element (idx);
+                    }
+                }
+                int atom = ctx.atoms.intern (key_val.to_js_string ());
+                return obj.get_property (ctx.atoms, atom);
+            }
+            if (obj_val.is_string () && key_val.is_number ()) {
+                int idx = (int) key_val.to_number ();
+                if (idx >= 0 && idx < obj_val.str_val.length) {
+                    return JSValue.from_string (obj_val.str_val.substring (idx, 1));
+                }
+            }
+            return JSValue.undefined ();
+        }
+
+        private static JSValue set_elem_val (JSContext ctx, JSValue obj_val, JSValue key_val, JSValue val) {
+            if (!obj_val.is_object ()) {
+                return ctx.throw_error ("TypeError", @"Cannot set property on $(obj_val.to_js_string ())");
+            }
+            var obj = (!) obj_val.obj_val;
+            if (obj.class_id == JSClassId.ARRAY && key_val.is_number ()) {
+                double d = key_val.to_number ();
+                int idx = (int) d;
+                if ((double) idx == d && idx >= 0) {
+                    obj.set_element (idx, val);
+                    return val;
+                }
+            }
+            int atom = ctx.atoms.intern (key_val.to_js_string ());
+            obj.set_own_property (atom, val);
+            return val;
+        }
+
+        private static int compare_strings (string a, string b) {
+            int na = a.length;
+            int nb = b.length;
+            int n = (na < nb) ? na : nb;
+            for (int i = 0; i < n; i++) {
+                uint8 ca = (uint8) a[i];
+                uint8 cb = (uint8) b[i];
+                if (ca != cb) return (ca < cb) ? -1 : 1;
+            }
+            if (na == nb) return 0;
+            return (na < nb) ? -1 : 1;
+        }
+
+        public static JSValue exec_bytecode (
+            JSContext ctx,
+            JSFunctionBytecode bc,
+            JSVarRef[]? closure_refs,
+            JSValue this_val,
+            JSValue[] call_args
+        ) {
+            // Prepare argument & local slots (each wrapped in JSVarRef if captured by closures)
+            int n_args = bc.arg_count;
+            var args = new JSVarRef[n_args];
+            for (int i = 0; i < n_args; i++) {
+                JSValue v = (i < call_args.length) ? call_args[i] : JSValue.undefined ();
+                args[i] = new JSVarRef (v);
+            }
+            var locals = new JSVarRef[bc.local_count];
+            for (int i = 0; i < bc.local_count; i++) {
+                locals[i] = new JSVarRef (JSValue.undefined ());
+            }
+
+            int stack_cap = 256;
+            var stack = new JSValue[stack_cap];
+            int sp = 0;
+
+            var catches = new CatchEntry[16];
+            int catch_sp = 0;
+
+            int pc = 0;
+            while (pc < bc.code_len) {
+                OpCode op = (OpCode) bc.code[pc++];
+                switch (op) {
+                    case OpCode.NOP:
+                        break;
+                    case OpCode.PUSH_UNDEF:
+                        stack[sp++] = JSValue.undefined ();
+                        break;
+                    case OpCode.PUSH_NULL:
+                        stack[sp++] = JSValue.null_val ();
+                        break;
+                    case OpCode.PUSH_TRUE:
+                        stack[sp++] = JSValue.from_bool (true);
+                        break;
+                    case OpCode.PUSH_FALSE:
+                        stack[sp++] = JSValue.from_bool (false);
+                        break;
+                    case OpCode.PUSH_THIS:
+                        stack[sp++] = this_val;
+                        break;
+                    case OpCode.PUSH_CONST:
+                        {
+                            uint16 idx = bc.read_u16 (pc);
+                            pc += 2;
+                            stack[sp++] = bc.cpool[idx];
+                        }
+                        break;
+                    case OpCode.PUSH_INT:
+                        {
+                            int32 imm = bc.read_i32 (pc);
+                            pc += 4;
+                            stack[sp++] = JSValue.from_int (imm);
+                        }
+                        break;
+                    case OpCode.DUP:
+                        stack[sp] = stack[sp - 1];
+                        sp++;
+                        break;
+                    case OpCode.POP:
+                        sp--;
+                        break;
+                    case OpCode.SWAP:
+                        {
+                            var tmp = stack[sp - 1];
+                            stack[sp - 1] = stack[sp - 2];
+                            stack[sp - 2] = tmp;
+                        }
+                        break;
+
+                    case OpCode.GET_LOCAL:
+                        {
+                            uint16 idx = bc.read_u16 (pc);
+                            pc += 2;
+                            stack[sp++] = locals[idx].val;
+                        }
+                        break;
+                    case OpCode.SET_LOCAL:
+                        {
+                            uint16 idx = bc.read_u16 (pc);
+                            pc += 2;
+                            locals[idx].val = stack[sp - 1];
+                        }
+                        break;
+                    case OpCode.GET_ARG:
+                        {
+                            uint16 idx = bc.read_u16 (pc);
+                            pc += 2;
+                            stack[sp++] = args[idx].val;
+                        }
+                        break;
+                    case OpCode.SET_ARG:
+                        {
+                            uint16 idx = bc.read_u16 (pc);
+                            pc += 2;
+                            args[idx].val = stack[sp - 1];
+                        }
+                        break;
+                    case OpCode.GET_VAR_REF:
+                        {
+                            uint16 idx = bc.read_u16 (pc);
+                            pc += 2;
+                            if (closure_refs != null && idx < ((!) closure_refs).length) {
+                                stack[sp++] = ((!) closure_refs)[idx].val;
+                            } else {
+                                stack[sp++] = JSValue.undefined ();
+                            }
+                        }
+                        break;
+                    case OpCode.SET_VAR_REF:
+                        {
+                            uint16 idx = bc.read_u16 (pc);
+                            pc += 2;
+                            if (closure_refs != null && idx < ((!) closure_refs).length) {
+                                ((!) closure_refs)[idx].val = stack[sp - 1];
+                            }
+                        }
+                        break;
+                    case OpCode.GET_GLOBAL:
+                        {
+                            int atom = (int) bc.read_i32 (pc);
+                            pc += 4;
+                            var slot = ctx.global_obj.get_own_slot (atom);
+                            if (slot == null) {
+                                ctx.throw_error ("ReferenceError", @"$(ctx.atoms.get_name (atom)) is not defined");
+                                if (catch_sp > 0) {
+                                    var ce = catches[--catch_sp];
+                                    sp = ce.sp;
+                                    stack[sp++] = ctx.current_exception;
+                                    ctx.has_exception = false;
+                                    pc = ce.catch_pc;
+                                    break;
+                                }
+                                return JSValue.exception ();
+                            }
+                            stack[sp++] = ((!) slot).val;
+                        }
+                        break;
+                    case OpCode.SET_GLOBAL:
+                        {
+                            int atom = (int) bc.read_i32 (pc);
+                            pc += 4;
+                            ctx.global_obj.set_own_property (atom, stack[sp - 1]);
+                        }
+                        break;
+                    case OpCode.CLOSURE:
+                        {
+                            uint16 idx = bc.read_u16 (pc);
+                            pc += 2;
+                            var sub_val = bc.cpool[idx];
+                            // cpool stores a JSObject wrapper around JSFunctionBytecode
+                            if (sub_val.is_object () && ((!) sub_val.obj_val).js_func != null) {
+                                var sub_bc = (!) ((!) sub_val.obj_val).js_func;
+                                JSVarRef[]? refs = null;
+                                if (sub_bc.closure_count > 0) {
+                                    refs = new JSVarRef[sub_bc.closure_count];
+                                    for (int ci = 0; ci < sub_bc.closure_count; ci++) {
+                                        var cv = sub_bc.closure_vars[ci];
+                                        if (cv.is_local) {
+                                            refs[ci] = locals[cv.var_idx];
+                                        } else if (cv.is_arg) {
+                                            refs[ci] = args[cv.var_idx];
+                                        } else if (closure_refs != null) {
+                                            refs[ci] = ((!) closure_refs)[cv.var_idx];
+                                        }
+                                    }
+                                }
+                                var fn_obj = JSObject.new_js_func (sub_bc, refs, ctx.function_proto);
+                                fn_obj.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (new JSObject (JSClassId.OBJECT, ctx.object_proto)));
+                                stack[sp++] = JSValue.from_object (fn_obj);
+                            } else {
+                                stack[sp++] = JSValue.undefined ();
+                            }
+                        }
+                        break;
+
+                    case OpCode.MAKE_OBJECT:
+                        stack[sp++] = JSValue.from_object (new JSObject (JSClassId.OBJECT, ctx.object_proto));
+                        break;
+                    case OpCode.MAKE_ARRAY:
+                        {
+                            uint16 count = bc.read_u16 (pc);
+                            pc += 2;
+                            var arr = JSObject.new_array (ctx.array_proto);
+                            for (int i = 0; i < (int) count; i++) {
+                                arr.set_element (i, stack[sp - (int) count + i]);
+                            }
+                            sp -= (int) count;
+                            stack[sp++] = JSValue.from_object (arr);
+                        }
+                        break;
+                    case OpCode.GET_PROP:
+                        {
+                            int atom = (int) bc.read_i32 (pc);
+                            pc += 4;
+                            var obj_v = stack[--sp];
+                            var res = get_prop_val (ctx, obj_v, atom);
+                            if (res.is_exception ()) {
+                                if (catch_sp > 0) {
+                                    var ce = catches[--catch_sp];
+                                    sp = ce.sp;
+                                    stack[sp++] = ctx.current_exception;
+                                    ctx.has_exception = false;
+                                    pc = ce.catch_pc;
+                                    break;
+                                }
+                                return res;
+                            }
+                            stack[sp++] = res;
+                        }
+                        break;
+                    case OpCode.SET_PROP:
+                        {
+                            int atom = (int) bc.read_i32 (pc);
+                            pc += 4;
+                            var val = stack[sp - 1];
+                            var obj_v = stack[sp - 2];
+                            var res = set_prop_val (ctx, obj_v, atom, val);
+                            if (res.is_exception ()) {
+                                if (catch_sp > 0) {
+                                    var ce = catches[--catch_sp];
+                                    sp = ce.sp;
+                                    stack[sp++] = ctx.current_exception;
+                                    ctx.has_exception = false;
+                                    pc = ce.catch_pc;
+                                    break;
+                                }
+                                return res;
+                            }
+                            sp -= 2;
+                            stack[sp++] = val;
+                        }
+                        break;
+                    case OpCode.GET_ELEM:
+                        {
+                            var key_v = stack[--sp];
+                            var obj_v = stack[--sp];
+                            var res = get_elem_val (ctx, obj_v, key_v);
+                            if (res.is_exception ()) {
+                                if (catch_sp > 0) {
+                                    var ce = catches[--catch_sp];
+                                    sp = ce.sp;
+                                    stack[sp++] = ctx.current_exception;
+                                    ctx.has_exception = false;
+                                    pc = ce.catch_pc;
+                                    break;
+                                }
+                                return res;
+                            }
+                            stack[sp++] = res;
+                        }
+                        break;
+                    case OpCode.SET_ELEM:
+                        {
+                            var val = stack[sp - 1];
+                            var key_v = stack[sp - 2];
+                            var obj_v = stack[sp - 3];
+                            var res = set_elem_val (ctx, obj_v, key_v, val);
+                            if (res.is_exception ()) {
+                                if (catch_sp > 0) {
+                                    var ce = catches[--catch_sp];
+                                    sp = ce.sp;
+                                    stack[sp++] = ctx.current_exception;
+                                    ctx.has_exception = false;
+                                    pc = ce.catch_pc;
+                                    break;
+                                }
+                                return res;
+                            }
+                            sp -= 3;
+                            stack[sp++] = val;
+                        }
+                        break;
+
+                    // ES7 §12.8.3 Addition Operator (+)
+                    case OpCode.ADD:
+                        {
+                            var b = stack[--sp];
+                            var a = stack[--sp];
+                            if (a.is_string () || b.is_string ()) {
+                                stack[sp++] = JSValue.from_string (a.to_js_string () + b.to_js_string ());
+                            } else {
+                                stack[sp++] = num_result (a.to_number () + b.to_number ());
+                            }
+                        }
+                        break;
+                    case OpCode.SUB:
+                        {
+                            var b = stack[--sp];
+                            var a = stack[--sp];
+                            stack[sp++] = num_result (a.to_number () - b.to_number ());
+                        }
+                        break;
+                    case OpCode.MUL:
+                        {
+                            var b = stack[--sp];
+                            var a = stack[--sp];
+                            stack[sp++] = num_result (a.to_number () * b.to_number ());
+                        }
+                        break;
+                    case OpCode.DIV:
+                        {
+                            var b = stack[--sp];
+                            var a = stack[--sp];
+                            stack[sp++] = num_result (a.to_number () / b.to_number ());
+                        }
+                        break;
+                    case OpCode.MOD:
+                        {
+                            var b = stack[--sp];
+                            var a = stack[--sp];
+                            stack[sp++] = num_result (Math.fmod (a.to_number (), b.to_number ()));
+                        }
+                        break;
+                    // ES7 §12.6 Exponentiation Operator (**)
+                    case OpCode.POW:
+                        {
+                            var b = stack[--sp];
+                            var a = stack[--sp];
+                            stack[sp++] = num_result (Math.pow (a.to_number (), b.to_number ()));
+                        }
+                        break;
+                    case OpCode.NEG:
+                        stack[sp - 1] = num_result (-stack[sp - 1].to_number ());
+                        break;
+                    case OpCode.PLUS:
+                        stack[sp - 1] = num_result (stack[sp - 1].to_number ());
+                        break;
+                    case OpCode.NOT:
+                        stack[sp - 1] = JSValue.from_bool (!stack[sp - 1].to_boolean ());
+                        break;
+                    case OpCode.BIT_NOT:
+                        stack[sp - 1] = JSValue.from_int (~stack[sp - 1].to_int32 ());
+                        break;
+                    case OpCode.BIT_AND:
+                        {
+                            var b = stack[--sp];
+                            var a = stack[--sp];
+                            stack[sp++] = JSValue.from_int (a.to_int32 () & b.to_int32 ());
+                        }
+                        break;
+                    case OpCode.BIT_OR:
+                        {
+                            var b = stack[--sp];
+                            var a = stack[--sp];
+                            stack[sp++] = JSValue.from_int (a.to_int32 () | b.to_int32 ());
+                        }
+                        break;
+                    case OpCode.BIT_XOR:
+                        {
+                            var b = stack[--sp];
+                            var a = stack[--sp];
+                            stack[sp++] = JSValue.from_int (a.to_int32 () ^ b.to_int32 ());
+                        }
+                        break;
+                    case OpCode.SHL:
+                        {
+                            var b = stack[--sp];
+                            var a = stack[--sp];
+                            stack[sp++] = JSValue.from_int (a.to_int32 () << (int) (b.to_uint32 () & 0x1f));
+                        }
+                        break;
+                    case OpCode.SHR:
+                        {
+                            var b = stack[--sp];
+                            var a = stack[--sp];
+                            stack[sp++] = JSValue.from_int (a.to_int32 () >> (int) (b.to_uint32 () & 0x1f));
+                        }
+                        break;
+                    case OpCode.USHR:
+                        {
+                            var b = stack[--sp];
+                            var a = stack[--sp];
+                            uint32 res = a.to_uint32 () >> (int) (b.to_uint32 () & 0x1f);
+                            stack[sp++] = num_result ((double) res);
+                        }
+                        break;
+
+                    case OpCode.EQ:
+                        {
+                            var b = stack[--sp];
+                            var a = stack[--sp];
+                            stack[sp++] = JSValue.from_bool (JSValue.abstract_equals (a, b));
+                        }
+                        break;
+                    case OpCode.NEQ:
+                        {
+                            var b = stack[--sp];
+                            var a = stack[--sp];
+                            stack[sp++] = JSValue.from_bool (!JSValue.abstract_equals (a, b));
+                        }
+                        break;
+                    case OpCode.STRICT_EQ:
+                        {
+                            var b = stack[--sp];
+                            var a = stack[--sp];
+                            stack[sp++] = JSValue.from_bool (JSValue.strict_equals (a, b));
+                        }
+                        break;
+                    case OpCode.STRICT_NEQ:
+                        {
+                            var b = stack[--sp];
+                            var a = stack[--sp];
+                            stack[sp++] = JSValue.from_bool (!JSValue.strict_equals (a, b));
+                        }
+                        break;
+                    case OpCode.LT:
+                    case OpCode.LTE:
+                    case OpCode.GT:
+                    case OpCode.GTE:
+                        {
+                            var b = stack[--sp];
+                            var a = stack[--sp];
+                            bool r = false;
+                            if (a.is_string () && b.is_string ()) {
+                                int cmp = compare_strings (a.str_val, b.str_val);
+                                if (op == OpCode.LT) r = cmp < 0;
+                                else if (op == OpCode.LTE) r = cmp <= 0;
+                                else if (op == OpCode.GT) r = cmp > 0;
+                                else r = cmp >= 0;
+                            } else {
+                                double da = a.to_number ();
+                                double db = b.to_number ();
+                                if (op == OpCode.LT) r = da < db;
+                                else if (op == OpCode.LTE) r = da <= db;
+                                else if (op == OpCode.GT) r = da > db;
+                                else r = da >= db;
+                            }
+                            stack[sp++] = JSValue.from_bool (r);
+                        }
+                        break;
+                    case OpCode.TYPEOF:
+                        stack[sp - 1] = JSValue.from_string (stack[sp - 1].type_of ());
+                        break;
+                    case OpCode.INSTANCEOF:
+                        {
+                            var rhs = stack[--sp];
+                            var lhs = stack[--sp];
+                            bool r = false;
+                            if (lhs.is_object () && rhs.is_object ()) {
+                                var pval = ((!) rhs.obj_val).get_property (ctx.atoms, ctx.atoms.atom_prototype);
+                                if (pval.is_object ()) {
+                                    JSObject? cur = ((!) lhs.obj_val).proto;
+                                    while (cur != null) {
+                                        if (cur == pval.obj_val) {
+                                            r = true;
+                                            break;
+                                        }
+                                        cur = ((!) cur).proto;
+                                    }
+                                }
+                            }
+                            stack[sp++] = JSValue.from_bool (r);
+                        }
+                        break;
+                    case OpCode.IN:
+                        {
+                            var obj_v = stack[--sp];
+                            var key_v = stack[--sp];
+                            bool r = false;
+                            if (obj_v.is_object ()) {
+                                int atom = ctx.atoms.intern (key_v.to_js_string ());
+                                JSObject? cur = obj_v.obj_val;
+                                while (cur != null) {
+                                    if (((!) cur).get_own_slot (atom) != null) {
+                                        r = true;
+                                        break;
+                                    }
+                                    cur = ((!) cur).proto;
+                                }
+                            }
+                            stack[sp++] = JSValue.from_bool (r);
+                        }
+                        break;
+
+                    case OpCode.JUMP:
+                        {
+                            int32 off = bc.read_i32 (pc);
+                            pc += 4 + (int) off;
+                        }
+                        break;
+                    case OpCode.JUMP_IF_FALSE:
+                        {
+                            int32 off = bc.read_i32 (pc);
+                            pc += 4;
+                            if (!stack[--sp].to_boolean ()) {
+                                pc += (int) off;
+                            }
+                        }
+                        break;
+                    case OpCode.JUMP_IF_TRUE:
+                        {
+                            int32 off = bc.read_i32 (pc);
+                            pc += 4;
+                            if (stack[--sp].to_boolean ()) {
+                                pc += (int) off;
+                            }
+                        }
+                        break;
+
+                    case OpCode.CALL:
+                        {
+                            uint16 argc = bc.read_u16 (pc);
+                            pc += 2;
+                            var argv = new JSValue[argc];
+                            for (int i = 0; i < (int) argc; i++) {
+                                argv[i] = stack[sp - (int) argc + i];
+                            }
+                            sp -= (int) argc;
+                            var callee = stack[--sp];
+                            var res = call_value (ctx, callee, JSValue.undefined (), argv);
+                            if (res.is_exception ()) {
+                                if (catch_sp > 0) {
+                                    var ce = catches[--catch_sp];
+                                    sp = ce.sp;
+                                    stack[sp++] = ctx.current_exception;
+                                    ctx.has_exception = false;
+                                    pc = ce.catch_pc;
+                                    break;
+                                }
+                                return res;
+                            }
+                            stack[sp++] = res;
+                        }
+                        break;
+                    case OpCode.CALL_METHOD:
+                        {
+                            uint16 argc = bc.read_u16 (pc);
+                            pc += 2;
+                            var argv = new JSValue[argc];
+                            for (int i = 0; i < (int) argc; i++) {
+                                argv[i] = stack[sp - (int) argc + i];
+                            }
+                            sp -= (int) argc;
+                            var callee = stack[--sp];
+                            var recv = stack[--sp];
+                            var res = call_value (ctx, callee, recv, argv);
+                            if (res.is_exception ()) {
+                                if (catch_sp > 0) {
+                                    var ce = catches[--catch_sp];
+                                    sp = ce.sp;
+                                    stack[sp++] = ctx.current_exception;
+                                    ctx.has_exception = false;
+                                    pc = ce.catch_pc;
+                                    break;
+                                }
+                                return res;
+                            }
+                            stack[sp++] = res;
+                        }
+                        break;
+                    case OpCode.NEW:
+                        {
+                            uint16 argc = bc.read_u16 (pc);
+                            pc += 2;
+                            var argv = new JSValue[argc];
+                            for (int i = 0; i < (int) argc; i++) {
+                                argv[i] = stack[sp - (int) argc + i];
+                            }
+                            sp -= (int) argc;
+                            var callee = stack[--sp];
+                            var res = construct_value (ctx, callee, argv);
+                            if (res.is_exception ()) {
+                                if (catch_sp > 0) {
+                                    var ce = catches[--catch_sp];
+                                    sp = ce.sp;
+                                    stack[sp++] = ctx.current_exception;
+                                    ctx.has_exception = false;
+                                    pc = ce.catch_pc;
+                                    break;
+                                }
+                                return res;
+                            }
+                            stack[sp++] = res;
+                        }
+                        break;
+                    case OpCode.RETURN:
+                        return stack[--sp];
+                    case OpCode.RETURN_UNDEF:
+                        return JSValue.undefined ();
+                    case OpCode.THROW:
+                        {
+                            ctx.current_exception = stack[--sp];
+                            ctx.has_exception = true;
+                            if (catch_sp > 0) {
+                                var ce = catches[--catch_sp];
+                                sp = ce.sp;
+                                stack[sp++] = ctx.current_exception;
+                                ctx.has_exception = false;
+                                pc = ce.catch_pc;
+                                break;
+                            }
+                            return JSValue.exception ();
+                        }
+                    case OpCode.PUSH_CATCH:
+                        {
+                            int32 off = bc.read_i32 (pc);
+                            pc += 4;
+                            catches[catch_sp++] = new CatchEntry (pc + (int) off, sp);
+                        }
+                        break;
+                    case OpCode.POP_CATCH:
+                        if (catch_sp > 0) catch_sp--;
+                        break;
+                }
+            }
+            return (sp > 0) ? stack[sp - 1] : JSValue.undefined ();
+        }
+    }
+}
