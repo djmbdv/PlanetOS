@@ -48,6 +48,12 @@ namespace PJS {
                     go.gen_state = st;
                     return JSValue.from_object (go);
                 }
+                if (jf.is_async) {
+                    var st = create_state (ctx, jf, fn_obj.var_refs, this_val, args);
+                    var out_p = Builtins.new_promise (ctx);
+                    async_step (ctx, st, out_p, JSValue.undefined (), false, true);
+                    return JSValue.from_object (out_p);
+                }
                 return exec_bytecode (ctx, jf, fn_obj.var_refs, this_val, args);
             }
             return JSValue.undefined ();
@@ -320,7 +326,37 @@ namespace PJS {
             return run_state (ctx, st, out yielded);
         }
 
-        private static JSValue run_state (JSContext ctx, JSGeneratorState st, out bool yielded) {
+        private static void async_step (JSContext ctx, JSGeneratorState st, JSObject out_p, JSValue send_val, bool is_throw, bool is_first) {
+            if (!is_first && !is_throw) {
+                st.stack[st.sp++] = send_val;
+            }
+            bool yielded = false;
+            var res = run_state (ctx, st, out yielded, is_throw ? send_val : JSValue.undefined (), is_throw);
+            if (res.is_exception ()) {
+                var err = ctx.current_exception;
+                ctx.has_exception = false;
+                Builtins.promise_reject (ctx, out_p, err);
+                return;
+            }
+            if (!yielded) {
+                Builtins.promise_resolve (ctx, out_p, res);
+                return;
+            }
+            var awaited = Builtins.js_promise_static_resolve (ctx, JSValue.undefined (), new JSValue[] { res });
+            var on_ok = JSObject.new_native_func ("async_ok", (c, tv, a) => {
+                JSValue v = (a.length > 0) ? a[0] : JSValue.undefined ();
+                VM.async_step (c, st, out_p, v, false, false);
+                return JSValue.undefined ();
+            }, ctx.function_proto);
+            var on_err = JSObject.new_native_func ("async_err", (c, tv, a) => {
+                JSValue e = (a.length > 0) ? a[0] : JSValue.undefined ();
+                VM.async_step (c, st, out_p, e, true, false);
+                return JSValue.undefined ();
+            }, ctx.function_proto);
+            Builtins.js_promise_then (ctx, awaited, new JSValue[] { JSValue.from_object (on_ok), JSValue.from_object (on_err) });
+        }
+
+        private static JSValue run_state (JSContext ctx, JSGeneratorState st, out bool yielded, JSValue? throw_val = null, bool is_throw = false) {
             yielded = false;
             var bc = st.bc;
             var closure_refs = st.closure_refs;
@@ -334,6 +370,20 @@ namespace PJS {
             int catch_sp = st.catch_sp;
             for (int i = 0; i < catch_sp; i++) {
                 catches[i] = new CatchEntry (st.catch_pcs[i], st.catch_sps[i]);
+            }
+
+            if (is_throw) {
+                ctx.current_exception = (throw_val != null) ? (!) throw_val : JSValue.undefined ();
+                ctx.has_exception = true;
+                if (catch_sp > 0) {
+                    var ce = catches[--catch_sp];
+                    sp = ce.sp;
+                    stack[sp++] = ctx.current_exception;
+                    ctx.has_exception = false;
+                    pc = ce.catch_pc;
+                } else {
+                    return JSValue.exception ();
+                }
             }
 
             while (pc < bc.code_len) {

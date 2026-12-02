@@ -176,6 +176,10 @@ namespace PJS {
                 }
             }
 
+            // 21. async / await (§25.5 / ES2017)
+            check_async ("async_await", "out = ''; async function f(x) { let a = await Promise.resolve(x); let b = await (a + 5); return b * 2; } f(10).then(v => { out = 'v:' + v; });", "out", "v:30");
+            check_async ("async_await_try_catch", "err_out = ''; let g = async () => { try { await Promise.reject('boom'); } catch (e) { return 'caught:' + e; } }; g().then(v => { err_out = v; });", "err_out", "caught:boom");
+
             print (@"PJS Regression Suite: $(passed) passed, $(failed) failed\n");
             if (failed == 0) {
                 print ("ALL TESTS PASSED\n");

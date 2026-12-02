@@ -1694,7 +1694,7 @@ namespace PJS {
 
         // ---- Promise (§25.4, Microtask Job Queue §8.4) ----
 
-        private static JSObject new_promise (JSContext ctx) {
+        public static JSObject new_promise (JSContext ctx) {
             var p = new JSObject (JSClassId.PROMISE, ctx.promise_proto);
             p.promise_state = 0;
             p.promise_thens = new GenericArray<JSObject> ();
@@ -1722,7 +1722,7 @@ namespace PJS {
             });
         }
 
-        private static void promise_resolve (JSContext ctx, JSObject p, JSValue val) {
+        public static void promise_resolve (JSContext ctx, JSObject p, JSValue val) {
             if (p.promise_state != 0) return;
             if (val.is_object () && ((!) val.obj_val).class_id == JSClassId.PROMISE) {
                 var inner = (!) val.obj_val;
@@ -1765,7 +1765,7 @@ namespace PJS {
             }
         }
 
-        private static void promise_reject (JSContext ctx, JSObject p, JSValue reason) {
+        public static void promise_reject (JSContext ctx, JSObject p, JSValue reason) {
             if (p.promise_state != 0) return;
             p.promise_state = 2;
             p.promise_result = reason;
@@ -1806,7 +1806,7 @@ namespace PJS {
             return JSValue.from_object (p);
         }
 
-        private static JSValue js_promise_then (JSContext ctx, JSValue this_val, JSValue[] args) {
+        public static JSValue js_promise_then (JSContext ctx, JSValue this_val, JSValue[] args) {
             if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.PROMISE) {
                 return ctx.throw_error ("TypeError", "Promise.prototype.then called on non-Promise");
             }
@@ -1833,7 +1833,7 @@ namespace PJS {
             return js_promise_then (ctx, this_val, new JSValue[] { JSValue.undefined (), arg_at (args, 0) });
         }
 
-        private static JSValue js_promise_static_resolve (JSContext ctx, JSValue this_val, JSValue[] args) {
+        public static JSValue js_promise_static_resolve (JSContext ctx, JSValue this_val, JSValue[] args) {
             var v = arg_at (args, 0);
             if (v.is_object () && ((!) v.obj_val).class_id == JSClassId.PROMISE) return v;
             var p = new_promise (ctx);

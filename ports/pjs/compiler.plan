@@ -279,6 +279,11 @@ namespace PJS {
 
         private bool parse_statement (bool keep_expr_val = false) {
             if (has_error) return false;
+            if (cur.kind == TokKind.IDENT && cur.text == "async" && next_tok.kind == TokKind.KW_FUNCTION) {
+                advance ();
+                parse_function_decl (true);
+                return false;
+            }
             switch (cur.kind) {
                 case TokKind.SEMI:
                     advance ();
@@ -682,7 +687,7 @@ namespace PJS {
             }
         }
 
-        private void parse_function_decl () {
+        private void parse_function_decl (bool is_async = false) {
             advance (); // 'function'
             bool is_gen = match (TokKind.STAR);
             if (cur.kind != TokKind.IDENT) {
@@ -696,7 +701,7 @@ namespace PJS {
             if (fc.parent != null || fc.scope_depth > 0) {
                 slot_idx = fc.declare_var (atom, false, false);
             }
-            compile_function_body (name, false, true, is_gen);
+            compile_function_body (name, false, true, is_gen, is_async);
             if (slot_idx >= 0) {
                 fc.bc.emit_op (OpCode.SET_LOCAL);
                 fc.bc.emit_u16 ((uint16) slot_idx);
@@ -708,9 +713,10 @@ namespace PJS {
             }
         }
 
-        private int compile_func_to_const (string name, bool is_arrow, bool parse_params = true, bool is_gen = false) {
+        private int compile_func_to_const (string name, bool is_arrow, bool parse_params = true, bool is_gen = false, bool is_async = false) {
             var child = new FuncCompiler (name, fc);
             child.bc.is_generator = is_gen;
+            child.bc.is_async = is_async;
             var saved_fc = fc;
             fc = child;
 
@@ -778,8 +784,8 @@ namespace PJS {
             return fc.bc.add_const (JSValue.from_object (wrapper));
         }
 
-        private void compile_function_body (string name, bool is_arrow, bool parse_params = true, bool is_gen = false) {
-            int cidx = compile_func_to_const (name, is_arrow, parse_params, is_gen);
+        private void compile_function_body (string name, bool is_arrow, bool parse_params = true, bool is_gen = false, bool is_async = false) {
+            int cidx = compile_func_to_const (name, is_arrow, parse_params, is_gen, is_async);
             fc.bc.emit_op (OpCode.CLOSURE);
             fc.bc.emit_u16 ((uint16) cidx);
         }
@@ -1284,6 +1290,43 @@ namespace PJS {
         }
 
         private void parse_assign () {
+            // Async arrow function: async (...) => ... or async x => ...
+            if (cur.kind == TokKind.IDENT && cur.text == "async" && (next_tok.kind == TokKind.LPAREN || next_tok.kind == TokKind.IDENT)) {
+                int s_pos = lex.pos; int s_line = lex.line; int s_col = lex.col;
+                Token s_cur = cur; Token s_next = next_tok;
+                advance (); // 'async'
+                if (cur.kind == TokKind.LPAREN && is_paren_arrow ()) {
+                    compile_function_body ("<async_arrow>", true, true, false, true);
+                    return;
+                }
+                if (cur.kind == TokKind.IDENT && next_tok.kind == TokKind.ARROW) {
+                    string pname = cur.text;
+                    advance (); advance ();
+                    var child = new FuncCompiler ("<async_arrow>", fc);
+                    child.bc.is_async = true;
+                    var saved_fc = fc;
+                    fc = child;
+                    fc.declare_var (ctx.atoms.intern (pname), true, false);
+                    if (cur.kind != TokKind.LBRACE) {
+                        parse_assign ();
+                        fc.bc.emit_op (OpCode.RETURN);
+                    } else {
+                        expect (TokKind.LBRACE, "Expected '{'");
+                        while (cur.kind != TokKind.RBRACE && cur.kind != TokKind.EOF && !has_error) parse_statement (false);
+                        expect (TokKind.RBRACE, "Expected '}'");
+                        fc.bc.emit_op (OpCode.RETURN_UNDEF);
+                    }
+                    var compiled_bc = fc.bc;
+                    fc = saved_fc;
+                    var wrapper = JSObject.new_js_func (compiled_bc, null, ctx.function_proto);
+                    int cidx = fc.bc.add_const (JSValue.from_object (wrapper));
+                    fc.bc.emit_op (OpCode.CLOSURE);
+                    fc.bc.emit_u16 ((uint16) cidx);
+                    return;
+                }
+                lex.pos = s_pos; lex.line = s_line; lex.col = s_col;
+                cur = s_cur; next_tok = s_next;
+            }
             // Yield expression (ES7 §14.4)
             if (match (TokKind.KW_YIELD)) {
                 if (cur.kind == TokKind.SEMI || cur.kind == TokKind.RBRACE || cur.kind == TokKind.EOF || cur.had_newline_before) {
@@ -1528,6 +1571,11 @@ namespace PJS {
             if (match (TokKind.KW_TYPEOF)) {
                 parse_unary ();
                 fc.bc.emit_op (OpCode.TYPEOF);
+                return;
+            }
+            if (match (TokKind.KW_AWAIT)) {
+                parse_unary ();
+                fc.bc.emit_op (OpCode.YIELD);
                 return;
             }
             if (match (TokKind.KW_VOID)) {
@@ -1829,7 +1877,13 @@ namespace PJS {
                     break;
                 case TokKind.IDENT:
                     {
-                        if (cur.text == "undefined") {
+                        if (cur.text == "async" && next_tok.kind == TokKind.KW_FUNCTION) {
+                            advance (); // 'async'
+                            advance (); // 'function'
+                            string fname = "<async>";
+                            if (cur.kind == TokKind.IDENT) { fname = cur.text; advance (); }
+                            compile_function_body (fname, false, true, false, true);
+                        } else if (cur.text == "undefined") {
                             advance ();
                             fc.bc.emit_op (OpCode.PUSH_UNDEF);
                         } else {

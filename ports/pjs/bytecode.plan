@@ -123,6 +123,7 @@ namespace PJS {
         public int rest_param_slot = -1;
         public int named_param_count = 0;
         public bool is_generator = false;
+        public bool is_async = false;
         public bool is_strict = false;
 
         public uint8[] code;
