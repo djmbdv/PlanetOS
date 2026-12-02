@@ -147,11 +147,13 @@ namespace PJS {
         private Token cur;
         private Token next_tok;
         private FuncCompiler fc;
+        private JSObject? module_exports = null;
         public string error_msg = "";
         public bool has_error = false;
 
-        public Compiler (JSContext ctx, string source) {
+        public Compiler (JSContext ctx, string source, JSObject? module_exports = null) {
             this.ctx = ctx;
+            this.module_exports = module_exports;
             this.lex = new Lexer (source);
             this.cur = lex.next_token ();
             this.next_tok = lex.next_token ();
@@ -294,6 +296,12 @@ namespace PJS {
                     return false;
                 case TokKind.KW_CLASS:
                     parse_class (true);
+                    return false;
+                case TokKind.KW_IMPORT:
+                    parse_import ();
+                    return false;
+                case TokKind.KW_EXPORT:
+                    parse_export ();
                     return false;
                 case TokKind.KW_IF:
                     parse_if ();
@@ -513,8 +521,170 @@ namespace PJS {
             if (expect_semi) consume_semi ();
         }
 
+        private void parse_import () {
+            advance (); // 'import'
+            if (cur.kind == TokKind.STRING) {
+                int cidx = fc.bc.add_const (JSValue.from_string (cur.text));
+                advance ();
+                consume_semi ();
+                fc.bc.emit_op (OpCode.IMPORT_MODULE);
+                fc.bc.emit_u16 ((uint16) cidx);
+                fc.bc.emit_op (OpCode.POP);
+                return;
+            }
+            bool is_ns = false;
+            int ns_atom = 0;
+            int def_atom = 0;
+            var imp_names = new GenericArray<int> ();
+            var imp_aliases = new GenericArray<int> ();
+
+            if (match (TokKind.STAR)) {
+                if (cur.kind == TokKind.IDENT && cur.text == "as") advance ();
+                else { fail ("Expected 'as' after *"); return; }
+                if (cur.kind != TokKind.IDENT) { fail ("Expected namespace identifier"); return; }
+                ns_atom = ctx.atoms.intern (cur.text);
+                is_ns = true;
+                advance ();
+            } else if (cur.kind == TokKind.LBRACE) {
+                advance ();
+                while (cur.kind != TokKind.RBRACE && cur.kind != TokKind.EOF && !has_error) {
+                    if (!is_prop_name ()) { fail ("Expected import name"); return; }
+                    int nm = ctx.atoms.intern (cur.text);
+                    int al = nm;
+                    advance ();
+                    if (cur.kind == TokKind.IDENT && cur.text == "as") {
+                        advance ();
+                        if (cur.kind != TokKind.IDENT) { fail ("Expected alias"); return; }
+                        al = ctx.atoms.intern (cur.text);
+                        advance ();
+                    }
+                    imp_names.add (nm);
+                    imp_aliases.add (al);
+                    if (!match (TokKind.COMMA)) break;
+                }
+                expect (TokKind.RBRACE, "Expected '}'");
+            } else if (cur.kind == TokKind.IDENT) {
+                def_atom = ctx.atoms.intern (cur.text);
+                advance ();
+            } else {
+                fail ("Invalid import syntax");
+                return;
+            }
+
+            if (cur.kind == TokKind.IDENT && cur.text == "from") advance ();
+            else { fail ("Expected 'from'"); return; }
+            if (cur.kind != TokKind.STRING) { fail ("Expected module specifier string"); return; }
+            int cidx = fc.bc.add_const (JSValue.from_string (cur.text));
+            advance ();
+            consume_semi ();
+
+            fc.bc.emit_op (OpCode.IMPORT_MODULE);
+            fc.bc.emit_u16 ((uint16) cidx);
+
+            if (is_ns) {
+                int slot = fc.declare_var (ns_atom, false, true);
+                fc.bc.emit_op (OpCode.SET_LOCAL);
+                fc.bc.emit_u16 ((uint16) slot);
+                fc.bc.emit_op (OpCode.POP);
+            } else if (def_atom != 0) {
+                int slot = fc.declare_var (def_atom, false, true);
+                fc.bc.emit_op (OpCode.GET_PROP);
+                fc.bc.emit_i32 ((int32) ctx.atoms.intern ("default"));
+                fc.bc.emit_op (OpCode.SET_LOCAL);
+                fc.bc.emit_u16 ((uint16) slot);
+                fc.bc.emit_op (OpCode.POP);
+            } else {
+                for (int i = 0; i < imp_names.length; i++) {
+                    int slot = fc.declare_var (imp_aliases[i], false, true);
+                    fc.bc.emit_op (OpCode.DUP);
+                    fc.bc.emit_op (OpCode.GET_PROP);
+                    fc.bc.emit_i32 ((int32) imp_names[i]);
+                    fc.bc.emit_op (OpCode.SET_LOCAL);
+                    fc.bc.emit_u16 ((uint16) slot);
+                    fc.bc.emit_op (OpCode.POP);
+                }
+                fc.bc.emit_op (OpCode.POP);
+            }
+        }
+
+        private void emit_export_binding (int name_atom, int slot_idx) {
+            if (module_exports == null) return;
+            int eidx = fc.bc.add_const (JSValue.from_object ((!) module_exports));
+            fc.bc.emit_op (OpCode.PUSH_CONST);
+            fc.bc.emit_u16 ((uint16) eidx);
+            if (slot_idx >= 0) {
+                fc.bc.emit_op (OpCode.GET_LOCAL);
+                fc.bc.emit_u16 ((uint16) slot_idx);
+            } else {
+                fc.bc.emit_op (OpCode.GET_GLOBAL);
+                fc.bc.emit_i32 ((int32) name_atom);
+            }
+            fc.bc.emit_op (OpCode.SET_PROP);
+            fc.bc.emit_i32 ((int32) name_atom);
+            fc.bc.emit_op (OpCode.POP);
+        }
+
+        private void parse_export () {
+            advance (); // 'export'
+            if (match (TokKind.KW_DEFAULT)) {
+                parse_assign ();
+                consume_semi ();
+                if (module_exports != null) {
+                    int eidx = fc.bc.add_const (JSValue.from_object ((!) module_exports));
+                    int tmp = fc.declare_var (ctx.atoms.intern ("__exp_def"), false, false);
+                    fc.bc.emit_op (OpCode.SET_LOCAL);
+                    fc.bc.emit_u16 ((uint16) tmp);
+                    fc.bc.emit_op (OpCode.POP);
+                    fc.bc.emit_op (OpCode.PUSH_CONST);
+                    fc.bc.emit_u16 ((uint16) eidx);
+                    fc.bc.emit_op (OpCode.GET_LOCAL);
+                    fc.bc.emit_u16 ((uint16) tmp);
+                    fc.bc.emit_op (OpCode.SET_PROP);
+                    fc.bc.emit_i32 ((int32) ctx.atoms.intern ("default"));
+                    fc.bc.emit_op (OpCode.POP);
+                } else {
+                    fc.bc.emit_op (OpCode.POP);
+                }
+                return;
+            }
+            if (cur.kind == TokKind.KW_FUNCTION) {
+                string fname = (next_tok.kind == TokKind.STAR) ? "" : next_tok.text;
+                parse_function_decl ();
+                if (fname.length > 0) {
+                    int atom = ctx.atoms.intern (fname);
+                    var rv = fc.resolve (atom);
+                    emit_export_binding (atom, (rv.kind == VarKind.LOCAL) ? rv.index_or_atom : -1);
+                }
+            } else if (cur.kind == TokKind.KW_CLASS) {
+                string cname = next_tok.text;
+                parse_class (true);
+                if (cname.length > 0) {
+                    int atom = ctx.atoms.intern (cname);
+                    var rv = fc.resolve (atom);
+                    emit_export_binding (atom, (rv.kind == VarKind.LOCAL) ? rv.index_or_atom : -1);
+                }
+            } else if (cur.kind == TokKind.KW_VAR || cur.kind == TokKind.KW_LET || cur.kind == TokKind.KW_CONST) {
+                bool is_const = (cur.kind == TokKind.KW_CONST);
+                advance ();
+                if (cur.kind != TokKind.IDENT) { fail ("Expected identifier in export"); return; }
+                int atom = ctx.atoms.intern (cur.text);
+                advance ();
+                int slot_idx = fc.declare_var (atom, false, is_const);
+                if (match (TokKind.ASSIGN)) parse_assign ();
+                else fc.bc.emit_op (OpCode.PUSH_UNDEF);
+                fc.bc.emit_op (OpCode.SET_LOCAL);
+                fc.bc.emit_u16 ((uint16) slot_idx);
+                fc.bc.emit_op (OpCode.POP);
+                consume_semi ();
+                emit_export_binding (atom, slot_idx);
+            } else {
+                fail ("Unsupported export syntax");
+            }
+        }
+
         private void parse_function_decl () {
             advance (); // 'function'
+            bool is_gen = match (TokKind.STAR);
             if (cur.kind != TokKind.IDENT) {
                 fail ("Expected function name");
                 return;
@@ -526,7 +696,7 @@ namespace PJS {
             if (fc.parent != null || fc.scope_depth > 0) {
                 slot_idx = fc.declare_var (atom, false, false);
             }
-            compile_function_body (name, false);
+            compile_function_body (name, false, true, is_gen);
             if (slot_idx >= 0) {
                 fc.bc.emit_op (OpCode.SET_LOCAL);
                 fc.bc.emit_u16 ((uint16) slot_idx);
@@ -538,8 +708,9 @@ namespace PJS {
             }
         }
 
-        private int compile_func_to_const (string name, bool is_arrow, bool parse_params = true) {
+        private int compile_func_to_const (string name, bool is_arrow, bool parse_params = true, bool is_gen = false) {
             var child = new FuncCompiler (name, fc);
+            child.bc.is_generator = is_gen;
             var saved_fc = fc;
             fc = child;
 
@@ -607,8 +778,8 @@ namespace PJS {
             return fc.bc.add_const (JSValue.from_object (wrapper));
         }
 
-        private void compile_function_body (string name, bool is_arrow, bool parse_params = true) {
-            int cidx = compile_func_to_const (name, is_arrow, parse_params);
+        private void compile_function_body (string name, bool is_arrow, bool parse_params = true, bool is_gen = false) {
+            int cidx = compile_func_to_const (name, is_arrow, parse_params, is_gen);
             fc.bc.emit_op (OpCode.CLOSURE);
             fc.bc.emit_u16 ((uint16) cidx);
         }
@@ -1113,6 +1284,16 @@ namespace PJS {
         }
 
         private void parse_assign () {
+            // Yield expression (ES7 §14.4)
+            if (match (TokKind.KW_YIELD)) {
+                if (cur.kind == TokKind.SEMI || cur.kind == TokKind.RBRACE || cur.kind == TokKind.EOF || cur.had_newline_before) {
+                    fc.bc.emit_op (OpCode.PUSH_UNDEF);
+                } else {
+                    parse_assign ();
+                }
+                fc.bc.emit_op (OpCode.YIELD);
+                return;
+            }
             // Arrow function with parenthesized parameters: () => ... or (a, b) => ...
             if (cur.kind == TokKind.LPAREN && is_paren_arrow ()) {
                 compile_function_body ("<arrow>", true, true);
@@ -1736,12 +1917,13 @@ namespace PJS {
                 case TokKind.KW_FUNCTION:
                     {
                         advance ();
+                        bool is_gen = match (TokKind.STAR);
                         string fname = "<anonymous>";
                         if (cur.kind == TokKind.IDENT) {
                             fname = cur.text;
                             advance ();
                         }
-                        compile_function_body (fname, false);
+                        compile_function_body (fname, false, true, is_gen);
                     }
                     break;
                 default:

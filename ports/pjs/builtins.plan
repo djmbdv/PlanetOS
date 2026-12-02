@@ -1376,6 +1376,10 @@ namespace PJS {
 
             var proxy_ctor = JSObject.new_native_func ("Proxy", js_proxy_ctor, ctx.function_proto);
             ctx.global_obj.set_own_property (ctx.atoms.intern ("Proxy"), JSValue.from_object (proxy_ctor));
+
+            // Generator.prototype (§25.3) & ES Module Loader (§15.2)
+            def_fn (ctx, ctx.gen_proto, "next", js_gen_next);
+            ctx.module_loader = js_load_module;
         }
 
         // ---- Map & Set (§23, backed by GLib.HashTable) ----
@@ -2139,6 +2143,44 @@ namespace PJS {
             p.proxy_target = target.obj_val;
             p.proxy_handler = handler.obj_val;
             return JSValue.from_object (p);
+        }
+
+        // ---- Generator.prototype (§25.3) & ES Module Loader (§15.2) ----
+
+        private static JSValue js_gen_next (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.GENERATOR) {
+                return ctx.throw_error ("TypeError", "Generator.prototype.next called on non-Generator");
+            }
+            bool done = false;
+            var val = VM.resume_generator (ctx, (!) this_val.obj_val, arg_at (args, 0), out done);
+            if (val.is_exception ()) return val;
+            var res = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            res.set_own_property (ctx.atoms.intern ("value"), val);
+            res.set_own_property (ctx.atoms.intern ("done"), JSValue.from_bool (done));
+            return JSValue.from_object (res);
+        }
+
+        private static JSValue js_load_module (JSContext ctx, JSValue this_val, JSValue[] args) {
+            string spec = arg_at (args, 0).to_js_string ();
+            if (ctx.module_cache.contains (spec)) {
+                var cached = ctx.module_cache.lookup (spec);
+                if (cached != null) return JSValue.from_object ((!) cached);
+            }
+            string src = "";
+            if (ctx.module_sources.contains (spec)) {
+                string? msrc = ctx.module_sources.lookup (spec);
+                src = (msrc != null) ? (!) msrc : "";
+            } else if (!FileUtils.get_contents (spec, out src)) {
+                return ctx.throw_error ("ReferenceError", @"Cannot find module '$(spec)'");
+            }
+            var exports_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            ctx.module_cache.insert (spec, exports_obj);
+            var comp = new Compiler (ctx, src, exports_obj);
+            var bc = comp.compile_program ();
+            if (bc == null) return JSValue.exception ();
+            var r = VM.exec_bytecode (ctx, (!) bc, null, JSValue.from_object (ctx.global_obj), new JSValue[0]);
+            if (r.is_exception ()) return r;
+            return JSValue.from_object (exports_obj);
         }
     }
 }

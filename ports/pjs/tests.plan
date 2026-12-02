@@ -152,6 +152,30 @@ namespace PJS {
             // 18. Proxy & Reflect (§26)
             check ("proxy_reflect", "let target = { a: 10 }; let p = new Proxy(target, { get(t, k) { return k in t ? Reflect.get(t, k) * 2 : 42; }, set(t, k, v) { return Reflect.set(t, k, v + 1); }, has(t, k) { return k === 'secret' || Reflect.has(t, k); } }); p.b = 5; p.a + ',' + p.missing + ',' + target.b + ',' + ('secret' in p)", "20,42,6,true");
 
+            // 19. Generators (§14.4, §25.3)
+            check ("generator_basic_forof", "function* seq(n) { for (let i = 1; i <= n; i++) yield i * 10; return 99; } let g = seq(3); let a = g.next(); let rest = []; for (let x of seq(3)) rest.push(x); a.value + ':' + a.done + '|' + rest.join(',')", "10:false|10,20,30");
+            check ("generator_two_way", "function* acc() { let t = 0; while (true) { let x = yield t; t += x; } } let g = acc(); g.next(); g.next(5); let r = g.next(7); r.value", "12");
+
+            // 20. ES Modules (§15.2)
+            {
+                var ctx = new JSContext ();
+                Builtins.install (ctx);
+                ctx.module_sources.insert ("math_mod", "export const PI2 = 6.28; export function dbl(x) { return x * 2; } export default 42;");
+                var comp = new Compiler (ctx, "import defVal from 'math_mod'; import { PI2, dbl as twice } from 'math_mod'; import * as ns from 'math_mod'; defVal + ',' + PI2 + ',' + twice(7) + ',' + ns.default");
+                var bc = comp.compile_program ();
+                if (bc == null) { print ("FAIL [es_modules]: compile error\n"); failed++; }
+                else {
+                    var res = VM.exec_bytecode (ctx, (!) bc, null, JSValue.from_object (ctx.global_obj), new JSValue[0]);
+                    if (res.is_exception () || res.to_js_string () != "42,6.28,14,42") {
+                        print (@"FAIL [es_modules]: got '$(res.to_js_string ())'\n");
+                        failed++;
+                    } else {
+                        print ("PASS [es_modules]\n");
+                        passed++;
+                    }
+                }
+            }
+
             print (@"PJS Regression Suite: $(passed) passed, $(failed) failed\n");
             if (failed == 0) {
                 print ("ALL TESTS PASSED\n");

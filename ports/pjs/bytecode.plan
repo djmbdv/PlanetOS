@@ -86,7 +86,9 @@ namespace PJS {
         CALL_SPREAD,    // pops args_arr, pops callee
         CALL_METHOD_SPREAD, // pops args_arr, pops callee, pops recv
         ITER_KEYS,      // pops obj, pushes Array of enumerable keys
-        ITER_VALUES     // pops iterable, pushes Array of values
+        ITER_VALUES,    // pops iterable, pushes Array of values
+        YIELD,          // pops yielded val, suspends generator
+        IMPORT_MODULE   // u16 const_idx (specifier), pushes exports obj
     }
 
     public sealed class JSClosureVarDef : Object {
@@ -120,6 +122,7 @@ namespace PJS {
         public int local_count = 0;
         public int rest_param_slot = -1;
         public int named_param_count = 0;
+        public bool is_generator = false;
         public bool is_strict = false;
 
         public uint8[] code;

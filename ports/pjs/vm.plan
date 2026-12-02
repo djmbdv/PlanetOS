@@ -41,7 +41,14 @@ namespace PJS {
                 return cb (ctx, this_val, args);
             }
             if (fn_obj.js_func != null) {
-                return exec_bytecode (ctx, (!) fn_obj.js_func, fn_obj.var_refs, this_val, args);
+                var jf = (!) fn_obj.js_func;
+                if (jf.is_generator) {
+                    var st = create_state (ctx, jf, fn_obj.var_refs, this_val, args);
+                    var go = new JSObject (JSClassId.GENERATOR, ctx.gen_proto);
+                    go.gen_state = st;
+                    return JSValue.from_object (go);
+                }
+                return exec_bytecode (ctx, jf, fn_obj.var_refs, this_val, args);
             }
             return JSValue.undefined ();
         }
@@ -259,14 +266,13 @@ namespace PJS {
             return (na < nb) ? -1 : 1;
         }
 
-        public static JSValue exec_bytecode (
+        private static JSGeneratorState create_state (
             JSContext ctx,
             JSFunctionBytecode bc,
             JSVarRef[]? closure_refs,
             JSValue this_val,
             JSValue[] call_args
         ) {
-            // Prepare argument & local slots (each wrapped in JSVarRef if captured by closures)
             int n_args = bc.arg_count;
             var args = new JSVarRef[n_args];
             for (int i = 0; i < n_args; i++) {
@@ -284,15 +290,52 @@ namespace PJS {
             for (int i = 0; i < bc.local_count; i++) {
                 locals[i] = new JSVarRef (JSValue.undefined ());
             }
+            return new JSGeneratorState (bc, closure_refs, this_val, args, locals);
+        }
 
-            int stack_cap = 256;
-            var stack = new JSValue[stack_cap];
-            int sp = 0;
+        public static JSValue resume_generator (JSContext ctx, JSObject gen_obj, JSValue send_val, out bool is_done) {
+            is_done = true;
+            if (gen_obj.gen_state == null) return JSValue.undefined ();
+            var st = (!) gen_obj.gen_state;
+            if (st.done) return JSValue.undefined ();
+            if (st.pc > 0) {
+                st.stack[st.sp++] = send_val;
+            }
+            bool yielded = false;
+            var res = run_state (ctx, st, out yielded);
+            is_done = !yielded;
+            if (!yielded) st.done = true;
+            return res;
+        }
 
+        public static JSValue exec_bytecode (
+            JSContext ctx,
+            JSFunctionBytecode bc,
+            JSVarRef[]? closure_refs,
+            JSValue this_val,
+            JSValue[] call_args
+        ) {
+            var st = create_state (ctx, bc, closure_refs, this_val, call_args);
+            bool yielded = false;
+            return run_state (ctx, st, out yielded);
+        }
+
+        private static JSValue run_state (JSContext ctx, JSGeneratorState st, out bool yielded) {
+            yielded = false;
+            var bc = st.bc;
+            var closure_refs = st.closure_refs;
+            var this_val = st.this_val;
+            var args = st.args;
+            var locals = st.locals;
+            var stack = st.stack;
+            int sp = st.sp;
+            int pc = st.pc;
             var catches = new CatchEntry[16];
-            int catch_sp = 0;
+            int catch_sp = st.catch_sp;
+            for (int i = 0; i < catch_sp; i++) {
+                catches[i] = new CatchEntry (st.catch_pcs[i], st.catch_sps[i]);
+            }
 
-            int pc = 0;
             while (pc < bc.code_len) {
                 OpCode op = (OpCode) bc.code[pc++];
                 switch (op) {
@@ -1025,11 +1068,47 @@ namespace PJS {
                                         pair.set_element (1, (mv != null) ? (!) mv : JSValue.undefined ());
                                         out_arr.set_element (out_arr.elem_count, JSValue.from_object (pair));
                                     }
+                                } else if (obj.class_id == JSClassId.GENERATOR) {
+                                    while (true) {
+                                        bool gdone = false;
+                                        var gval = resume_generator (ctx, obj, JSValue.undefined (), out gdone);
+                                        if (gval.is_exception ()) return gval;
+                                        if (gdone) break;
+                                        out_arr.set_element (out_arr.elem_count, gval);
+                                    }
                                 }
                             } else if (v.is_string ()) {
                                 for (int i = 0; i < v.str_val.length; i++) out_arr.set_element (out_arr.elem_count, JSValue.from_string (v.str_val.substring (i, 1)));
                             }
                             stack[sp++] = JSValue.from_object (out_arr);
+                        }
+                        break;
+                    case OpCode.YIELD:
+                        {
+                            var yval = stack[--sp];
+                            st.sp = sp;
+                            st.pc = pc;
+                            st.catch_sp = catch_sp;
+                            for (int i = 0; i < catch_sp; i++) {
+                                st.catch_pcs[i] = catches[i].catch_pc;
+                                st.catch_sps[i] = catches[i].sp;
+                            }
+                            yielded = true;
+                            return yval;
+                        }
+                    case OpCode.IMPORT_MODULE:
+                        {
+                            uint16 cidx = bc.read_u16 (pc);
+                            pc += 2;
+                            string spec = bc.cpool[cidx].str_val;
+                            if (ctx.module_loader != null) {
+                                var fn = (!) ctx.module_loader;
+                                var mod = fn (ctx, JSValue.undefined (), new JSValue[] { JSValue.from_string (spec) });
+                                if (mod.is_exception ()) return mod;
+                                stack[sp++] = mod;
+                            } else {
+                                return ctx.throw_error ("ReferenceError", @"Cannot load module '$(spec)'");
+                            }
                         }
                         break;
                 }

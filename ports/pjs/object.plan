@@ -17,7 +17,34 @@ namespace PJS {
         DATE = 8,
         ARRAY_BUFFER = 9,
         TYPED_ARRAY = 10,
-        PROXY = 11
+        PROXY = 11,
+        GENERATOR = 12
+    }
+
+    public sealed class JSGeneratorState : Object {
+        public JSFunctionBytecode bc;
+        public JSVarRef[]? closure_refs = null;
+        public JSValue this_val = JSValue.undefined ();
+        public JSVarRef[] args;
+        public JSVarRef[] locals;
+        public JSValue[] stack;
+        public int sp = 0;
+        public int pc = 0;
+        public int[] catch_pcs;
+        public int[] catch_sps;
+        public int catch_sp = 0;
+        public bool done = false;
+
+        public JSGeneratorState (JSFunctionBytecode bc, JSVarRef[]? closure_refs, JSValue this_val, JSVarRef[] args, JSVarRef[] locals) {
+            this.bc = bc;
+            this.closure_refs = closure_refs;
+            this.this_val = this_val;
+            this.args = args;
+            this.locals = locals;
+            this.stack = new JSValue[256];
+            this.catch_pcs = new int[16];
+            this.catch_sps = new int[16];
+        }
     }
 
     public sealed class JSJobItem : Object {
@@ -108,6 +135,9 @@ namespace PJS {
         // Proxy payload
         public JSObject? proxy_target = null;
         public JSObject? proxy_handler = null;
+
+        // Generator payload
+        public JSGeneratorState? gen_state = null;
 
         public JSObject (JSClassId class_id = JSClassId.OBJECT, JSObject? proto = null) {
             this.class_id = class_id;
@@ -277,6 +307,10 @@ namespace PJS {
         public JSObject u8_proto;
         public JSObject i32_proto;
         public JSObject f64_proto;
+        public JSObject gen_proto;
+        public HashTable<string, string> module_sources;
+        public HashTable<string, JSObject?> module_cache;
+        public JSNativeFunc? module_loader = null;
         public JSValue current_exception = JSValue.undefined ();
         public bool has_exception = false;
         private GenericArray<JSJobItem> job_queue;
@@ -299,8 +333,11 @@ namespace PJS {
             u8_proto = new JSObject (JSClassId.OBJECT, object_proto);
             i32_proto = new JSObject (JSClassId.OBJECT, object_proto);
             f64_proto = new JSObject (JSClassId.OBJECT, object_proto);
+            gen_proto = new JSObject (JSClassId.OBJECT, object_proto);
             global_obj = new JSObject (JSClassId.OBJECT, object_proto);
             job_queue = new GenericArray<JSJobItem> ();
+            module_sources = new HashTable<string, string> (str_hash, str_equal);
+            module_cache = new HashTable<string, JSObject?> (str_hash, str_equal);
         }
 
         public void enqueue_job (JSNativeFunc fn) {

@@ -37,6 +37,27 @@ namespace PJS {
             return 0;
         }
 
+        if (args.length >= 2 && (args[1] == "--repl" || args[1] == "-i")) {
+            print ("PlanetOS JS (PJS) ES7 REPL — type 'exit' to quit\n");
+            var sin = get_stdin ();
+            while (true) {
+                print ("js> ");
+                string? line = sin.read_line ();
+                if (line == null) break;
+                string trimmed = ((!) line).strip ();
+                if (trimmed == "exit" || trimmed == ".exit") break;
+                if (trimmed.length == 0) continue;
+                var res = eval_js (ctx, trimmed);
+                if (res.is_exception ()) {
+                    print (@"Uncaught $(ctx.current_exception.to_js_string ())\n");
+                    ctx.has_exception = false;
+                } else if (!res.is_undefined ()) {
+                    print (@"$(res.to_js_string ())\n");
+                }
+            }
+            return 0;
+        }
+
         if (args.length >= 2 && args[1] != "--smoke") {
             string path = args[1];
             string contents;
