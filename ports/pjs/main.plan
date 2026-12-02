@@ -1,0 +1,18 @@
+// PlanetOS JS Engine (PJS) - Entry Point / Smoke Test
+
+using GLib;
+
+namespace PJS {
+
+    public static int main (string[] args) {
+        var ctx = new JSContext ();
+        var arr = JSObject.new_array (ctx.array_proto);
+        arr.set_element (0, JSValue.from_int (10));
+        arr.set_element (1, JSValue.from_string ("PlanetOS"));
+        arr.set_element (2, JSValue.from_bool (true));
+
+        var len_val = arr.get_property (ctx.atoms, ctx.atoms.atom_length);
+        print (@"PJS initialized: arr.length = $(len_val.to_js_string ()), arr[1] = $(arr.get_element (1).to_js_string ())\n");
+        return 0;
+    }
+}

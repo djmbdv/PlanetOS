@@ -92,6 +92,7 @@ public sealed class DynBuf : Object {
     public int error
     public _c2v_del_DynBufReallocFunc_ec08987? realloc_func
     public uint8[]? opaque
+    public Object? obj = null
     public DynBuf () {}
 }
 
@@ -255,6 +256,7 @@ public sealed class REParseState : Object {
     public int total_capture_count
     public int has_named_captures
     public uint8[]? opaque
+    public Object? obj = null
     public DynBuf group_names
     public __anon_union_15 u
     public REParseState () {}
@@ -350,6 +352,7 @@ public sealed class REExecContext : Object {
     public int is_unicode
     public int interrupt_counter
     public uint8[]? opaque
+    public Object? obj = null
     public __anon_union_20[]? stack_buf
     public size_t stack_size
     public __anon_union_20[] static_stack_buf
@@ -834,6 +837,7 @@ public sealed class JSMallocState : Object {
     public size_t malloc_size
     public size_t malloc_limit
     public uint8[]? opaque
+    public Object? obj = null
     public JSMallocState () {}
 }
 
@@ -1469,6 +1473,7 @@ public sealed class JSClass : Object {
 }
 
 public sealed class JSStackFrame : Object {
+    public JSAsyncFunctionState? async_func = null
     public JSStackFrame? prev_frame
     public JSValue cur_func
     public JSValue? arg_buf
@@ -1496,6 +1501,9 @@ public sealed class JSGCObjectHeader : Object {
     public int _off = 0
     // Inline ref_count replaces C JSRefCountHeader pointer-aliasing at offset 0
     public int ref_count = 1
+    public uint8 mark = 0
+    public int gc_obj_type = 0
+    public Object? owner = null
     public JSGCObjectHeader.at (uint8[]? buf, int off = 0) {
         _c2v_data = buf
         _off = off
@@ -1598,7 +1606,16 @@ public sealed class JSBigInt : Object {
         get { return (_c2v_data != null) ? ((uint32) c_u_get_u32_at ((!) _c2v_data, _off + 0)) : _len; }
         set { if (_c2v_data != null) c_u_set_u32_at ((!) _c2v_data, _off + 0, (uint32) value); else _len = value; }
     }
+    public int ref_count = 1
     public uint32[] tab
+    public uint32 tab_at (int idx) {
+        return (tab != null && idx >= 0 && idx < tab.length) ? tab[idx] : (uint32) 0
+    }
+    public void tab_set (int idx, int64 val) {
+        if (tab != null && idx >= 0 && idx < tab.length) {
+            tab[idx] = (uint32) val
+        }
+    }
     public JSBigInt () {}
 }
 
@@ -2280,6 +2297,7 @@ public sealed class JSArrayBuffer : Object {
     public uint8[]? data
     public list_head array_list
     public uint8[]? opaque
+    public Object? obj = null
     public _c2v_del_JSFreeArrayBufferDataFunc_d191d560? free_func
     public JSArrayBuffer () {}
 }
@@ -2696,7 +2714,10 @@ public sealed class JSPropertyGetSet : Object {
 
 public sealed class JSPropertyAutoInit : Object {
     public uint64 realm_and_id
+    public JSContext? realm = null
+    public JSAutoInitIDEnum init_id = (JSAutoInitIDEnum) 0
     public uint8[]? opaque
+    public Object? obj = null
     public JSPropertyAutoInit () {}
 }
 
@@ -2812,6 +2833,15 @@ public sealed class JSShape : Object {
     public JSShape? shape_hash_next
     public JSObject? proto
     public uint32[] hash_table
+    // Managed property descriptor array (replaces trailing C flexible array member)
+    public JSShapeProperty[]? props = null
+    public uint32 hash_table_at (int i) {
+        return (hash_table != null && i >= 0 && i < hash_table.length) ? hash_table[i] : 0
+    }
+    public void hash_table_set (int i, uint32 v) {
+        if (hash_table != null && i >= 0 && i < hash_table.length)
+            hash_table[i] = v
+    }
     public JSShape () {}
 }
 
@@ -2851,7 +2881,7 @@ public sealed class __anon_union_76 : Object {
 
 public sealed class __anon_union_77 : Object {
     public uint8[] data = new uint8[8]
-    public JSValue? values
+    public JSValue[]? values
     public JSVarRef[]? var_refs
     public uint8[]? ptr
     // Managed object reference used instead of raw void* casts for JSString, JSObject, JSModuleDef, etc.
@@ -2901,6 +2931,7 @@ public sealed class __anon_struct_75 : Object {
 public sealed class __anon_union_72 : Object {
     public uint8[] data = new uint8[8]
     public uint8[]? opaque
+    public Object? obj = null
     public JSBoundFunction? bound_function
     public JSCFunctionDataRecord? c_function_data_record
     public JSForInIterator? for_in_iterator
@@ -2986,7 +3017,7 @@ public sealed class JSObject : Object {
         set { if (_c2v_data != null) c_u_set_u32_at ((!) _c2v_data, _off + 12, (uint32) value); else _weakref_count = value; }
     }
     public JSShape? shape
-    public JSProperty? prop
+    public JSProperty[]? prop
     public __anon_union_72 u
     public uint8 is_std_array_prototype {
         get {

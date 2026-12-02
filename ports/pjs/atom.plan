@@ -1,0 +1,71 @@
+// PlanetOS JS Engine (PJS) - Interned Atom Table
+// Maps property names and identifiers to dense integer IDs via GLib.HashTable.
+
+using GLib;
+
+namespace PJS {
+
+    public sealed class JSAtomTable : Object {
+        private HashTable<string, int> map;
+        private string[] names;
+        private int count = 0;
+        private int cap = 0;
+
+        // Well-known built-in atoms (pre-interned at startup)
+        public int atom_length = 0;
+        public int atom_prototype = 0;
+        public int atom___proto__ = 0;
+        public int atom_constructor = 0;
+        public int atom_toString = 0;
+        public int atom_valueOf = 0;
+        public int atom_name = 0;
+        public int atom_message = 0;
+        public int atom_stack = 0;
+
+        public JSAtomTable () {
+            map = new HashTable<string, int> (str_hash, str_equal);
+            cap = 128;
+            names = new string[cap];
+            // Reserve atom 0 as invalid/null atom
+            names[0] = "";
+            count = 1;
+
+            atom_length = intern ("length");
+            atom_prototype = intern ("prototype");
+            atom___proto__ = intern ("__proto__");
+            atom_constructor = intern ("constructor");
+            atom_toString = intern ("toString");
+            atom_valueOf = intern ("valueOf");
+            atom_name = intern ("name");
+            atom_message = intern ("message");
+            atom_stack = intern ("stack");
+        }
+
+        public int intern (string s) {
+            if (map.contains (s)) {
+                return map.lookup (s);
+            }
+            int id = count;
+            if (count >= cap) {
+                int new_cap = cap * 2;
+                var next = new string[new_cap];
+                for (int i = 0; i < count; i++) {
+                    next[i] = names[i];
+                }
+                names = next;
+                cap = new_cap;
+            }
+            names[id] = s;
+            count++;
+            map.insert (s, id);
+            return id;
+        }
+
+        public string get_name (int atom) {
+            if (atom <= 0 || atom >= count) {
+                return "";
+            }
+            return names[atom];
+        }
+    }
+}

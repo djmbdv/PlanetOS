@@ -1,0 +1,216 @@
+// PlanetOS JS Engine (PJS) - Core JSValue representation
+// Inspired by QuickJS, built natively in Plan using GLib.
+
+using GLib;
+
+namespace PJS {
+
+    public enum JSTag {
+        UNDEFINED = 0,
+        NULL = 1,
+        BOOL = 2,
+        INT = 3,
+        FLOAT = 4,
+        STRING = 5,
+        OBJECT = 6,
+        EXCEPTION = 7
+    }
+
+    public sealed class JSValue : Object {
+        public JSTag tag = JSTag.UNDEFINED;
+        public int32 int_val = 0;
+        public double float_val = 0.0;
+        public bool bool_val = false;
+        public string str_val = "";
+        public JSObject? obj_val = null;
+
+        public JSValue () {}
+
+        public static JSValue undefined () {
+            var v = new JSValue ();
+            v.tag = JSTag.UNDEFINED;
+            return v;
+        }
+
+        public static JSValue null_val () {
+            var v = new JSValue ();
+            v.tag = JSTag.NULL;
+            return v;
+        }
+
+        public static JSValue exception () {
+            var v = new JSValue ();
+            v.tag = JSTag.EXCEPTION;
+            return v;
+        }
+
+        public static JSValue from_bool (bool b) {
+            var v = new JSValue ();
+            v.tag = JSTag.BOOL;
+            v.bool_val = b;
+            return v;
+        }
+
+        public static JSValue from_int (int32 n) {
+            var v = new JSValue ();
+            v.tag = JSTag.INT;
+            v.int_val = n;
+            return v;
+        }
+
+        public static JSValue from_float (double d) {
+            var v = new JSValue ();
+            v.tag = JSTag.FLOAT;
+            v.float_val = d;
+            return v;
+        }
+
+        public static JSValue from_string (string s) {
+            var v = new JSValue ();
+            v.tag = JSTag.STRING;
+            v.str_val = s;
+            return v;
+        }
+
+        public static JSValue from_object (JSObject obj) {
+            var v = new JSValue ();
+            v.tag = JSTag.OBJECT;
+            v.obj_val = obj;
+            return v;
+        }
+
+        public bool is_undefined () { return tag == JSTag.UNDEFINED; }
+        public bool is_null () { return tag == JSTag.NULL; }
+        public bool is_nullish () { return tag == JSTag.UNDEFINED || tag == JSTag.NULL; }
+        public bool is_exception () { return tag == JSTag.EXCEPTION; }
+        public bool is_object () { return tag == JSTag.OBJECT && obj_val != null; }
+        public bool is_number () { return tag == JSTag.INT || tag == JSTag.FLOAT; }
+        public bool is_string () { return tag == JSTag.STRING; }
+
+        public bool to_boolean () {
+            switch (tag) {
+                case JSTag.UNDEFINED:
+                case JSTag.NULL:
+                case JSTag.EXCEPTION:
+                    return false;
+                case JSTag.BOOL:
+                    return bool_val;
+                case JSTag.INT:
+                    return int_val != 0;
+                case JSTag.FLOAT:
+                    return !Math.isnan (float_val) && float_val != 0.0;
+                case JSTag.STRING:
+                    return str_val.length > 0;
+                case JSTag.OBJECT:
+                    return obj_val != null;
+            }
+            return false;
+        }
+
+        public double to_number () {
+            switch (tag) {
+                case JSTag.UNDEFINED:
+                    return 0.0 / 0.0; // NaN
+                case JSTag.NULL:
+                    return 0.0;
+                case JSTag.BOOL:
+                    return bool_val ? 1.0 : 0.0;
+                case JSTag.INT:
+                    return (double) int_val;
+                case JSTag.FLOAT:
+                    return float_val;
+                case JSTag.STRING:
+                    {
+                        string trimmed = str_val.strip ();
+                        if (trimmed.length == 0) {
+                            return 0.0;
+                        }
+                        if (trimmed == "Infinity" || trimmed == "+Infinity") {
+                            return 1.0 / 0.0;
+                        }
+                        if (trimmed == "-Infinity") {
+                            return -1.0 / 0.0;
+                        }
+                        return parse_js_float (trimmed);
+                    }
+                default:
+                    return 0.0 / 0.0;
+            }
+        }
+
+        private static double parse_js_float (string s) {
+            int n = s.length;
+            int i = 0;
+            bool neg = false;
+            if (i < n && (s[i] == '+' || s[i] == '-')) {
+                neg = (s[i] == '-');
+                i++;
+            }
+            if (i >= n) return 0.0 / 0.0;
+            double val = 0.0;
+            int digits = 0;
+            while (i < n && s[i] >= '0' && s[i] <= '9') {
+                val = val * 10.0 + (double) (s[i] - '0');
+                digits++;
+                i++;
+            }
+            if (i < n && s[i] == '.') {
+                i++;
+                double scale = 0.1;
+                while (i < n && s[i] >= '0' && s[i] <= '9') {
+                    val += (double) (s[i] - '0') * scale;
+                    scale *= 0.1;
+                    digits++;
+                    i++;
+                }
+            }
+            if (digits == 0) return 0.0 / 0.0;
+            if (i < n && (s[i] == 'e' || s[i] == 'E')) {
+                i++;
+                bool exp_neg = false;
+                if (i < n && (s[i] == '+' || s[i] == '-')) {
+                    exp_neg = (s[i] == '-');
+                    i++;
+                }
+                int exp_val = 0;
+                int exp_digits = 0;
+                while (i < n && s[i] >= '0' && s[i] <= '9') {
+                    if (exp_val < 1000) exp_val = exp_val * 10 + (int) (s[i] - '0');
+                    exp_digits++;
+                    i++;
+                }
+                if (exp_digits == 0) return 0.0 / 0.0;
+                double p10 = 1.0;
+                for (int k = 0; k < exp_val; k++) p10 *= 10.0;
+                val = exp_neg ? (val / p10) : (val * p10);
+            }
+            if (i != n) return 0.0 / 0.0;
+            return neg ? -val : val;
+        }
+
+        public string to_js_string () {
+            switch (tag) {
+                case JSTag.UNDEFINED:
+                    return "undefined";
+                case JSTag.NULL:
+                    return "null";
+                case JSTag.BOOL:
+                    return bool_val ? "true" : "false";
+                case JSTag.INT:
+                    return @"$(int_val)";
+                case JSTag.FLOAT:
+                    if (Math.isnan (float_val)) return "NaN";
+                    if (Math.isinf (float_val)) return (float_val > 0.0) ? "Infinity" : "-Infinity";
+                    if (float_val == 0.0) return "0";
+                    return @"$(float_val)";
+                case JSTag.STRING:
+                    return str_val;
+                case JSTag.OBJECT:
+                    return "[object Object]";
+                case JSTag.EXCEPTION:
+                    return "<exception>";
+            }
+            return "";
+        }
+    }
+}

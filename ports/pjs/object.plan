@@ -1,0 +1,213 @@
+// PlanetOS JS Engine (PJS) - Objects, Shapes, Properties & Native Functions
+// Inspired by QuickJS shapes, using managed Plan arrays and GLib.HashTable.
+
+using GLib;
+
+namespace PJS {
+
+    public enum JSClassId {
+        OBJECT = 0,
+        ARRAY = 1,
+        FUNCTION = 2,
+        ERROR = 3,
+        REGEXP = 4,
+        MAP = 5,
+        SET = 6
+    }
+
+    public enum JSPropFlags {
+        NONE = 0,
+        WRITABLE = 1 << 0,
+        ENUMERABLE = 1 << 1,
+        CONFIGURABLE = 1 << 2,
+        GETSET = 1 << 3,
+        DEFAULT = (1 << 0) | (1 << 1) | (1 << 2)
+    }
+
+    public delegate JSValue JSNativeFunc (JSContext ctx, JSValue this_val, JSValue[] args);
+
+    public sealed class JSPropertySlot : Object {
+        public int atom = 0;
+        public int flags = JSPropFlags.DEFAULT;
+        public JSValue val = JSValue.undefined ();
+        public JSObject? getter = null;
+        public JSObject? setter = null;
+
+        public JSPropertySlot (int atom, JSValue val, int flags = JSPropFlags.DEFAULT) {
+            this.atom = atom;
+            this.val = val;
+            this.flags = flags;
+        }
+    }
+
+    public sealed class JSObject : Object {
+        public JSClassId class_id = JSClassId.OBJECT;
+        public JSObject? proto = null;
+        public bool extensible = true;
+
+        // Property storage indexed by atom ID via GLib.HashTable + insertion order list
+        private HashTable<int, JSPropertySlot?> props;
+        private int[] prop_order;
+        private int prop_count = 0;
+        private int prop_cap = 0;
+
+        // Fast dense array storage (for JSClassId.ARRAY)
+        public JSValue[]? elements = null;
+        public int elem_count = 0;
+        public int elem_cap = 0;
+
+        // Native function payload (for JSClassId.FUNCTION)
+        public JSNativeFunc? native_fn = null;
+        public string func_name = "";
+
+        public JSObject (JSClassId class_id = JSClassId.OBJECT, JSObject? proto = null) {
+            this.class_id = class_id;
+            this.proto = proto;
+            this.props = new HashTable<int, JSPropertySlot?> (int_hash, int_equal);
+            this.prop_cap = 8;
+            this.prop_order = new int[prop_cap];
+        }
+
+        public static JSObject new_array (JSObject? array_proto = null) {
+            var obj = new JSObject (JSClassId.ARRAY, array_proto);
+            obj.elem_cap = 8;
+            obj.elements = new JSValue[obj.elem_cap];
+            obj.elem_count = 0;
+            return obj;
+        }
+
+        public static JSObject new_native_func (string name, JSNativeFunc fn, JSObject? func_proto = null) {
+            var obj = new JSObject (JSClassId.FUNCTION, func_proto);
+            obj.func_name = name;
+            obj.native_fn = fn;
+            return obj;
+        }
+
+        public JSPropertySlot? get_own_slot (int atom) {
+            if (!props.contains (atom)) {
+                return null;
+            }
+            return props.lookup (atom);
+        }
+
+        public void set_own_property (int atom, JSValue val, int flags = JSPropFlags.DEFAULT) {
+            if (props.contains (atom)) {
+                var slot = props.lookup (atom);
+                if (slot != null) {
+                    ((!) slot).val = val;
+                    return;
+                }
+            }
+            if (prop_count >= prop_cap) {
+                int new_cap = prop_cap * 2;
+                var next = new int[new_cap];
+                for (int i = 0; i < prop_count; i++) {
+                    next[i] = prop_order[i];
+                }
+                prop_order = next;
+                prop_cap = new_cap;
+            }
+            prop_order[prop_count++] = atom;
+            props.insert (atom, new JSPropertySlot (atom, val, flags));
+        }
+
+        public JSValue get_property (JSAtomTable atoms, int atom) {
+            if (class_id == JSClassId.ARRAY && atom == atoms.atom_length) {
+                return JSValue.from_int (elem_count);
+            }
+            JSObject? cur = this;
+            while (cur != null) {
+                var cv = (!) cur;
+                var slot = cv.get_own_slot (atom);
+                if (slot != null) {
+                    return ((!) slot).val;
+                }
+                cur = cv.proto;
+            }
+            return JSValue.undefined ();
+        }
+
+        public void set_element (int idx, JSValue val) {
+            if (idx < 0) {
+                return;
+            }
+            if (elements == null) {
+                elem_cap = 8;
+                elements = new JSValue[elem_cap];
+            }
+            if (idx >= elem_cap) {
+                int new_cap = elem_cap;
+                while (new_cap <= idx) {
+                    new_cap *= 2;
+                }
+                var next = new JSValue[new_cap];
+                var old = (!) elements;
+                for (int i = 0; i < elem_count; i++) {
+                    next[i] = old[i];
+                }
+                elements = next;
+                elem_cap = new_cap;
+            }
+            var arr = (!) elements;
+            for (int i = elem_count; i < idx; i++) {
+                arr[i] = JSValue.undefined ();
+            }
+            arr[idx] = val;
+            if (idx >= elem_count) {
+                elem_count = idx + 1;
+            }
+        }
+
+        public JSValue get_element (int idx) {
+            if (elements == null || idx < 0 || idx >= elem_count) {
+                return JSValue.undefined ();
+            }
+            var arr = (!) elements;
+            return (arr[idx] != null) ? arr[idx] : JSValue.undefined ();
+        }
+
+        public int[] own_enumerable_atoms () {
+            var res = new int[prop_count];
+            int n = 0;
+            for (int i = 0; i < prop_count; i++) {
+                int atom = prop_order[i];
+                var slot = get_own_slot (atom);
+                if (slot != null && (((!) slot).flags & (int) JSPropFlags.ENUMERABLE) != 0) {
+                    res[n++] = atom;
+                }
+            }
+            var trimmed = new int[n];
+            for (int i = 0; i < n; i++) {
+                trimmed[i] = res[i];
+            }
+            return trimmed;
+        }
+    }
+
+    public sealed class JSContext : Object {
+        public JSAtomTable atoms;
+        public JSObject global_obj;
+        public JSObject object_proto;
+        public JSObject array_proto;
+        public JSObject function_proto;
+        public JSValue current_exception = JSValue.undefined ();
+        public bool has_exception = false;
+
+        public JSContext () {
+            atoms = new JSAtomTable ();
+            object_proto = new JSObject (JSClassId.OBJECT, null);
+            array_proto = new JSObject (JSClassId.OBJECT, object_proto);
+            function_proto = new JSObject (JSClassId.OBJECT, object_proto);
+            global_obj = new JSObject (JSClassId.OBJECT, object_proto);
+        }
+
+        public JSValue throw_error (string kind, string msg) {
+            var err = new JSObject (JSClassId.ERROR, object_proto);
+            err.set_own_property (atoms.atom_name, JSValue.from_string (kind));
+            err.set_own_property (atoms.atom_message, JSValue.from_string (msg));
+            current_exception = JSValue.from_object (err);
+            has_exception = true;
+            return JSValue.exception ();
+        }
+    }
+}
