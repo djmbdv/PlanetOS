@@ -993,12 +993,16 @@ namespace PJS {
             parse_postfix ();
         }
 
+        private bool is_prop_name () {
+            return cur.kind == TokKind.IDENT || (cur.kind >= TokKind.KW_BREAK && cur.kind <= TokKind.KW_AWAIT);
+        }
+
         private void parse_postfix () {
             if (match (TokKind.KW_NEW)) {
                 parse_primary ();
                 while (cur.kind == TokKind.DOT || cur.kind == TokKind.LBRACKET) {
                     if (match (TokKind.DOT)) {
-                        if (cur.kind != TokKind.IDENT) { fail ("Expected property name"); return; }
+                        if (!is_prop_name ()) { fail ("Expected property name"); return; }
                         int atom = ctx.atoms.intern (cur.text);
                         advance ();
                         fc.bc.emit_op (OpCode.GET_PROP);
@@ -1022,7 +1026,7 @@ namespace PJS {
 
             while (!has_error) {
                 if (match (TokKind.DOT)) {
-                    if (cur.kind != TokKind.IDENT) {
+                    if (!is_prop_name ()) {
                         fail ("Expected property name");
                         return;
                     }
@@ -1124,11 +1128,46 @@ namespace PJS {
                     }
                     break;
                 case TokKind.STRING:
+                case TokKind.TEMPLATE_NO_SUB:
                     {
                         int cidx = fc.bc.add_const (JSValue.from_string (cur.text));
                         advance ();
                         fc.bc.emit_op (OpCode.PUSH_CONST);
                         fc.bc.emit_u16 ((uint16) cidx);
+                    }
+                    break;
+                case TokKind.TEMPLATE_HEAD:
+                    {
+                        int head_idx = fc.bc.add_const (JSValue.from_string (cur.text));
+                        fc.bc.emit_op (OpCode.PUSH_CONST);
+                        fc.bc.emit_u16 ((uint16) head_idx);
+                        advance ();
+                        while (!has_error) {
+                            parse_expression ();
+                            fc.bc.emit_op (OpCode.ADD);
+                            if (cur.kind != TokKind.RBRACE) {
+                                fail ("Expected '}' in template literal");
+                                break;
+                            }
+                            lex.pos = cur.end_pos;
+                            lex.line = cur.end_line;
+                            lex.col = cur.end_col;
+                            cur = lex.next_template_continuation ();
+                            next_tok = lex.next_token ();
+                            if (cur.kind == TokKind.ERROR) {
+                                fail (lex.error_msg);
+                                break;
+                            }
+                            int part_idx = fc.bc.add_const (JSValue.from_string (cur.text));
+                            fc.bc.emit_op (OpCode.PUSH_CONST);
+                            fc.bc.emit_u16 ((uint16) part_idx);
+                            fc.bc.emit_op (OpCode.ADD);
+                            if (cur.kind == TokKind.TEMPLATE_TAIL) {
+                                advance ();
+                                break;
+                            }
+                            advance (); // TEMPLATE_MID
+                        }
                     }
                     break;
                 case TokKind.KW_TRUE:

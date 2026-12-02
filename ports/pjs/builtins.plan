@@ -1292,6 +1292,349 @@ namespace PJS {
             def_fn (ctx, json_obj, "stringify", js_json_stringify);
             def_fn (ctx, json_obj, "parse", js_json_parse);
             ctx.global_obj.set_own_property (ctx.atoms.intern ("JSON"), JSValue.from_object (json_obj));
+
+            // Map (§23.1)
+            def_fn (ctx, ctx.map_proto, "set", js_map_set);
+            def_fn (ctx, ctx.map_proto, "get", js_map_get);
+            def_fn (ctx, ctx.map_proto, "has", js_map_has);
+            def_fn (ctx, ctx.map_proto, "delete", js_map_delete);
+            def_fn (ctx, ctx.map_proto, "clear", js_map_clear);
+            def_fn (ctx, ctx.map_proto, "forEach", js_map_for_each);
+            def_fn (ctx, ctx.map_proto, "keys", js_map_keys);
+            def_fn (ctx, ctx.map_proto, "values", js_map_values);
+            var map_ctor = JSObject.new_native_func ("Map", js_map_ctor, ctx.function_proto);
+            map_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (ctx.map_proto), 0);
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("Map"), JSValue.from_object (map_ctor));
+
+            // Set (§23.2)
+            def_fn (ctx, ctx.set_proto, "add", js_set_add);
+            def_fn (ctx, ctx.set_proto, "has", js_set_has);
+            def_fn (ctx, ctx.set_proto, "delete", js_map_delete);
+            def_fn (ctx, ctx.set_proto, "clear", js_map_clear);
+            def_fn (ctx, ctx.set_proto, "forEach", js_set_for_each);
+            def_fn (ctx, ctx.set_proto, "values", js_map_keys);
+            var set_ctor = JSObject.new_native_func ("Set", js_set_ctor, ctx.function_proto);
+            set_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (ctx.set_proto), 0);
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("Set"), JSValue.from_object (set_ctor));
+
+            // RegExp (§21.2)
+            def_fn (ctx, ctx.regexp_proto, "test", js_regexp_test);
+            def_fn (ctx, ctx.regexp_proto, "exec", js_regexp_exec);
+            def_fn (ctx, ctx.regexp_proto, "toString", js_regexp_to_string);
+            var re_ctor = JSObject.new_native_func ("RegExp", js_regexp_ctor, ctx.function_proto);
+            re_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (ctx.regexp_proto), 0);
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("RegExp"), JSValue.from_object (re_ctor));
+            def_fn (ctx, ctx.string_proto, "match", js_str_match);
+        }
+
+        // ---- Map & Set (§23, backed by GLib.HashTable) ----
+
+        private static string map_key_of (JSValue v) {
+            if (v.is_undefined ()) return "u";
+            if (v.is_null ()) return "n";
+            if (v.is_bool ()) return v.bool_val ? "b:1" : "b:0";
+            if (v.is_number ()) {
+                double d = v.to_number ();
+                if (Math.isnan (d) != 0) return "f:NaN";
+                if (d == 0.0) return "f:0";
+                return "f:" + v.to_js_string ();
+            }
+            if (v.is_string ()) return "s:" + v.str_val;
+            if (v.is_object ()) return "o:" + ((!) v.obj_val).obj_id.to_string ();
+            return "x";
+        }
+
+        private static void map_init_storage (JSObject obj) {
+            obj.map_table = new HashTable<string, JSValue?> (str_hash, str_equal);
+            obj.map_keys = new string[8];
+            obj.map_raw_keys = new JSValue[8];
+            obj.map_count = 0;
+        }
+
+        private static void map_put (JSObject obj, JSValue key, JSValue val) {
+            string k = map_key_of (key);
+            var tbl = (!) obj.map_table;
+            if (tbl.contains (k)) {
+                tbl.insert (k, val);
+                return;
+            }
+            var keys = (!) obj.map_keys;
+            var raw = (!) obj.map_raw_keys;
+            if (obj.map_count >= keys.length) {
+                int new_cap = keys.length * 2;
+                var nkeys = new string[new_cap];
+                var nraw = new JSValue[new_cap];
+                for (int i = 0; i < obj.map_count; i++) {
+                    nkeys[i] = keys[i];
+                    nraw[i] = raw[i];
+                }
+                obj.map_keys = nkeys;
+                obj.map_raw_keys = nraw;
+                keys = nkeys;
+                raw = nraw;
+            }
+            keys[obj.map_count] = k;
+            raw[obj.map_count] = key;
+            obj.map_count++;
+            tbl.insert (k, val);
+        }
+
+        private static JSValue js_map_ctor (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var m = new JSObject (JSClassId.MAP, ctx.map_proto);
+            map_init_storage (m);
+            if (args.length > 0 && args[0].is_object () && ((!) args[0].obj_val).class_id == JSClassId.ARRAY) {
+                var arr = (!) args[0].obj_val;
+                for (int i = 0; i < arr.elem_count; i++) {
+                    var pair = arr.get_element (i);
+                    if (pair.is_object ()) {
+                        var po = (!) pair.obj_val;
+                        map_put (m, po.get_element (0), po.get_element (1));
+                    }
+                }
+            }
+            return JSValue.from_object (m);
+        }
+
+        private static JSValue js_map_set (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.MAP) {
+                return ctx.throw_error ("TypeError", "Map.prototype.set called on non-Map");
+            }
+            map_put ((!) this_val.obj_val, arg_at (args, 0), arg_at (args, 1));
+            return this_val;
+        }
+
+        private static JSValue js_map_get (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.MAP) {
+                return ctx.throw_error ("TypeError", "Map.prototype.get called on non-Map");
+            }
+            var m = (!) this_val.obj_val;
+            string k = map_key_of (arg_at (args, 0));
+            var tbl = (!) m.map_table;
+            if (!tbl.contains (k)) return JSValue.undefined ();
+            var v = tbl.lookup (k);
+            return (v != null) ? (!) v : JSValue.undefined ();
+        }
+
+        private static JSValue js_map_has (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.MAP) {
+                return ctx.throw_error ("TypeError", "Map.prototype.has called on non-Map");
+            }
+            var m = (!) this_val.obj_val;
+            return JSValue.from_bool (((!) m.map_table).contains (map_key_of (arg_at (args, 0))));
+        }
+
+        private static JSValue js_map_delete (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object ()) return JSValue.from_bool (false);
+            var m = (!) this_val.obj_val;
+            if (m.class_id != JSClassId.MAP && m.class_id != JSClassId.SET) return JSValue.from_bool (false);
+            string k = map_key_of (arg_at (args, 0));
+            var tbl = (!) m.map_table;
+            if (!tbl.contains (k)) return JSValue.from_bool (false);
+            tbl.remove (k);
+            var keys = (!) m.map_keys;
+            var raw = (!) m.map_raw_keys;
+            for (int i = 0; i < m.map_count; i++) {
+                if (keys[i] == k) {
+                    for (int j = i + 1; j < m.map_count; j++) {
+                        keys[j - 1] = keys[j];
+                        raw[j - 1] = raw[j];
+                    }
+                    m.map_count--;
+                    break;
+                }
+            }
+            return JSValue.from_bool (true);
+        }
+
+        private static JSValue js_map_clear (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object ()) return JSValue.undefined ();
+            var m = (!) this_val.obj_val;
+            if (m.class_id == JSClassId.MAP || m.class_id == JSClassId.SET) {
+                map_init_storage (m);
+            }
+            return JSValue.undefined ();
+        }
+
+        private static JSValue js_map_for_each (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.MAP) {
+                return ctx.throw_error ("TypeError", "Map.prototype.forEach called on non-Map");
+            }
+            var m = (!) this_val.obj_val;
+            var cb = arg_at (args, 0);
+            var keys = (!) m.map_keys;
+            var raw = (!) m.map_raw_keys;
+            var tbl = (!) m.map_table;
+            for (int i = 0; i < m.map_count; i++) {
+                var v = tbl.lookup (keys[i]);
+                var argv = new JSValue[3];
+                argv[0] = (v != null) ? (!) v : JSValue.undefined ();
+                argv[1] = raw[i];
+                argv[2] = this_val;
+                var r = VM.call_value (ctx, cb, JSValue.undefined (), argv);
+                if (r.is_exception ()) return r;
+            }
+            return JSValue.undefined ();
+        }
+
+        private static JSValue js_map_keys (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object ()) return JSValue.from_object (JSObject.new_array (ctx.array_proto));
+            var m = (!) this_val.obj_val;
+            var out_arr = JSObject.new_array (ctx.array_proto);
+            var raw = (!) m.map_raw_keys;
+            for (int i = 0; i < m.map_count; i++) {
+                out_arr.set_element (i, raw[i]);
+            }
+            return JSValue.from_object (out_arr);
+        }
+
+        private static JSValue js_map_values (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object ()) return JSValue.from_object (JSObject.new_array (ctx.array_proto));
+            var m = (!) this_val.obj_val;
+            var out_arr = JSObject.new_array (ctx.array_proto);
+            var keys = (!) m.map_keys;
+            var tbl = (!) m.map_table;
+            for (int i = 0; i < m.map_count; i++) {
+                var v = tbl.lookup (keys[i]);
+                out_arr.set_element (i, (v != null) ? (!) v : JSValue.undefined ());
+            }
+            return JSValue.from_object (out_arr);
+        }
+
+        private static JSValue js_set_ctor (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var s = new JSObject (JSClassId.SET, ctx.set_proto);
+            map_init_storage (s);
+            if (args.length > 0 && args[0].is_object () && ((!) args[0].obj_val).class_id == JSClassId.ARRAY) {
+                var arr = (!) args[0].obj_val;
+                for (int i = 0; i < arr.elem_count; i++) {
+                    var el = arr.get_element (i);
+                    map_put (s, el, el);
+                }
+            }
+            return JSValue.from_object (s);
+        }
+
+        private static JSValue js_set_add (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.SET) {
+                return ctx.throw_error ("TypeError", "Set.prototype.add called on non-Set");
+            }
+            var v = arg_at (args, 0);
+            map_put ((!) this_val.obj_val, v, v);
+            return this_val;
+        }
+
+        private static JSValue js_set_has (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.SET) {
+                return ctx.throw_error ("TypeError", "Set.prototype.has called on non-Set");
+            }
+            var s = (!) this_val.obj_val;
+            return JSValue.from_bool (((!) s.map_table).contains (map_key_of (arg_at (args, 0))));
+        }
+
+        private static JSValue js_set_for_each (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.SET) {
+                return ctx.throw_error ("TypeError", "Set.prototype.forEach called on non-Set");
+            }
+            var s = (!) this_val.obj_val;
+            var cb = arg_at (args, 0);
+            var raw = (!) s.map_raw_keys;
+            for (int i = 0; i < s.map_count; i++) {
+                var argv = new JSValue[3];
+                argv[0] = raw[i];
+                argv[1] = raw[i];
+                argv[2] = this_val;
+                var r = VM.call_value (ctx, cb, JSValue.undefined (), argv);
+                if (r.is_exception ()) return r;
+            }
+            return JSValue.undefined ();
+        }
+
+        // ---- RegExp (§21.2, backed by GLib.Regex) ----
+
+        private static JSValue js_regexp_ctor (JSContext ctx, JSValue this_val, JSValue[] args) {
+            string pattern = (args.length > 0 && !args[0].is_undefined ()) ? args[0].to_js_string () : "(?:)";
+            string flags = (args.length > 1 && !args[1].is_undefined ()) ? args[1].to_js_string () : "";
+            RegexCompileFlags cflags = RegexCompileFlags.DEFAULT;
+            bool is_global = false;
+            bool is_icase = false;
+            bool is_multi = false;
+            for (int i = 0; i < flags.length; i++) {
+                char fc = flags[i];
+                if (fc == 'g') is_global = true;
+                else if (fc == 'i') { is_icase = true; cflags |= RegexCompileFlags.CASELESS; }
+                else if (fc == 'm') { is_multi = true; cflags |= RegexCompileFlags.MULTILINE; }
+            }
+            Regex re;
+            try {
+                re = new Regex (pattern, cflags, RegexMatchFlags.DEFAULT);
+            } catch (RegexError e) {
+                return ctx.throw_error ("SyntaxError", e.message);
+            }
+            var obj = new JSObject (JSClassId.REGEXP, ctx.regexp_proto);
+            obj.regex_val = re;
+            obj.regex_pattern = pattern;
+            obj.regex_flags = flags;
+            obj.set_own_property (ctx.atoms.intern ("source"), JSValue.from_string (pattern), 0);
+            obj.set_own_property (ctx.atoms.intern ("flags"), JSValue.from_string (flags), 0);
+            obj.set_own_property (ctx.atoms.intern ("global"), JSValue.from_bool (is_global), 0);
+            obj.set_own_property (ctx.atoms.intern ("ignoreCase"), JSValue.from_bool (is_icase), 0);
+            obj.set_own_property (ctx.atoms.intern ("multiline"), JSValue.from_bool (is_multi), 0);
+            obj.set_own_property (ctx.atoms.intern ("lastIndex"), JSValue.from_int (0));
+            return JSValue.from_object (obj);
+        }
+
+        private static JSValue js_regexp_test (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.REGEXP) {
+                return ctx.throw_error ("TypeError", "RegExp.prototype.test called on non-RegExp");
+            }
+            var obj = (!) this_val.obj_val;
+            var re = (!) obj.regex_val;
+            string input = arg_at (args, 0).to_js_string ();
+            MatchInfo? mi = null;
+            return JSValue.from_bool (re.match (input, out mi));
+        }
+
+        private static JSValue js_regexp_exec (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.REGEXP) {
+                return ctx.throw_error ("TypeError", "RegExp.prototype.exec called on non-RegExp");
+            }
+            var obj = (!) this_val.obj_val;
+            var re = (!) obj.regex_val;
+            string input = arg_at (args, 0).to_js_string ();
+            MatchInfo? mi = null;
+            if (!re.match (input, out mi) || mi == null) {
+                return JSValue.null_val ();
+            }
+            var info = (!) mi;
+            var arr = JSObject.new_array (ctx.array_proto);
+            int cnt = info.get_match_count ();
+            for (int i = 0; i < cnt; i++) {
+                string? cap = info.fetch (i);
+                arr.set_element (i, (cap != null) ? JSValue.from_string ((!) cap) : JSValue.undefined ());
+            }
+            int spos = 0;
+            int epos = 0;
+            info.fetch_pos (0, out spos, out epos);
+            arr.set_own_property (ctx.atoms.intern ("index"), JSValue.from_int (spos));
+            arr.set_own_property (ctx.atoms.intern ("input"), JSValue.from_string (input));
+            return JSValue.from_object (arr);
+        }
+
+        private static JSValue js_regexp_to_string (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.REGEXP) {
+                return JSValue.from_string ("/(?:)/");
+            }
+            var obj = (!) this_val.obj_val;
+            return JSValue.from_string (@"/$(obj.regex_pattern)/$(obj.regex_flags)");
+        }
+
+        private static JSValue js_str_match (JSContext ctx, JSValue this_val, JSValue[] args) {
+            string s = this_val.to_js_string ();
+            var arg0 = arg_at (args, 0);
+            if (arg0.is_object () && ((!) arg0.obj_val).class_id == JSClassId.REGEXP) {
+                return js_regexp_exec (ctx, arg0, new JSValue[] { JSValue.from_string (s) });
+            }
+            var re_val = js_regexp_ctor (ctx, JSValue.undefined (), new JSValue[] { arg0 });
+            return js_regexp_exec (ctx, re_val, new JSValue[] { JSValue.from_string (s) });
         }
     }
 }

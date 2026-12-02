@@ -44,6 +44,8 @@ namespace PJS {
         public JSClassId class_id = JSClassId.OBJECT;
         public JSObject? proto = null;
         public bool extensible = true;
+        public int obj_id = 0;
+        private static int next_obj_id = 1;
 
         // Property storage indexed by atom ID via GLib.HashTable + insertion order list
         private HashTable<int, JSPropertySlot?> props;
@@ -62,9 +64,22 @@ namespace PJS {
         public JSVarRef[]? var_refs = null;
         public string func_name = "";
 
+        // Map / Set storage (for JSClassId.MAP / JSClassId.SET)
+        public HashTable<string, JSValue?>? map_table = null;
+        public string[]? map_keys = null;
+        public JSValue[]? map_raw_keys = null;
+        public int map_count = 0;
+
+        // RegExp payload (for JSClassId.REGEXP)
+        public Regex? regex_val = null;
+        public string regex_pattern = "";
+        public string regex_flags = "";
+        public int regex_last_index = 0;
+
         public JSObject (JSClassId class_id = JSClassId.OBJECT, JSObject? proto = null) {
             this.class_id = class_id;
             this.proto = proto;
+            this.obj_id = next_obj_id++;
             this.props = new HashTable<int, JSPropertySlot?> (int_hash, int_equal);
             this.prop_cap = 8;
             this.prop_order = new int[prop_cap];
@@ -124,6 +139,9 @@ namespace PJS {
         public JSValue get_property (JSAtomTable atoms, int atom) {
             if (class_id == JSClassId.ARRAY && atom == atoms.atom_length) {
                 return JSValue.from_int (elem_count);
+            }
+            if ((class_id == JSClassId.MAP || class_id == JSClassId.SET) && atom == atoms.intern ("size")) {
+                return JSValue.from_int (map_count);
             }
             JSObject? cur = this;
             while (cur != null) {
@@ -204,6 +222,9 @@ namespace PJS {
         public JSObject number_proto;
         public JSObject boolean_proto;
         public JSObject error_proto;
+        public JSObject map_proto;
+        public JSObject set_proto;
+        public JSObject regexp_proto;
         public JSValue current_exception = JSValue.undefined ();
         public bool has_exception = false;
 
@@ -216,6 +237,9 @@ namespace PJS {
             number_proto = new JSObject (JSClassId.OBJECT, object_proto);
             boolean_proto = new JSObject (JSClassId.OBJECT, object_proto);
             error_proto = new JSObject (JSClassId.OBJECT, object_proto);
+            map_proto = new JSObject (JSClassId.OBJECT, object_proto);
+            set_proto = new JSObject (JSClassId.OBJECT, object_proto);
+            regexp_proto = new JSObject (JSClassId.OBJECT, object_proto);
             global_obj = new JSObject (JSClassId.OBJECT, object_proto);
         }
 

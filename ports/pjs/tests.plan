@@ -21,7 +21,16 @@ namespace PJS {
             }
             var res = VM.exec_bytecode (ctx, (!) bc, null, JSValue.from_object (ctx.global_obj), new JSValue[0]);
             if (res.is_exception ()) {
-                print (@"FAIL [$(name)]: uncaught $(ctx.current_exception.to_js_string ())\n");
+                string ex_str = ctx.current_exception.to_js_string ();
+                if (ctx.current_exception.is_object ()) {
+                    var eo = (!) ctx.current_exception.obj_val;
+                    var en = eo.get_property (ctx.atoms, ctx.atoms.atom_name);
+                    var em = eo.get_property (ctx.atoms, ctx.atoms.atom_message);
+                    if (!en.is_undefined () || !em.is_undefined ()) {
+                        ex_str = @"$(en.to_js_string ()): $(em.to_js_string ())";
+                    }
+                }
+                print (@"FAIL [$(name)]: uncaught $(ex_str)\n");
                 failed++;
                 return;
             }
@@ -81,6 +90,18 @@ namespace PJS {
             // 9. JSON (§24.3)
             check ("json_roundtrip", "let s = JSON.stringify({ ok: true, n: 42, arr: [1, 'two', null] }); let o = JSON.parse(s); o.ok + ',' + o.n + ',' + o.arr[1] + ',' + (o.arr[2] === null)", "true,42,two,true");
             check ("json_syntax_error", "let err = ''; try { JSON.parse('{bad}'); } catch (e) { err = e.name; } err", "SyntaxError");
+
+            // 10. Template Literals (§11.8.6)
+            check ("template_literals", "let name = 'PlanetOS'; let ver = 2 + 5; `Hello ${name} v${ver}!` + '|' + `plain`", "Hello PlanetOS v7!|plain");
+
+            // 11. Map & Set (§23)
+            check ("map_ops", "let m = new Map([['a', 1]]); m.set('b', 2); m.set(42, 'num'); let sum = 0; m.forEach((v, k) => { if (typeof v === 'number') sum += v; }); m.has('b') + ',' + m.get(42) + ',' + m.size + ',' + sum + ',' + m.delete('a') + ',' + m.size", "true,num,3,3,true,2");
+            check ("set_ops", "let s = new Set([1, 2, 2, 3]); s.add('x'); s.delete(2); s.has(1) + ',' + s.has(2) + ',' + s.has('x') + ',' + s.size + ',' + s.values().join(':')", "true,false,true,3,1:3:x");
+
+            // 12. RegExp (§21.2, GLib.Regex with capture groups & alternation)
+            check ("regexp_test_exec", "let re = new RegExp('([a-z]+)-([0-9]+)', 'i'); let m = re.exec('ID: Planet-42!'); re.test('abc-123') + ',' + re.test('nope') + ',' + re.ignoreCase + ',' + m[0] + ',' + m[1] + ',' + m[2] + ',' + m.index", "true,false,true,Planet-42,Planet,42,4");
+            check ("regexp_alt_quant", "let r1 = new RegExp('^(?:foo|bar)-(ab)+$'); r1.test('bar-abab') + ',' + r1.test('baz-ab') + ',' + r1.exec('foo-ab')[1]", "true,false,ab");
+            check ("string_match_re", "let m = 'hello 2026'.match(new RegExp('([0-9]+)')); m[1]", "2026");
 
             print (@"PJS Regression Suite: $(passed) passed, $(failed) failed\n");
             if (failed == 0) {

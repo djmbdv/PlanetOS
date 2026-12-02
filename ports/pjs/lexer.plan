@@ -123,6 +123,9 @@ namespace PJS {
         public double num_val = 0.0;
         public int line = 1;
         public int col = 1;
+        public int end_pos = 0;
+        public int end_line = 1;
+        public int end_col = 1;
         public bool had_newline_before = false;
 
         public Token (TokKind kind, int line, int col, bool nl) {
@@ -310,13 +313,26 @@ namespace PJS {
                 return scan_string (c, tok_line, tok_col, nl);
             }
 
+            // Template Literals (ES7 §11.8.6)
+            if (c == '`') {
+                advance ();
+                return scan_template_part (true, tok_line, tok_col, nl);
+            }
+
             // Punctuators (ES7 §11.7)
             advance ();
             switch (c) {
                 case '(': return new Token (TokKind.LPAREN, tok_line, tok_col, nl);
                 case ')': return new Token (TokKind.RPAREN, tok_line, tok_col, nl);
                 case '{': return new Token (TokKind.LBRACE, tok_line, tok_col, nl);
-                case '}': return new Token (TokKind.RBRACE, tok_line, tok_col, nl);
+                case '}':
+                    {
+                        var rbt = new Token (TokKind.RBRACE, tok_line, tok_col, nl);
+                        rbt.end_pos = pos;
+                        rbt.end_line = line;
+                        rbt.end_col = col;
+                        return rbt;
+                    }
                 case '[': return new Token (TokKind.LBRACKET, tok_line, tok_col, nl);
                 case ']': return new Token (TokKind.RBRACKET, tok_line, tok_col, nl);
                 case ';': return new Token (TokKind.SEMI, tok_line, tok_col, nl);
@@ -397,6 +413,48 @@ namespace PJS {
             }
 
             error_msg = @"Unexpected character at $(tok_line):$(tok_col)";
+            return new Token (TokKind.ERROR, tok_line, tok_col, nl);
+        }
+
+        public Token next_template_continuation () {
+            return scan_template_part (false, line, col, false);
+        }
+
+        private Token scan_template_part (bool is_head, int tok_line, int tok_col, bool nl) {
+            var sb = new StringBuilder ();
+            while (pos < len) {
+                uint8 c = peek ();
+                if (c == '`') {
+                    advance ();
+                    var tok = new Token (is_head ? TokKind.TEMPLATE_NO_SUB : TokKind.TEMPLATE_TAIL, tok_line, tok_col, nl);
+                    tok.text = sb.str;
+                    return tok;
+                }
+                if (c == '$' && peek (1) == '{') {
+                    advance ();
+                    advance ();
+                    var tok = new Token (is_head ? TokKind.TEMPLATE_HEAD : TokKind.TEMPLATE_MID, tok_line, tok_col, nl);
+                    tok.text = sb.str;
+                    return tok;
+                }
+                if (c == '\\') {
+                    advance ();
+                    if (pos >= len) break;
+                    uint8 esc = peek ();
+                    advance ();
+                    if (esc == 'n') sb.append_c ('\n');
+                    else if (esc == 'r') sb.append_c ('\r');
+                    else if (esc == 't') sb.append_c ('\t');
+                    else if (esc == '\\') sb.append_c ('\\');
+                    else if (esc == '`') sb.append_c ('`');
+                    else if (esc == '$') sb.append_c ('$');
+                    else sb.append_c ((char) esc);
+                } else {
+                    advance ();
+                    sb.append_c ((char) c);
+                }
+            }
+            error_msg = @"Unterminated template literal at $(tok_line):$(tok_col)";
             return new Token (TokKind.ERROR, tok_line, tok_col, nl);
         }
 
