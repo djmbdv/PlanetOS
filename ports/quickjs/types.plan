@@ -1816,6 +1816,7 @@ public sealed class JSString : Object {
 public sealed class JSStringRope : Object {
     public uint8[]? _c2v_data = null
     public int _off = 0
+    public int ref_count = 1
     public JSStringRope.at (uint8[]? buf, int off = 0) {
         _c2v_data = buf
         _off = off

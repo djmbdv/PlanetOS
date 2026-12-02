@@ -649,7 +649,7 @@ void JS_MarkContext (JSRuntime[]? rt, JSContext? ctx, _c2v_del_JS_MarkFunc_7f552
     }
     for (i = 0; i < rt[0].class_count; i++) 
     {
-        JS_MarkValue (rt, _c2v_box_JSValue_arr (ctx.class_proto)[(int) (i)], mark_func)
+        JS_MarkValue (rt, (!) _c2v_box_JSValue_arr (ctx.class_proto)[(int) (i)], mark_func)
     }
     JS_MarkValue (rt, ctx.iterator_ctor, mark_func)
     JS_MarkValue (rt, ctx.async_iterator_proto, mark_func)
@@ -1217,7 +1217,7 @@ uint32 __JS_NewAtom (JSRuntime[]? rt, JSString[]? str, int atom_type) {
                     {
                         p = new JSString[1]
                         p[0] = new JSString ()
-                        js_rc (p).ref_count = 1
+                        p[0].ref_count = 1
                         p[0].atom_type = (uint8) __anon_enum_56.JS_ATOM_TYPE_SYMBOL
                         new_array[(int) (0)] = _c2v_box_JSString_obj (p)
                         rt[0].atom_count++
@@ -1249,15 +1249,16 @@ uint32 __JS_NewAtom (JSRuntime[]? rt, JSString[]? str, int atom_type) {
                     }
                     else 
                     {
-                        p = js_malloc_rt (rt, (((28 + ((size_t) (str[0].len << ((uint32) str[0].is_wide_char)))) + ((size_t) 1)) - ((size_t) str[0].is_wide_char)))
-                        if (!(!(!(p != null && p.length > 0)))) {
+                        p = js_alloc_string_rt (rt, (int) str[0].len, (int) str[0].is_wide_char)
+                        if (p == null) {
                             _c2v_goto_state = 2
                             break
                         }
-                        js_rc (p).ref_count = 1
-                        p[0].is_wide_char = str[0].is_wide_char
-                        p[0].len = str[0].len
-                        c_memcpy (p[0].u.str8, str[0].u.str8, (((str[0].len << ((uint32) str[0].is_wide_char)) + ((uint32) 1)) - ((uint32) str[0].is_wide_char)))
+                        if (str[0].is_wide_char != 0) {
+                            for (uint32 _si = 0; _si < str[0].len; _si++) { p[0].u.str16[_si] = str[0].u.str16[_si] }
+                        } else {
+                            c_memcpy (p[0].u.str8, str[0].u.str8, str[0].len + 1)
+                        }
                         js_free_string (rt, str)
                     }
                 }
@@ -1943,29 +1944,36 @@ int JS_NewClass1 (JSRuntime[]? rt, uint32 class_id, JSClassDef[]? class_def, uin
         new_size = max_int ((int) __anon_enum_43.JS_CLASS_INIT_COUNT, max_int ((int) ((class_id + ((uint32) 1))), ((rt[0].class_count * 3) / 2)))
         for (el = rt[0].context_list.next; el != rt[0].context_list; el = el.next) 
         {
-            JSContext? ctx = new JSContext.at (el, -(int) (((size_t) uintptr.from_pointer ((void*) null.link))))
-            JSValue[]? new_tab = null
-            new_tab = js_realloc_rt (rt, (ctx.class_proto != null ? ctx.class_proto._c2v_data : null), (16 * ((size_t) new_size)))
-            if (!(new_tab != null && new_tab.length > 0)) {
-                return -1
+            JSContext? ctx = (JSContext?) el.owner
+            if (ctx == null) continue
+            var cv = (!) ctx
+            // Resize class_proto array for each context
+            var old_cp = _c2v_box_JSValue_arr (cv.class_proto)
+            JSValue[] new_tab = new JSValue[new_size]
+            if (old_cp != null) {
+                var ocp = (!) old_cp
+                for (i = 0; i < rt[0].class_count && i < ocp.length; i++) {
+                    new_tab[i] = (!) ocp[i]
+                }
             }
             for (i = rt[0].class_count; i < new_size; i++) {
                 new_tab[(int) (i)] = _c2v_lit_JSValue_b41849c8 (_c2v_lit_JSValueUnion_692500e0 ((uint64) (((uint32) 0))), (int64) __anon_enum_30.JS_TAG_NULL)
             }
-            ctx.class_proto = _c2v_box_JSValue_obj (new_tab)
+            cv.class_proto = _c2v_box_JSValue_obj (new_tab)
         }
-        new_class_array = js_realloc_rt (rt, (rt[0].class_array != null ? rt[0].class_array._c2v_data : null), (40 * ((size_t) new_size)))
+        // Resize managed JSClass[] array instead of raw byte realloc
+        new_class_array = new JSClass[new_size]
         _off_new_class_array = 0
-        if (!(new_class_array != null && new_class_array.length > 0)) {
-            return -1
+        if (rt[0].class_array != null) {
+            var old_ca = (!) rt[0].class_array
+            for (i = 0; i < rt[0].class_count && i < old_ca.length; i++) {
+                new_class_array[i] = old_ca[i]
+            }
         }
-        _c2v_slice_JSClass (new_class_array, _off_new_class_array + (int) (rt[0].class_count))[0].class_id = 0
-        _c2v_slice_JSClass (new_class_array, _off_new_class_array + (int) (rt[0].class_count))[0].class_name = 0
-        _c2v_slice_JSClass (new_class_array, _off_new_class_array + (int) (rt[0].class_count))[0].finalizer = null
-        _c2v_slice_JSClass (new_class_array, _off_new_class_array + (int) (rt[0].class_count))[0].gc_mark = null
-        _c2v_slice_JSClass (new_class_array, _off_new_class_array + (int) (rt[0].class_count))[0].call = null
-        _c2v_slice_JSClass (new_class_array, _off_new_class_array + (int) (rt[0].class_count))[0].exotic = null
-        rt[0].class_array = _c2v_box_JSClass_obj (new_class_array)
+        for (int _ci = rt[0].class_count; _ci < new_size; _ci++) {
+            new_class_array[_ci] = new JSClass ()
+        }
+        rt[0].class_array = new_class_array
         rt[0].class_count = new_size
     }
     cl = rt[0].class_array[(int) (class_id)]
@@ -2576,7 +2584,7 @@ JSValue JS_NewStringLen (JSContext[]? ctx, uint8[]? buf, size_t buf_len) {
                     return JS_ThrowInternalError (ctx, ("string too long").data)
                 }
                 if (_c2v_goto_state != 0) break;
-                if (p == p_end && _off_p == _off_p_end) 
+                if (_off_p == _off_p_end) 
                 {
                     return js_new_string8_len (ctx, buf, (int) buf_len)
                 }
@@ -2837,7 +2845,7 @@ string JS_ToCStringLen2 (JSContext[]? ctx, size_t[]? plen, JSValue val1, int ces
         }
         if (_c2v_goto_state == 0) break;
     }
-    return null
+    return ""
 }
 
 // c2vala-ptrs: ctx_obj[PLAIN]=>T? str_obj[PLAIN]=>T?
@@ -2845,7 +2853,7 @@ string JS_ToCStringLen2 (JSContext[]? ctx, size_t[]? plen, JSValue val1, int ces
 uint8[]? JS_ToCStringNZ (JSContext[]? ctx, JSValue val1) {
     size_t[] len = new size_t[1]
     uint8[]? str = c_str_to_bytes (JS_ToCStringLen (ctx, len, val1))
-    if ((str != null && str.length > 0) && (((size_t) c_strlen ((string) str)) != len[0])) 
+    if ((str != null && str.length > 0) && (((size_t) c_strlen_bytes (str, 0)) != len[0])) 
     {
         JS_FreeCString (ctx, str)
         JS_ThrowRangeError (ctx, ("string contains embedded null character").data)
@@ -2857,12 +2865,7 @@ uint8[]? JS_ToCStringNZ (JSContext[]? ctx, JSValue val1) {
 // c2vala-ptrs: ctx_obj[PLAIN]=>T? ptr_ptr[ARITH|CAST|NULL->JSString]=>JSString.at p_obj[PLAIN]=>T?
 [Wrap]
 void JS_FreeCString (JSContext[]? ctx, uint8[]? ptr) {
-    JSString? p = null
-    if (!(ptr != null && ptr.length > 0)) {
-        return;
-    }
-    p = new JSString.at (ptr, -(int) (((size_t) null.u)))
-    JS_FreeValue (ctx, _c2v_lit_JSValue_b41849c8 (_c2v_lit_JSValueUnion_c371f218 (p), (int64) __anon_enum_30.JS_TAG_STRING))
+    // Managed GC handles CString lifetime
 }
 
 // c2vala-ptrs: src1_cur[IDX|ARITH]=>(T[],int) src2_buf[IDX]=>uint8[](ro)
@@ -2926,7 +2929,7 @@ int js_string_eq (JSContext[]? ctx, JSString[]? p1, JSString[]? p2) {
     if (p1[0].len != p2[0].len) {
         return ((int) __anon_enum_1.FALSE)
     }
-    if (p1 == p2) {
+    if (p1[0] == p2[0]) {
         return ((int) __anon_enum_1.TRUE)
     }
     return (int) (((js_string_memcmp (p1, 0, p2, 0, (int) (p1[0].len)) == 0)) ? 1 : 0)
@@ -2960,7 +2963,9 @@ int js_string_compare (JSContext[]? ctx, JSString[]? p1, JSString[]? p2) {
 void copy_str16 (uint16[]? dst, JSString[]? p, int offset, int len) {
     if (p[0].is_wide_char != 0) 
     {
-        c_memcpy (dst, c_u16_arr_to_bytes (_c2v_slice_uint16 (p[0].u.str16, ((int) (offset)))), (len * 2))
+        for (int _ci = 0; _ci < len; _ci++) {
+            dst[_ci] = p[0].u.str16[offset + _ci]
+        }
     }
     else 
     {
@@ -2998,7 +3003,7 @@ JSValue JS_ConcatString1 (JSContext[]? ctx, JSString[]? p1, JSString[]? p2) {
         copy_str16 (p[0].u.str16, p1, 0, (int) (p1[0].len))
         copy_str16 (_c2v_slice_uint16 (p[0].u.str16, ((int) (p1[0].len))), p2, 0, (int) (p2[0].len))
     }
-    return _c2v_lit_JSValue_b41849c8 (_c2v_lit_JSValueUnion_c371f218 (p), (int64) __anon_enum_30.JS_TAG_STRING)
+    return _qjs_val_obj (p[0], (int64) __anon_enum_30.JS_TAG_STRING)
 }
 
 // c2vala-ptrs: ctx_obj[PLAIN]=>T? p1_obj[DEREF|WR|ARROW]=>T? p2_obj[DEREF|ARROW]=>T?
@@ -3006,12 +3011,12 @@ JSValue JS_ConcatString1 (JSContext[]? ctx, JSString[]? p1, JSString[]? p2) {
 int JS_ConcatStringInPlace (JSContext[]? ctx, JSString[]? p1, JSValue op2) {
     if (((int32) op2.tag) == ((int) __anon_enum_30.JS_TAG_STRING)) 
     {
-        JSString? p2 = new JSString.at (op2.u.ptr, 0)
+        JSString? p2 = (JSString?) op2.u.obj
         size_t size1 = 0
-        if (p2.len == ((uint32) 0)) {
+        if (p2 == null || ((!) p2).len == ((uint32) 0)) {
             return ((int) __anon_enum_1.TRUE)
         }
-        if ((js_rc (p1).ref_count != 1) || (((int) p1[0].atom_type) != 0)) {
+        if ((p1[0].ref_count != 1) || (((int) p1[0].atom_type) != 0)) {
             return ((int) __anon_enum_1.FALSE)
         }
         size1 = js_malloc_usable_size (ctx, p1)
@@ -3021,7 +3026,9 @@ int JS_ConcatStringInPlace (JSContext[]? ctx, JSString[]? p1, JSValue op2) {
             {
                 if (p2.is_wide_char != 0) 
                 {
-                    c_memcpy (_c2v_slice_uint16 (p1[0].u.str16, ((int) (p1[0].len))), c_u16_arr_to_bytes (p2.u.str16), (p2.len << ((uint32) 1)))
+                    for (uint32 _wi = 0; _wi < p2.len; _wi++) {
+                        p1[0].u.str16[(int) (p1[0].len + _wi)] = p2.u.str16[(int) _wi]
+                    }
                     p1[0].len += p2.len
                     return ((int) __anon_enum_1.TRUE)
                 }
@@ -3225,7 +3232,7 @@ JSValue js_linearize_string_rope (JSContext[]? ctx, JSValue rope) {
                 }
                 if (_c2v_goto_state != 0) break;
                 ret = string_buffer_end (b)
-                if (js_rc (r).ref_count > 1) 
+                if (r[0].ref_count > 1) 
                 {
                     JS_FreeValue (ctx, r[0].left)
                     JS_FreeValue (ctx, r[0].right)
@@ -3261,14 +3268,14 @@ JSValue js_new_string_rope (JSContext[]? ctx, JSValue op1, JSValue op2) {
             do {
                 if (((int32) op1.tag) == ((int) __anon_enum_30.JS_TAG_STRING)) 
                 {
-                    JSString? p1 = new JSString.at (op1.u.ptr, 0)
+                    JSString? p1 = (JSString?) op1.u.obj
                     len = p1.len
                     is_wide_char = (int) p1.is_wide_char
                     depth = 0
                 }
                 else 
                 {
-                    JSStringRope? r1 = new JSStringRope.at (op1.u.ptr, 0)
+                    JSStringRope? r1 = (JSStringRope?) op1.u.obj
                     len = r1.len
                     is_wide_char = (int) r1.is_wide_char
                     depth = (int) r1.depth
@@ -3276,13 +3283,13 @@ JSValue js_new_string_rope (JSContext[]? ctx, JSValue op1, JSValue op2) {
                 if (_c2v_goto_state != 0) break;
                 if (((int32) op2.tag) == ((int) __anon_enum_30.JS_TAG_STRING)) 
                 {
-                    JSString? p2 = new JSString.at (op2.u.ptr, 0)
+                    JSString? p2 = (JSString?) op2.u.obj
                     len += p2.len
                     is_wide_char |= (int) p2.is_wide_char
                 }
                 else 
                 {
-                    JSStringRope? r2 = new JSStringRope.at (op2.u.ptr, 0)
+                    JSStringRope? r2 = (JSStringRope?) op2.u.obj
                     len += r2.len
                     is_wide_char |= (int) r2.is_wide_char
                     depth = max_int (depth, (int) r2.depth)
@@ -3295,19 +3302,15 @@ JSValue js_new_string_rope (JSContext[]? ctx, JSValue op1, JSValue op2) {
                     break
                 }
                 if (_c2v_goto_state != 0) break;
-                r = js_malloc (ctx, 40)
-                if (!(r != null && r.length > 0)) {
-                    _c2v_goto_state = 1
-                    break
-                }
-                if (_c2v_goto_state != 0) break;
-                js_rc (r).ref_count = 1
+                r = new JSStringRope[1]
+                r[0] = new JSStringRope ()
+                r[0].ref_count = 1
                 r[0].len = len
                 r[0].is_wide_char = (uint8) is_wide_char
                 r[0].depth = (uint8) ((depth + 1))
                 r[0].left = op1
                 r[0].right = op2
-                res = _c2v_lit_JSValue_b41849c8 (_c2v_lit_JSValueUnion_c371f218 (r), (int64) __anon_enum_30.JS_TAG_STRING_ROPE)
+                res = _qjs_val_obj (r[0], (int64) __anon_enum_30.JS_TAG_STRING_ROPE)
                 if (((int) r[0].depth) > 60) 
                 {
                     JSValue res2 = new JSValue ()
@@ -3353,7 +3356,7 @@ int js_rebalancee_string_rope_rec (JSContext[]? ctx, JSValue[]? buckets, JSValue
         i = (uint32) 0
         while (len >= rope_bucket_len[(int) ((i + ((uint32) 1)))]) 
         {
-            b = buckets[(int) (i)]
+            b = (!) buckets[(int) (i)]
             if (!(JS_IsNull (b) != 0)) 
             {
                 buckets[(int) (i)] = _c2v_lit_JSValue_b41849c8 (_c2v_lit_JSValueUnion_692500e0 ((uint64) (((uint32) 0))), (int64) __anon_enum_30.JS_TAG_NULL)
@@ -3382,9 +3385,9 @@ int js_rebalancee_string_rope_rec (JSContext[]? ctx, JSValue[]? buckets, JSValue
         {
             a = JS_DupValue (ctx, val)
         }
-        while (!(JS_IsNull (buckets[(int) (i)]) != 0)) 
+        while (!(JS_IsNull ((!) buckets[(int) (i)]) != 0)) 
         {
-            a = js_new_string_rope (ctx, buckets[(int) (i)], a)
+            a = js_new_string_rope (ctx, (!) buckets[(int) (i)], a)
             buckets[(int) (i)] = _c2v_lit_JSValue_b41849c8 (_c2v_lit_JSValueUnion_692500e0 ((uint64) (((uint32) 0))), (int64) __anon_enum_30.JS_TAG_NULL)
             if (JS_IsException (a) != 0) {
                 return -1
@@ -3583,10 +3586,7 @@ int init_shape_hash (JSRuntime[]? rt) {
     rt[0].shape_hash_bits = 4
     rt[0].shape_hash_size = (1 << rt[0].shape_hash_bits)
     rt[0].shape_hash_count = 0
-    rt[0].shape_hash = js_mallocz_rt (rt, (8 * ((size_t) rt[0].shape_hash_size)))
-    if (!(rt[0].shape_hash != null)) {
-        return -1
-    }
+    rt[0].shape_hash = new JSShape[rt[0].shape_hash_size]
     return 0
 }
 
@@ -3603,11 +3603,9 @@ uint32 get_shape_hash (uint32 h, int hash_bits) {
 // c2vala-ptrs: proto_obj[PLAIN]=>T?
 [Wrap]
 uint32 shape_initial_hash (JSObject? proto) {
-    uint32 h = 0
-    h = shape_hash ((uint32) 1, (uint32) ((uint64) uintptr.from_pointer ((void*) proto)))
-    if (8 > ((size_t) 4)) {
-        h = shape_hash (h, (uint32) ((((uint64) proto) >> ((uint64) 32))))
-    }
+    uint64 addr = (uint64) uintptr.from_pointer ((void*) proto)
+    uint32 h = shape_hash ((uint32) 1, (uint32) addr)
+    h = shape_hash (h, (uint32) (addr >> ((uint64) 32)))
     return h
 }
 
@@ -3621,10 +3619,7 @@ int resize_shape_hash (JSRuntime[]? rt, int new_shape_hash_bits) {
     JSShape? sh = null
     JSShape? sh_next = null
     new_shape_hash_size = (1 << new_shape_hash_bits)
-    new_shape_hash = js_mallocz_rt (rt, (8 * ((size_t) new_shape_hash_size)))
-    if (!(new_shape_hash != null && new_shape_hash.length > 0)) {
-        return -1
-    }
+    new_shape_hash = new JSShape[new_shape_hash_size]
     for (i = 0; i < rt[0].shape_hash_size; i++) 
     {
         for (sh = rt[0].shape_hash[(int) (i)]; sh != null; sh = sh_next) 
@@ -3635,7 +3630,6 @@ int resize_shape_hash (JSRuntime[]? rt, int new_shape_hash_bits) {
             new_shape_hash[(int) (h)] = sh
         }
     }
-    js_free_rt (rt, rt[0].shape_hash)
     rt[0].shape_hash_bits = new_shape_hash_bits
     rt[0].shape_hash_size = new_shape_hash_size
     rt[0].shape_hash = new_shape_hash
