@@ -238,9 +238,11 @@ namespace GLib {
         }
 
         public int index_of (uint8 b) {
-            for (size_t i = 0; i < len; i++) {
-                if (buf[(int) (off + i)] == b)
-                    return (int) i;
+            @(uint8[] view = buf, (int) off) {
+                for (size_t i = 0; i < len; i++) {
+                    if (view[(int) i] == b)
+                        return (int) i;
+                }
             }
             return -1;
         }
@@ -258,7 +260,10 @@ namespace GLib {
                 return 0;
             size_t avail = (size_t) dst.length - dst_off;
             size_t n = (len > avail) ? avail : len;
-            Memory.copy_bytes (dst, dst_off, buf, off, n);
+            @(uint8[] view = buf, (int) off) {
+                for (size_t i = 0; i < n; i++)
+                    dst[(int) dst_off + (int) i] = view[(int) i];
+            }
             return n;
         }
     }

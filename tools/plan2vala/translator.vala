@@ -303,6 +303,12 @@ namespace Plan2Vala {
                         is_init = brace_is_init[brace_is_init.length - 1];
                         brace_is_init.remove_index (brace_is_init.length - 1);
                     }
+                    if (!is_init && sb.str.length > 0
+                        && !sb.str.has_suffix (";\n")
+                        && !sb.str.has_suffix ("{\n")
+                        && !sb.str.has_suffix ("}\n")) {
+                        sb.append (";\n");
+                    }
                     if (!is_init && defer_stack.length > 0) {
                         emit_defers (sb, defer_stack, defer_err_stack, defer_stack.length - 1, false);
                         defer_stack.remove_index (defer_stack.length - 1);
@@ -384,6 +390,12 @@ namespace Plan2Vala {
                                 view_ptr_vars.set (vname, true);
                             }
                             emit_range_ex (sb, close_p + 2, close_b, defer_stack, defer_err_stack, brace_is_init);
+                            if (!sb.str.has_suffix (";\n")
+                                && !sb.str.has_suffix (";\n}\n")
+                                && !sb.str.has_suffix ("}\n")
+                                && !sb.str.has_suffix ("{\n")) {
+                                sb.append (";");
+                            }
                             if (!is_arr)
                                 view_ptr_vars.remove (vname);
                             sb.append ("\n}\n");

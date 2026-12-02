@@ -921,6 +921,11 @@ namespace Planc {
             code.u8 (0x48); code.u8 (0x8D); code.u8 (0x44); code.u8 (0xC8); code.u8 (0x10);
         }
 
+        // lea rax, [rax + rcx]               48 8D 04 08
+        public void lea_rax_rax_rcx_1 () {
+            code.u8 (0x48); code.u8 (0x8D); code.u8 (0x04); code.u8 (0x08);
+        }
+
         // lea rax, [rax + rcx + 16]          48 8D 44 08 10
         public void lea_rax_rax_rcx_1_16 () {
             code.u8 (0x48); code.u8 (0x8D); code.u8 (0x44); code.u8 (0x08); code.u8 (0x10);
@@ -1024,9 +1029,24 @@ namespace Planc {
             code.u8 (0x48); code.u8 (0x8D); code.u8 (0x44); code.u8 (0x48); code.u8 (0x10);
         }
 
+        // lea rax, [rax + rcx*2]              48 8D 44 48 00
+        public void lea_rax_rax_rcx_2 () {
+            code.u8 (0x48); code.u8 (0x8D); code.u8 (0x44); code.u8 (0x48); code.u8 (0x00);
+        }
+
         // lea rax, [rax + rcx*4 + 16]        48 8D 44 88 10
         public void lea_rax_rax_rcx_4_16 () {
             code.u8 (0x48); code.u8 (0x8D); code.u8 (0x44); code.u8 (0x88); code.u8 (0x10);
+        }
+
+        // lea rax, [rax + rcx*4]              48 8D 44 88 00
+        public void lea_rax_rax_rcx_4 () {
+            code.u8 (0x48); code.u8 (0x8D); code.u8 (0x44); code.u8 (0x88); code.u8 (0x00);
+        }
+
+        // lea rax, [rax + rcx*8]              48 8D 44 C8 00
+        public void lea_rax_rax_rcx_8 () {
+            code.u8 (0x48); code.u8 (0x8D); code.u8 (0x44); code.u8 (0xC8); code.u8 (0x00);
         }
 
         // mov esi, imm32                     BE + imm32

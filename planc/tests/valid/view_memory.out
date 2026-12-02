@@ -1,0 +1,5 @@
+view_ints_length=8
+view_int_bytes=42 0 249 255
+view_struct=128
+view_words_length=12
+view_offset_bytes=52 18

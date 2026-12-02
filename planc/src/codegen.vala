@@ -4233,11 +4233,20 @@ namespace Planc {
 
         private int view_len_slot_of (Expr e) {
             if (e is VarRef) {
-                int idx = lookup (((VarRef) e).name);
+                string name = ((VarRef) e).name;
+                int idx = lookup (name);
                 if (idx >= 0 && local_view_len_slots[idx] >= 0)
                     return local_view_len_slots[idx];
             }
             return -1;
+        }
+
+        private bool is_view_array_expr (Expr e) {
+            if (!(e is VarRef))
+                return false;
+            string name = ((VarRef) e).name;
+            int idx = lookup (name);
+            return idx >= 0 && local_is_view[idx] && local_types[idx] == ValaType.ARRAY;
         }
 
         private void emit_bounds_check_target (Expr target, int line, int col) {
@@ -4245,6 +4254,7 @@ namespace Planc {
             if (vls >= 0) {
                 emitter.push_rax ();
                 emitter.load_local (vls);
+                emitter.load_rax_disp (8);
                 emitter.cmp_rax_rcx ();
                 emitter.pop_rax ();
                 emit_bounds_branch_at (BranchKind.JA, line, col);
@@ -6330,11 +6340,17 @@ namespace Planc {
                 if (vs.target_is_array) {
                     push_local (vs.var_name, ValaType.ARRAY, vs.target_type_name, v_slot, true);
                     var v_len_slot = next_var_slot++;
-                    local_view_len_slots[view_mark] = v_len_slot;
+                    int view_idx = lookup (vs.var_name);
+                    if (view_idx >= 0) {
+                        local_view_len_slots[view_idx] = v_len_slot;
+                        local_is_view[view_idx] = true;
+                    }
                 } else {
                     push_local (vs.var_name, ValaType.STRUCT, strip_null (vs.target_type_name), v_slot, true, true);
+                    int view_idx = lookup (vs.var_name);
+                    if (view_idx >= 0)
+                        local_is_view[view_idx] = true;
                 }
-                local_is_view[view_mark] = true;
                 prepare_stmt (vs.body, ref struct_temps, ref ref_temps);
                 deactivate_from (view_mark);
             } else if (s is ExprStatement) {
@@ -8813,6 +8829,39 @@ namespace Planc {
             }
         }
 
+        // rax = direct element address for a zero-copy view.
+        private void emit_view_packed_load (int kind) {
+            emitter.mov_rdx_rax ();
+            switch (kind) {
+                case ElemLayout.U8:
+                    emitter.load_rdx_byte_to_zx_rax ();
+                    break;
+                case ElemLayout.I8:
+                    emitter.load_rdx_byte_to_zx_rax ();
+                    emitter.sign_extend_rax (8);
+                    break;
+                case ElemLayout.U16:
+                    emitter.load_rdx_word_to_zx_rax ();
+                    break;
+                case ElemLayout.I16:
+                    emitter.load_rdx_word_to_zx_rax ();
+                    emitter.sign_extend_rax (16);
+                    break;
+                case ElemLayout.U32:
+                    emitter.load_rdx_dword_to_zx_rax ();
+                    break;
+                case ElemLayout.I32:
+                    emitter.load_rdx_dword_to_zx_rax ();
+                    emitter.sign_extend_rax (32);
+                    break;
+                default:
+                    emitter.code.u8 (0x48);
+                    emitter.code.u8 (0x8B);
+                    emitter.code.u8 (0x02);
+                    break;
+            }
+        }
+
         private void coerce_byte_array_literal (Expr? e, ValaType expected_t, string expected_tname) {
             if (e == null || !(e is ArrayLiteralExpr) || expected_t != ValaType.ARRAY)
                 return;
@@ -9408,6 +9457,28 @@ namespace Planc {
                 default:
                     emitter.imul_rcx_imm ((int32) stride);
                     emitter.lea_rax_rax_rcx_1_16 ();
+                    break;
+            }
+        }
+
+        // rax = zero-copy view data pointer, rcx = index -> rax = element address.
+        private void emit_view_index_elem_addr (int stride) {
+            switch (stride) {
+                case 1:
+                    emitter.lea_rax_rax_rcx_1 ();
+                    break;
+                case 2:
+                    emitter.lea_rax_rax_rcx_2 ();
+                    break;
+                case 4:
+                    emitter.lea_rax_rax_rcx_4 ();
+                    break;
+                case 8:
+                    emitter.lea_rax_rax_rcx_8 ();
+                    break;
+                default:
+                    emitter.imul_rcx_imm ((int32) stride);
+                    emitter.lea_rax_rax_rcx_1 ();
                     break;
             }
         }
@@ -14076,7 +14147,34 @@ namespace Planc {
                 } else if (bounds_check && !cg_bce_is_safe (ia.target, ia.index)) {
                     emit_bounds_check_target (ia.target, ia.line, ia.column);
                 }
-                if (elem_kind != ElemLayout.SLOT) {
+                bool is_view = (!is_ga && is_view_array_expr (ia.target));
+                if (is_view) {
+                    int view_stride = elem_kind != ElemLayout.SLOT
+                        ? packed_stride (elem_kind)
+                        : elem_stride_bytes (et, et_name);
+                    emit_view_index_elem_addr (view_stride);
+                    if (elem_kind != ElemLayout.SLOT) {
+                        emit_packed_elem_store (elem_kind, ia.op, ia.value);
+                    } else if (et == ValaType.FLOAT) {
+                        emitter.push_rax ();
+                        push_depth++;
+                        gen_expr (ia.value);
+                        emitter.movq_rax_xmm (0);
+                        emitter.pop_rcx ();
+                        push_depth--;
+                        emitter.store_rcx_disp_dword_eax (0);
+                    } else if (et == ValaType.DOUBLE) {
+                        emitter.push_rax ();
+                        push_depth++;
+                        gen_expr (ia.value);
+                        emitter.movq_rax_xmm (0);
+                        emitter.pop_rcx ();
+                        push_depth--;
+                        emitter.store_rcx_disp_rax (0);
+                    } else {
+                        emit_field_store (et, et_name, ia.op, ia.value);
+                    }
+                } else if (elem_kind != ElemLayout.SLOT) {
                     emit_index_elem_addr (packed_stride (elem_kind));
                     emit_packed_elem_store (elem_kind, ia.op, ia.value);
                 } else {
@@ -14122,7 +14220,9 @@ namespace Planc {
                 ValaType src_et = ValaType.INT;
                 string src_etn = "";
                 parse_array_elem (st_name, out src_et, out src_etn);
-                if (is_ref_type (src_et) || (is_struct_elem (src_et, src_etn) && struct_has_string (program.find_struct (strip_null (src_etn)))))
+                unowned var src_sd = is_struct_elem (src_et, src_etn)
+                    ? program.find_struct (strip_null (src_etn)) : null;
+                if (is_ref_type (src_et) || (src_sd != null && struct_has_string (src_sd)))
                     throw new SemanticError.TYPE_MISMATCH (
                         @"'@' view source must be a POD array without references at $(vs.line):$(vs.column)");
                 int src_stride = elem_stride_bytes (src_et, src_etn);
@@ -14143,7 +14243,7 @@ namespace Planc {
                     if (dst_sd == null)
                         throw new SemanticError.TYPE_MISMATCH (
                             @"unknown struct '$(dst_etn)' in '@' view at $(vs.line):$(vs.column)");
-                    if (struct_has_string (dst_sd))
+                    if (struct_has_string ((!) dst_sd))
                         throw new SemanticError.TYPE_MISMATCH (
                             @"'@' view struct '$(dst_sd.name)' cannot contain references at $(vs.line):$(vs.column)");
                 } else if (!vs.target_is_array) {
@@ -14154,8 +14254,12 @@ namespace Planc {
 
                 var view_mark = locals.length;
                 var src_slot = next_var_slot++;
-                var ptr_slot = next_var_slot++;
-                var len_slot = vs.target_is_array ? (next_var_slot++) : -1;
+                var hdr_slot = vs.target_is_array ? next_var_slot++ : -1;
+                var len_slot = vs.target_is_array ? hdr_slot + 1 : -1;
+                var ptr_slot = vs.target_is_array ? hdr_slot + 3 : next_var_slot++;
+                var hdr_addr_slot = vs.target_is_array ? hdr_slot + 4 : -1;
+                if (vs.target_is_array)
+                    next_var_slot += 4;
 
                 gen_expr (vs.source_expr);
                 emit_null_check_if_nullable_at (st, st_name, vs.line, vs.column);
@@ -14189,8 +14293,6 @@ namespace Planc {
                     emitter.load_local (src_slot);
                     emitter.add_rax_imm (16);
                     emitter.add_rax_rcx ();
-                    if (vs.target_is_array)
-                        emitter.sub_rax_imm (16);
                     emitter.store_local (ptr_slot);
                     emitter.pop_rax ();
                     push_depth--;
@@ -14199,6 +14301,8 @@ namespace Planc {
                     push_depth++;
                     emitter.load_local (src_slot);
                     if (!vs.target_is_array)
+                        emitter.add_rax_imm (16);
+                    else
                         emitter.add_rax_imm (16);
                     emitter.store_local (ptr_slot);
                     emitter.pop_rax ();
@@ -14212,8 +14316,18 @@ namespace Planc {
                         emitter.div_rcx ();
                     }
                     emitter.store_local (len_slot);
+                    emitter.lea_rax_rbp_disp (struct_base_disp (hdr_slot, 3));
+                    emitter.store_local (hdr_addr_slot);
                     push_local (vs.var_name, ValaType.ARRAY, vs.target_type_name, ptr_slot, true);
-                    local_view_len_slots[view_mark] = len_slot;
+                    int view_idx = lookup (vs.var_name);
+                    if (view_mark >= 0 && view_mark < local_view_len_slots.length) {
+                        local_view_len_slots[view_mark] = hdr_addr_slot;
+                        local_is_view[view_mark] = true;
+                    }
+                    if (view_idx >= 0) {
+                        local_view_len_slots[view_idx] = hdr_addr_slot;
+                        local_is_view[view_idx] = true;
+                    }
                 } else {
                     need_bounds_panic = true;
                     emitter.mov_rcx_imm ((uint64) dst_stride);
@@ -14221,7 +14335,9 @@ namespace Planc {
                     emitter.branch (BranchKind.JB, bounds_panic_label);
                     push_local (vs.var_name, ValaType.STRUCT, strip_null (vs.target_type_name), ptr_slot, true, true);
                 }
-                local_is_view[view_mark] = true;
+                int view_idx = lookup (vs.var_name);
+                if (view_idx >= 0)
+                    local_is_view[view_idx] = true;
 
                 int pin_idx = -1;
                 if (vs.source_expr is VarRef)
@@ -16493,6 +16609,7 @@ namespace Planc {
                     int vls = view_len_slot_of (m.target);
                     if (vls >= 0) {
                         emitter.load_local (vls);
+                        emitter.load_rax_disp (8);
                         return;
                     }
                     gen_expr (m.target);
@@ -16697,7 +16814,40 @@ namespace Planc {
                         ValaType arr_et = ValaType.INT;
                         string arr_etn = "";
                         parse_array_elem (tt_name, out arr_et, out arr_etn);
-                        if (is_struct_elem (arr_et, arr_etn)) {
+                        if (is_view_array_expr (ix.target)) {
+                            int view_stride = elem_stride_bytes (arr_et, arr_etn);
+                            if (is_struct_elem (arr_et, arr_etn)) {
+                                int nsl = type_slots (ValaType.STRUCT, strip_null (arr_etn));
+                                if (ix.temp_slot < 0)
+                                    throw new SemanticError.TYPE_MISMATCH (
+                                        @"internal: struct view element without a temp slot at $(ix.line):$(ix.column)");
+                                emit_view_index_elem_addr (view_stride);
+                                emitter.lea_rcx_rbp_disp (struct_base_disp (ix.temp_slot, nsl));
+                                copy_struct_rax_to_rcx (nsl);
+                                emitter.lea_rax_rbp_disp (struct_base_disp (ix.temp_slot, nsl));
+                            } else if (arr_et == ValaType.FLOAT) {
+                                emit_view_index_elem_addr (4);
+                                emitter.mov_rdx_rax ();
+                                emitter.load_rdx_dword_to_zx_rax ();
+                                emitter.movq_xmm_rax (0);
+                            } else if (arr_et == ValaType.DOUBLE) {
+                                emit_view_index_elem_addr (8);
+                                emitter.mov_rdx_rax ();
+                                emitter.code.u8 (0x48);
+                                emitter.code.u8 (0x8B);
+                                emitter.code.u8 (0x02);
+                                emitter.movq_xmm_rax (0);
+                            } else {
+                                int arr_kind = (arr_et == ValaType.INT)
+                                    ? packed_kind (tt_name) : ElemLayout.SLOT;
+                                if (arr_kind == ElemLayout.SLOT)
+                                    arr_kind = ElemLayout.U8;
+                                emit_view_index_elem_addr (view_stride);
+                                emit_view_packed_load (arr_kind);
+                                if (arr_et == ValaType.INT)
+                                    emit_int_narrow (arr_etn);
+                            }
+                        } else if (is_struct_elem (arr_et, arr_etn)) {
                             // The element is inline in the slab: copy its slots
                             // into the reserved stack temp and hand out that
                             // address, so `P a = arr[i]` and `f (arr[i])` see a
