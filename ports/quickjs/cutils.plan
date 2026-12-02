@@ -1,0 +1,1224 @@
+namespace QuickJS {
+
+// c2vala-ptrs: dest_ptr[WR]=>C2VPtr src_ptr[PLAIN]=>C2VPtr
+[Wrap]
+void memcpy_no_ub (uint8[]? dest, uint8[]? src, size_t n) {
+    if (n != 0) {
+        c_memcpy_off (dest, 0, src, 0, (size_t) (n))
+    }
+}
+
+[Wrap]
+int max_int (int a, int b) {
+    if (a > b) {
+        return a
+    }
+    else {
+        return b
+    }
+}
+
+[Wrap]
+int min_int (int a, int b) {
+    if (a < b) {
+        return a
+    }
+    else {
+        return b
+    }
+}
+
+[Wrap]
+uint32 max_uint32 (uint32 a, uint32 b) {
+    if (a > b) {
+        return a
+    }
+    else {
+        return b
+    }
+}
+
+[Wrap]
+uint32 min_uint32 (uint32 a, uint32 b) {
+    if (a < b) {
+        return a
+    }
+    else {
+        return b
+    }
+}
+
+[Wrap]
+int64 max_int64 (int64 a, int64 b) {
+    if (a > b) {
+        return a
+    }
+    else {
+        return b
+    }
+}
+
+[Wrap]
+int64 min_int64 (int64 a, int64 b) {
+    if (a < b) {
+        return a
+    }
+    else {
+        return b
+    }
+}
+
+[Wrap]
+int clz32 (uint32 a) {
+    return c_clz32 ((uint32) (a))
+}
+
+[Wrap]
+int clz64 (uint64 a) {
+    return c_clz64 ((uint64) (a))
+}
+
+[Wrap]
+int ctz32 (uint32 a) {
+    return c_ctz32 ((uint32) (a))
+}
+
+[Wrap]
+int ctz64 (uint64 a) {
+    return c_ctz64 ((uint64) (a))
+}
+
+// c2vala-ptrs: tab_ptr[DEREF|CAST|ARROW->packed_u64]=>packed_u64.at
+[Wrap]
+uint64 get_u64 (uint8[]? tab) {
+    return new packed_u64.at (tab, 0).v
+}
+
+// c2vala-ptrs: tab_ptr[DEREF|CAST|ARROW->packed_u64]=>packed_u64.at
+[Wrap]
+int64 get_i64 (uint8[]? tab) {
+    return ((int64) (new packed_u64.at (tab, 0).v))
+}
+
+// c2vala-ptrs: tab_ptr[DEREF|CAST|WR|ARROW->packed_u64]=>packed_u64.at
+[Wrap]
+void put_u64 (uint8[]? tab, uint64 val) {
+    var _c2v_cast_0 = new packed_u64.at (tab, 0)
+    _c2v_cast_0.v = val
+}
+
+// c2vala-ptrs: tab_ptr[DEREF|CAST|ARROW->packed_u32]=>packed_u32.at
+[Wrap]
+uint32 get_u32 (uint8[]? tab) {
+    return new packed_u32.at (tab, 0).v
+}
+
+// c2vala-ptrs: tab_ptr[DEREF|CAST|ARROW->packed_u32]=>packed_u32.at
+[Wrap]
+int32 get_i32 (uint8[]? tab) {
+    return ((int32) (new packed_u32.at (tab, 0).v))
+}
+
+// c2vala-ptrs: tab_ptr[DEREF|CAST|WR|ARROW->packed_u32]=>packed_u32.at
+[Wrap]
+void put_u32 (uint8[]? tab, uint32 val) {
+    var _c2v_cast_0 = new packed_u32.at (tab, 0)
+    _c2v_cast_0.v = val
+}
+
+// c2vala-ptrs: tab_ptr[DEREF|CAST|ARROW->packed_u16]=>packed_u16.at
+[Wrap]
+uint32 get_u16 (uint8[]? tab) {
+    return (uint32) (new packed_u16.at (tab, 0).v)
+}
+
+// c2vala-ptrs: tab_ptr[DEREF|CAST|ARROW->packed_u16]=>packed_u16.at
+[Wrap]
+int32 get_i16 (uint8[]? tab) {
+    return (int32) (((int16) (new packed_u16.at (tab, 0).v)))
+}
+
+// c2vala-ptrs: tab_ptr[DEREF|CAST|WR|ARROW->packed_u16]=>packed_u16.at
+[Wrap]
+void put_u16 (uint8[]? tab, uint16 val) {
+    var _c2v_cast_0 = new packed_u16.at (tab, 0)
+    _c2v_cast_0.v = val
+}
+
+// c2vala-ptrs: tab_obj[DEREF]=>T?
+[Wrap]
+uint32 get_u8 (uint8[]? tab) {
+    return (uint32) (tab[0])
+}
+
+// c2vala-ptrs: tab_obj[DEREF]=>T?
+[Wrap]
+int32 get_i8 (uint8[]? tab) {
+    return (int32) (((int8) (tab[0])))
+}
+
+// c2vala-ptrs: tab_buf[DEREF|WR]=>uint8[]
+[Wrap]
+void put_u8 (uint8[]? tab, uint8 val) {
+    tab[0] = val
+}
+
+[Wrap]
+uint16 bswap16 (uint16 x) {
+    return (uint16) (((((int) x) >> 8) | (((int) x) << 8)))
+}
+
+[Wrap]
+uint32 bswap32 (uint32 v) {
+    return (((((v & ((uint32) 0xff000000)) >> ((uint32) 24)) | ((v & ((uint32) 0x00ff0000)) >> ((uint32) 8))) | ((v & ((uint32) 0x0000ff00)) << ((uint32) 8))) | ((v & ((uint32) 0x000000ff)) << ((uint32) 24)))
+}
+
+[Wrap]
+uint64 bswap64 (uint64 v) {
+    return (((((((((v & (((uint64) 0xff) << ((uint64) (7 * 8)))) >> ((uint64) (7 * 8))) | ((v & (((uint64) 0xff) << ((uint64) (6 * 8)))) >> ((uint64) (5 * 8)))) | ((v & (((uint64) 0xff) << ((uint64) (5 * 8)))) >> ((uint64) (3 * 8)))) | ((v & (((uint64) 0xff) << ((uint64) (4 * 8)))) >> ((uint64) (1 * 8)))) | ((v & (((uint64) 0xff) << ((uint64) (3 * 8)))) << ((uint64) (1 * 8)))) | ((v & (((uint64) 0xff) << ((uint64) (2 * 8)))) << ((uint64) (3 * 8)))) | ((v & (((uint64) 0xff) << ((uint64) (1 * 8)))) << ((uint64) (5 * 8)))) | ((v & (((uint64) 0xff) << ((uint64) (0 * 8)))) << ((uint64) (7 * 8))))
+}
+
+// c2vala-ptrs: s_obj[DEREF|ARROW]=>T?
+[Wrap]
+int dbuf_putc (DynBuf[]? s, uint8 val) {
+    if (!(!((s[0].allocated_size - s[0].size) < ((uint64) 1)))) 
+    {
+        return __dbuf_putc (s, val)
+    }
+    else 
+    {
+        s[0].buf[(int) (s[0].size++)] = val
+        return 0
+    }
+}
+
+// c2vala-ptrs: s_obj[DEREF|WR|ARROW]=>T?
+[Wrap]
+int dbuf_put_u16 (DynBuf[]? s, uint16 val) {
+    if (!(!((s[0].allocated_size - s[0].size) < ((uint64) 2)))) 
+    {
+        return __dbuf_put_u16 (s, val)
+    }
+    else 
+    {
+        put_u16 (_c2v_slice_uint8 (s[0].buf, ((int) (s[0].size))), val)
+        s[0].size += (size_t) 2
+        return 0
+    }
+}
+
+// c2vala-ptrs: s_obj[DEREF|WR|ARROW]=>T?
+[Wrap]
+int dbuf_put_u32 (DynBuf[]? s, uint32 val) {
+    if (!(!((s[0].allocated_size - s[0].size) < ((uint64) 4)))) 
+    {
+        return __dbuf_put_u32 (s, val)
+    }
+    else 
+    {
+        put_u32 (_c2v_slice_uint8 (s[0].buf, ((int) (s[0].size))), val)
+        s[0].size += (size_t) 4
+        return 0
+    }
+}
+
+// c2vala-ptrs: s_obj[DEREF|WR|ARROW]=>T?
+[Wrap]
+int dbuf_put_u64 (DynBuf[]? s, uint64 val) {
+    if (!(!((s[0].allocated_size - s[0].size) < ((uint64) 8)))) 
+    {
+        return __dbuf_put_u64 (s, val)
+    }
+    else 
+    {
+        put_u64 (_c2v_slice_uint8 (s[0].buf, ((int) (s[0].size))), val)
+        s[0].size += (size_t) 8
+        return 0
+    }
+}
+
+// c2vala-ptrs: s_obj[DEREF|ARROW]=>T?
+[Wrap]
+int dbuf_error (DynBuf[]? s) {
+    return s[0].error
+}
+
+// c2vala-ptrs: s_obj[DEREF|WR|ARROW]=>T?
+[Wrap]
+void dbuf_set_error (DynBuf[]? s) {
+    s[0].error = (int) __anon_enum_1.TRUE
+}
+
+[Wrap]
+int is_surrogate (uint32 c) {
+    return (int) ((((c >> ((uint32) 11)) == ((uint32) (0xD800 >> 11)))) ? 1 : 0)
+}
+
+[Wrap]
+int is_hi_surrogate (uint32 c) {
+    return (int) ((((c >> ((uint32) 10)) == ((uint32) (0xD800 >> 10)))) ? 1 : 0)
+}
+
+[Wrap]
+int is_lo_surrogate (uint32 c) {
+    return (int) ((((c >> ((uint32) 10)) == ((uint32) (0xDC00 >> 10)))) ? 1 : 0)
+}
+
+[Wrap]
+uint32 get_hi_surrogate (uint32 c) {
+    return (((c >> ((uint32) 10)) - ((uint32) (0x10000 >> 10))) + ((uint32) 0xD800))
+}
+
+[Wrap]
+uint32 get_lo_surrogate (uint32 c) {
+    return ((c & ((uint32) 0x3FF)) | ((uint32) 0xDC00))
+}
+
+[Wrap]
+uint32 from_surrogate (uint32 hi, uint32 lo) {
+    return ((((uint32) 0x10000) + (((uint32) 0x400) * (hi - ((uint32) 0xD800)))) + (lo - ((uint32) 0xDC00)))
+}
+
+[Wrap]
+int from_hex (int c) {
+    if ((c >= ((int) '0')) && (c <= ((int) '9'))) {
+        return (c - ((int) '0'))
+    }
+    else 
+    if ((c >= ((int) 'A')) && (c <= ((int) 'F'))) {
+        return ((c - ((int) 'A')) + 10)
+    }
+    else 
+    if ((c >= ((int) 'a')) && (c <= ((int) 'f'))) {
+        return ((c - ((int) 'a')) + 10)
+    }
+    else {
+        return -1
+    }
+}
+
+[Wrap]
+uint64 float64_as_uint64 (double d) {
+    double[] da = { d }
+    uint8[]? b = c_f64_arr_to_bytes (da)
+    if (b == null || b.length < 8) return 0
+    uint8[] bv = (!) b
+    uint64 r = 0
+    for (int i = 7; i >= 0; i--) {
+        r = (r << 8) | (uint64) bv[i]
+    }
+    return r
+}
+
+[Wrap]
+double uint64_as_float64 (uint64 u64) {
+    double[] da = new double[1]
+    uint64[] ua = { u64 }
+    uint8[]? b = c_u64_arr_to_bytes (ua)
+    if (b != null) {
+        GLib.Memory.copy (Sys.double_arr_addr (da), Sys.byte_arr_addr ((!) b), 8)
+    }
+    return da[0]
+}
+
+[Wrap]
+double fromfp16 (uint16 v) {
+    double d = 0
+    uint32 v1 = 0
+    v1 = (uint32) ((((int) v) & 0x7fff))
+    if (!(!(v1 >= ((uint32) 0x7c00)))) {
+        v1 += (uint32) 0x1f8000
+    }
+    d = uint64_as_float64 (((((uint64) ((((int) v) >> 15))) << ((uint64) 63)) | (((uint64) v1) << ((uint64) (52 - 10)))))
+    return (d * 2.74306203439684e+303)
+}
+
+[Wrap]
+uint16 tofp16 (double d) {
+    uint64 a = 0
+    uint64 addend = 0
+    uint32 v = 0
+    uint32 sgn = 0
+    int shift = 0
+    a = float64_as_uint64 (d)
+    sgn = (uint32) ((a >> ((uint64) 63)))
+    a = (a & ((uint64) 0x7fffffffffffffff))
+    if (!(!(a > ((uint64) 0x7ff0000000000000)))) 
+    {
+        v = (uint32) 0x7c01
+    }
+    else 
+    if (a < ((uint64) 0x3f10000000000000)) 
+    {
+        if (a <= ((uint64) 0x3e60000000000000)) 
+        {
+            v = (uint32) 0x0000
+        }
+        else 
+        {
+            shift = (int) ((((uint64) 1051) - (a >> ((uint64) 52))))
+            a = ((((uint64) 1) << ((uint64) 52)) | (a & ((((uint64) 1) << ((uint64) 52)) - ((uint64) 1))))
+            addend = (((a >> ((uint64) shift)) & ((uint64) 1)) + ((((uint64) 1) << ((uint64) (shift - 1))) - ((uint64) 1)))
+            v = (uint32) (((a + addend) >> ((uint64) shift)))
+        }
+    }
+    else 
+    {
+        a -= (uint64) 0x3f00000000000000
+        addend = (((a >> ((uint64) (52 - 10))) & ((uint64) 1)) + ((((uint64) 1) << ((uint64) (52 - 11))) - ((uint64) 1)))
+        v = (uint32) (((a + addend) >> ((uint64) (52 - 10))))
+        if (!(!(v > ((uint32) 0x7c00)))) {
+            v = (uint32) 0x7c00
+        }
+    }
+    return (uint16) ((v | (sgn << ((uint32) 15))))
+}
+
+[Wrap]
+int isfp16nan (uint16 v) {
+    return (int) ((((((int) v) & 0x7FFF) > 0x7C00)) ? 1 : 0)
+}
+
+[Wrap]
+int isfp16zero (uint16 v) {
+    return (int) ((((((int) v) & 0x7FFF) == 0)) ? 1 : 0)
+}
+
+// c2vala-ptrs: buf_buf[ARITH]=>uint8[](ro) str_buf[ARITH]=>uint8[](ro) q_buf[ARITH|DEREF|WR]=>uint8[]
+[Wrap]
+void pstrcpy (uint8[]? buf, int buf_size, uint8[]? str) {
+    int _off_buf = 0
+    int _off_str = 0
+    int c = 0
+    unowned uint8[]? q = c_bytes_add (buf, _off_buf)
+    int _off_q = 0
+    if (buf_size <= 0) {
+        return;
+    }
+    loop 
+    {
+        c = (int) (str[_off_str++])
+        if ((c == 0) || ((c_ptr_u64 (q)) >= (c_ptr_u64 (c_bytes_add (buf, _off_buf + (int) (buf_size) + (-((int) (1)))))))) {
+            break
+        }
+        q[_off_q++] = (uint8) c
+    }
+    q[_off_q] = (uint8) ('\0')
+}
+
+// c2vala-ptrs: buf_buf[ARITH]=>uint8[](ro) s_obj[PLAIN]=>T?
+[Wrap]
+uint8[]? pstrcat (uint8[]? buf, int buf_size, uint8[]? s) {
+    int _off_buf = 0
+    int len = 0
+    len = c_strlen_bytes (buf, 0)
+    if (len < buf_size) {
+        pstrcpy (c_bytes_add (buf, _off_buf + (int) (len)), (buf_size - len), s)
+    }
+    return c_bytes_add (buf, _off_buf)
+}
+
+// c2vala-ptrs: str_obj[PLAIN]=>T? val_obj[PLAIN]=>T? ptr_obj[DEREF|WR]=>T? p_buf[ARITH|DEREF|NULL]=>uint8[](ro) q_buf[ARITH|DEREF|NULL]=>uint8[](ro)
+[Wrap]
+int strstart (uint8[]? str, uint8[]? val, string[]? ptr) {
+    uint8[]? p = null
+    int _off_p = 0
+    uint8[]? q = null
+    int _off_q = 0
+    p = str
+    _off_p = 0
+    q = val
+    _off_q = 0
+    while (q[_off_q] != '\0') 
+    {
+        if (p[_off_p] != q[_off_q]) {
+            return 0
+        }
+        _off_p++
+        _off_q++
+    }
+    if (ptr != null && ptr.length > 0) {
+        ptr[0] = c_bytes_to_str (p)
+    }
+    return 1
+}
+
+// c2vala-ptrs: str_buf[ARITH]=>uint8[](ro) suffix_obj[PLAIN]=>T?
+[Wrap]
+int has_suffix (uint8[]? str, uint8[]? suffix) {
+    int _off_str = 0
+    size_t len = (size_t) (c_strlen_bytes (str, 0))
+    size_t slen = (size_t) (c_strlen_bytes (suffix, 0))
+    return (int) ((((len >= slen) && (!(c_memcmp (c_bytes_add (str, _off_str + (int) (len) + (-((int) (slen)))), suffix, slen) != 0)))) ? 1 : 0)
+}
+
+// c2vala-ptrs: opaque_ptr[PLAIN]=>C2VPtr ptr_ptr[PLAIN]=>C2VPtr
+[Wrap]
+uint8[]? dbuf_default_realloc (uint8[]? opaque, uint8[]? ptr, size_t size) {
+    return c_realloc_u8 (ptr, size)
+}
+
+// c2vala-ptrs: s_obj[DEREF|WR|ARROW]=>T? opaque_ptr[PLAIN]=>C2VPtr
+[Wrap]
+void dbuf_init2 (DynBuf[]? s, uint8[]? opaque, _c2v_del_DynBufReallocFunc_ec08987? realloc_func) {
+    s[0].buf = null
+    s[0].size = 0
+    s[0].allocated_size = 0
+    s[0].error = 0
+    s[0].realloc_func = null
+    s[0].opaque = null
+    if (!(realloc_func != null)) {
+        realloc_func = dbuf_default_realloc
+    }
+    s[0].opaque = opaque
+    s[0].realloc_func = realloc_func
+}
+
+// c2vala-ptrs: s_obj[PLAIN]=>T?
+[Wrap]
+void dbuf_init (DynBuf[]? s) {
+    dbuf_init2 (s, null, null)
+}
+
+// c2vala-ptrs: s_obj[DEREF|WR|ARROW]=>T? new_buf_obj[NULL]=>T?
+[Wrap]
+int dbuf_claim (DynBuf[]? s, size_t len) {
+    size_t new_size = 0
+    size_t size = 0
+    uint8[]? new_buf = null
+    new_size = (size_t) ((s[0].size + len))
+    if (new_size < len) {
+        return -1
+    }
+    if (new_size > s[0].allocated_size) 
+    {
+        if (s[0].error != 0) {
+            return -1
+        }
+        size = (size_t) ((s[0].allocated_size + (s[0].allocated_size / ((size_t) 2))))
+        if (size < s[0].allocated_size) {
+            return -1
+        }
+        if (size > new_size) {
+            new_size = size
+        }
+        new_buf = ((!) s[0].realloc_func) (s[0].opaque, s[0].buf, new_size)
+        if (!(new_buf != null && new_buf.length > 0)) 
+        {
+            s[0].error = (int) __anon_enum_1.TRUE
+            return -1
+        }
+        s[0].buf = new_buf
+        s[0].allocated_size = new_size
+    }
+    return 0
+}
+
+// c2vala-ptrs: s_obj[DEREF|WR|ARROW]=>T? data_obj[PLAIN]=>T?
+[Wrap]
+int dbuf_put (DynBuf[]? s, uint8[]? data, size_t len) {
+    if (!(!((s[0].allocated_size - s[0].size) < ((uint64) len)))) 
+    {
+        if (dbuf_claim (s, len) != 0) {
+            return -1
+        }
+    }
+    memcpy_no_ub (_c2v_slice_uint8 (s[0].buf, ((int) (s[0].size))), data, len)
+    s[0].size += len
+    return 0
+}
+
+// c2vala-ptrs: s_obj[DEREF|WR|ARROW]=>T?
+[Wrap]
+int dbuf_put_self (DynBuf[]? s, size_t offset, size_t len) {
+    if (!(!((s[0].allocated_size - s[0].size) < ((uint64) len)))) 
+    {
+        if (dbuf_claim (s, len) != 0) {
+            return -1
+        }
+    }
+    c_memcpy (_c2v_slice_uint8 (s[0].buf, ((int) (s[0].size))), _c2v_slice_uint8 (s[0].buf, ((int) (offset))), len)
+    s[0].size += len
+    return 0
+}
+
+// c2vala-ptrs: s_obj[PLAIN]=>T?
+[Wrap]
+int __dbuf_putc (DynBuf[]? s, uint8 _p_c) {
+    uint8[] c = { _p_c }
+    return dbuf_put (s, c, (size_t) 1)
+}
+
+// c2vala-ptrs: s_obj[PLAIN]=>T?
+[Wrap]
+int __dbuf_put_u16 (DynBuf[]? s, uint16 _p_val) {
+    uint16[] val = { _p_val }
+    return dbuf_put (s, c_u16_arr_to_bytes (val), (size_t) 2)
+}
+
+// c2vala-ptrs: s_obj[PLAIN]=>T?
+[Wrap]
+int __dbuf_put_u32 (DynBuf[]? s, uint32 _p_val) {
+    uint32[] val = { _p_val }
+    return dbuf_put (s, c_u32_arr_to_bytes (val), (size_t) 4)
+}
+
+// c2vala-ptrs: s_obj[PLAIN]=>T?
+[Wrap]
+int __dbuf_put_u64 (DynBuf[]? s, uint64 _p_val) {
+    uint64[] val = { _p_val }
+    return dbuf_put (s, c_u64_arr_to_bytes (val), (size_t) 8)
+}
+
+// c2vala-ptrs: s_obj[PLAIN]=>T? str_obj[PLAIN]=>T?
+[Wrap]
+int dbuf_putstr (DynBuf[]? s, uint8[]? str) {
+    return dbuf_put (s, str, (size_t) (c_strlen_bytes (str, 0)))
+}
+
+// c2vala ignored: __attribute__((format(printf, 2, 3)))
+// c2vala-ptrs: s_obj[DEREF|WR|ARROW]=>T? fmt_obj[PLAIN]=>T? buf_buf[PLAIN]=>uint8[](ro)
+[Wrap]
+int dbuf_printf (DynBuf[]? s, uint8[]? fmt, ...) {
+    va_list ap = va_list ()
+    uint8[] buf = new uint8[128]
+    int len = 0
+    ap = va_list ()
+    len = vsnprintf (buf, (uint64) (((int) (128) * (int) (1))), fmt, ap)
+    // va_end
+    if (len < 0) {
+        return -1
+    }
+    if (((size_t) len) < ((int) (128) * (int) (1))) 
+    {
+        return dbuf_put (s, buf, (size_t) len)
+    }
+    else 
+    {
+        if (dbuf_claim (s, (size_t) ((len + 1))) != 0) {
+            return -1
+        }
+        ap = va_list ()
+        vsnprintf (c_str_to_bytes (c_bytes_to_str (_c2v_slice_uint8 (s[0].buf, ((int) (s[0].size))))), (s[0].allocated_size - s[0].size), fmt, ap)
+        // va_end
+        s[0].size += (size_t) len
+    }
+    return 0
+}
+
+// c2vala-ptrs: s_obj[DEREF|WR|ARROW]=>T?
+[Wrap]
+void dbuf_free (DynBuf[]? s) {
+    if (s[0].buf != null && s[0].buf.length > 0) 
+    {
+        ((!) s[0].realloc_func) (s[0].opaque, s[0].buf, (size_t) 0)
+    }
+    s[0].buf = null
+    s[0].size = 0
+    s[0].allocated_size = 0
+    s[0].error = 0
+    s[0].realloc_func = null
+    s[0].opaque = null
+}
+
+// c2vala-ptrs: buf_obj[PLAIN]=>T? q_buf[ARITH]=>uint8[](ro)
+[Wrap]
+int unicode_to_utf8 (uint8[]? buf, uint32 c) {
+    unowned uint8[]? q = buf
+    int _off_q = 0
+    if (c < ((uint32) 0x80)) 
+    {
+        q[_off_q++] = (uint8) c
+    }
+    else 
+    {
+        if (c < ((uint32) 0x800)) 
+        {
+            q[_off_q++] = (uint8) (((c >> ((uint32) 6)) | ((uint32) 0xc0)))
+        }
+        else 
+        {
+            if (c < ((uint32) 0x10000)) 
+            {
+                q[_off_q++] = (uint8) (((c >> ((uint32) 12)) | ((uint32) 0xe0)))
+            }
+            else 
+            {
+                if (c < ((uint32) 0x00200000)) 
+                {
+                    q[_off_q++] = (uint8) (((c >> ((uint32) 18)) | ((uint32) 0xf0)))
+                }
+                else 
+                {
+                    if (c < ((uint32) 0x04000000)) 
+                    {
+                        q[_off_q++] = (uint8) (((c >> ((uint32) 24)) | ((uint32) 0xf8)))
+                    }
+                    else 
+                    if (c < ((uint32) 0x80000000)) 
+                    {
+                        q[_off_q++] = (uint8) (((c >> ((uint32) 30)) | ((uint32) 0xfc)))
+                        q[_off_q++] = (uint8) ((((c >> ((uint32) 24)) & ((uint32) 0x3f)) | ((uint32) 0x80)))
+                    }
+                    else 
+                    {
+                        return 0
+                    }
+                    q[_off_q++] = (uint8) ((((c >> ((uint32) 18)) & ((uint32) 0x3f)) | ((uint32) 0x80)))
+                }
+                q[_off_q++] = (uint8) ((((c >> ((uint32) 12)) & ((uint32) 0x3f)) | ((uint32) 0x80)))
+            }
+            q[_off_q++] = (uint8) ((((c >> ((uint32) 6)) & ((uint32) 0x3f)) | ((uint32) 0x80)))
+        }
+        q[_off_q++] = (uint8) (((c & ((uint32) 0x3f)) | ((uint32) 0x80)))
+    }
+    return (int) ((_off_q - 0))
+}
+
+public uint32[] utf8_min_code
+
+public uchar[] utf8_first_code_mask
+
+// c2vala-ptrs: p_buf[ARITH]=>uint8[](ro) pp_pp[DEREF|WR]=>C2VBox<T[]>
+[Wrap]
+int unicode_from_utf8 (uint8[]? p, int max_len, _c2v_abox_uint8? pp) {
+    int _off_p = 0
+    int l = 0
+    int c = 0
+    int b = 0
+    int i = 0
+    c = (int) (p[_off_p++])
+    if (c < 0x80) 
+    {
+        pp.val = p
+        return c
+    }
+    switch (c) {
+        case 0xc0:
+        case 0xc1:
+        case 0xc2:
+        case 0xc3:
+        case 0xc4:
+        case 0xc5:
+        case 0xc6:
+        case 0xc7:
+        case 0xc8:
+        case 0xc9:
+        case 0xca:
+        case 0xcb:
+        case 0xcc:
+        case 0xcd:
+        case 0xce:
+        case 0xcf:
+        case 0xd0:
+        case 0xd1:
+        case 0xd2:
+        case 0xd3:
+        case 0xd4:
+        case 0xd5:
+        case 0xd6:
+        case 0xd7:
+        case 0xd8:
+        case 0xd9:
+        case 0xda:
+        case 0xdb:
+        case 0xdc:
+        case 0xdd:
+        case 0xde:
+        case 0xdf:
+            l = 1
+            break
+        case 0xe0:
+        case 0xe1:
+        case 0xe2:
+        case 0xe3:
+        case 0xe4:
+        case 0xe5:
+        case 0xe6:
+        case 0xe7:
+        case 0xe8:
+        case 0xe9:
+        case 0xea:
+        case 0xeb:
+        case 0xec:
+        case 0xed:
+        case 0xee:
+        case 0xef:
+            l = 2
+            break
+        case 0xf0:
+        case 0xf1:
+        case 0xf2:
+        case 0xf3:
+        case 0xf4:
+        case 0xf5:
+        case 0xf6:
+        case 0xf7:
+            l = 3
+            break
+        case 0xf8:
+        case 0xf9:
+        case 0xfa:
+        case 0xfb:
+            l = 4
+            break
+        case 0xfc:
+        case 0xfd:
+            l = 5
+            break
+        default:
+            return -1
+    }
+    if (l > (max_len - 1)) {
+        return -1
+    }
+    c &= (int) (utf8_first_code_mask[(int) ((l - 1))])
+    for (i = 0; i < l; i++) 
+    {
+        b = (int) (p[_off_p++])
+        if ((b < 0x80) || (b >= 0xc0)) {
+            return -1
+        }
+        c = ((c << 6) | (b & 0x3f))
+    }
+    if (((uint32) c) < utf8_min_code[(int) ((l - 1))]) {
+        return -1
+    }
+    pp.val = p
+    return c
+}
+
+// c2vala-ptrs: a_ptr[PLAIN]=>C2VPtr b_ptr[PLAIN]=>C2VPtr ap_buf[ARITH|DEREF]=>uint8[](ro) bp_buf[ARITH|DEREF]=>uint8[](ro)
+[Wrap]
+void exchange_bytes (uint8[]? a, uint8[]? b, size_t size) {
+    uint8[]? ap = a
+    int _off_ap = 0
+    uint8[]? bp = b
+    int _off_bp = 0
+    while (size-- != ((size_t) 0)) 
+    {
+        uint8 t = ap[_off_ap]
+        ap[_off_ap++] = bp[_off_bp]
+        bp[_off_bp++] = t
+    }
+}
+
+// c2vala-ptrs: a_ptr[PLAIN]=>C2VPtr b_ptr[PLAIN]=>C2VPtr ap_buf[DEREF|WR]=>uint8[] bp_buf[DEREF|WR]=>uint8[]
+[Wrap]
+void exchange_one_byte (uint8[]? a, uint8[]? b, size_t size) {
+    uint8[]? ap = a
+    uint8[]? bp = b
+    uint8 t = ap[0]
+    ap[0] = bp[0]
+    bp[0] = t
+}
+
+// c2vala-ptrs: a_ptr[PLAIN]=>C2VPtr b_ptr[PLAIN]=>C2VPtr ap_arr[ARITH|DEREF]=>T[] bp_arr[ARITH|DEREF]=>T[]
+[Wrap]
+void exchange_int16s (uint8[]? a, uint8[]? b, size_t size) {
+    uint16[]? ap = c_bytes_to_u16_arr (a)
+    int _off_ap = 0
+    uint16[]? bp = c_bytes_to_u16_arr (b)
+    int _off_bp = 0
+    for (size /= 2; size-- != ((size_t) 0); ) 
+    {
+        uint16 t = ap[_off_ap]
+        ap[_off_ap++] = bp[_off_bp]
+        bp[_off_bp++] = t
+    }
+}
+
+// c2vala-ptrs: a_ptr[PLAIN]=>C2VPtr b_ptr[PLAIN]=>C2VPtr ap_obj[DEREF|WR]=>T? bp_obj[DEREF|WR]=>T?
+[Wrap]
+void exchange_one_int16 (uint8[]? a, uint8[]? b, size_t size) {
+    uint16[]? ap = c_bytes_to_u16_arr (a)
+    uint16[]? bp = c_bytes_to_u16_arr (b)
+    uint16 t = ap[0]
+    ap[0] = bp[0]
+    bp[0] = t
+}
+
+// c2vala-ptrs: a_ptr[PLAIN]=>C2VPtr b_ptr[PLAIN]=>C2VPtr ap_arr[ARITH|DEREF]=>T[] bp_arr[ARITH|DEREF]=>T[]
+[Wrap]
+void exchange_int32s (uint8[]? a, uint8[]? b, size_t size) {
+    uint32[]? ap = c_bytes_to_u32_arr (a)
+    int _off_ap = 0
+    uint32[]? bp = c_bytes_to_u32_arr (b)
+    int _off_bp = 0
+    for (size /= 4; size-- != ((size_t) 0); ) 
+    {
+        uint32 t = ap[_off_ap]
+        ap[_off_ap++] = bp[_off_bp]
+        bp[_off_bp++] = t
+    }
+}
+
+// c2vala-ptrs: a_ptr[PLAIN]=>C2VPtr b_ptr[PLAIN]=>C2VPtr ap_obj[DEREF|WR]=>T? bp_obj[DEREF|WR]=>T?
+[Wrap]
+void exchange_one_int32 (uint8[]? a, uint8[]? b, size_t size) {
+    uint32[]? ap = c_bytes_to_u32_arr (a)
+    uint32[]? bp = c_bytes_to_u32_arr (b)
+    uint32 t = ap[0]
+    ap[0] = bp[0]
+    bp[0] = t
+}
+
+// c2vala-ptrs: a_ptr[PLAIN]=>C2VPtr b_ptr[PLAIN]=>C2VPtr ap_arr[ARITH|DEREF]=>T[] bp_arr[ARITH|DEREF]=>T[]
+[Wrap]
+void exchange_int64s (uint8[]? a, uint8[]? b, size_t size) {
+    uint64[]? ap = c_bytes_to_u64_arr (a)
+    int _off_ap = 0
+    uint64[]? bp = c_bytes_to_u64_arr (b)
+    int _off_bp = 0
+    for (size /= 8; size-- != ((size_t) 0); ) 
+    {
+        uint64 t = ap[_off_ap]
+        ap[_off_ap++] = bp[_off_bp]
+        bp[_off_bp++] = t
+    }
+}
+
+// c2vala-ptrs: a_ptr[PLAIN]=>C2VPtr b_ptr[PLAIN]=>C2VPtr ap_obj[DEREF|WR]=>T? bp_obj[DEREF|WR]=>T?
+[Wrap]
+void exchange_one_int64 (uint8[]? a, uint8[]? b, size_t size) {
+    uint64[]? ap = c_bytes_to_u64_arr (a)
+    uint64[]? bp = c_bytes_to_u64_arr (b)
+    uint64 t = ap[0]
+    ap[0] = bp[0]
+    bp[0] = t
+}
+
+// c2vala-ptrs: a_ptr[PLAIN]=>C2VPtr b_ptr[PLAIN]=>C2VPtr ap_arr[IDX|ARITH|WR]=>T[] bp_arr[IDX|ARITH|WR]=>T[]
+[Wrap]
+void exchange_int128s (uint8[]? a, uint8[]? b, size_t size) {
+    uint64[]? ap = c_bytes_to_u64_arr (a)
+    int _off_ap = 0
+    uint64[]? bp = c_bytes_to_u64_arr (b)
+    int _off_bp = 0
+    for (size /= (8 * ((size_t) 2)); size-- != ((size_t) 0); ) {
+        {
+            uint64 t = ap[_off_ap + (int) (0)]
+            uint64 u = ap[_off_ap + (int) (1)]
+            ap[_off_ap + (int) (0)] = bp[_off_bp + (int) (0)]
+            ap[_off_ap + (int) (1)] = bp[_off_bp + (int) (1)]
+            bp[_off_bp + (int) (0)] = t
+            bp[_off_bp + (int) (1)] = u
+        }
+        _off_ap += (int) (2)
+        _off_bp += (int) (2)
+    }
+}
+
+// c2vala-ptrs: a_ptr[PLAIN]=>C2VPtr b_ptr[PLAIN]=>C2VPtr ap_arr[IDX|WR]=>T[] bp_arr[IDX|WR]=>T[]
+[Wrap]
+void exchange_one_int128 (uint8[]? a, uint8[]? b, size_t size) {
+    uint64[]? ap = c_bytes_to_u64_arr (a)
+    uint64[]? bp = c_bytes_to_u64_arr (b)
+    uint64 t = ap[(int) (0)]
+    uint64 u = ap[(int) (1)]
+    ap[(int) (0)] = bp[(int) (0)]
+    ap[(int) (1)] = bp[(int) (1)]
+    bp[(int) (0)] = t
+    bp[(int) (1)] = u
+}
+
+// c2vala-ptrs: base_ptr[PLAIN]=>C2VPtr
+[Wrap]
+_c2v_del_exchange_f_358a0f0? exchange_func (uint8[]? @base, size_t size) {
+    var _sw_0 = ((c_ptr_u64 (@base) | ((uint64) size)) & ((uint64) 15))
+    bool _ft_0 = false
+    do {
+        if (_ft_0 || _sw_0 == 0) {
+            _ft_0 = true
+            if (size == (8 * ((size_t) 2))) {
+                return exchange_one_int128
+            }
+            else {
+                return exchange_int128s
+            }
+        }
+        if (_ft_0 || _sw_0 == 8) {
+            _ft_0 = true
+            if (size == 8) {
+                return exchange_one_int64
+            }
+            else {
+                return exchange_int64s
+            }
+        }
+        if (_ft_0 || _sw_0 == 4 || _sw_0 == 12) {
+            _ft_0 = true
+            if (size == 4) {
+                return exchange_one_int32
+            }
+            else {
+                return exchange_int32s
+            }
+        }
+        if (_ft_0 || _sw_0 == 2 || _sw_0 == 6 || _sw_0 == 10 || _sw_0 == 14) {
+            _ft_0 = true
+            if (size == 2) {
+                return exchange_one_int16
+            }
+            else {
+                return exchange_int16s
+            }
+        }
+        if (_ft_0 || (_sw_0 != 0 && _sw_0 != 8 && _sw_0 != 4 && _sw_0 != 12 && _sw_0 != 2 && _sw_0 != 6 && _sw_0 != 10 && _sw_0 != 14)) {
+            _ft_0 = true
+            if (size == ((size_t) 1)) {
+                return exchange_one_byte
+            }
+            else {
+                return exchange_bytes
+            }
+        }
+    } while (false)
+}
+
+// c2vala-ptrs: base_ptr[PLAIN]=>C2VPtr opaque_ptr[PLAIN]=>C2VPtr basep_buf[ARITH]=>uint8[](ro)
+[Wrap]
+void heapsortx (uint8[]? @base, size_t nmemb, size_t size, _c2v_del_cmp_f_ec1ce420? cmp, uint8[]? opaque) {
+    uint8[]? basep = @base
+    int _off_basep = 0
+    size_t i = 0
+    size_t n = 0
+    size_t c = 0
+    size_t r = 0
+    _c2v_del_exchange_f_358a0f0? swap = exchange_func (@base, size)
+    if (nmemb > ((size_t) 1)) 
+    {
+        i = (size_t) (((nmemb / ((size_t) 2)) * size))
+        n = (size_t) ((nmemb * size))
+        while (i > ((size_t) 0)) 
+        {
+            i -= size
+            r = i
+            loop
+            {
+                c = (size_t) (((r * ((size_t) 2)) + size))
+                if (!(c < n)) {
+                    break
+                }
+                if ((((uint64) c) < (n - size)) && (((!) cmp) (_c2v_slice_uint8 (basep, _off_basep + (int) (c)), _c2v_slice_uint8 (basep, _off_basep + (int) (c) + (int) (size)), opaque) <= 0)) {
+                    c += size
+                }
+                if (((!) cmp) (_c2v_slice_uint8 (basep, _off_basep + (int) (r)), _c2v_slice_uint8 (basep, _off_basep + (int) (c)), opaque) > 0) {
+                    break
+                }
+                ((!) swap) (_c2v_slice_uint8 (basep, _off_basep + (int) (r)), _c2v_slice_uint8 (basep, _off_basep + (int) (c)), size)
+                r = c
+            }
+        }
+        for (i = (size_t) ((n - size)); i > ((size_t) 0); i -= size) 
+        {
+            ((!) swap) (_c2v_slice_uint8 (basep, _off_basep), _c2v_slice_uint8 (basep, _off_basep + (int) (i)), size)
+            r = (size_t) 0
+            loop
+            {
+                c = (size_t) (((r * ((size_t) 2)) + size))
+                if (!(c < i)) {
+                    break
+                }
+                if ((((uint64) c) < (i - size)) && (((!) cmp) (_c2v_slice_uint8 (basep, _off_basep + (int) (c)), _c2v_slice_uint8 (basep, _off_basep + (int) (c) + (int) (size)), opaque) <= 0)) {
+                    c += size
+                }
+                if (((!) cmp) (_c2v_slice_uint8 (basep, _off_basep + (int) (r)), _c2v_slice_uint8 (basep, _off_basep + (int) (c)), opaque) > 0) {
+                    break
+                }
+                ((!) swap) (_c2v_slice_uint8 (basep, _off_basep + (int) (r)), _c2v_slice_uint8 (basep, _off_basep + (int) (c)), size)
+                r = c
+            }
+        }
+    }
+}
+
+// c2vala-ptrs: a_ptr[PLAIN]=>C2VPtr b_ptr[PLAIN]=>C2VPtr c_ptr[PLAIN]=>C2VPtr opaque_ptr[PLAIN]=>C2VPtr
+[Wrap]
+uint8[]? med3 (uint8[]? a, uint8[]? b, uint8[]? c, _c2v_del_cmp_f_ec1ce420? cmp, uint8[]? opaque) {
+    return ((((!) cmp) (a, b, opaque) < 0) ? ((((!) cmp) (b, c, opaque) < 0) ? b : ((((!) cmp) (a, c, opaque) < 0) ? c : a)) : ((((!) cmp) (b, c, opaque) > 0) ? b : ((((!) cmp) (a, c, opaque) < 0) ? a : c)))
+}
+
+// c2vala-ptrs: base_ptr[PLAIN]=>C2VPtr opaque_ptr[PLAIN]=>C2VPtr stack_arr[PLAIN]=>T[] sp_arr[ARITH|DEREF|WR|ARROW]=>T[] ptr_buf[ARITH]=>uint8[](ro) pi_buf[ARITH]=>uint8[](ro) pj_buf[ARITH]=>uint8[](ro) plt_buf[ARITH]=>uint8[](ro) pgt_buf[ARITH]=>uint8[](ro) top_buf[ARITH]=>uint8[](ro) m_obj[PLAIN]=>T?
+[Wrap]
+void rqsort (uint8[]? @base, size_t nmemb, size_t size, _c2v_del_cmp_f_ec1ce420? cmp, uint8[]? opaque) {
+    __anon_struct_4[] stack = new __anon_struct_4[50]
+    for (int _c2v_i = 0; _c2v_i < 50; _c2v_i++) { stack[_c2v_i] = new __anon_struct_4 (); }
+    unowned __anon_struct_4[]? sp = stack
+    int _off_sp = 0
+    uint8[]? ptr = null
+    int _off_ptr = 0
+    uint8[]? pi = null
+    int _off_pi = 0
+    uint8[]? pj = null
+    int _off_pj = 0
+    uint8[]? plt = null
+    int _off_plt = 0
+    uint8[]? pgt = null
+    int _off_pgt = 0
+    uint8[]? top = null
+    int _off_top = 0
+    uint8[]? m = null
+    size_t m4 = 0
+    size_t i = 0
+    size_t lt = 0
+    size_t gt = 0
+    size_t span = 0
+    int _off_span = 0
+    size_t span2 = 0
+    int _off_span2 = 0
+    int c = 0
+    int depth = 0
+    _c2v_del_exchange_f_358a0f0? swap = exchange_func (@base, size)
+    _c2v_del_exchange_f_358a0f0? swap_block = exchange_func (@base, (size | ((size_t) 128)))
+    if ((nmemb < ((size_t) 2)) || (size <= ((size_t) 0))) {
+        return;
+    }
+    sp[_off_sp].@base = @base
+    sp[_off_sp].count = nmemb
+    sp[_off_sp].depth = 0
+    _off_sp++
+    while (_off_sp > 0) 
+    {
+        _off_sp--
+        ptr = sp[_off_sp].@base
+        _off_ptr = 0
+        nmemb = sp[_off_sp].count
+        depth = sp[_off_sp].depth
+        while (nmemb > ((size_t) 6)) 
+        {
+            if (++depth > 50) 
+            {
+                heapsortx (_c2v_slice_uint8 (ptr, _off_ptr), nmemb, size, cmp, opaque)
+                nmemb = (size_t) 0
+                break
+            }
+            m4 = (size_t) (((nmemb >> ((size_t) 2)) * size))
+            m = med3 (_c2v_slice_uint8 (ptr, _off_ptr + (int) (m4)), _c2v_slice_uint8 (ptr, _off_ptr + (int) ((((size_t) 2) * m4))), _c2v_slice_uint8 (ptr, _off_ptr + (int) ((((size_t) 3) * m4))), cmp, opaque)
+            var sw_med = (!) swap
+            sw_med (_c2v_slice_uint8 (ptr, _off_ptr), m, size)
+            lt = (size_t) 1
+            i = lt
+            plt = ptr
+            _off_plt = _off_ptr + (int) (size)
+            pi = plt
+            _off_pi = _off_plt
+            gt = nmemb
+            top = ptr
+            _off_top = _off_ptr + (int) ((nmemb * size))
+            pgt = top
+            _off_pgt = _off_top
+            pj = pgt
+            _off_pj = _off_pgt
+            loop 
+            {
+                while ((((c_ptr_u64 (pi)) == (c_ptr_u64 (pj))) ? (_off_pi < _off_pj) : ((c_ptr_u64 (pi)) < (c_ptr_u64 (pj)))) && ((c_assign_i (((!) cmp) (_c2v_slice_uint8 (ptr, _off_ptr), _c2v_slice_uint8 (pi, _off_pi), opaque), ref c)) >= 0)) 
+                {
+                    if (c == 0) 
+                    {
+                        sw_med (_c2v_slice_uint8 (plt, _off_plt), _c2v_slice_uint8 (pi, _off_pi), size)
+                        lt++
+                        _off_plt += (int) (size)
+                    }
+                    i++
+                    _off_pi += (int) (size)
+                }
+                loop {
+                    _off_pj -= (int) (size)
+                    if (!(_off_pi < _off_pj)) {
+                        break
+                    }
+                    c = ((!) cmp) (_c2v_slice_uint8 (ptr, _off_ptr), _c2v_slice_uint8 (pj, _off_pj), opaque)
+                    if (c > 0) {
+                        break
+                    }
+                    if (c == 0) 
+                    {
+                        gt--
+                        _off_pgt -= (int) (size)
+                        sw_med (_c2v_slice_uint8 (pgt, _off_pgt), _c2v_slice_uint8 (pj, _off_pj), size)
+                    }
+                }
+                if (((c_ptr_u64 (pi)) == (c_ptr_u64 (pj))) ? (_off_pi >= _off_pj) : ((c_ptr_u64 (pi)) >= (c_ptr_u64 (pj)))) {
+                    break
+                }
+                sw_med (_c2v_slice_uint8 (pi, _off_pi), _c2v_slice_uint8 (pj, _off_pj), size)
+                i++
+                _off_pi += (int) (size)
+            }
+            span = (size_t) (_off_plt - _off_ptr)
+            span2 = (size_t) (_off_pi - _off_plt)
+            lt = (size_t) ((i - lt))
+            if (span > span2) {
+                span = span2
+            }
+            var sw_blk = (!) swap_block
+            sw_blk (_c2v_slice_uint8 (ptr, _off_ptr), _c2v_slice_uint8 (pi, _off_pi - (int) (span)), span)
+            span = (size_t) (_off_top - _off_pgt)
+            span2 = (size_t) (_off_pgt - _off_pi)
+            pgt = top
+            _off_pgt = _off_top - (int) (span2)
+            gt = (size_t) ((((uint64) nmemb) - (gt - i)))
+            if (span > span2) {
+                span = span2
+            }
+            sw_blk (_c2v_slice_uint8 (pi, _off_pi), _c2v_slice_uint8 (top, _off_top - (int) (span)), span)
+            if (((uint64) lt) > (nmemb - gt)) 
+            {
+                sp[_off_sp].@base = ptr
+                sp[_off_sp].count = lt
+                sp[_off_sp].depth = depth
+                _off_sp++
+                ptr = pgt
+                _off_ptr = _off_pgt
+                nmemb -= gt
+            }
+            else 
+            {
+                sp[_off_sp].@base = pgt
+                sp[_off_sp].count = (nmemb - gt)
+                sp[_off_sp].depth = depth
+                _off_sp++
+                nmemb = lt
+            }
+        }
+        {
+            pi = ptr
+            _off_pi = _off_ptr + (int) (size)
+            top = ptr
+            _off_top = _off_ptr + (int) ((nmemb * size))
+            for (; ((c_ptr_u64 (pi)) == (c_ptr_u64 (top))) ? (_off_pi < _off_top) : ((c_ptr_u64 (pi)) < (c_ptr_u64 (top))); _off_pi += (int) (size)) 
+            {
+                {
+                    pj = pi
+                    _off_pj = _off_pi
+                    for (; (((c_ptr_u64 (pj)) == (c_ptr_u64 (ptr))) ? (_off_pj > _off_ptr) : ((c_ptr_u64 (pj)) > (c_ptr_u64 (ptr)))) && (((!) cmp) (_c2v_slice_uint8 (pj, _off_pj - (int) (size)), _c2v_slice_uint8 (pj, _off_pj), opaque) > 0); _off_pj -= (int) (size)) {
+                        ((!) swap) (_c2v_slice_uint8 (pj, _off_pj), _c2v_slice_uint8 (pj, _off_pj - (int) (size)), size)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// c2vala-ptrs: tab_arr[IDX|ARITH|WR]=>T[]
+[Wrap]
+uint32 mp_add_ui (uint32[]? tab, uint32 b, size_t n) {
+    size_t i = 0
+    uint32 k = 0
+    uint32 a = 0
+    k = b
+    for (i = (size_t) 0; i < n; i++) 
+    {
+        if (k == ((uint32) 0)) {
+            break
+        }
+        a = (tab[(int) (i)] + k)
+        k = (uint32) (((a < k)) ? 1 : 0)
+        tab[(int) (i)] = a
+    }
+    return k
+}
+
+
+}

@@ -1,0 +1,33 @@
+// PlanetOS platform glue and entry point for the QuickJS port.
+using GLib;
+using Planet;
+using QuickJS;
+
+namespace QuickJS {
+    public int vsnprintf (uint8[]? buf, uint64 size, uint8[]? fmt, va_list ap) {
+        if (buf == null || size == 0)
+            return 0;
+        string s = (fmt != null) ? c_bytes_to_str (fmt) : "";
+        return c_snprintf_buf ((!) buf, (size_t) size, s);
+    }
+}
+
+public int main (string[] args) {
+    c_init_stdio ();
+    print ("[quickjs] init\n");
+    var rt = JS_NewRuntime ();
+    if (rt == null) {
+        print ("[quickjs] JS_NewRuntime failed\n");
+        return 1;
+    }
+    var ctx = JS_NewContext (rt);
+    if (ctx == null) {
+        print ("[quickjs] JS_NewContext failed\n");
+        JS_FreeRuntime (rt);
+        return 1;
+    }
+    print ("[quickjs] runtime + context ready\n");
+    JS_FreeContext (ctx);
+    JS_FreeRuntime (rt);
+    return 0;
+}

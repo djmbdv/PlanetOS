@@ -1,0 +1,1334 @@
+namespace QuickJS {
+
+// c2vala-ptrs: tabr_arr[IDX|WR]=>T[] taba_arr[IDX]=>T[]
+[Wrap]
+uint32 mp_mul1 (uint32[]? tabr, uint32[]? taba, uint32 n, uint32 b, uint32 l) {
+    uint32 i = 0
+    uint64 t = 0
+    for (i = (uint32) 0; i < n; i++) 
+    {
+        t = ((((uint64) (taba[(int) (i)])) * ((uint64) b)) + ((uint64) l))
+        tabr[(int) (i)] = (uint32) t
+        l = (uint32) ((t >> ((uint64) (1 << 5))))
+    }
+    return l
+}
+
+[Wrap]
+uint32 udiv1norm_init (uint32 d) {
+    uint32 a0 = 0
+    uint32 a1 = 0
+    a1 = (-d - ((uint32) 1))
+    a0 = (uint32) (-1)
+    return (uint32) ((((((uint64) a1) << ((uint64) (1 << 5))) | ((uint64) a0)) / ((uint64) d)))
+}
+
+// c2vala-ptrs: pr_obj[DEREF|WR]=>T?
+[Wrap]
+uint32 udiv1norm (uint32[]? pr, uint32 a1, uint32 a0, uint32 d, uint32 d_inv) {
+    uint32 n1m = 0
+    uint32 n_adj = 0
+    uint32 q = 0
+    uint32 r = 0
+    uint32 ah = 0
+    uint64 a = 0
+    n1m = (uint32) ((((int32) a0) >> ((int32) ((1 << 5) - 1))))
+    n_adj = (a0 + (n1m & d))
+    a = ((((uint64) d_inv) * ((uint64) (a1 - n1m))) + ((uint64) n_adj))
+    q = (uint32) (((a >> ((uint64) (1 << 5))) + ((uint64) a1)))
+    a = ((((uint64) a1) << ((uint64) (1 << 5))) | ((uint64) a0))
+    a = ((a - (((uint64) q) * ((uint64) d))) - ((uint64) d))
+    ah = (uint32) ((a >> ((uint64) (1 << 5))))
+    q += (((uint32) 1) + ah)
+    r = (((uint32) a) + (ah & d))
+    pr[0] = r
+    return q
+}
+
+// c2vala-ptrs: tabr_arr[IDX|WR]=>T[] taba_arr[IDX]=>T[]
+[Wrap]
+uint32 mp_div1 (uint32[]? tabr, uint32[]? taba, uint32 n, uint32 b, uint32 r) {
+    int32 i = 0
+    uint64 a1 = 0
+    for (i = (int32) ((n - ((uint32) 1))); i >= ((int32) 0); i--) 
+    {
+        a1 = ((((uint64) r) << ((uint64) (1 << 5))) | ((uint64) taba[(int) (i)]))
+        tabr[(int) (i)] = (uint32) ((a1 / ((uint64) b)))
+        r = (uint32) ((a1 % ((uint64) b)))
+    }
+    return r
+}
+
+// c2vala-ptrs: tab_r_arr[IDX|WR]=>T[] tab_arr[IDX]=>T[]
+[Wrap]
+uint32 mp_shr (uint32[]? tab_r, uint32[]? tab, int64 n, int shift, uint32 high) {
+    int64 i = 0
+    uint32 l = 0
+    uint32 a = 0
+    l = high
+    for (i = (n - ((int64) 1)); i >= ((int64) 0); i--) 
+    {
+        a = tab[(int) (i)]
+        tab_r[(int) (i)] = ((a >> ((uint32) shift)) | (l << ((uint32) ((1 << 5) - shift))))
+        l = a
+    }
+    return (l & ((((uint32) 1) << ((uint32) shift)) - ((uint32) 1)))
+}
+
+// c2vala-ptrs: tab_r_arr[IDX|WR]=>T[] tab_arr[IDX]=>T[]
+[Wrap]
+uint32 mp_shl (uint32[]? tab_r, uint32[]? tab, int64 n, int shift, uint32 low) {
+    int64 i = 0
+    uint32 l = 0
+    uint32 a = 0
+    l = low
+    for (i = (int64) 0; i < n; i++) 
+    {
+        a = tab[(int) (i)]
+        tab_r[(int) (i)] = ((a << ((uint32) shift)) | l)
+        l = (a >> ((uint32) ((1 << 5) - shift)))
+    }
+    return l
+}
+
+[Wrap]
+uint32 mp_div1norm (uint32[]? tabr, uint32[]? taba, uint32 n, uint32 b, uint32 _p_r, uint32 b_inv, int shift) {
+    uint32[] r = { _p_r }
+    int32 i = 0
+    if (shift != 0) 
+    {
+        r[0] = ((r[0] << ((uint32) shift)) | mp_shl (tabr, taba, (int64) n, shift, (uint32) 0))
+    }
+    for (i = (int32) ((n - ((uint32) 1))); i >= ((int32) 0); i--) 
+    {
+        tabr[(int) (i)] = udiv1norm (r, r[0], taba[(int) (i)], b, b_inv)
+    }
+    r[0] >>= (uint32) shift
+    return r[0]
+}
+
+// c2vala ignored: __attribute__((unused))
+// c2vala-ptrs: str_obj[PLAIN]=>T? a_obj[DEREF|ARROW]=>T?
+[Wrap]
+void mpb_dump (uint8[]? str, mpb_t? a) {
+    int i = 0
+    print (@"$(c_bytes_to_str (str))= 0x")
+    for (i = (a.len - 1); i >= 0; i--) 
+    {
+        print (@"$(c_hex ((uint64) a.tab[(int) (i)], false))")
+        if (i != 0) {
+            print (@"_")
+        }
+    }
+    print (@"\n")
+}
+
+// c2vala-ptrs: r_obj[DEREF|ARROW]=>T?
+[Wrap]
+void mpb_renorm (mpb_t[]? r) {
+    while ((r[0].len > 1) && (r[0].tab[(int) ((r[0].len - 1))] == ((uint32) 0))) {
+        r[0].len--
+    }
+}
+
+public uint32[] pow5_table
+
+public uint8[] pow5h_table
+
+public uint32[] pow5_inv_table
+
+[Wrap]
+uint64 pow_ui (uint32 a, uint32 b) {
+    int i = 0
+    int n_bits = 0
+    uint64 r = 0
+    if (b == ((uint32) 0)) {
+        return (uint64) 1
+    }
+    if (b == ((uint32) 1)) {
+        return (uint64) a
+    }
+    if (((a == ((uint32) 5)) || (a == ((uint32) 10))) && (b <= ((uint32) 17))) 
+    {
+        r = (uint64) (pow5_table[(int) ((b - ((uint32) 1)))])
+        if (b >= ((uint32) 14)) 
+        {
+            r |= (((uint64) (pow5h_table[(int) ((b - ((uint32) 14)))])) << ((uint64) 32))
+        }
+        if (a == ((uint32) 10)) {
+            r <<= (uint64) b
+        }
+        return r
+    }
+    r = (uint64) a
+    n_bits = (32 - clz32 (b))
+    for (i = (n_bits - 2); i >= 0; i--) 
+    {
+        r *= r
+        if (((b >> ((uint32) i)) & ((uint32) 1)) != 0) {
+            r *= (uint64) a
+        }
+    }
+    return r
+}
+
+// c2vala-ptrs: pr_inv_obj[DEREF|WR]=>T? pshift_obj[DEREF|WR]=>T?
+[Wrap]
+uint32 pow_ui_inv (uint32[]? pr_inv, int[]? pshift, uint32 a, uint32 b) {
+    uint32 r_inv = 0
+    uint32 r = 0
+    int shift = 0
+    if (((a == ((uint32) 5)) && (b >= ((uint32) 1))) && (b <= ((uint32) 13))) 
+    {
+        r = pow5_table[(int) ((b - ((uint32) 1)))]
+        shift = clz32 (r)
+        r <<= (uint32) shift
+        r_inv = pow5_inv_table[(int) ((b - ((uint32) 1)))]
+    }
+    else 
+    {
+        r = (uint32) (pow_ui (a, b))
+        shift = clz32 (r)
+        r <<= (uint32) shift
+        r_inv = udiv1norm_init (r)
+    }
+    pshift[0] = shift
+    pr_inv[0] = r_inv
+    return r
+}
+
+// c2vala-ptrs: r_obj[DEREF|ARROW]=>T?
+[Wrap]
+int mpb_get_bit (mpb_t[]? r, int k) {
+    int l = 0
+    l = (int) ((((uint32) k) / ((uint32) (1 << 5))))
+    k = (k & ((1 << 5) - 1))
+    if (l >= r[0].len) {
+        return 0
+    }
+    else {
+        return (int) (((r[0].tab[(int) (l)] >> ((uint32) k)) & ((uint32) 1)))
+    }
+}
+
+[Wrap]
+void mpb_shr_round (mpb_t[]? r, int shift, int rnd_mode) {
+    int l = 0
+    int i = 0
+    if (shift == 0) {
+        return;
+    }
+    if (shift < 0) 
+    {
+        shift = -shift
+        l = (int) ((((uint32) shift) / ((uint32) (1 << 5))))
+        shift = (shift & ((1 << 5) - 1))
+        if (shift != 0) 
+        {
+            r[0].tab[(int) (r[0].len)] = mp_shl (r[0].tab, r[0].tab, (int64) (r[0].len), shift, (uint32) 0)
+            r[0].len++
+            mpb_renorm (r)
+        }
+        if (l > 0) 
+        {
+            for (i = (r[0].len - 1); i >= 0; i--) {
+                r[0].tab[(int) ((i + l))] = r[0].tab[(int) (i)]
+            }
+            for (i = 0; i < l; i++) {
+                r[0].tab[(int) (i)] = (uint32) 0
+            }
+            r[0].len += l
+        }
+    }
+    else 
+    {
+        uint32 bit1 = 0
+        uint32 bit2 = 0
+        int k = 0
+        int add_one = 0
+        switch (rnd_mode) {
+            default:
+            case __anon_enum_8.JS_RNDZ:
+                add_one = 0
+                break
+            case __anon_enum_8.JS_RNDN:
+            case __anon_enum_8.JS_RNDNA:
+                bit1 = (uint32) (mpb_get_bit (r, (shift - 1)))
+                if (bit1 != 0) 
+                {
+                    if (rnd_mode == ((int) __anon_enum_8.JS_RNDNA)) 
+                    {
+                        bit2 = (uint32) 1
+                    }
+                    else 
+                    {
+                        bit2 = (uint32) 0
+                        if (shift >= 2) 
+                        {
+                            k = (shift - 1)
+                            l = (int) ((((uint32) k) / ((uint32) (1 << 5))))
+                            k = (k & ((1 << 5) - 1))
+                            for (i = 0; i < min_int (l, r[0].len); i++) {
+                                bit2 |= r[0].tab[(int) (i)]
+                            }
+                            if (l < r[0].len) {
+                                bit2 |= (r[0].tab[(int) (l)] & ((((uint32) 1) << ((uint32) k)) - ((uint32) 1)))
+                            }
+                        }
+                    }
+                    if (bit2 != 0) 
+                    {
+                        add_one = 1
+                    }
+                    else 
+                    {
+                        add_one = mpb_get_bit (r, shift)
+                    }
+                }
+                else 
+                {
+                    add_one = 0
+                }
+                break
+        }
+        l = (int) ((((uint32) shift) / ((uint32) (1 << 5))))
+        shift = (shift & ((1 << 5) - 1))
+        if (l >= r[0].len) 
+        {
+            r[0].len = 1
+            r[0].tab[(int) (0)] = (uint32) add_one
+        }
+        else 
+        {
+            if (l > 0) 
+            {
+                r[0].len -= l
+                for (i = 0; i < r[0].len; i++) {
+                    r[0].tab[(int) (i)] = r[0].tab[(int) ((i + l))]
+                }
+            }
+            if (shift != 0) 
+            {
+                mp_shr (r[0].tab, r[0].tab, (int64) (r[0].len), shift, (uint32) 0)
+                mpb_renorm (r)
+            }
+            if (add_one != 0) 
+            {
+                uint32 a = 0
+                a = mp_add_ui (r[0].tab, (uint32) 1, (size_t) (r[0].len))
+                if (a != 0) {
+                    r[0].tab[(int) (r[0].len++)] = a
+                }
+            }
+        }
+    }
+}
+
+// c2vala-ptrs: a_obj[DEREF|ARROW]=>T? b_obj[DEREF|ARROW]=>T?
+[Wrap]
+int mpb_cmp (mpb_t[]? a, mpb_t[]? b) {
+    int64 i = 0
+    if (a[0].len < b[0].len) {
+        return -1
+    }
+    else 
+    if (a[0].len > b[0].len) {
+        return 1
+    }
+    for (i = (int64) ((a[0].len - 1)); i >= ((int64) 0); i--) 
+    {
+        if (a[0].tab[(int) (i)] != b[0].tab[(int) (i)]) 
+        {
+            if (a[0].tab[(int) (i)] < b[0].tab[(int) (i)]) {
+                return -1
+            }
+            else {
+                return 1
+            }
+        }
+    }
+    return 0
+}
+
+// c2vala-ptrs: r_obj[DEREF|WR|ARROW]=>T?
+[Wrap]
+void mpb_set_u64 (mpb_t[]? r, uint64 m) {
+    r[0].tab[(int) (0)] = (uint32) m
+    r[0].tab[(int) (1)] = (uint32) ((m >> ((uint64) (1 << 5))))
+    if (r[0].tab[(int) (1)] == ((uint32) 0)) {
+        r[0].len = 1
+    }
+    else {
+        r[0].len = 2
+    }
+}
+
+// c2vala-ptrs: r_obj[DEREF|ARROW]=>T?
+[Wrap]
+uint64 mpb_get_u64 (mpb_t[]? r) {
+    if (r[0].len == 1) 
+    {
+        return (uint64) (r[0].tab[(int) (0)])
+    }
+    else 
+    {
+        return (((uint64) r[0].tab[(int) (0)]) | (((uint64) (r[0].tab[(int) (1)])) << ((uint64) (1 << 5))))
+    }
+}
+
+// c2vala-ptrs: a_obj[DEREF|ARROW]=>T?
+[Wrap]
+int mpb_floor_log2 (mpb_t[]? a) {
+    uint32 v = 0
+    v = a[0].tab[(int) ((a[0].len - 1))]
+    if (v == ((uint32) 0)) {
+        return -1
+    }
+    else {
+        return (((a[0].len * (1 << 5)) - 1) - clz32 (v))
+    }
+}
+
+public uint32[] mul_log2_radix_table
+
+[Wrap]
+int mul_log2_radix (int a, int radix) {
+    int radix_bits = 0
+    int mult = 0
+    if ((radix & (radix - 1)) == 0) 
+    {
+        radix_bits = (31 - clz32 ((uint32) radix))
+        if (a < 0) {
+            a -= (radix_bits - 1)
+        }
+        return (a / radix_bits)
+    }
+    else 
+    {
+        mult = (int) (mul_log2_radix_table[(int) ((radix - 2))])
+        return (int) (((((int64) a) * ((int64) mult)) >> ((int64) 24)))
+    }
+}
+
+// c2vala-ptrs: buf_buf[IDX|WR]=>uint8[]
+[Wrap]
+void u32toa_len (uint8[]? buf, uint32 n, size_t len) {
+    int digit = 0
+    int i = 0
+    for (i = (int) ((len - ((size_t) 1))); i >= 0; i--) 
+    {
+        digit = (int) ((n % ((uint32) 10)))
+        n = (n / ((uint32) 10))
+        buf[(int) (i)] = (uint8) ((digit + ((int) '0')))
+    }
+}
+
+// c2vala-ptrs: buf_buf[IDX|WR]=>uint8[]
+[Wrap]
+void u64toa_bin_len (uint8[]? buf, uint64 n, uint32 radix_bits, int len) {
+    int digit = 0
+    int i = 0
+    uint32 mask = 0
+    mask = ((((uint32) 1) << radix_bits) - ((uint32) 1))
+    for (i = (len - 1); i >= 0; i--) 
+    {
+        digit = (int) ((n & ((uint64) mask)))
+        n >>= (uint64) radix_bits
+        if (digit < 10) {
+            digit += (int) ('0')
+        }
+        else {
+            digit += (((int) 'a') - 10)
+        }
+        buf[(int) (i)] = (uint8) digit
+    }
+}
+
+// c2vala-ptrs: buf_buf[IDX|WR]=>uint8[]
+[Wrap]
+void limb_to_a (uint8[]? buf, uint32 n, uint32 radix, int len) {
+    int digit = 0
+    int i = 0
+    if (radix == ((uint32) 10)) 
+    {
+        u32toa_len (buf, n, (size_t) len)
+    }
+    else 
+    {
+        for (i = (len - 1); i >= 0; i--) 
+        {
+            digit = (int) ((n % radix))
+            n = (n / radix)
+            if (digit < 10) {
+                digit += (int) ('0')
+            }
+            else {
+                digit += (((int) 'a') - 10)
+            }
+            buf[(int) (i)] = (uint8) digit
+        }
+    }
+}
+
+// c2vala-ptrs: buf_buf[WR]=>uint8[] buf1_buf[ARITH]=>uint8[](ro) q_buf[ARITH]=>uint8[](ro)
+[Wrap]
+size_t u32toa (uint8[]? buf, uint32 n) {
+    uint8[] buf1 = new uint8[10]
+    uint8[]? q = null
+    int _off_q = 0
+    size_t len = 0
+    int _off_len = 0
+    q = buf1
+    _off_q = (int) (((int) (10) * (int) (1)))
+    do {
+        q[--_off_q] = (uint8) (((n % ((uint32) 10)) + ((uint32) '0')))
+        n /= (uint32) 10
+    } while (n != ((uint32) 0))
+    len = ((q).length - ((_c2v_slice_uint8 (buf1, ((int) (((int) (10) * (int) (1))))))).length)
+    _off_len = 0
+    c_memcpy_off (buf, 0, q, _off_q, (size_t) (len))
+    return len
+}
+
+// c2vala-ptrs: buf_buf[IDX|ARITH|WR]=>uint8[]
+[Wrap]
+size_t i32toa (uint8[]? buf, int32 n) {
+    int _off_buf = 0
+    if (n >= ((int32) 0)) 
+    {
+        return u32toa (c_bytes_add (buf, _off_buf), (uint32) n)
+    }
+    else 
+    {
+        buf[_off_buf + (int) (0)] = (uint8) ('-')
+        return (u32toa (c_bytes_add (buf, _off_buf + (int) (1)), -((uint32) n)) + ((size_t) 1))
+    }
+}
+
+// c2vala-ptrs: buf_obj[PLAIN]=>T? q_buf[ARITH]=>uint8[](ro)
+[Wrap]
+size_t u64toa (uint8[]? buf, uint64 n) {
+    if (n < ((uint64) 0x100000000)) 
+    {
+        return u32toa (buf, (uint32) n)
+    }
+    else 
+    {
+        uint64 n1 = 0
+        unowned uint8[]? q = buf
+        int _off_q = 0
+        uint32 n2 = 0
+        n1 = (n / ((uint64) 1000000000))
+        n %= (uint64) 1000000000
+        if (n1 >= ((uint64) 0x100000000)) 
+        {
+            n2 = (uint32) ((n1 / ((uint64) 1000000000)))
+            n1 = (n1 % ((uint64) 1000000000))
+            if (n2 >= ((uint32) 10)) 
+            {
+                q[_off_q++] = (uint8) (((n2 / ((uint32) 10)) + ((uint32) '0')))
+                n2 %= (uint32) 10
+            }
+            q[_off_q++] = (uint8) ((n2 + ((uint32) '0')))
+            u32toa_len (c_bytes_add (q, _off_q), (uint32) n1, (size_t) 9)
+            _off_q += (int) (9)
+        }
+        else 
+        {
+            _off_q += (int) (u32toa (c_bytes_add (q, _off_q), (uint32) n1))
+        }
+        u32toa_len (c_bytes_add (q, _off_q), (uint32) n, (size_t) 9)
+        _off_q += (int) (9)
+        return (size_t) ((_off_q - 0))
+    }
+}
+
+// c2vala-ptrs: buf_buf[IDX|ARITH|WR]=>uint8[]
+[Wrap]
+size_t i64toa (uint8[]? buf, int64 n) {
+    int _off_buf = 0
+    if (n >= ((int64) 0)) 
+    {
+        return u64toa (c_bytes_add (buf, _off_buf), (uint64) n)
+    }
+    else 
+    {
+        buf[_off_buf + (int) (0)] = (uint8) ('-')
+        return (u64toa (c_bytes_add (buf, _off_buf + (int) (1)), -((uint64) n)) + ((size_t) 1))
+    }
+}
+
+// c2vala-ptrs: buf_buf[WR]=>uint8[] buf1_buf[ARITH]=>uint8[](ro) q_buf[ARITH]=>uint8[](ro)
+[Wrap]
+size_t u64toa_radix (uint8[]? buf, uint64 n, uint32 radix) {
+    int radix_bits = 0
+    int l = 0
+    if (!(!(radix == ((uint32) 10)))) {
+        return u64toa (buf, n)
+    }
+    if ((radix & (radix - ((uint32) 1))) == ((uint32) 0)) 
+    {
+        radix_bits = (31 - clz32 (radix))
+        if (n == ((uint64) 0)) {
+            l = 1
+        }
+        else {
+            l = ((((64 - clz64 (n)) + radix_bits) - 1) / radix_bits)
+        }
+        u64toa_bin_len (buf, n, (uint32) radix_bits, l)
+        return (size_t) l
+    }
+    else 
+    {
+        uint8[] buf1 = new uint8[41]
+        uint8[]? q = null
+        int _off_q = 0
+        size_t len = 0
+        int _off_len = 0
+        int digit = 0
+        q = buf1
+        _off_q = (int) (((int) (41) * (int) (1)))
+        do {
+            digit = (int) ((n % ((uint64) radix)))
+            n /= (uint64) radix
+            if (digit < 10) {
+                digit += (int) ('0')
+            }
+            else {
+                digit += (((int) 'a') - 10)
+            }
+            q[--_off_q] = (uint8) digit
+        } while (n != ((uint64) 0))
+        len = ((q).length - ((_c2v_slice_uint8 (buf1, ((int) (((int) (41) * (int) (1))))))).length)
+        _off_len = 0
+        c_memcpy_off (buf, 0, q, _off_q, (size_t) (len))
+        return len
+    }
+}
+
+// c2vala-ptrs: buf_buf[IDX|ARITH|WR]=>uint8[]
+[Wrap]
+size_t i64toa_radix (uint8[]? buf, int64 n, uint32 radix) {
+    int _off_buf = 0
+    if (n >= ((int64) 0)) 
+    {
+        return u64toa_radix (c_bytes_add (buf, _off_buf), (uint64) n, radix)
+    }
+    else 
+    {
+        buf[_off_buf + (int) (0)] = (uint8) ('-')
+        return (u64toa_radix (c_bytes_add (buf, _off_buf + (int) (1)), -((uint64) n), radix) + ((size_t) 1))
+    }
+}
+
+public uint8[] digits_per_limb_table
+
+public uint32[] radix_base_table
+
+public uint8[] dtoa_max_digits_table
+
+public uint8[] atod_max_digits_table
+
+public int16[] max_exponent
+
+public int16[] min_exponent
+
+// c2vala-ptrs: buf_buf[IDX|ARITH|WR]=>uint8[] a_obj[DEREF|ARROW]=>T?
+[Wrap]
+int output_digits (uint8[]? buf, mpb_t[]? a, int radix, int n_digits1, int dot_pos) {
+    int _off_buf = 0
+    int n_digits = 0
+    int digits_per_limb = 0
+    int radix_bits = 0
+    int n = 0
+    int len = 0
+    n_digits = n_digits1
+    if ((radix & (radix - 1)) == 0) 
+    {
+        radix_bits = (31 - clz32 ((uint32) radix))
+    }
+    else 
+    {
+        radix_bits = 0
+    }
+    digits_per_limb = (int) (digits_per_limb_table[(int) ((radix - 2))])
+    if (radix_bits != 0) 
+    {
+        loop 
+        {
+            n = min_int (n_digits, digits_per_limb)
+            n_digits -= n
+            u64toa_bin_len (c_bytes_add (buf, _off_buf + (int) (n_digits)), (uint64) (a[0].tab[(int) (0)]), (uint32) radix_bits, n)
+            if (n_digits == 0) {
+                break
+            }
+            mpb_shr_round (a, (digits_per_limb * radix_bits), (int) __anon_enum_8.JS_RNDZ)
+        }
+    }
+    else 
+    {
+        uint32 r = 0
+        while (n_digits != 0) 
+        {
+            n = min_int (n_digits, digits_per_limb)
+            n_digits -= n
+            r = mp_div1 (a[0].tab, a[0].tab, (uint32) (a[0].len), radix_base_table[(int) ((radix - 2))], (uint32) 0)
+            mpb_renorm (a)
+            limb_to_a (c_bytes_add (buf, _off_buf + (int) (n_digits)), r, (uint32) radix, n)
+        }
+    }
+    len = n_digits1
+    if (dot_pos != n_digits1) 
+    {
+        c_memmove_off (buf, _off_buf + (int) (dot_pos) + (int) (1), buf, _off_buf + (int) (dot_pos), (size_t) ((n_digits1 - dot_pos)))
+        buf[_off_buf + (int) (dot_pos)] = (uint8) ('.')
+        len++
+    }
+    return len
+}
+
+[Wrap]
+int mul_pow (mpb_t[]? a, int radix1, int radix_shift, int f, int is_int, int e) {
+    int e_offset = 0
+    int d = 0
+    int n = 0
+    int n0 = 0
+    e_offset = (-f * radix_shift)
+    if (radix1 != 1) 
+    {
+        d = (int) (digits_per_limb_table[(int) ((radix1 - 2))])
+        if (f >= 0) 
+        {
+            uint32 h = 0
+            uint32 b = 0
+            b = (uint32) 0
+            n0 = 0
+            while (f != 0) 
+            {
+                n = min_int (f, d)
+                if (n != n0) 
+                {
+                    b = (uint32) (pow_ui ((uint32) radix1, (uint32) n))
+                    n0 = n
+                }
+                h = mp_mul1 (a[0].tab, a[0].tab, (uint32) (a[0].len), b, (uint32) 0)
+                if (h != ((uint32) 0)) 
+                {
+                    a[0].tab[(int) (a[0].len++)] = h
+                }
+                f -= n
+            }
+        }
+        else 
+        {
+            int extra_bits = 0
+            int l = 0
+            int[] shift = new int[1]
+            uint32 r = 0
+            uint32 rem = 0
+            uint32 b = 0
+            uint32[] b_inv = new uint32[1]
+            f = -f
+            l = (((f + d) - 1) / d)
+            e_offset += (l * (1 << 5))
+            if (!(is_int != 0)) 
+            {
+                extra_bits = max_int ((e - mpb_floor_log2 (a)), 0)
+            }
+            else 
+            {
+                extra_bits = max_int (((2 + e) - e_offset), 0)
+            }
+            e_offset += extra_bits
+            mpb_shr_round (a, -((l * (1 << 5)) + extra_bits), (int) __anon_enum_8.JS_RNDZ)
+            b = (uint32) 0
+            b_inv[0] = (uint32) 0
+            shift[0] = 0
+            n0 = 0
+            rem = (uint32) 0
+            while (f != 0) 
+            {
+                n = min_int (f, d)
+                if (n != n0) 
+                {
+                    b = pow_ui_inv (b_inv, shift, (uint32) radix1, (uint32) n)
+                    n0 = n
+                }
+                r = mp_div1norm (a[0].tab, a[0].tab, (uint32) (a[0].len), b, (uint32) 0, b_inv[0], shift[0])
+                rem |= r
+                mpb_renorm (a)
+                f -= n
+            }
+            a[0].tab[(int) (0)] |= (uint32) (((rem != ((uint32) 0))) ? 1 : 0)
+        }
+    }
+    return e_offset
+}
+
+// c2vala-ptrs: tmp1_obj[PLAIN]=>T?
+[Wrap]
+void mul_pow_round (mpb_t[]? tmp1, uint64 m, int e, int radix1, int radix_shift, int f, int rnd_mode) {
+    int e_offset = 0
+    mpb_set_u64 (tmp1, m)
+    e_offset = mul_pow (tmp1, radix1, radix_shift, f, (int) __anon_enum_1.TRUE, e)
+    mpb_shr_round (tmp1, (-e + e_offset), rnd_mode)
+}
+
+// c2vala-ptrs: pe_obj[DEREF|WR]=>T? a_obj[DEREF|ARROW]=>T?
+[Wrap]
+uint64 round_to_d (int[]? pe, mpb_t[]? a, int e_offset, int rnd_mode) {
+    int e = 0
+    uint64 m = 0
+    if ((a[0].tab[(int) (0)] == ((uint32) 0)) && (a[0].len == 1)) 
+    {
+        m = (uint64) 0
+        e = 0
+    }
+    else 
+    {
+        int prec = 0
+        int prec1 = 0
+        int e_min = 0
+        e = ((mpb_floor_log2 (a) + 1) - e_offset)
+        prec1 = 53
+        e_min = -1021
+        if (e < e_min) 
+        {
+            prec = (prec1 - (e_min - e))
+        }
+        else 
+        {
+            prec = prec1
+        }
+        mpb_shr_round (a, ((e + e_offset) - prec), rnd_mode)
+        m = mpb_get_u64 (a)
+        m <<= (uint64) ((53 - prec))
+        if (m >= (((uint64) 1) << ((uint64) 53))) 
+        {
+            m >>= (uint64) 1
+            e++
+        }
+    }
+    pe[0] = e
+    return m
+}
+
+// c2vala-ptrs: pe_obj[PLAIN]=>T? a_obj[PLAIN]=>T?
+[Wrap]
+uint64 mul_pow_round_to_d (int[]? pe, mpb_t[]? a, int radix1, int radix_shift, int f, int rnd_mode) {
+    int e_offset = 0
+    e_offset = mul_pow (a, radix1, radix_shift, f, (int) __anon_enum_1.FALSE, 55)
+    return round_to_d (pe, a, e_offset, rnd_mode)
+}
+
+[Wrap]
+int js_dtoa_max_len (double d, int radix, int n_digits, int flags) {
+    int fmt = (flags & (3 << 0))
+    int n = 0
+    int e = 0
+    uint64 a = 0
+    if (fmt != (2 << 0)) 
+    {
+        if (fmt == (0 << 0)) 
+        {
+            n = (int) (dtoa_max_digits_table[(int) ((radix - 2))])
+        }
+        else 
+        {
+            n = n_digits
+        }
+        if ((flags & (3 << 2)) == (2 << 2)) 
+        {
+            a = float64_as_uint64 (d)
+            e = (int) (((a >> ((uint64) 52)) & ((uint64) 0x7ff)))
+            if (e == 0x7ff) 
+            {
+                n = 0
+            }
+            else 
+            {
+                e -= 1023
+                n += (10 + int.abs (mul_log2_radix ((e - 1), radix)))
+            }
+        }
+        else 
+        {
+            n += ((1 + 1) + 6)
+        }
+    }
+    else 
+    {
+        a = float64_as_uint64 (d)
+        e = (int) (((a >> ((uint64) 52)) & ((uint64) 0x7ff)))
+        if (e == 0x7ff) 
+        {
+            n = 0
+        }
+        else 
+        {
+            e -= 1023
+            if (e < 0) 
+            {
+                n = 1
+            }
+            else 
+            {
+                n = (2 + mul_log2_radix ((e - 1), radix))
+            }
+            n += (((1 + 1) + 1) + n_digits)
+        }
+    }
+    return max_int (n, 9)
+}
+
+// c2vala-ptrs: pptr_pp[DEREF|WR]=>C2VBox<T[]> ret_ptr[PLAIN]=>C2VPtr
+[Wrap]
+uint8[]? dtoa_malloc (_c2v_abox_uint64? pptr, size_t size) {
+    return new uint8[size]
+}
+
+// c2vala-ptrs: ptr_ptr[PLAIN]=>C2VPtr
+[Wrap]
+void dtoa_free (uint8[]? ptr) {
+}
+
+// c2vala-ptrs: buf_obj[PLAIN]=>T? tmp_mem_obj[DEREF|ARROW]=>T? mptr_arr[ARITH|ADDR]=>T[] q_buf[IDX|ARITH|DEREF|WR|NULL]=>uint8[] tmp1_obj[DEREF|WR|ARROW]=>T? mant_max_obj[DEREF|WR|ARROW]=>T?
+[Wrap]
+int js_dtoa (uint8[]? buf, double d, int radix, int n_digits, int flags, JSDTOATempMem? tmp_mem) {
+    int _c2v_goto_state = 0
+    uint64 a = 0
+    uint64 m = 0
+    _c2v_abox_uint64 mptr = new _c2v_abox_uint64 (null)
+    int e = 0
+    int sgn = 0
+    int l = 0
+    int E = 0
+    int P = 0
+    int i = 0
+    int E_max = 0
+    int radix1 = 0
+    int radix_shift = 0
+    uint8[]? q = null
+    int _off_q = 0
+    mpb_t[]? tmp1 = null
+    mpb_t[]? mant_max = null
+    int fmt = 0
+    loop {
+        if (_c2v_goto_state == 0) {
+            do {
+                fmt = (flags & (3 << 0))
+                tmp1 = new mpb_t[1]
+                tmp1[0] = new mpb_t ()
+                tmp1[0].tab = new uint32[52]
+                mant_max = new mpb_t[1]
+                mant_max[0] = new mpb_t ()
+                mant_max[0].tab = new uint32[18]
+                radix_shift = ctz32 ((uint32) radix)
+                radix1 = (radix >> radix_shift)
+                a = float64_as_uint64 (d)
+                sgn = (int) ((a >> ((uint64) 63)))
+                e = (int) (((a >> ((uint64) 52)) & ((uint64) 0x7ff)))
+                m = (a & ((((uint64) 1) << ((uint64) 52)) - ((uint64) 1)))
+                q = buf
+                _off_q = 0
+                if (e == 0x7ff) 
+                {
+                    if (m == ((uint64) 0)) 
+                    {
+                        if (sgn != 0) {
+                            q[_off_q++] = (uint8) ('-')
+                        }
+                        c_memcpy (q, ("Infinity").data, 8)
+                        _off_q += (int) (8)
+                    }
+                    else 
+                    {
+                        c_memcpy (q, ("NaN").data, 3)
+                        _off_q += (int) (3)
+                    }
+                    _c2v_goto_state = 1
+                    break
+                }
+                else 
+                if (e == 0) 
+                {
+                    if (m == ((uint64) 0)) 
+                    {
+                        tmp1[0].len = 1
+                        tmp1[0].tab[(int) (0)] = (uint32) 0
+                        E = 1
+                        if (fmt == (0 << 0)) {
+                            P = 1
+                        }
+                        else 
+                        if (fmt == (2 << 0)) {
+                            P = (n_digits + 1)
+                        }
+                        else {
+                            P = n_digits
+                        }
+                        if ((sgn != 0) && ((flags & (1 << 4)) != 0)) {
+                            q[_off_q++] = (uint8) ('-')
+                        }
+                        _c2v_goto_state = 2
+                        break
+                    }
+                    l = (clz64 (m) - 11)
+                    e -= (l - 1)
+                    m <<= (uint64) l
+                }
+                else 
+                {
+                    m |= (((uint64) 1) << ((uint64) 52))
+                }
+                if (_c2v_goto_state != 0) break;
+                if (sgn != 0) {
+                    q[_off_q++] = (uint8) ('-')
+                }
+                if (_c2v_goto_state != 0) break;
+                e -= 1022
+                if (((((fmt == (0 << 0)) && (e >= 1)) && (e <= 53)) && ((m & ((((uint64) 1) << ((uint64) (53 - e))) - ((uint64) 1))) == ((uint64) 0))) && ((flags & (3 << 2)) != (1 << 2))) 
+                {
+                    m >>= (uint64) ((53 - e))
+                    _off_q += (int) (u64toa_radix (c_bytes_add (q, _off_q), m, (uint32) radix))
+                    _c2v_goto_state = 1
+                    break
+                }
+                if (_c2v_goto_state != 0) break;
+                E = (1 + mul_log2_radix ((e - 1), radix))
+            } while (false)
+        }
+        if (_c2v_goto_state == 0 || _c2v_goto_state == 3) {
+            do {
+                if (((fmt == (0 << 0)) || _c2v_goto_state == 3)) 
+                {
+                    int P_max = 0
+                    int E0 = 0
+                    int[] e1 = new int[1]
+                    int E_found = 0
+                    int P_found = 0
+                    uint64 m1 = 0
+                    uint64 mant_found = 0
+                    uint64 mant = 0
+                    uint64 mant_max1 = 0
+                    P_max = (int) (dtoa_max_digits_table[(int) ((radix - 2))])
+                    E0 = E
+                    E_found = 0
+                    P_found = 0
+                    mant_found = (uint64) 0
+                    P = P_max
+                    loop 
+                    {
+                        mant_max1 = pow_ui ((uint32) radix, (uint32) P)
+                        E = E0
+                        loop 
+                        {
+                            mul_pow_round (tmp1, m, (e - 53), radix1, radix_shift, (P - E), (int) __anon_enum_8.JS_RNDN)
+                            mant = mpb_get_u64 (tmp1)
+                            if (mant < mant_max1) {
+                                break
+                            }
+                            E++
+                            if (_c2v_goto_state != 0) { break; }
+                        }
+                        while ((mant % ((uint64) radix)) == ((uint64) 0)) 
+                        {
+                            mant /= (uint64) radix
+                            P--
+                            if (_c2v_goto_state != 0) { break; }
+                        }
+                        if (P_found == 0) {
+                            _c2v_goto_state = 3
+                            break
+                        }
+                        mpb_set_u64 (tmp1, mant)
+                        m1 = mul_pow_round_to_d (e1, tmp1, radix1, radix_shift, (E - P), (int) __anon_enum_8.JS_RNDN)
+                        if ((((m1 == m) && (e1[0] == e)) || _c2v_goto_state == 3)) 
+                        {
+                            _c2v_goto_state = 0
+                            P_found = P
+                            E_found = E
+                            mant_found = mant
+                            if (P == 1) {
+                                break
+                            }
+                            P--
+                        }
+                        else 
+                        {
+                            break
+                        }
+                        if (_c2v_goto_state != 0) { break; }
+                    }
+                    P = P_found
+                    E = E_found
+                    mpb_set_u64 (tmp1, mant_found)
+                }
+                else 
+                if (fmt == (2 << 0)) 
+                {
+                    int len = 0
+                    mul_pow_round (tmp1, m, (e - 53), radix1, radix_shift, n_digits, (int) __anon_enum_8.JS_RNDNA)
+                    len = output_digits (c_bytes_add (q, _off_q), tmp1, radix, (max_int ((E + 1), 1) + n_digits), max_int ((E + 1), 1))
+                    if (((q[_off_q + (int) (0)] == '0') && (len >= 2)) && (q[_off_q + (int) (1)] != '.')) 
+                    {
+                        len--
+                        c_memmove_off (q, _off_q, q, _off_q + (int) (1), (size_t) (len))
+                    }
+                    _off_q += (int) (len)
+                    _c2v_goto_state = 1
+                    break
+                }
+                else 
+                {
+                    int pow_shift = 0
+                    P = n_digits
+                    mant_max[0].len = 1
+                    mant_max[0].tab[(int) (0)] = (uint32) 1
+                    pow_shift = mul_pow (mant_max, radix1, radix_shift, P, (int) __anon_enum_1.FALSE, 0)
+                    mpb_shr_round (mant_max, pow_shift, (int) __anon_enum_8.JS_RNDZ)
+                    loop 
+                    {
+                        mul_pow_round (tmp1, m, (e - 53), radix1, radix_shift, (P - E), (int) __anon_enum_8.JS_RNDNA)
+                        if (mpb_cmp (tmp1, mant_max) < 0) {
+                            break
+                        }
+                        E++
+                        if (_c2v_goto_state != 0) { break; }
+                    }
+                }
+                if (_c2v_goto_state != 0) break;
+            } while (false)
+        }
+        if (_c2v_goto_state == 2) _c2v_goto_state = 0;
+        if (_c2v_goto_state == 0) {
+            do {
+                if (fmt == (1 << 0)) {
+                    E_max = n_digits
+                }
+                else {
+                    E_max = (((int) dtoa_max_digits_table[(int) ((radix - 2))]) + 4)
+                }
+                if (((flags & (3 << 2)) == (1 << 2)) || (((flags & (3 << 2)) == (0 << 2)) && ((E <= -6) || (E > E_max)))) 
+                {
+                    _off_q += (int) (output_digits (c_bytes_add (q, _off_q), tmp1, radix, P, 1))
+                    E--
+                    if (radix == 10) 
+                    {
+                        q[_off_q++] = (uint8) ('e')
+                    }
+                    else 
+                    if ((radix1 == 1) && (radix_shift <= 4)) 
+                    {
+                        E *= radix_shift
+                        q[_off_q++] = (uint8) ('p')
+                    }
+                    else 
+                    {
+                        q[_off_q++] = (uint8) ('@')
+                    }
+                    if (E < 0) 
+                    {
+                        q[_off_q++] = (uint8) ('-')
+                        E = -E
+                    }
+                    else 
+                    {
+                        q[_off_q++] = (uint8) ('+')
+                    }
+                    _off_q += (int) (u32toa (c_bytes_add (q, _off_q), (uint32) E))
+                }
+                else 
+                if (E <= 0) 
+                {
+                    q[_off_q++] = (uint8) ('0')
+                    q[_off_q++] = (uint8) ('.')
+                    for (i = 0; i < -E; i++) {
+                        q[_off_q++] = (uint8) ('0')
+                        if (_c2v_goto_state != 0) { break; }
+                    }
+                    _off_q += (int) (output_digits (c_bytes_add (q, _off_q), tmp1, radix, P, P))
+                }
+                else 
+                {
+                    _off_q += (int) (output_digits (c_bytes_add (q, _off_q), tmp1, radix, P, min_int (P, E)))
+                    for (i = 0; i < (E - P); i++) {
+                        q[_off_q++] = (uint8) ('0')
+                        if (_c2v_goto_state != 0) { break; }
+                    }
+                }
+                if (_c2v_goto_state != 0) break;
+            } while (false)
+        }
+        if (_c2v_goto_state == 1) _c2v_goto_state = 0;
+        if (_c2v_goto_state == 0) {
+            q[_off_q] = (uint8) ('\0')
+            return (int) ((_off_q - 0))
+        }
+        if (_c2v_goto_state == 0) break;
+    }
+    return (int) 0
+}
+
+[Wrap]
+int to_digit (int c) {
+    if ((c >= ((int) '0')) && (c <= ((int) '9'))) {
+        return (c - ((int) '0'))
+    }
+    else 
+    if ((c >= ((int) 'A')) && (c <= ((int) 'Z'))) {
+        return ((c - ((int) 'A')) + 10)
+    }
+    else 
+    if ((c >= ((int) 'a')) && (c <= ((int) 'z'))) {
+        return ((c - ((int) 'a')) + 10)
+    }
+    else {
+        return 36
+    }
+}
+
+// c2vala-ptrs: r_obj[DEREF|ARROW]=>T?
+[Wrap]
+void mpb_mul1_base (mpb_t[]? r, uint32 radix_base, uint32 a) {
+    int i = 0
+    if ((r[0].tab[(int) (0)] == ((uint32) 0)) && (r[0].len == 1)) 
+    {
+        r[0].tab[(int) (0)] = a
+    }
+    else 
+    {
+        if (radix_base == ((uint32) 0)) 
+        {
+            for (i = r[0].len; i >= 0; i--) 
+            {
+                r[0].tab[(int) ((i + 1))] = r[0].tab[(int) (i)]
+            }
+            r[0].tab[(int) (0)] = a
+        }
+        else 
+        {
+            r[0].tab[(int) (r[0].len)] = mp_mul1 (r[0].tab, r[0].tab, (uint32) (r[0].len), radix_base, a)
+        }
+        r[0].len++
+        mpb_renorm (r)
+    }
+}
+
+// c2vala refused js_atod: dtoa.c:1416: address-of a non-lvalue
+
+// c2vala-ptrs: cr_obj[DEREF|ARROW]=>T?
+[Wrap]
+int cr_add_point (CharRange[]? cr, uint32 v) {
+    if (cr[0].len >= cr[0].size) 
+    {
+        if (cr_realloc (cr, (cr[0].len + 1)) != 0) {
+            return -1
+        }
+    }
+    cr[0].points[(int) (cr[0].len++)] = v
+    return 0
+}
+
+// c2vala-ptrs: cr_obj[DEREF|ARROW]=>T?
+[Wrap]
+int cr_add_interval (CharRange[]? cr, uint32 c1, uint32 c2) {
+    if ((cr[0].len + 2) > cr[0].size) 
+    {
+        if (cr_realloc (cr, (cr[0].len + 2)) != 0) {
+            return -1
+        }
+    }
+    cr[0].points[(int) (cr[0].len++)] = c1
+    cr[0].points[(int) (cr[0].len++)] = c2
+    return 0
+}
+
+// c2vala-ptrs: cr_obj[PLAIN]=>T? b_pt_arr[IDX|WR]=>T[]
+[Wrap]
+int cr_union_interval (CharRange[]? cr, uint32 c1, uint32 c2) {
+    uint32[] b_pt = new uint32[2]
+    b_pt[(int) (0)] = c1
+    b_pt[(int) (1)] = (c2 + ((uint32) 1))
+    return cr_op1 (cr, b_pt, 2, (int) CharRangeOpEnum.CR_OP_UNION)
+}
+
+public uint8[] lre_ctype_bits
+
+[Wrap]
+int lre_is_space_byte (uint8 c) {
+    return (int) ((lre_ctype_bits[(int) (c)] & ((int) __anon_enum_12.UNICODE_C_SPACE)))
+}
+
+[Wrap]
+int lre_is_id_start_byte (uint8 c) {
+    return (int) ((lre_ctype_bits[(int) (c)] & ((int) (((__anon_enum_12.UNICODE_C_UPPER | __anon_enum_12.UNICODE_C_LOWER) | __anon_enum_12.UNICODE_C_UNDER) | __anon_enum_12.UNICODE_C_DOLLAR))))
+}
+
+[Wrap]
+int lre_is_id_continue_byte (uint8 c) {
+    return (int) ((lre_ctype_bits[(int) (c)] & ((int) ((((__anon_enum_12.UNICODE_C_UPPER | __anon_enum_12.UNICODE_C_LOWER) | __anon_enum_12.UNICODE_C_UNDER) | __anon_enum_12.UNICODE_C_DOLLAR) | __anon_enum_12.UNICODE_C_DIGIT))))
+}
+
+[Wrap]
+int lre_is_word_byte (uint8 c) {
+    return (int) ((lre_ctype_bits[(int) (c)] & ((int) (((__anon_enum_12.UNICODE_C_UPPER | __anon_enum_12.UNICODE_C_LOWER) | __anon_enum_12.UNICODE_C_UNDER) | __anon_enum_12.UNICODE_C_DIGIT))))
+}
+
+[Wrap]
+int lre_is_space (uint32 c) {
+    if (c < ((uint32) 256)) {
+        return lre_is_space_byte ((uint8) c)
+    }
+    else {
+        return lre_is_space_non_ascii (c)
+    }
+}
+
+[Wrap]
+int lre_js_is_ident_first (uint32 c) {
+    if (c < ((uint32) 128)) 
+    {
+        return lre_is_id_start_byte ((uint8) c)
+    }
+    else 
+    {
+        return lre_is_id_start (c)
+    }
+}
+
+[Wrap]
+int lre_js_is_ident_next (uint32 c) {
+    if (c < ((uint32) 128)) 
+    {
+        return lre_is_id_continue_byte ((uint8) c)
+    }
+    else 
+    {
+        if ((c >= ((uint32) 0x200C)) && (c <= ((uint32) 0x200D))) {
+            return ((int) __anon_enum_1.TRUE)
+        }
+        return lre_is_id_continue (c)
+    }
+}
+
+public REOpCode[] reopcode_info
+
+[Wrap]
+int is_digit (int c) {
+    return (int) ((((c >= ((int) '0')) && (c <= ((int) '9')))) ? 1 : 0)
+}
+
+// c2vala-ptrs: s_obj[DEREF|WR|ARROW]=>T?
+[Wrap]
+int dbuf_insert (DynBuf[]? s, int pos, int len) {
+    if (dbuf_claim (s, (size_t) len) != 0) {
+        return -1
+    }
+    c_memmove (_c2v_slice_uint8 (s[0].buf, (int) (pos) + (int) (len)), _c2v_slice_uint8 (s[0].buf, ((int) (pos))), (s[0].size - ((size_t) pos)))
+    s[0].size += (size_t) len
+    return 0
+}
+
+
+}

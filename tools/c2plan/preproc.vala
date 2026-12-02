@@ -600,6 +600,10 @@ namespace C2Plan {
                     + "#define SIZE_MAX 18446744073709551615ULL\n"
                     + "#define INTPTR_MIN INT64_MIN\n#define INTPTR_MAX INT64_MAX\n#define UINTPTR_MAX UINT64_MAX\n"
                     + "#define PTRDIFF_MIN INT64_MIN\n#define PTRDIFF_MAX INT64_MAX\n"
+                    + "#define INT8_C(c) ((int8_t)(c))\n#define UINT8_C(c) ((uint8_t)(c))\n"
+                    + "#define INT16_C(c) ((int16_t)(c))\n#define UINT16_C(c) ((uint16_t)(c))\n"
+                    + "#define INT32_C(c) ((int32_t)(c))\n#define UINT32_C(c) ((uint32_t)(c))\n"
+                    + "#define INT64_C(c) ((int64_t)(c))\n#define UINT64_C(c) ((uint64_t)(c))\n"
                     + "#endif\n";
             } else if (hdr == "float.h") {
                 src = "#define DBL_MAX 1.7976931348623157e+308\n#define DBL_MIN 2.2250738585072014e-308\n#define DBL_EPSILON 2.2204460492503131e-16\n"
@@ -633,6 +637,7 @@ namespace C2Plan {
                     + "int snprintf(char *str, unsigned long size, const char *format, ...);\n"
                     + "int vsnprintf(char *str, unsigned long size, const char *format, va_list ap);\n"
                     + "int puts(const char *s);\n"
+                    + "void perror(const char *s);\n"
                     + "int remove(const char *pathname);\n"
                     + "int rename(const char *oldpath, const char *newpath);\n";
             } else if (hdr == "ctype.h") {
@@ -661,7 +666,7 @@ namespace C2Plan {
                     + "double sinh(double x);\ndouble cosh(double x);\ndouble tanh(double x);\n"
                     + "double asinh(double x);\ndouble acosh(double x);\ndouble atanh(double x);\n"
                     + "double fmax(double x, double y);\ndouble fmin(double x, double y);\n"
-                    + "double fmod(double x, double y);\ndouble copysign(double x, double y);\nlong lrint(double x);\nint signbit(double x);\n";
+                    + "double fmod(double x, double y);\ndouble modf(double x, double *iptr);\ndouble copysign(double x, double y);\nlong lrint(double x);\nint signbit(double x);\n";
             } else if (hdr == "time.h" || hdr == "sys/time.h") {
                 src = "#ifndef _C2V_TIME_H\n#define _C2V_TIME_H 1\n"
                     + "typedef int64_t time_t;\ntypedef int64_t clock_t;\ntypedef int64_t suseconds_t;\n"
@@ -755,6 +760,13 @@ namespace C2Plan {
                     + "DIR *opendir(const char *name);\n"
                     + "struct dirent *readdir(DIR *dirp);\n"
                     + "int closedir(DIR *dirp);\n";
+            } else if (hdr == "signal.h") {
+                src = "#ifndef _C2V_SIGNAL_H\n#define _C2V_SIGNAL_H 1\n"
+                    + "typedef void (*sighandler_t)(int);\n"
+                    + "#define SIG_DFL ((sighandler_t)0)\n#define SIG_IGN ((sighandler_t)1)\n#define SIG_ERR ((sighandler_t)-1)\n"
+                    + "#define SIGINT 2\n#define SIGILL 4\n#define SIGABRT 6\n#define SIGFPE 8\n#define SIGSEGV 11\n#define SIGTERM 15\n"
+                    + "sighandler_t signal(int signum, sighandler_t handler);\n"
+                    + "#endif\n";
             }
             if (src != "") {
                 var inc_lines = process_source (src, key);

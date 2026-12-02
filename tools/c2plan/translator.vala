@@ -75,7 +75,8 @@ namespace C2Plan {
         private GenericArray<string> box_types = new GenericArray<string> ();
 
         private string ensure_box_helper (string vt_in) {
-            string vt = (vt_in == "tm") ? "Time" : vt_in;
+            string vt = (vt_in == "tm") ? "Time"
+                : (vt_in == "_c2v_FILE" || vt_in == "FILE") ? "FileStream" : vt_in;
             Host.spin_lock (del_lock);
             int idx = box_map.get_index (vt);
             if (idx >= 0) {
@@ -3221,7 +3222,30 @@ namespace C2Plan {
                     var st = blk.stmts[si];
                     if (st is StmtDecl) {
                         var d = (StmtDecl) st;
-                        if (d.init != null) {
+                        if (d.init is ExprInitList) {
+                            var il = (ExprInitList) d.init;
+                            string dname = esc_ident (d.name);
+                            if (d.ctype.kind == CTypeKind.STRUCT) {
+                                if (d.ctype.name != "pthread_mutex_t" && d.ctype.name != "pthread_cond_t") {
+                                    var sd = find_struct (d.ctype.name);
+                                    if (sd != null)
+                                        emit_struct_init_assigns (sb, dname, (StructDef) sd, il, body_lvl);
+                                }
+                            } else if (d.ctype.kind == CTypeKind.UNION) {
+                                indent (sb, body_lvl);
+                                sb.append (@"$dname = $(emit_compound_struct_or_union (d.ctype, il));\n");
+                            } else if (d.ctype.kind == CTypeKind.ARRAY && d.ctype.inner != null) {
+                                var elem_ct = (CType) d.ctype.inner;
+                                string elem_t = (elem_ct.is_scalar ("char") || elem_ct.is_scalar ("void"))
+                                    ? "uint8" : vala_type (elem_ct, false);
+                                if (elem_t.has_suffix ("[]?"))
+                                    elem_t = elem_t.substring (0, elem_t.length - 1);
+                                if (!is_zero_init_list (il) || elem_ct.kind == CTypeKind.STRUCT || elem_ct.kind == CTypeKind.UNION)
+                                    emit_array_init_elems (sb, dname, elem_ct, elem_t, il, body_lvl);
+                            } else {
+                                refuse_loc (d.file, d.line, "initializer lists are not supported");
+                            }
+                        } else if (d.init != null) {
                             var a = new ExprAssign () {
                                 op = "=",
                                 lvalue = new ExprIdent () { name = d.name, file = d.file, line = d.line },
@@ -3399,6 +3423,8 @@ namespace C2Plan {
                 return find_nested_if_label (((StmtWhile) s).body, label, out out_blk, out out_idx);
             } else if (s is StmtFor) {
                 return find_nested_if_label (((StmtFor) s).body, label, out out_blk, out out_idx);
+            } else if (s is StmtLabel) {
+                return find_nested_if_label (((StmtLabel) s).stmt, label, out out_blk, out out_idx);
             } else if (s is StmtSwitch) {
                 var sw = (StmtSwitch) s;
                 for (int i = 0; i < sw.cases.length; i++) {
@@ -3426,6 +3452,8 @@ namespace C2Plan {
                 return stmt_contains_block (((StmtWhile) s).body, target);
             } else if (s is StmtFor) {
                 return stmt_contains_block (((StmtFor) s).body, target);
+            } else if (s is StmtLabel) {
+                return stmt_contains_block (((StmtLabel) s).stmt, target);
             } else if (s is StmtSwitch) {
                 var sw = (StmtSwitch) s;
                 for (int i = 0; i < sw.cases.length; i++) {
@@ -4049,7 +4077,9 @@ namespace C2Plan {
                         if (((CType) cur_fn.ret_type.inner).is_scalar ("void"))
                             ret_view = 2;
                         var rexpr = (CExpr) rs.expr;
-                        if (!is_null_ptr_expr (rexpr)) {
+                        if (is_alloc_call (rexpr)) {
+                            ex = emit_alloc ((ExprCall) rexpr, cur_fn.ret_type);
+                        } else if (!is_null_ptr_expr (rexpr)) {
                             ex = coerce_ptr (rexpr, cur_fn.ret_type, null, ret_view);
                         } else {
                             ex = (ret_view == 2) ? empty_array_for (cur_fn.ret_type) : ptr_null_value (cur_fn.ret_type);
@@ -4892,6 +4922,12 @@ namespace C2Plan {
 
             if (d.init is ExprInitList) {
                 var il = (ExprInitList) d.init;
+                if (d.ctype.kind == CTypeKind.UNION) {
+                    string vt_u = vala_type (d.ctype, false);
+                    indent (sb, level);
+                    sb.append (@"$vt_u $dname = $(emit_compound_struct_or_union (d.ctype, il));\n");
+                    return;
+                }
                 if (d.ctype.kind == CTypeKind.STRUCT) {
                     string vt_s = vala_type (d.ctype, false);
                     indent (sb, level);
@@ -7304,7 +7340,11 @@ namespace C2Plan {
                     refuse_loc (e.file, e.line, "pointer arithmetic is not supported");
                 }
                 string ls = emit_expr (b.left);
+                if (b.left is ExprAssign)
+                    ls = @"($ls)";
                 string rs = emit_expr (b.right);
+                if (b.right is ExprAssign)
+                    rs = @"($rs)";
                 if ((b.op == "==" || b.op == "!=")) {
                     if (lt != null && (lt.kind == CTypeKind.PTR || lt.kind == CTypeKind.ARRAY || lt.kind == CTypeKind.FUNC_PTR)
                         && b.right is ExprInt && ((ExprInt) b.right).val == 0) {
@@ -7489,6 +7529,8 @@ namespace C2Plan {
                 if (a.op == "=") {
                     var lt = infer_type (a.lvalue);
                     var rt = infer_type (a.rvalue);
+                    if (lt != null && lt.kind == CTypeKind.PTR && is_alloc_call (a.rvalue))
+                        return @"$(emit_expr (a.lvalue)) = $(emit_alloc ((ExprCall) a.rvalue, lt))";
                     if (lt != null && rt != null && is_union_type (lt) && is_union_type (rt) && lt.name == rt.name)
                         return @"$(emit_expr (a.lvalue)).copy_from ($(emit_expr (a.rvalue)))";
                     if (a.lvalue is ExprIndex) {
@@ -8510,9 +8552,14 @@ namespace C2Plan {
                 return @"c_rename ($(emit_c_str_arg (c.args[0])), $(emit_c_str_arg (c.args[1])))";
             }
             if (fn == "strlen" || fn == "strcmp" || fn == "strncmp" || fn == "strcasecmp" || fn == "strncasecmp") {
-                string callee_name = (fn == "strcasecmp") ? "GLib.ascii_strcasecmp"
-                    : (fn == "strncasecmp") ? "GLib.ascii_strncasecmp" : @"c_$fn";
-                var sb = new StrBuilder (@"$callee_name (");
+                string callee_name;
+                if (fn == "strcasecmp")
+                    callee_name = "GLib.ascii_strcasecmp";
+                else if (fn == "strncasecmp")
+                    callee_name = "GLib.ascii_strncasecmp";
+                else
+                    callee_name = "c_" + fn;
+                var sb = new StrBuilder (callee_name + " (");
                 for (int i = 0; i < c.args.length; i++) {
                     if (i > 0) sb.append (", ");
                     string arg_s = emit_expr (c.args[i]);

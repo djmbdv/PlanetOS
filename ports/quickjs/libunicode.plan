@@ -1,0 +1,2581 @@
+namespace QuickJS {
+
+private void _cb_call (_c2v_del_UnicodeSequencePropCB_1521392a? cb, uint8[]? op, uint32[]? seq, int len) {
+    if (cb != null) {
+        var f = (!) cb;
+        f (op, seq, len);
+    }
+}
+
+// c2vala-ptrs: opaque_ptr[PLAIN]=>C2VPtr ptr_ptr[PLAIN]=>C2VPtr
+[Wrap]
+uint8[]? cr_default_realloc (uint8[]? opaque, uint8[]? ptr, size_t size) {
+    return c_realloc_u8 (ptr, size)
+}
+
+// c2vala-ptrs: cr_obj[DEREF|WR|ARROW]=>T? mem_opaque_ptr[PLAIN]=>C2VPtr
+[Wrap]
+void cr_init (CharRange[]? cr, uint8[]? mem_opaque, _c2v_del_DynBufReallocFunc_ec08987? realloc_func) {
+    cr[0].size = 0
+    cr[0].len = cr[0].size
+    cr[0].points = null
+    cr[0].mem_opaque = mem_opaque
+    cr[0].realloc_func = ((realloc_func != null) ? realloc_func : cr_default_realloc)
+}
+
+// c2vala-ptrs: cr_obj[DEREF|ARROW]=>T?
+[Wrap]
+void cr_free (CharRange[]? cr) {
+    ((!) cr[0].realloc_func) (cr[0].mem_opaque, c_u32_arr_to_bytes (cr[0].points), (size_t) 0)
+}
+
+// c2vala-ptrs: cr_obj[DEREF|WR|ARROW]=>T? new_buf_obj[NULL]=>T?
+[Wrap]
+int cr_realloc (CharRange[]? cr, int size) {
+    int new_size = 0
+    uint32[]? new_buf = null
+    if (size > cr[0].size) 
+    {
+        new_size = max_int (size, ((cr[0].size * 3) / 2))
+        new_buf = c_bytes_to_u32_arr (((!) cr[0].realloc_func) (cr[0].mem_opaque, c_u32_arr_to_bytes (cr[0].points), (((size_t) new_size) * 4)))
+        if (!(new_buf != null && new_buf.length > 0)) {
+            return -1
+        }
+        cr[0].points = new_buf
+        cr[0].size = new_size
+    }
+    return 0
+}
+
+// c2vala-ptrs: cr_obj[DEREF|WR|ARROW]=>T? cr1_obj[DEREF|ARROW]=>T?
+[Wrap]
+int cr_copy (CharRange[]? cr, CharRange? cr1) {
+    if (cr_realloc (cr, cr1.len) != 0) {
+        return -1
+    }
+    for (int _ci = 0; _ci < cr1.len; _ci++) {
+        cr[0].points[_ci] = cr1.points[_ci]
+    }
+    cr[0].len = cr1.len
+    return 0
+}
+
+// c2vala-ptrs: cr_obj[DEREF|WR|ARROW]=>T? pt_arr[IDX|WR|NULL]=>T[]
+[Wrap]
+void cr_compress (CharRange[]? cr) {
+    int i = 0
+    int j = 0
+    int k = 0
+    int len = 0
+    uint32[]? pt = null
+    pt = cr[0].points
+    len = cr[0].len
+    i = 0
+    j = 0
+    k = 0
+    while ((i + 1) < len) 
+    {
+        if (pt[(int) (i)] == pt[(int) ((i + 1))]) 
+        {
+            i += 2
+        }
+        else 
+        {
+            j = i
+            while (((j + 3) < len) && (pt[(int) ((j + 1))] == pt[(int) ((j + 2))])) {
+                j += 2
+            }
+            pt[(int) (k)] = pt[(int) (i)]
+            pt[(int) ((k + 1))] = pt[(int) ((j + 1))]
+            k += 2
+            i = (j + 2)
+        }
+    }
+    cr[0].len = k
+}
+
+// c2vala-ptrs: cr_obj[DEREF|ARROW]=>T? a_pt_arr[IDX|NULL]=>T[] b_pt_arr[IDX]=>T[]
+[Wrap]
+int cr_op (CharRange[]? cr, uint32[]? a_pt, int a_len, uint32[]? b_pt, int b_len, int op) {
+    int _c2v_goto_state = 0
+    int a_idx = 0
+    int b_idx = 0
+    int is_in = 0
+    uint32 v = 0
+    loop {
+        if (_c2v_goto_state == 0) {
+            do {
+                a_idx = 0
+                b_idx = 0
+            } while (false)
+        }
+        if (_c2v_goto_state == 0 || _c2v_goto_state == 1) {
+            do {
+                loop 
+                {
+                    if ((((((a_idx < a_len) && (b_idx < b_len)) && _c2v_goto_state != 1)) && _c2v_goto_state != 2)) 
+                    {
+                        if (a_pt[(int) (a_idx)] < b_pt[(int) (b_idx)]) 
+                        {
+                            _c2v_goto_state = 1
+                            break
+                        }
+                        else 
+                        if (a_pt[(int) (a_idx)] == b_pt[(int) (b_idx)]) 
+                        {
+                            v = a_pt[(int) (a_idx)]
+                            a_idx++
+                            b_idx++
+                        }
+                        else 
+                        {
+                            _c2v_goto_state = 2
+                            break
+                        }
+                    }
+                    else 
+                    if (((((a_idx < a_len) || _c2v_goto_state == 1)) && _c2v_goto_state != 2)) 
+                    {
+                        _c2v_goto_state = 0
+                        v = a_pt[(int) (a_idx++)]
+                    }
+                    else 
+                    if (((b_idx < b_len) || _c2v_goto_state == 2)) 
+                    {
+                        _c2v_goto_state = 0
+                        v = b_pt[(int) (b_idx++)]
+                    }
+                    else 
+                    {
+                        break
+                    }
+                    switch (op) {
+                        case CharRangeOpEnum.CR_OP_UNION:
+                            is_in = ((a_idx & 1) | (b_idx & 1))
+                            break
+                        case CharRangeOpEnum.CR_OP_INTER:
+                            is_in = ((a_idx & 1) & (b_idx & 1))
+                            break
+                        case CharRangeOpEnum.CR_OP_XOR:
+                            is_in = ((a_idx & 1) ^ (b_idx & 1))
+                            break
+                        case CharRangeOpEnum.CR_OP_SUB:
+                            is_in = ((a_idx & 1) & ((b_idx & 1) ^ 1))
+                            break
+                        default:
+                            Process.abort ()
+                            break
+                    }
+                    if (is_in != (cr[0].len & 1)) 
+                    {
+                        if (cr_add_point (cr, v) != 0) {
+                            return -1
+                        }
+                    }
+                    if (_c2v_goto_state != 0) { break; }
+                }
+                if (_c2v_goto_state != 0) break;
+                cr_compress (cr)
+                return 0
+            } while (false)
+        }
+        if (_c2v_goto_state == 0) break;
+    }
+    return (int) 0
+}
+
+// c2vala-ptrs: cr_obj[DEREF|WR|ARROW]=>T? b_pt_obj[PLAIN]=>T?
+[Wrap]
+int cr_op1 (CharRange[]? cr, uint32[]? b_pt, int b_len, int op) {
+    CharRange a = (!) cr[0]
+    int ret = 0
+    cr[0].len = 0
+    cr[0].size = 0
+    cr[0].points = null
+    ret = cr_op (cr, a.points, a.len, b_pt, b_len, op)
+    cr_free (_c2v_box_CharRange_arr (a))
+    return ret
+}
+
+// c2vala-ptrs: cr_obj[DEREF|WR|ARROW]=>T?
+[Wrap]
+int cr_invert (CharRange[]? cr) {
+    int len = 0
+    len = cr[0].len
+    if (cr_realloc (cr, (len + 2)) != 0) {
+        return -1
+    }
+    for (int _ci = len - 1; _ci >= 0; _ci--) {
+        cr[0].points[_ci + 1] = cr[0].points[_ci]
+    }
+    cr[0].points[(int) (0)] = (uint32) 0
+    cr[0].points[(int) ((len + 1))] = 4294967295U
+    cr[0].len = (len + 2)
+    cr_compress (cr)
+    return 0
+}
+
+// c2vala-ptrs: cr_obj[PLAIN]=>T? tab_run_mask_arr[IDX]=>T[]
+[Wrap]
+int unicode_case1 (CharRange[]? cr, int case_mask) {
+    bool c2v_goto_def_case = false
+    uint32[] tab_run_mask = new uint32[] { (uint32) (((((((((((1 << ((int) __anon_enum_27.RUN_TYPE_U)) | (1 << ((int) __anon_enum_27.RUN_TYPE_UF))) | (1 << ((int) __anon_enum_27.RUN_TYPE_UL))) | (1 << ((int) __anon_enum_27.RUN_TYPE_LSU))) | (1 << ((int) __anon_enum_27.RUN_TYPE_U2L_399_EXT2))) | (1 << ((int) __anon_enum_27.RUN_TYPE_UF_D20))) | (1 << ((int) __anon_enum_27.RUN_TYPE_UF_D1_EXT))) | (1 << ((int) __anon_enum_27.RUN_TYPE_U_EXT))) | (1 << ((int) __anon_enum_27.RUN_TYPE_UF_EXT2))) | (1 << ((int) __anon_enum_27.RUN_TYPE_UF_EXT3)))), (uint32) ((((((((1 << ((int) __anon_enum_27.RUN_TYPE_L)) | (1 << ((int) __anon_enum_27.RUN_TYPE_LF))) | (1 << ((int) __anon_enum_27.RUN_TYPE_UL))) | (1 << ((int) __anon_enum_27.RUN_TYPE_LSU))) | (1 << ((int) __anon_enum_27.RUN_TYPE_U2L_399_EXT2))) | (1 << ((int) __anon_enum_27.RUN_TYPE_LF_EXT))) | (1 << ((int) __anon_enum_27.RUN_TYPE_LF_EXT2)))), (uint32) (((((((((((((1 << ((int) __anon_enum_27.RUN_TYPE_UF)) | (1 << ((int) __anon_enum_27.RUN_TYPE_LF))) | (1 << ((int) __anon_enum_27.RUN_TYPE_UL))) | (1 << ((int) __anon_enum_27.RUN_TYPE_LSU))) | (1 << ((int) __anon_enum_27.RUN_TYPE_U2L_399_EXT2))) | (1 << ((int) __anon_enum_27.RUN_TYPE_LF_EXT))) | (1 << ((int) __anon_enum_27.RUN_TYPE_LF_EXT2))) | (1 << ((int) __anon_enum_27.RUN_TYPE_UF_D20))) | (1 << ((int) __anon_enum_27.RUN_TYPE_UF_D1_EXT))) | (1 << ((int) __anon_enum_27.RUN_TYPE_LF_EXT))) | (1 << ((int) __anon_enum_27.RUN_TYPE_UF_EXT2))) | (1 << ((int) __anon_enum_27.RUN_TYPE_UF_EXT3)))) }
+    uint32 mask = 0
+    uint32 v = 0
+    uint32 code = 0
+    uint32 type = 0
+    uint32 len = 0
+    uint32 i = 0
+    uint32 idx = 0
+    if (case_mask == 0) {
+        return 0
+    }
+    mask = (uint32) 0
+    for (i = (uint32) 0; i < ((uint32) 3); i++) 
+    {
+        if (((((uint32) case_mask) >> i) & ((uint32) 1)) != 0) {
+            mask |= tab_run_mask[(int) (i)]
+        }
+    }
+    for (idx = (uint32) 0; ((uint64) idx) < (((int) (378) * (int) (4)) / 4); idx++) 
+    {
+        v = case_conv_table1[(int) (idx)]
+        type = ((v >> ((uint32) (((32 - 17) - 7) - 4))) & ((uint32) 0xf))
+        code = (v >> ((uint32) (32 - 17)))
+        len = ((v >> ((uint32) ((32 - 17) - 7))) & ((uint32) 0x7f))
+        if (((mask >> type) & ((uint32) 1)) != 0) 
+        {
+            switch (type) {
+                case __anon_enum_27.RUN_TYPE_UL:
+                    if (((case_mask & (1 << 0)) != 0) && ((case_mask & ((1 << 1) | (1 << 2))) != 0)) {
+                        c2v_goto_def_case = true
+                        break
+                    }
+                    code += (uint32) ((((case_mask & (1 << 0)) != 0)) ? 1 : 0)
+                    for (i = (uint32) 0; i < len; i += (uint32) 2) 
+                    {
+                        if (cr_add_interval (cr, (code + i), ((code + i) + ((uint32) 1))) != 0) {
+                            return -1
+                        }
+                    }
+                    break
+                case __anon_enum_27.RUN_TYPE_LSU:
+                    if (((case_mask & (1 << 0)) != 0) && ((case_mask & ((1 << 1) | (1 << 2))) != 0)) {
+                        c2v_goto_def_case = true
+                        break
+                    }
+                    if (!((case_mask & (1 << 0)) != 0)) 
+                    {
+                        if (cr_add_interval (cr, code, (code + ((uint32) 1))) != 0) {
+                            return -1
+                        }
+                    }
+                    if (cr_add_interval (cr, (code + ((uint32) 1)), (code + ((uint32) 2))) != 0) {
+                        return -1
+                    }
+                    if ((case_mask & (1 << 0)) != 0) 
+                    {
+                        if (cr_add_interval (cr, (code + ((uint32) 2)), (code + ((uint32) 3))) != 0) {
+                            return -1
+                        }
+                    }
+                    break
+                default:
+                    if (cr_add_interval (cr, code, (code + len)) != 0) {
+                        return -1
+                    }
+                    break
+            }
+            if (c2v_goto_def_case) {
+                c2v_goto_def_case = false
+                if (cr_add_interval (cr, code, (code + len)) != 0) {
+                    return -1
+                }
+            }
+        }
+    }
+    return 0
+}
+
+// c2vala-ptrs: p1_ptr[DEREF]=>C2VPtr p2_ptr[DEREF]=>C2VPtr arg_ptr[PLAIN]=>C2VPtr
+[Wrap]
+int point_cmp (uint8[]? p1, uint8[]? p2, uint8[]? arg) {
+    uint32 v1 = c_bytes_to_u32_arr (p1)[0]
+    uint32 v2 = c_bytes_to_u32_arr (p2)[0]
+    return ((v1 > v2) - (v1 < v2))
+}
+
+// c2vala-ptrs: cr_obj[DEREF|WR|ARROW]=>T?
+[Wrap]
+void cr_sort_and_remove_overlap (CharRange? cr) {
+    uint32 start = 0
+    uint32 end = 0
+    uint32 start1 = 0
+    uint32 end1 = 0
+    uint32 i = 0
+    uint32 j = 0
+    rqsort (c_u32_arr_to_bytes (cr.points), (size_t) ((cr.len / 2)), (4 * ((size_t) 2)), point_cmp, null)
+    j = (uint32) 0
+    for (i = (uint32) 0; i < ((uint32) cr.len); ) 
+    {
+        start = cr.points[(int) (i)]
+        end = cr.points[(int) ((i + ((uint32) 1)))]
+        i += (uint32) 2
+        while (i < ((uint32) cr.len)) 
+        {
+            start1 = cr.points[(int) (i)]
+            end1 = cr.points[(int) ((i + ((uint32) 1)))]
+            if (start1 > end) 
+            {
+                break
+            }
+            else 
+            if (end1 <= end) 
+            {
+                i += (uint32) 2
+            }
+            else 
+            {
+                end = end1
+                i += (uint32) 2
+            }
+        }
+        cr.points[(int) (j)] = start
+        cr.points[(int) ((j + ((uint32) 1)))] = end
+        j += (uint32) 2
+    }
+    cr.len = (int) j
+}
+
+// c2vala-ptrs: cr_obj[DEREF|WR|ARROW]=>T?
+[Wrap]
+int cr_regexp_canonicalize (CharRange[]? cr, int is_unicode) {
+    int _c2v_goto_state = 0
+    CharRange cr_inter = new CharRange ()
+    CharRange cr_mask = new CharRange ()
+    CharRange cr_result = new CharRange ()
+    CharRange cr_sub = new CharRange ()
+    uint32 v = 0
+    uint32 code = 0
+    uint32 len = 0
+    uint32 i = 0
+    uint32 idx = 0
+    uint32 start = 0
+    uint32 end = 0
+    uint32 c = 0
+    uint32 d_start = 0
+    uint32 d_end = 0
+    uint32 d = 0
+    loop {
+        if (_c2v_goto_state == 0) {
+            do {
+                cr_init (_c2v_box_CharRange_arr (cr_mask), cr[0].mem_opaque, cr[0].realloc_func)
+                cr_init (_c2v_box_CharRange_arr (cr_inter), cr[0].mem_opaque, cr[0].realloc_func)
+                cr_init (_c2v_box_CharRange_arr (cr_result), cr[0].mem_opaque, cr[0].realloc_func)
+                cr_init (_c2v_box_CharRange_arr (cr_sub), cr[0].mem_opaque, cr[0].realloc_func)
+                if (unicode_case1 (_c2v_box_CharRange_arr (cr_mask), ((is_unicode != 0) ? (1 << 2) : (1 << 0))) != 0) {
+                    _c2v_goto_state = 1
+                    break
+                }
+                if (_c2v_goto_state != 0) break;
+                if (cr_op (_c2v_box_CharRange_arr (cr_inter), cr_mask.points, cr_mask.len, cr[0].points, cr[0].len, (int) CharRangeOpEnum.CR_OP_INTER) != 0) {
+                    _c2v_goto_state = 1
+                    break
+                }
+                if (_c2v_goto_state != 0) break;
+                if (cr_invert (_c2v_box_CharRange_arr (cr_mask)) != 0) {
+                    _c2v_goto_state = 1
+                    break
+                }
+                if (_c2v_goto_state != 0) break;
+                if (cr_op (_c2v_box_CharRange_arr (cr_sub), cr_mask.points, cr_mask.len, cr[0].points, cr[0].len, (int) CharRangeOpEnum.CR_OP_INTER) != 0) {
+                    _c2v_goto_state = 1
+                    break
+                }
+                if (_c2v_goto_state != 0) break;
+                d_start = (uint32) (-1)
+                d_end = (uint32) (-1)
+                idx = (uint32) 0
+                v = case_conv_table1[(int) (idx)]
+                code = (v >> ((uint32) (32 - 17)))
+                len = ((v >> ((uint32) ((32 - 17) - 7))) & ((uint32) 0x7f))
+                for (i = (uint32) 0; i < ((uint32) cr_inter.len); i += (uint32) 2) 
+                {
+                    start = cr_inter.points[(int) (i)]
+                    end = cr_inter.points[(int) ((i + ((uint32) 1)))]
+                    for (c = start; c < end; c++) 
+                    {
+                        loop 
+                        {
+                            if ((c >= code) && (c < (code + len))) {
+                                break
+                            }
+                            idx++
+                            v = case_conv_table1[(int) (idx)]
+                            code = (v >> ((uint32) (32 - 17)))
+                            len = ((v >> ((uint32) ((32 - 17) - 7))) & ((uint32) 0x7f))
+                            if (_c2v_goto_state != 0) { break; }
+                        }
+                        d = (uint32) (lre_case_folding_entry (c, idx, v, is_unicode))
+                        if (d_start == ((uint32) -1)) 
+                        {
+                            d_start = d
+                            d_end = (d + ((uint32) 1))
+                        }
+                        else 
+                        if (d_end == d) 
+                        {
+                            d_end++
+                        }
+                        else 
+                        {
+                            cr_add_interval (_c2v_box_CharRange_arr (cr_result), d_start, d_end)
+                            d_start = d
+                            d_end = (d + ((uint32) 1))
+                        }
+                        if (_c2v_goto_state != 0) { break; }
+                    }
+                    if (_c2v_goto_state != 0) { break; }
+                }
+                if (_c2v_goto_state != 0) break;
+                if (d_start != ((uint32) -1)) 
+                {
+                    if (cr_add_interval (_c2v_box_CharRange_arr (cr_result), d_start, d_end) != 0) {
+                        _c2v_goto_state = 1
+                        break
+                    }
+                }
+                if (_c2v_goto_state != 0) break;
+                cr_sort_and_remove_overlap (cr_result)
+                cr[0].len = 0
+                if (cr_op (cr, cr_result.points, cr_result.len, cr_sub.points, cr_sub.len, (int) CharRangeOpEnum.CR_OP_UNION) != 0) {
+                    _c2v_goto_state = 1
+                    break
+                }
+                if (_c2v_goto_state != 0) break;
+                cr_free (_c2v_box_CharRange_arr (cr_inter))
+                cr_free (_c2v_box_CharRange_arr (cr_mask))
+                cr_free (_c2v_box_CharRange_arr (cr_result))
+                cr_free (_c2v_box_CharRange_arr (cr_sub))
+                return 0
+            } while (false)
+        }
+        if (_c2v_goto_state == 1) _c2v_goto_state = 0;
+        if (_c2v_goto_state == 0) {
+            cr_free (_c2v_box_CharRange_arr (cr_inter))
+            cr_free (_c2v_box_CharRange_arr (cr_mask))
+            cr_free (_c2v_box_CharRange_arr (cr_result))
+            cr_free (_c2v_box_CharRange_arr (cr_sub))
+            return -1
+        }
+        if (_c2v_goto_state == 0) break;
+    }
+    return (int) 0
+}
+
+[Wrap]
+int lre_is_id_start (uint32 c) {
+    return lre_is_in_table (c, unicode_prop_ID_Start_table, unicode_prop_ID_Start_index, (int) ((((int) (108) * (int) (1)) / ((size_t) 3))))
+}
+
+[Wrap]
+int lre_is_id_continue (uint32 c) {
+    return (int) ((((lre_is_id_start (c) != 0) || (lre_is_in_table (c, unicode_prop_ID_Continue1_table, unicode_prop_ID_Continue1_index, (int) ((((int) (66) * (int) (1)) / ((size_t) 3)))) != 0))) ? 1 : 0)
+}
+
+// c2vala-ptrs: unicode_short_table_arr[IDX]=>T[]
+[Wrap]
+uint32 unicode_get_short_code (uint32 c) {
+    uint16[] unicode_short_table = new uint16[] { (uint16) 0x2044, (uint16) 0x2215 }
+    if (c < ((uint32) 0x80)) {
+        return c
+    }
+    else 
+    if (c < ((uint32) (0x80 + 0x50))) {
+        return ((c - ((uint32) 0x80)) + ((uint32) 0x300))
+    }
+    else {
+        return (uint32) (unicode_short_table[(int) (((c - ((uint32) 0x80)) - ((uint32) 0x50)))])
+    }
+}
+
+[Wrap]
+uint32 unicode_get_lower_simple (uint32 c) {
+    if ((c < ((uint32) 0x100)) || ((c >= ((uint32) 0x410)) && (c <= ((uint32) 0x42f)))) {
+        c += (uint32) 0x20
+    }
+    else {
+        c++
+    }
+    return c
+}
+
+// c2vala-ptrs: p_buf[IDX]=>uint8[](ro)
+[Wrap]
+uint16 unicode_get16 (uint8[]? p) {
+    return (uint16) ((((int) p[(int) (0)]) | (((int) p[(int) (1)]) << 8)))
+}
+
+// c2vala refused unicode_decomp_entry: libunicode.c:894: goto: label 'decomp_type_i' not found at function top level
+
+// c2vala-ptrs: res_obj[PLAIN]=>T?
+[Wrap]
+int unicode_decomp_char (uint32[]? res, uint32 c, int is_compat1) {
+    uint32 v = 0
+    uint32 type = 0
+    uint32 is_compat = 0
+    uint32 code = 0
+    uint32 len = 0
+    int idx_min = 0
+    int idx_max = 0
+    int idx = 0
+    idx_min = 0
+    idx_max = (int) (((((int) (709) * (int) (4)) / 4) - ((uint64) 1)))
+    while (idx_min <= idx_max) 
+    {
+        idx = ((idx_max + idx_min) / 2)
+        v = unicode_decomp_table1[(int) (idx)]
+        code = (v >> ((uint32) (32 - 18)))
+        len = ((v >> ((uint32) ((32 - 18) - 7))) & ((uint32) 0x7f))
+        if (c < code) 
+        {
+            idx_max = (idx - 1)
+        }
+        else 
+        if (c >= (code + len)) 
+        {
+            idx_min = (idx + 1)
+        }
+        else 
+        {
+            is_compat = (v & ((uint32) 1))
+            if (((uint32) is_compat1) < is_compat) {
+                break
+            }
+            type = ((v >> ((uint32) (((32 - 18) - 7) - 6))) & ((uint32) 0x3f))
+            return unicode_decomp_entry (res, c, idx, code, len, type)
+        }
+    }
+    return 0
+}
+
+[Wrap]
+int unicode_decomp_entry (uint32[]? res, uint32 c, int idx, uint32 code, uint32 len, uint32 type) {
+    uint32 c1 = 0
+    int l = 0
+    int i = 0
+    int p = 0
+    if (type == (uint32) DecompTypeEnum.DECOMP_TYPE_C1) {
+        res[0] = (uint32) unicode_decomp_table2[idx]
+        return 1
+    }
+    int _off_d = (int) unicode_decomp_table2[idx]
+    switch (type) {
+        case DecompTypeEnum.DECOMP_TYPE_L1:
+        case DecompTypeEnum.DECOMP_TYPE_L2:
+        case DecompTypeEnum.DECOMP_TYPE_L3:
+        case DecompTypeEnum.DECOMP_TYPE_L4:
+        case DecompTypeEnum.DECOMP_TYPE_L5:
+        case DecompTypeEnum.DECOMP_TYPE_L6:
+        case DecompTypeEnum.DECOMP_TYPE_L7:
+            l = (int) (type - (uint32) DecompTypeEnum.DECOMP_TYPE_L1 + 1)
+            _off_d += (int) ((c - code) * (uint32) l * 2)
+            for (i = 0; i < l; i++) {
+                res[i] = (uint32) unicode_get16 (_c2v_slice_uint8 (unicode_decomp_data, _off_d + 2 * i))
+                if (res[i] == 0) return 0
+            }
+            return l
+        case DecompTypeEnum.DECOMP_TYPE_LL1:
+        case DecompTypeEnum.DECOMP_TYPE_LL2:
+            l = (int) (type - (uint32) DecompTypeEnum.DECOMP_TYPE_LL1 + 1)
+            uint32 k = (c - code) * (uint32) l
+            uint32 p2 = len * (uint32) l * 2
+            for (i = 0; i < l; i++) {
+                c1 = (uint32) unicode_get16 (_c2v_slice_uint8 (unicode_decomp_data, _off_d + (int) (2 * k))) | (((uint32) (unicode_decomp_data[_off_d + (int) (p2 + (k / 4))] >> ((k % 4) * 2)) & 3) << 16)
+                if (c1 == 0) return 0
+                res[i] = c1
+                k++
+            }
+            return l
+        case DecompTypeEnum.DECOMP_TYPE_S1:
+        case DecompTypeEnum.DECOMP_TYPE_S2:
+        case DecompTypeEnum.DECOMP_TYPE_S3:
+        case DecompTypeEnum.DECOMP_TYPE_S4:
+        case DecompTypeEnum.DECOMP_TYPE_S5:
+            l = (int) (type - (uint32) DecompTypeEnum.DECOMP_TYPE_S1 + 1)
+            _off_d += (int) ((c - code) * (uint32) l)
+            for (i = 0; i < l; i++) {
+                res[i] = unicode_get_short_code (unicode_decomp_data[_off_d + i])
+                if (res[i] == 0) return 0
+            }
+            return l
+        case DecompTypeEnum.DECOMP_TYPE_I1:
+        case DecompTypeEnum.DECOMP_TYPE_I2_0:
+        case DecompTypeEnum.DECOMP_TYPE_I2_1:
+        case DecompTypeEnum.DECOMP_TYPE_I3_1:
+        case DecompTypeEnum.DECOMP_TYPE_I3_2:
+        case DecompTypeEnum.DECOMP_TYPE_I4_1:
+        case DecompTypeEnum.DECOMP_TYPE_I4_2:
+            if (type == (uint32) DecompTypeEnum.DECOMP_TYPE_I1) {
+                l = 1
+                p = 0
+            } else {
+                l = 2 + (int) ((type - (uint32) DecompTypeEnum.DECOMP_TYPE_I2_0) >> 1)
+                p = (int) ((type - (uint32) DecompTypeEnum.DECOMP_TYPE_I2_0) & 1) + ((l > 2) ? 1 : 0)
+            }
+            for (i = 0; i < l; i++) {
+                c1 = (uint32) unicode_get16 (_c2v_slice_uint8 (unicode_decomp_data, _off_d + 2 * i))
+                if (i == p) c1 += c - code
+                res[i] = c1
+            }
+            return l
+        case DecompTypeEnum.DECOMP_TYPE_B18:
+        case DecompTypeEnum.DECOMP_TYPE_B1:
+        case DecompTypeEnum.DECOMP_TYPE_B2:
+        case DecompTypeEnum.DECOMP_TYPE_B3:
+        case DecompTypeEnum.DECOMP_TYPE_B4:
+        case DecompTypeEnum.DECOMP_TYPE_B5:
+        case DecompTypeEnum.DECOMP_TYPE_B6:
+        case DecompTypeEnum.DECOMP_TYPE_B7:
+        case DecompTypeEnum.DECOMP_TYPE_B8:
+            if (type == (uint32) DecompTypeEnum.DECOMP_TYPE_B18) {
+                l = 18
+            } else {
+                l = (int) (type - (uint32) DecompTypeEnum.DECOMP_TYPE_B1 + 1)
+            }
+            uint32 c_min = (uint32) unicode_get16 (_c2v_slice_uint8 (unicode_decomp_data, _off_d))
+            _off_d += 2 + (int) ((c - code) * (uint32) l)
+            for (i = 0; i < l; i++) {
+                c1 = (uint32) unicode_decomp_data[_off_d + i]
+                if (c1 == 0xff) c1 = 0x20
+                else c1 += c_min
+                res[i] = c1
+            }
+            return l
+        case DecompTypeEnum.DECOMP_TYPE_LS2:
+            _off_d += (int) ((c - code) * 3)
+            res[0] = (uint32) unicode_get16 (_c2v_slice_uint8 (unicode_decomp_data, _off_d))
+            if (res[0] == 0) return 0
+            res[1] = unicode_get_short_code (unicode_decomp_data[_off_d + 2])
+            return 2
+        case DecompTypeEnum.DECOMP_TYPE_PAT3:
+            res[0] = (uint32) unicode_get16 (_c2v_slice_uint8 (unicode_decomp_data, _off_d))
+            res[2] = (uint32) unicode_get16 (_c2v_slice_uint8 (unicode_decomp_data, _off_d + 2))
+            _off_d += 4 + (int) ((c - code) * 2)
+            res[1] = (uint32) unicode_get16 (_c2v_slice_uint8 (unicode_decomp_data, _off_d))
+            return 3
+        case DecompTypeEnum.DECOMP_TYPE_S2_UL:
+        case DecompTypeEnum.DECOMP_TYPE_LS2_UL:
+            c1 = c - code
+            if (type == (uint32) DecompTypeEnum.DECOMP_TYPE_S2_UL) {
+                _off_d += (int) (c1 & ~((uint32) 1))
+                c = unicode_get_short_code (unicode_decomp_data[_off_d])
+                _off_d++
+            } else {
+                _off_d += (int) ((c1 >> 1) * 3)
+                c = (uint32) unicode_get16 (_c2v_slice_uint8 (unicode_decomp_data, _off_d))
+                _off_d += 2
+            }
+            if ((c1 & 1) != 0) c = unicode_get_lower_simple (c)
+            res[0] = c
+            res[1] = unicode_get_short_code (unicode_decomp_data[_off_d])
+            return 2
+    }
+    return 0
+}
+
+// c2vala-ptrs: pair_arr[IDX]=>T[]
+[Wrap]
+int unicode_compose_pair (uint32 c0, uint32 c1) {
+    uint32 code = 0
+    uint32 len = 0
+    uint32 type = 0
+    uint32 v = 0
+    uint32 idx1 = 0
+    uint32 d_idx = 0
+    uint32 d_offset = 0
+    uint32 ch = 0
+    int idx_min = 0
+    int idx_max = 0
+    int idx = 0
+    int d = 0
+    uint32[] pair = new uint32[2]
+    idx_min = 0
+    idx_max = (int) (((((int) (965) * (int) (2)) / 2) - ((uint64) 1)))
+    while (idx_min <= idx_max) 
+    {
+        idx = ((idx_max + idx_min) / 2)
+        idx1 = (uint32) (unicode_comp_table[(int) (idx)])
+        d_idx = (idx1 >> ((uint32) 6))
+        d_offset = (idx1 & ((uint32) 0x3f))
+        v = unicode_decomp_table1[(int) (d_idx)]
+        code = (v >> ((uint32) (32 - 18)))
+        len = ((v >> ((uint32) ((32 - 18) - 7))) & ((uint32) 0x7f))
+        type = ((v >> ((uint32) (((32 - 18) - 7) - 6))) & ((uint32) 0x3f))
+        ch = (code + d_offset)
+        unicode_decomp_entry (pair, ch, (int) d_idx, code, len, type)
+        d = (int) ((c0 - pair[(int) (0)]))
+        if (d == 0) {
+            d = (int) ((c1 - pair[(int) (1)]))
+        }
+        if (d < 0) 
+        {
+            idx_max = (idx - 1)
+        }
+        else 
+        if (d > 0) 
+        {
+            idx_min = (idx + 1)
+        }
+        else 
+        {
+            return (int) ch
+        }
+    }
+    return 0
+}
+
+// c2vala-ptrs: p_buf[IDX|ARITH]=>uint8[](ro)
+[Wrap]
+int unicode_get_cc (uint32 c) {
+    uint32[] code = new uint32[1]
+    uint32 n = 0
+    uint32 type = 0
+    uint32 cc = 0
+    uint32 c1 = 0
+    uint32 b = 0
+    int pos = 0
+    uint8[]? p = null
+    int _off_p = 0
+    pos = get_index_pos (code, c, unicode_cc_index, (int) ((((int) (90) * (int) (1)) / ((size_t) 3))))
+    if (pos < 0) {
+        return 0
+    }
+    p = unicode_cc_table
+    _off_p = (int) (pos)
+    loop 
+    {
+        b = (uint32) (p[_off_p++])
+        type = (b >> ((uint32) 6))
+        n = (b & ((uint32) 0x3f))
+        if (n < ((uint32) 48)) 
+        {
+        }
+        else 
+        if (n < ((uint32) 56)) 
+        {
+            n = ((n - ((uint32) 48)) << ((uint32) 8))
+            n |= (uint32) (p[_off_p++])
+            n += (uint32) 48
+        }
+        else 
+        {
+            n = ((n - ((uint32) 56)) << ((uint32) 8))
+            n |= (uint32) ((((int) p[_off_p++]) << 8))
+            n |= (uint32) (p[_off_p++])
+            n += (uint32) ((48 + (1 << 11)))
+        }
+        if (type <= ((uint32) 1)) {
+            _off_p++
+        }
+        c1 = ((code[0] + n) + ((uint32) 1))
+        if (c < c1) 
+        {
+            switch (type) {
+                case 0:
+                    cc = (uint32) (p[_off_p + (int) (-1)])
+                    break
+                case 1:
+                    cc = ((((uint32) p[_off_p + (int) (-1)]) + c) - code[0])
+                    break
+                case 2:
+                    cc = (uint32) 0
+                    break
+                default:
+                case 3:
+                    cc = (uint32) 230
+                    break
+            }
+            return (int) cc
+        }
+        code[0] = c1
+    }
+}
+
+// c2vala-ptrs: buf_arr[IDX|WR]=>T[]
+[Wrap]
+void sort_cc (uint32[]? buf, int len) {
+    int i = 0
+    int j = 0
+    int k = 0
+    int cc = 0
+    int cc1 = 0
+    int start = 0
+    uint32 ch1 = 0
+    for (i = 0; i < len; i++) 
+    {
+        cc = unicode_get_cc (buf[(int) (i)])
+        if (cc != 0) 
+        {
+            start = i
+            j = (i + 1)
+            while (j < len) 
+            {
+                ch1 = buf[(int) (j)]
+                cc1 = unicode_get_cc (ch1)
+                if (cc1 == 0) {
+                    break
+                }
+                k = (j - 1)
+                while (k >= start) 
+                {
+                    if (unicode_get_cc (buf[(int) (k)]) <= cc1) {
+                        break
+                    }
+                    buf[(int) ((k + 1))] = buf[(int) (k)]
+                    k--
+                }
+                buf[(int) ((k + 1))] = ch1
+                j++
+            }
+            i = j
+        }
+    }
+}
+
+// c2vala-ptrs: dbuf_obj[PLAIN]=>T? src_arr[IDX]=>T[] res_arr[PLAIN]=>T[]
+[Wrap]
+void to_nfd_rec (DynBuf[]? dbuf, uint32[]? src, int src_len, int is_compat) {
+    uint32 c = 0
+    uint32 v = 0
+    int i = 0
+    int l = 0
+    uint32[] res = new uint32[18];
+    {
+        int _c2v_felim_0 = (int) (src_len)
+        if (src != null && _c2v_felim_0 > src.length) _c2v_felim_0 = src.length;
+        if (src != null && _c2v_felim_0 > 0) foreach (unowned var _c2v_fe_0 in src[0:_c2v_felim_0]) {
+            {
+                c = (uint32) _c2v_fe_0
+                if ((c >= ((uint32) 0xac00)) && (c < ((uint32) 0xd7a4))) 
+                {
+                    c -= (uint32) 0xac00
+                    dbuf_put_u32 (dbuf, (((uint32) 0x1100) + (c / ((uint32) 588))))
+                    dbuf_put_u32 (dbuf, (((uint32) 0x1161) + ((c % ((uint32) 588)) / ((uint32) 28))))
+                    v = (c % ((uint32) 28))
+                    if (v != ((uint32) 0)) {
+                        dbuf_put_u32 (dbuf, (((uint32) 0x11a7) + v))
+                    }
+                }
+                else 
+                {
+                    l = unicode_decomp_char (res, c, is_compat)
+                    if (l != 0) 
+                    {
+                        to_nfd_rec (dbuf, res, l, is_compat)
+                    }
+                    else 
+                    {
+                        dbuf_put_u32 (dbuf, c)
+                    }
+                }
+            }
+        }
+    }
+}
+
+[Wrap]
+int compose_pair (uint32 c0, uint32 c1) {
+    if ((((c0 >= ((uint32) 0x1100)) && (c0 < ((uint32) (0x1100 + 19)))) && (c1 >= ((uint32) 0x1161))) && (c1 < ((uint32) (0x1161 + 21)))) 
+    {
+        return (int) (((((uint32) 0xac00) + ((c0 - ((uint32) 0x1100)) * ((uint32) 588))) + ((c1 - ((uint32) 0x1161)) * ((uint32) 28))))
+    }
+    else 
+    if (((((c0 >= ((uint32) 0xac00)) && (c0 < ((uint32) (0xac00 + 11172)))) && (((c0 - ((uint32) 0xac00)) % ((uint32) 28)) == ((uint32) 0))) && (c1 >= ((uint32) 0x11a7))) && (c1 < ((uint32) (0x11a7 + 28)))) 
+    {
+        return (int) (((c0 + c1) - ((uint32) 0x11a7)))
+    }
+    else 
+    {
+        return unicode_compose_pair (c0, c1)
+    }
+}
+
+// c2vala-ptrs: pdst_pp[DEREF|WR]=>C2VBox<T[]> src_arr[IDX]=>T[] opaque_ptr[PLAIN]=>C2VPtr buf_arr[IDX|WR]=>T[] dbuf_obj[DEREF|ARROW]=>T?
+[Wrap]
+int unicode_normalize (_c2v_abox_uint32? pdst, uint32[]? src, int src_len, UnicodeNormalizationEnum n_type, uint8[]? opaque, _c2v_del_DynBufReallocFunc_ec08987? realloc_func) {
+    int _c2v_goto_state = 0
+    uint32[]? buf = null
+    int buf_len = 0
+    int i = 0
+    int p = 0
+    int starter_pos = 0
+    int cc = 0
+    int last_cc = 0
+    int out_len = 0
+    int is_compat = 0
+    DynBuf dbuf_s = new DynBuf ()
+    DynBuf[]? dbuf = null
+    loop {
+        if (_c2v_goto_state == 0) {
+            do {
+                dbuf = _c2v_box_DynBuf_arr (dbuf_s)
+                is_compat = (int) ((((int) n_type) >> 1))
+                dbuf_init2 (dbuf, opaque, realloc_func)
+                if (dbuf_claim (dbuf, (4 * ((size_t) src_len))) != 0) {
+                    _c2v_goto_state = 1
+                    break
+                }
+                if (_c2v_goto_state != 0) break;
+            } while (false)
+        }
+        if (_c2v_goto_state == 0 || _c2v_goto_state == 2) {
+            do {
+                if (((n_type == UnicodeNormalizationEnum.UNICODE_NFC) || _c2v_goto_state == 2)) 
+                {
+                    if (_c2v_goto_state != 2) {
+                        for (i = 0; i < src_len; i++) 
+                        {
+                            if (src[(int) (i)] >= ((uint32) 0x100)) {
+                                _c2v_goto_state = 2
+                                break
+                            }
+                            if (_c2v_goto_state != 0) { break; }
+                        }
+                        buf = c_bytes_to_u32_arr (dbuf[0].buf)
+                        for (int _ci = 0; _ci < src_len; _ci++) {
+                            buf[_ci] = src[_ci]
+                        }
+                        pdst.val = buf
+                        return src_len
+                    }
+                    _c2v_goto_state = 0
+                }
+                if (_c2v_goto_state != 0) break;
+                to_nfd_rec (dbuf, src, src_len, is_compat)
+                if (dbuf_error (dbuf) != 0) 
+                {
+                    _c2v_goto_state = 1
+                    break
+                }
+                if (_c2v_goto_state != 0) break;
+                buf = c_bytes_to_u32_arr (dbuf[0].buf)
+                buf_len = (int) ((dbuf[0].size / 4))
+                sort_cc (buf, buf_len)
+                if ((buf_len <= 1) || (((int) (((int) n_type) & 1)) != 0)) 
+                {
+                    pdst.val = buf
+                    return buf_len
+                }
+                if (_c2v_goto_state != 0) break;
+                i = 1
+                out_len = 1
+            } while (false)
+        }
+        if (_c2v_goto_state == 0 || _c2v_goto_state == 3) {
+            do {
+                while (((i < buf_len) || _c2v_goto_state == 3)) 
+                {
+                    last_cc = unicode_get_cc (buf[(int) (i)])
+                    starter_pos = (out_len - 1)
+                    while (starter_pos >= 0) 
+                    {
+                        cc = unicode_get_cc (buf[(int) (starter_pos)])
+                        if (cc == 0) {
+                            break
+                        }
+                        if (cc >= last_cc) {
+                            _c2v_goto_state = 3
+                            break
+                        }
+                        last_cc = 256
+                        starter_pos--
+                        if (_c2v_goto_state != 0) { break; }
+                    }
+                    if ((((starter_pos >= 0) && ((c_assign_i (compose_pair (buf[(int) (starter_pos)], buf[(int) (i)]), ref p)) != 0)) && _c2v_goto_state != 3)) 
+                    {
+                        buf[(int) (starter_pos)] = (uint32) p
+                        i++
+                    }
+                    else 
+                    {
+                        _c2v_goto_state = 0
+                        buf[(int) (out_len++)] = buf[(int) (i++)]
+                    }
+                    if (_c2v_goto_state != 0) { break; }
+                }
+                if (_c2v_goto_state != 0) break;
+                pdst.val = buf
+                return out_len
+            } while (false)
+        }
+        if (_c2v_goto_state == 1) {
+            _c2v_goto_state = 0
+            do {
+                pdst.val = null
+                return -1
+            } while (false)
+        }
+        if (_c2v_goto_state == 0) break;
+    }
+    return (int) 0
+}
+
+// c2vala-ptrs: name_table_obj[PLAIN]=>T? name_obj[PLAIN]=>T? p_buf[ARITH|DEREF]=>uint8[](ro) r_buf[ARITH|NULL]=>uint8[](ro)
+[Wrap]
+int unicode_find_name (uint8[]? name_table, uint8[]? name) {
+    uint8[]? p = null
+    int _off_p = 0
+    uint8[]? r = null
+    int _off_r = 0
+    int pos = 0
+    size_t name_len = 0
+    size_t len = 0
+    int _off_len = 0
+    p = name_table
+    _off_p = 0
+    pos = 0
+    name_len = (size_t) (c_strlen_bytes (name, 0))
+    while (p[_off_p] != 0) 
+    {
+        loop 
+        {
+            int k = _off_p
+            while (p[k] != 0 && p[k] != (uint8) ',') {
+                k++
+            }
+            len = (size_t) (k - _off_p)
+            _off_len = 0
+            if ((len == name_len) && (!(c_memcmp (p, name, name_len) != 0))) {
+                return pos
+            }
+            _off_p += (int) ((len + ((size_t) 1)))
+            if (!(r != null && r.length > 0)) {
+                break
+            }
+        }
+        pos++
+    }
+    return -1
+}
+
+// c2vala-ptrs: cr_obj[DEREF|ARROW]=>T? script_name_obj[PLAIN]=>T? p_buf[IDX|ARITH|NULL]=>uint8[](ro) p_end_obj[PLAIN]=>T? cr1_obj[DEREF|ARROW]=>T? cr2_obj[DEREF|ARROW]=>T?
+[Wrap]
+int unicode_script (CharRange[]? cr, uint8[]? script_name, int is_ext) {
+    int _c2v_goto_state = 0
+    int script_idx = 0
+    uint8[]? p = null
+    int _off_p = 0
+    uint8[]? p_end = null
+    int _off_p_end = 0
+    uint32 c = 0
+    uint32 c1 = 0
+    uint32 b = 0
+    uint32 n = 0
+    uint32 v = 0
+    uint32 v_len = 0
+    uint32 i = 0
+    uint32 type = 0
+    CharRange cr1_s = new CharRange ()
+    CharRange[]? cr1 = null
+    CharRange cr2_s = new CharRange ()
+    CharRange[]? cr2 = null
+    int is_common = 0
+    loop {
+        if (_c2v_goto_state == 0) {
+            do {
+                cr2 = _c2v_box_CharRange_arr (cr2_s)
+                script_idx = unicode_find_name (unicode_script_name_table, script_name)
+                if (script_idx < 0) {
+                    return -2
+                }
+                if (_c2v_goto_state != 0) break;
+                is_common = (int) ((((script_idx == ((int) UnicodeScriptEnum.UNICODE_SCRIPT_Common)) || (script_idx == ((int) UnicodeScriptEnum.UNICODE_SCRIPT_Inherited)))) ? 1 : 0)
+                if (is_ext != 0) 
+                {
+                    cr1 = _c2v_box_CharRange_arr (cr1_s)
+                    cr_init (cr1, cr[0].mem_opaque, cr[0].realloc_func)
+                    cr_init (cr2, cr[0].mem_opaque, cr[0].realloc_func)
+                }
+                else 
+                {
+                    cr1 = cr
+                }
+                if (_c2v_goto_state != 0) break;
+                p = unicode_script_table
+                _off_p = 0
+                p_end = unicode_script_table
+                _off_p_end = (int) ((((int) (2818) * (int) (1)) / 1))
+                c = (uint32) 0
+                while (((c_ptr_u64 (p)) == (c_ptr_u64 (p_end))) ? (_off_p < _off_p_end) : ((c_ptr_u64 (p)) < (c_ptr_u64 (p_end)))) 
+                {
+                    b = (uint32) (p[_off_p++])
+                    type = (b >> ((uint32) 7))
+                    n = (b & ((uint32) 0x7f))
+                    if (n < ((uint32) 96)) 
+                    {
+                    }
+                    else 
+                    if (n < ((uint32) 112)) 
+                    {
+                        n = ((n - ((uint32) 96)) << ((uint32) 8))
+                        n |= (uint32) (p[_off_p++])
+                        n += (uint32) 96
+                    }
+                    else 
+                    {
+                        n = ((n - ((uint32) 112)) << ((uint32) 16))
+                        n |= (uint32) ((((int) p[_off_p++]) << 8))
+                        n |= (uint32) (p[_off_p++])
+                        n += (uint32) ((96 + (1 << 12)))
+                    }
+                    c1 = ((c + n) + ((uint32) 1))
+                    if (type != ((uint32) 0)) 
+                    {
+                        v = (uint32) (p[_off_p++])
+                        if ((v == ((uint32) script_idx)) || (script_idx == ((int) UnicodeScriptEnum.UNICODE_SCRIPT_Unknown))) 
+                        {
+                            if (cr_add_interval (cr1, c, c1) != 0) {
+                                _c2v_goto_state = 1
+                                break
+                            }
+                        }
+                    }
+                    c = c1
+                    if (_c2v_goto_state != 0) { break; }
+                }
+                if (_c2v_goto_state != 0) break;
+                if (script_idx == ((int) UnicodeScriptEnum.UNICODE_SCRIPT_Unknown)) 
+                {
+                    if (cr_invert (cr1) != 0) {
+                        _c2v_goto_state = 1
+                        break
+                    }
+                }
+                if (_c2v_goto_state != 0) break;
+                if (is_ext != 0) 
+                {
+                    p = unicode_script_ext_table
+                    _off_p = 0
+                    p_end = unicode_script_ext_table
+                    _off_p_end = (int) ((((int) (1278) * (int) (1)) / 1))
+                    c = (uint32) 0
+                    while (((c_ptr_u64 (p)) == (c_ptr_u64 (p_end))) ? (_off_p < _off_p_end) : ((c_ptr_u64 (p)) < (c_ptr_u64 (p_end)))) 
+                    {
+                        b = (uint32) (p[_off_p++])
+                        if (b < ((uint32) 128)) 
+                        {
+                            n = b
+                        }
+                        else 
+                        if (b < ((uint32) (128 + 64))) 
+                        {
+                            n = ((b - ((uint32) 128)) << ((uint32) 8))
+                            n |= (uint32) (p[_off_p++])
+                            n += (uint32) 128
+                        }
+                        else 
+                        {
+                            n = (((b - ((uint32) 128)) - ((uint32) 64)) << ((uint32) 16))
+                            n |= (uint32) ((((int) p[_off_p++]) << 8))
+                            n |= (uint32) (p[_off_p++])
+                            n += (uint32) ((128 + (1 << 14)))
+                        }
+                        c1 = ((c + n) + ((uint32) 1))
+                        v_len = (uint32) (p[_off_p++])
+                        if (is_common != 0) 
+                        {
+                            if (v_len != ((uint32) 0)) 
+                            {
+                                if (cr_add_interval (cr2, c, c1) != 0) {
+                                    _c2v_goto_state = 1
+                                    break
+                                }
+                            }
+                        }
+                        else 
+                        {
+                            for (i = (uint32) 0; i < v_len; i++) 
+                            {
+                                if (((int) p[_off_p + (int) (i)]) == script_idx) 
+                                {
+                                    if (cr_add_interval (cr2, c, c1) != 0) {
+                                        _c2v_goto_state = 1
+                                        break
+                                    }
+                                    break
+                                }
+                                if (_c2v_goto_state != 0) { break; }
+                            }
+                        }
+                        _off_p += (int) (v_len)
+                        c = c1
+                        if (_c2v_goto_state != 0) { break; }
+                    }
+                    if (is_common != 0) 
+                    {
+                        if (cr_invert (cr2) != 0) {
+                            _c2v_goto_state = 1
+                            break
+                        }
+                        if (cr_op (cr, cr1[0].points, cr1[0].len, cr2[0].points, cr2[0].len, (int) CharRangeOpEnum.CR_OP_INTER) != 0) {
+                            _c2v_goto_state = 1
+                            break
+                        }
+                    }
+                    else 
+                    {
+                        if (cr_op (cr, cr1[0].points, cr1[0].len, cr2[0].points, cr2[0].len, (int) CharRangeOpEnum.CR_OP_UNION) != 0) {
+                            _c2v_goto_state = 1
+                            break
+                        }
+                    }
+                    cr_free (cr1)
+                    cr_free (cr2)
+                }
+                if (_c2v_goto_state != 0) break;
+                return 0
+            } while (false)
+        }
+        if (_c2v_goto_state == 1) _c2v_goto_state = 0;
+        if (_c2v_goto_state == 0) {
+            if (is_ext != 0) 
+            {
+                cr_free (cr1)
+                cr_free (cr2)
+            }
+            return -1
+        }
+        if (_c2v_goto_state == 0) break;
+    }
+    return (int) 0
+}
+
+// c2vala-ptrs: cr_obj[PLAIN]=>T? p_buf[ARITH]=>uint8[](ro) p_end_obj[PLAIN]=>T?
+[Wrap]
+int unicode_general_category1 (CharRange[]? cr, uint32 gc_mask) {
+    int _c2v_goto_state = 0
+    uint8[]? p = null
+    int _off_p = 0
+    uint8[]? p_end = null
+    int _off_p_end = 0
+    uint32 c = 0
+    uint32 c0 = 0
+    uint32 b = 0
+    uint32 n = 0
+    uint32 v = 0
+    loop {
+        if (_c2v_goto_state == 0) {
+            do {
+                p = unicode_gc_table
+                _off_p = 0
+                p_end = unicode_gc_table
+                _off_p_end = (int) ((((int) (4122) * (int) (1)) / 1))
+                c = (uint32) 0
+            } while (false)
+        }
+        if (_c2v_goto_state == 0 || _c2v_goto_state == 1) {
+            do {
+                while (((((c_ptr_u64 (p)) == (c_ptr_u64 (p_end))) ? (_off_p < _off_p_end) : ((c_ptr_u64 (p)) < (c_ptr_u64 (p_end)))) || _c2v_goto_state == 1)) 
+                {
+                    b = (uint32) (p[_off_p++])
+                    n = (b >> ((uint32) 5))
+                    v = (b & ((uint32) 0x1f))
+                    if (n == ((uint32) 7)) 
+                    {
+                        n = (uint32) (p[_off_p++])
+                        if (n < ((uint32) 128)) 
+                        {
+                            n += (uint32) 7
+                        }
+                        else 
+                        if (n < ((uint32) (128 + 64))) 
+                        {
+                            n = ((n - ((uint32) 128)) << ((uint32) 8))
+                            n |= (uint32) (p[_off_p++])
+                            n += (uint32) ((7 + 128))
+                        }
+                        else 
+                        {
+                            n = (((n - ((uint32) 128)) - ((uint32) 64)) << ((uint32) 16))
+                            n |= (uint32) ((((int) p[_off_p++]) << 8))
+                            n |= (uint32) (p[_off_p++])
+                            n += (uint32) (((7 + 128) + (1 << 14)))
+                        }
+                    }
+                    c0 = c
+                    c += (n + ((uint32) 1))
+                    if (((v == ((uint32) 31)) && _c2v_goto_state != 1)) 
+                    {
+                        b = (gc_mask & ((1U << ((int) UnicodeGCEnum.UNICODE_GC_Lu)) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Ll))))
+                        if (b != ((uint32) 0)) 
+                        {
+                            if (b == ((1U << ((int) UnicodeGCEnum.UNICODE_GC_Lu)) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Ll)))) 
+                            {
+                                _c2v_goto_state = 1
+                                break
+                            }
+                            else 
+                            {
+                                c0 += (uint32) ((((gc_mask & (1U << ((int) UnicodeGCEnum.UNICODE_GC_Ll))) != ((uint32) 0))) ? 1 : 0)
+                                for (; c0 < c; c0 += (uint32) 2) 
+                                {
+                                    if (cr_add_interval (cr, c0, (c0 + ((uint32) 1))) != 0) {
+                                        return -1
+                                    }
+                                    if (_c2v_goto_state != 0) { break; }
+                                }
+                            }
+                        }
+                    }
+                    else 
+                    if (((((gc_mask >> v) & ((uint32) 1)) != 0) || _c2v_goto_state == 1)) 
+                    {
+                        _c2v_goto_state = 0
+                        if (cr_add_interval (cr, c0, c) != 0) {
+                            return -1
+                        }
+                    }
+                    if (_c2v_goto_state != 0) { break; }
+                }
+                if (_c2v_goto_state != 0) break;
+                return 0
+            } while (false)
+        }
+        if (_c2v_goto_state == 0) break;
+    }
+    return (int) 0
+}
+
+// c2vala-ptrs: cr_obj[PLAIN]=>T? p_buf[IDX|ARITH]=>uint8[](ro) p_end_obj[PLAIN]=>T?
+[Wrap]
+int unicode_prop1 (CharRange[]? cr, int prop_idx) {
+    uint8[]? p = null
+    int _off_p = 0
+    uint8[]? p_end = null
+    int _off_p_end = 0
+    uint32 c = 0
+    uint32 c0 = 0
+    uint32 b = 0
+    uint32 bit = 0
+    p = unicode_prop_table[(int) (prop_idx)]
+    _off_p = 0
+    p_end = p
+    _off_p_end = _off_p + (int) (unicode_prop_len_table[(int) (prop_idx)])
+    c = (uint32) 0
+    bit = (uint32) 0
+    while (((c_ptr_u64 (p)) == (c_ptr_u64 (p_end))) ? (_off_p < _off_p_end) : ((c_ptr_u64 (p)) < (c_ptr_u64 (p_end)))) 
+    {
+        c0 = c
+        b = (uint32) (p[_off_p++])
+        if (b < ((uint32) 64)) 
+        {
+            c += ((b >> ((uint32) 3)) + ((uint32) 1))
+            if (bit != 0) 
+            {
+                if (cr_add_interval (cr, c0, c) != 0) {
+                    return -1
+                }
+            }
+            bit ^= (uint32) 1
+            c0 = c
+            c += ((b & ((uint32) 7)) + ((uint32) 1))
+        }
+        else 
+        if (b >= ((uint32) 0x80)) 
+        {
+            c += ((b - ((uint32) 0x80)) + ((uint32) 1))
+        }
+        else 
+        if (b < ((uint32) 0x60)) 
+        {
+            c += ((((b - ((uint32) 0x40)) << ((uint32) 8)) | ((uint32) p[_off_p + (int) (0)])) + ((uint32) 1))
+            _off_p++
+        }
+        else 
+        {
+            c += (((((b - ((uint32) 0x60)) << ((uint32) 16)) | ((uint32) (((int) p[_off_p + (int) (0)]) << 8))) | ((uint32) p[_off_p + (int) (1)])) + ((uint32) 1))
+            _off_p += (int) (2)
+        }
+        if (bit != 0) 
+        {
+            if (cr_add_interval (cr, c0, c) != 0) {
+                return -1
+            }
+        }
+        bit ^= (uint32) 1
+    }
+    return 0
+}
+
+// c2vala-ptrs: cr_obj[DEREF|ARROW]=>T? stack_arr[IDX]=>T[] cr1_obj[DEREF|WR|ARROW]=>T? cr2_obj[DEREF|ARROW]=>T? cr3_obj[DEREF]=>T?
+[Wrap]
+int unicode_prop_ops (CharRange[]? cr, ...) {
+    bool c2v_goto_done = false
+    int _c2v_goto_state = 0
+    va_list ap = va_list ()
+    CharRange[] stack = new CharRange[4]
+    for (int _c2v_i = 0; _c2v_i < 4; _c2v_i++) { stack[_c2v_i] = new CharRange (); }
+    int stack_len = 0
+    int op = 0
+    int ret = 0
+    int i = 0
+    uint32 a = 0
+    loop {
+        if (_c2v_goto_state == 0) {
+            do {
+                ap = va_list ()
+                stack_len = 0
+                loop 
+                {
+                    op = ap.arg<int> ()
+                    switch (op) {
+                        case PropOPEnum.POP_GC:
+                            a = ap.arg<int> ()
+                            cr_init (_c2v_slice_CharRange (stack, (int) (stack_len++)), cr[0].mem_opaque, cr[0].realloc_func)
+                            if (unicode_general_category1 (_c2v_slice_CharRange (stack, (int) ((stack_len - 1))), a) != 0) {
+                                _c2v_goto_state = 1
+                                break
+                            }
+                            break
+                        case PropOPEnum.POP_PROP:
+                            a = ap.arg<int> ()
+                            cr_init (_c2v_slice_CharRange (stack, (int) (stack_len++)), cr[0].mem_opaque, cr[0].realloc_func)
+                            if (unicode_prop1 (_c2v_slice_CharRange (stack, (int) ((stack_len - 1))), (int) a) != 0) {
+                                _c2v_goto_state = 1
+                                break
+                            }
+                            break
+                        case PropOPEnum.POP_CASE:
+                            a = ap.arg<int> ()
+                            cr_init (_c2v_slice_CharRange (stack, (int) (stack_len++)), cr[0].mem_opaque, cr[0].realloc_func)
+                            if (unicode_case1 (_c2v_slice_CharRange (stack, (int) ((stack_len - 1))), (int) a) != 0) {
+                                _c2v_goto_state = 1
+                                break
+                            }
+                            break
+                        case PropOPEnum.POP_UNION:
+                        case PropOPEnum.POP_INTER:
+                        case PropOPEnum.POP_XOR:
+                            {
+                                CharRange[]? cr1 = null
+                                CharRange[]? cr2 = null
+                                CharRange[]? cr3 = null
+                                cr1 = _c2v_slice_CharRange (stack, (int) ((stack_len - 2)))
+                                cr2 = _c2v_slice_CharRange (stack, (int) ((stack_len - 1)))
+                                cr3 = _c2v_slice_CharRange (stack, (int) (stack_len++))
+                                cr_init (cr3, cr[0].mem_opaque, cr[0].realloc_func)
+                                if (cr_op (cr3, cr1[0].points, cr1[0].len, cr2[0].points, cr2[0].len, ((op - ((int) PropOPEnum.POP_UNION)) + ((int) CharRangeOpEnum.CR_OP_UNION))) != 0) {
+                                    _c2v_goto_state = 1
+                                    break
+                                }
+                                cr_free (cr1)
+                                cr_free (cr2)
+                                cr1[0] = cr3[0]
+                                stack_len -= 2
+                            }
+                            break
+                        case PropOPEnum.POP_INVERT:
+                            if (cr_invert (_c2v_slice_CharRange (stack, (int) ((stack_len - 1)))) != 0) {
+                                _c2v_goto_state = 1
+                                break
+                            }
+                            break
+                        case PropOPEnum.POP_END:
+                            c2v_goto_done = true
+                            break
+                        default:
+                            Process.abort ()
+                            break
+                    }
+                    if (c2v_goto_done || _c2v_goto_state != 0) { break; }
+                }
+                if (c2v_goto_done || _c2v_goto_state != 0) break;
+                ret = cr_copy (cr, stack[(int) (0)])
+                cr_free (_c2v_slice_CharRange (stack, (int) (0)))
+                return ret
+            } while (false)
+        }
+        if (_c2v_goto_state == 1) _c2v_goto_state = 0;
+        if (_c2v_goto_state == 0) {
+            for (i = 0; i < stack_len; i++) {
+                cr_free (_c2v_slice_CharRange (stack, (int) (i)))
+                if (c2v_goto_done || _c2v_goto_state != 0) { break; }
+            }
+            return -1
+        }
+        if (_c2v_goto_state == 0) break;
+    }
+    return (int) 0
+}
+
+public uint32[] unicode_gc_mask_table
+
+// c2vala-ptrs: cr_obj[PLAIN]=>T? gc_name_obj[PLAIN]=>T?
+[Wrap]
+int unicode_general_category (CharRange[]? cr, uint8[]? gc_name) {
+    int gc_idx = 0
+    uint32 gc_mask = 0
+    gc_idx = unicode_find_name (unicode_gc_name_table, gc_name)
+    if (gc_idx < 0) {
+        return -2
+    }
+    if (gc_idx <= ((int) UnicodeGCEnum.UNICODE_GC_Co)) 
+    {
+        gc_mask = (uint32) ((((uint64) 1) << ((uint64) gc_idx)))
+    }
+    else 
+    {
+        gc_mask = unicode_gc_mask_table[(int) ((gc_idx - ((int) UnicodeGCEnum.UNICODE_GC_LC)))]
+    }
+    return unicode_general_category1 (cr, gc_mask)
+}
+
+// c2vala-ptrs: cr_obj[PLAIN]=>T? prop_name_obj[PLAIN]=>T?
+[Wrap]
+int unicode_prop (CharRange[]? cr, uint8[]? prop_name) {
+    int prop_idx = 0
+    int ret = 0
+    prop_idx = unicode_find_name (unicode_prop_name_table, prop_name)
+    if (prop_idx < 0) {
+        return -2
+    }
+    prop_idx += (int) UnicodePropertyEnum.UNICODE_PROP_ASCII_Hex_Digit
+    ret = 0
+    switch (prop_idx) {
+        case UnicodePropertyEnum.UNICODE_PROP_ASCII:
+            if (cr_add_interval (cr, (uint32) 0x00, (uint32) ((0x7f + 1))) != 0) {
+                return -1
+            }
+            break
+        case UnicodePropertyEnum.UNICODE_PROP_Any:
+            if (cr_add_interval (cr, (uint32) 0x00000, (uint32) ((0x10ffff + 1))) != 0) {
+                return -1
+            }
+            break
+        case UnicodePropertyEnum.UNICODE_PROP_Assigned:
+            ret = unicode_prop_ops (cr, PropOPEnum.POP_GC, (1U << ((int) UnicodeGCEnum.UNICODE_GC_Cn)), PropOPEnum.POP_INVERT, PropOPEnum.POP_END)
+            break
+        case UnicodePropertyEnum.UNICODE_PROP_Math:
+            ret = unicode_prop_ops (cr, PropOPEnum.POP_GC, (1U << ((int) UnicodeGCEnum.UNICODE_GC_Sm)), PropOPEnum.POP_PROP, UnicodePropertyEnum.UNICODE_PROP_Other_Math, PropOPEnum.POP_UNION, PropOPEnum.POP_END)
+            break
+        case UnicodePropertyEnum.UNICODE_PROP_Lowercase:
+            ret = unicode_prop_ops (cr, PropOPEnum.POP_GC, (1U << ((int) UnicodeGCEnum.UNICODE_GC_Ll)), PropOPEnum.POP_PROP, UnicodePropertyEnum.UNICODE_PROP_Other_Lowercase, PropOPEnum.POP_UNION, PropOPEnum.POP_END)
+            break
+        case UnicodePropertyEnum.UNICODE_PROP_Uppercase:
+            ret = unicode_prop_ops (cr, PropOPEnum.POP_GC, (1U << ((int) UnicodeGCEnum.UNICODE_GC_Lu)), PropOPEnum.POP_PROP, UnicodePropertyEnum.UNICODE_PROP_Other_Uppercase, PropOPEnum.POP_UNION, PropOPEnum.POP_END)
+            break
+        case UnicodePropertyEnum.UNICODE_PROP_Cased:
+            ret = unicode_prop_ops (cr, PropOPEnum.POP_GC, (((1U << ((int) UnicodeGCEnum.UNICODE_GC_Lu)) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Ll))) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Lt))), PropOPEnum.POP_PROP, UnicodePropertyEnum.UNICODE_PROP_Other_Uppercase, PropOPEnum.POP_UNION, PropOPEnum.POP_PROP, UnicodePropertyEnum.UNICODE_PROP_Other_Lowercase, PropOPEnum.POP_UNION, PropOPEnum.POP_END)
+            break
+        case UnicodePropertyEnum.UNICODE_PROP_Alphabetic:
+            ret = unicode_prop_ops (cr, PropOPEnum.POP_GC, ((((((1U << ((int) UnicodeGCEnum.UNICODE_GC_Lu)) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Ll))) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Lt))) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Lm))) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Lo))) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Nl))), PropOPEnum.POP_PROP, UnicodePropertyEnum.UNICODE_PROP_Other_Uppercase, PropOPEnum.POP_UNION, PropOPEnum.POP_PROP, UnicodePropertyEnum.UNICODE_PROP_Other_Lowercase, PropOPEnum.POP_UNION, PropOPEnum.POP_PROP, UnicodePropertyEnum.UNICODE_PROP_Other_Alphabetic, PropOPEnum.POP_UNION, PropOPEnum.POP_END)
+            break
+        case UnicodePropertyEnum.UNICODE_PROP_Grapheme_Base:
+            ret = unicode_prop_ops (cr, PropOPEnum.POP_GC, (((((((((1U << ((int) UnicodeGCEnum.UNICODE_GC_Cc)) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Cf))) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Cs))) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Co))) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Cn))) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Zl))) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Zp))) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Me))) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Mn))), PropOPEnum.POP_PROP, UnicodePropertyEnum.UNICODE_PROP_Other_Grapheme_Extend, PropOPEnum.POP_UNION, PropOPEnum.POP_INVERT, PropOPEnum.POP_END)
+            break
+        case UnicodePropertyEnum.UNICODE_PROP_Grapheme_Extend:
+            ret = unicode_prop_ops (cr, PropOPEnum.POP_GC, ((1U << ((int) UnicodeGCEnum.UNICODE_GC_Me)) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Mn))), PropOPEnum.POP_PROP, UnicodePropertyEnum.UNICODE_PROP_Other_Grapheme_Extend, PropOPEnum.POP_UNION, PropOPEnum.POP_END)
+            break
+        case UnicodePropertyEnum.UNICODE_PROP_XID_Start:
+            ret = unicode_prop_ops (cr, PropOPEnum.POP_GC, ((((((1U << ((int) UnicodeGCEnum.UNICODE_GC_Lu)) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Ll))) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Lt))) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Lm))) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Lo))) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Nl))), PropOPEnum.POP_PROP, UnicodePropertyEnum.UNICODE_PROP_Other_ID_Start, PropOPEnum.POP_UNION, PropOPEnum.POP_PROP, UnicodePropertyEnum.UNICODE_PROP_Pattern_Syntax, PropOPEnum.POP_PROP, UnicodePropertyEnum.UNICODE_PROP_Pattern_White_Space, PropOPEnum.POP_UNION, PropOPEnum.POP_PROP, UnicodePropertyEnum.UNICODE_PROP_XID_Start1, PropOPEnum.POP_UNION, PropOPEnum.POP_INVERT, PropOPEnum.POP_INTER, PropOPEnum.POP_END)
+            break
+        case UnicodePropertyEnum.UNICODE_PROP_XID_Continue:
+            ret = unicode_prop_ops (cr, PropOPEnum.POP_GC, ((((((((((1U << ((int) UnicodeGCEnum.UNICODE_GC_Lu)) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Ll))) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Lt))) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Lm))) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Lo))) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Nl))) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Mn))) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Mc))) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Nd))) | (1U << ((int) UnicodeGCEnum.UNICODE_GC_Pc))), PropOPEnum.POP_PROP, UnicodePropertyEnum.UNICODE_PROP_Other_ID_Start, PropOPEnum.POP_UNION, PropOPEnum.POP_PROP, UnicodePropertyEnum.UNICODE_PROP_Other_ID_Continue, PropOPEnum.POP_UNION, PropOPEnum.POP_PROP, UnicodePropertyEnum.UNICODE_PROP_Pattern_Syntax, PropOPEnum.POP_PROP, UnicodePropertyEnum.UNICODE_PROP_Pattern_White_Space, PropOPEnum.POP_UNION, PropOPEnum.POP_PROP, UnicodePropertyEnum.UNICODE_PROP_XID_Continue1, PropOPEnum.POP_UNION, PropOPEnum.POP_INVERT, PropOPEnum.POP_INTER, PropOPEnum.POP_END)
+            break
+        case UnicodePropertyEnum.UNICODE_PROP_Changes_When_Uppercased:
+            ret = unicode_case1 (cr, (1 << 0))
+            break
+        case UnicodePropertyEnum.UNICODE_PROP_Changes_When_Lowercased:
+            ret = unicode_case1 (cr, (1 << 1))
+            break
+        case UnicodePropertyEnum.UNICODE_PROP_Changes_When_Casemapped:
+            ret = unicode_case1 (cr, (((1 << 0) | (1 << 1)) | (1 << 2)))
+            break
+        case UnicodePropertyEnum.UNICODE_PROP_Changes_When_Titlecased:
+            ret = unicode_prop_ops (cr, PropOPEnum.POP_CASE, (1 << 0), PropOPEnum.POP_PROP, UnicodePropertyEnum.UNICODE_PROP_Changes_When_Titlecased1, PropOPEnum.POP_XOR, PropOPEnum.POP_END)
+            break
+        case UnicodePropertyEnum.UNICODE_PROP_Changes_When_Casefolded:
+            ret = unicode_prop_ops (cr, PropOPEnum.POP_CASE, (1 << 2), PropOPEnum.POP_PROP, UnicodePropertyEnum.UNICODE_PROP_Changes_When_Casefolded1, PropOPEnum.POP_XOR, PropOPEnum.POP_END)
+            break
+        case UnicodePropertyEnum.UNICODE_PROP_Changes_When_NFKC_Casefolded:
+            ret = unicode_prop_ops (cr, PropOPEnum.POP_CASE, (1 << 2), PropOPEnum.POP_PROP, UnicodePropertyEnum.UNICODE_PROP_Changes_When_NFKC_Casefolded1, PropOPEnum.POP_XOR, PropOPEnum.POP_END)
+            break
+        case UnicodePropertyEnum.UNICODE_PROP_ID_Continue:
+            ret = unicode_prop_ops (cr, PropOPEnum.POP_PROP, UnicodePropertyEnum.UNICODE_PROP_ID_Start, PropOPEnum.POP_PROP, UnicodePropertyEnum.UNICODE_PROP_ID_Continue1, PropOPEnum.POP_XOR, PropOPEnum.POP_END)
+            break
+        default:
+            if (((uint64) prop_idx) >= ((unicode_prop_table.length[0] * (int) (8)) / 8)) {
+                return -2
+            }
+            ret = unicode_prop1 (cr, prop_idx)
+            break
+    }
+    return ret
+}
+
+[Wrap]
+int lre_is_space_non_ascii (uint32 c) {
+    uint16[] char_range_s = {
+        10,
+        0x0009, 0x000E,
+        0x0020, 0x0021,
+        0x00A0, 0x00A1,
+        0x1680, 0x1681,
+        0x2000, 0x200B,
+        0x2028, 0x202A,
+        0x202F, 0x2030,
+        0x205F, 0x2060,
+        0x3000, 0x3001,
+        0xFEFF, 0xFF00
+    }
+    size_t i = 0
+    size_t n = 0
+    n = (size_t) char_range_s.length
+    for (i = (size_t) 5; i < n; i += (size_t) 2) 
+    {
+        uint32 low = (uint32) (char_range_s[(int) (i)])
+        uint32 high = (uint32) (char_range_s[(int) ((i + ((size_t) 1)))])
+        if (c < low) {
+            return ((int) __anon_enum_1.FALSE)
+        }
+        if (c < high) {
+            return ((int) __anon_enum_1.TRUE)
+        }
+    }
+    return ((int) __anon_enum_1.FALSE)
+}
+
+// c2vala-ptrs: opaque_ptr[PLAIN]=>C2VPtr cr_obj[DEREF|WR|ARROW]=>T? seq_arr[IDX|WR]=>T[] mod_pos_arr[IDX|WR]=>T[] tab_buf[IDX]=>uint8[](ro)
+[Wrap]
+int unicode_sequence_prop1 (int seq_prop_idx, _c2v_del_UnicodeSequencePropCB_1521392a? cb, uint8[]? opaque, CharRange[]? cr) {
+    int i = 0
+    int c = 0
+    int j = 0
+    uint32[] seq = new uint32[16]
+    switch (seq_prop_idx) {
+        case UnicodeSequencePropertyEnum.UNICODE_SEQUENCE_PROP_Basic_Emoji:
+            if (unicode_prop1 (cr, (int) UnicodePropertyEnum.UNICODE_PROP_Basic_Emoji1) < 0) {
+                return -1
+            }
+            for (i = 0; i < cr[0].len; i += 2) 
+            {
+                for (c = (int) (cr[0].points[(int) (i)]); ((uint32) c) < cr[0].points[(int) ((i + 1))]; c++) 
+                {
+                    seq[(int) (0)] = (uint32) c
+                    var cb_fn = (!) cb
+                    cb_fn (opaque, seq, 1)
+                }
+            }
+            cr[0].len = 0
+            if (unicode_prop1 (cr, (int) UnicodePropertyEnum.UNICODE_PROP_Basic_Emoji2) < 0) {
+                return -1
+            }
+            for (i = 0; i < cr[0].len; i += 2) 
+            {
+                for (c = (int) (cr[0].points[(int) (i)]); ((uint32) c) < cr[0].points[(int) ((i + 1))]; c++) 
+                {
+                    seq[(int) (0)] = (uint32) c
+                    seq[(int) (1)] = (uint32) 0xfe0f
+                    var cb_fn = (!) cb
+                    cb_fn (opaque, seq, 2)
+                }
+            }
+            break
+        case UnicodeSequencePropertyEnum.UNICODE_SEQUENCE_PROP_RGI_Emoji_Modifier_Sequence:
+            if (unicode_prop1 (cr, (int) UnicodePropertyEnum.UNICODE_PROP_Emoji_Modifier_Base) < 0) {
+                return -1
+            }
+            for (i = 0; i < cr[0].len; i += 2) 
+            {
+                for (c = (int) (cr[0].points[(int) (i)]); ((uint32) c) < cr[0].points[(int) ((i + 1))]; c++) 
+                {
+                    for (j = 0; j < 5; j++) 
+                    {
+                        seq[(int) (0)] = (uint32) c
+                        seq[(int) (1)] = (uint32) ((0x1f3fb + j))
+                        _cb_call (cb, opaque, seq, 2)
+                    }
+                }
+            }
+            break
+        case UnicodeSequencePropertyEnum.UNICODE_SEQUENCE_PROP_RGI_Emoji_Flag_Sequence:
+            if (unicode_prop1 (cr, (int) UnicodePropertyEnum.UNICODE_PROP_RGI_Emoji_Flag_Sequence) < 0) {
+                return -1
+            }
+            for (i = 0; i < cr[0].len; i += 2) 
+            {
+                for (c = (int) (cr[0].points[(int) (i)]); ((uint32) c) < cr[0].points[(int) ((i + 1))]; c++) 
+                {
+                    int c0 = 0
+                    int c1 = 0
+                    c0 = (c / 26)
+                    c1 = (c % 26)
+                    seq[(int) (0)] = (uint32) ((0x1F1E6 + c0))
+                    seq[(int) (1)] = (uint32) ((0x1F1E6 + c1))
+                    _cb_call (cb, opaque, seq, 2)
+                }
+            }
+            break
+        case UnicodeSequencePropertyEnum.UNICODE_SEQUENCE_PROP_RGI_Emoji_ZWJ_Sequence:
+            {
+                int len = 0
+                int code = 0
+                int pres = 0
+                int k = 0
+                int mod = 0
+                int mod_count = 0
+                int[] mod_pos = new int[2]
+                int hc_pos = 0
+                int n_mod = 0
+                int n_hc = 0
+                int mod1 = 0
+                int mod_idx = 0
+                int hc_idx = 0
+                int i0 = 0
+                int i1 = 0
+                unowned uint8[]? tab = unicode_rgi_emoji_zwj_sequence
+                for (i = 0; ((uint64) i) < (((int) (2392) * (int) (1)) / 1); ) 
+                {
+                    len = (int) (tab[(int) (i++)])
+                    k = 0
+                    mod = 0
+                    mod_count = 0
+                    hc_pos = -1
+                    for (j = 0; j < len; j++) 
+                    {
+                        code = (int) (tab[(int) (i++)])
+                        code |= (((int) tab[(int) (i++)]) << 8)
+                        pres = (code >> 15)
+                        mod1 = ((code >> 13) & 3)
+                        code &= 0x1fff
+                        if (code < 0x1000) 
+                        {
+                            c = (code + 0x2000)
+                        }
+                        else 
+                        {
+                            c = (0x1f000 + (code - 0x1000))
+                        }
+                        if (c == 0x1f9b0) {
+                            hc_pos = k
+                        }
+                        seq[(int) (k++)] = (uint32) c
+                        if (mod1 != 0) 
+                        {
+                            mod = mod1
+                            mod_pos[(int) (mod_count++)] = k
+                            seq[(int) (k++)] = (uint32) 0
+                        }
+                        if (pres != 0) 
+                        {
+                            seq[(int) (k++)] = (uint32) 0xfe0f
+                        }
+                        if (j < (len - 1)) 
+                        {
+                            seq[(int) (k++)] = (uint32) 0x200d
+                        }
+                    }
+                    switch (mod) {
+                        case 1:
+                            n_mod = 5
+                            break
+                        case 2:
+                            n_mod = 25
+                            break
+                        case 3:
+                            n_mod = 20
+                            break
+                        default:
+                            n_mod = 1
+                            break
+                    }
+                    if (hc_pos >= 0) {
+                        n_hc = 4
+                    }
+                    else {
+                        n_hc = 1
+                    }
+                    for (hc_idx = 0; hc_idx < n_hc; hc_idx++) 
+                    {
+                        for (mod_idx = 0; mod_idx < n_mod; mod_idx++) 
+                        {
+                            if (hc_pos >= 0) {
+                                seq[(int) (hc_pos)] = (uint32) ((0x1f9b0 + hc_idx))
+                            }
+                            switch (mod) {
+                                case 1:
+                                    seq[(int) (mod_pos[(int) (0)])] = (uint32) ((0x1f3fb + mod_idx))
+                                    break
+                                case 2:
+                                case 3:
+                                    i0 = (mod_idx / 5)
+                                    i1 = (mod_idx % 5)
+                                    if ((mod == 3) && (i0 >= i1)) {
+                                        i0++
+                                    }
+                                    seq[(int) (mod_pos[(int) (0)])] = (uint32) ((0x1f3fb + i0))
+                                    seq[(int) (mod_pos[(int) (1)])] = (uint32) ((0x1f3fb + i1))
+                                    break
+                                default:
+                                    break
+                            }
+                            _cb_call (cb, opaque, seq, k)
+                        }
+                    }
+                }
+            }
+            break
+        case UnicodeSequencePropertyEnum.UNICODE_SEQUENCE_PROP_RGI_Emoji_Tag_Sequence:
+            {
+                for (i = 0; ((uint64) i) < (((int) (18) * (int) (1)) / 1); ) 
+                {
+                    j = 0
+                    seq[(int) (j++)] = (uint32) 0x1F3F4
+                    loop 
+                    {
+                        c = (int) (unicode_rgi_emoji_tag_sequence[(int) (i++)])
+                        if (c == 0x00) {
+                            break
+                        }
+                        seq[(int) (j++)] = (uint32) ((0xe0000 + c))
+                    }
+                    seq[(int) (j++)] = (uint32) 0xe007f
+                    _cb_call (cb, opaque, seq, j)
+                }
+            }
+            break
+        case UnicodeSequencePropertyEnum.UNICODE_SEQUENCE_PROP_Emoji_Keycap_Sequence:
+            if (unicode_prop1 (cr, (int) UnicodePropertyEnum.UNICODE_PROP_Emoji_Keycap_Sequence) < 0) {
+                return -1
+            }
+            for (i = 0; i < cr[0].len; i += 2) 
+            {
+                for (c = (int) (cr[0].points[(int) (i)]); ((uint32) c) < cr[0].points[(int) ((i + 1))]; c++) 
+                {
+                    seq[(int) (0)] = (uint32) c
+                    seq[(int) (1)] = (uint32) 0xfe0f
+                    seq[(int) (2)] = (uint32) 0x20e3
+                    _cb_call (cb, opaque, seq, 3)
+                }
+            }
+            break
+        case UnicodeSequencePropertyEnum.UNICODE_SEQUENCE_PROP_RGI_Emoji:
+            for (i = (int) UnicodeSequencePropertyEnum.UNICODE_SEQUENCE_PROP_Basic_Emoji; i <= ((int) UnicodeSequencePropertyEnum.UNICODE_SEQUENCE_PROP_RGI_Emoji_ZWJ_Sequence); i++) 
+            {
+                int ret = 0
+                ret = unicode_sequence_prop1 (i, cb, opaque, cr)
+                if (ret < 0) {
+                    return ret
+                }
+                cr[0].len = 0
+            }
+            break
+        default:
+            return -2
+    }
+    return 0
+}
+
+// c2vala-ptrs: prop_name_obj[PLAIN]=>T? opaque_ptr[PLAIN]=>C2VPtr cr_obj[PLAIN]=>T?
+[Wrap]
+int unicode_sequence_prop (uint8[]? prop_name, _c2v_del_UnicodeSequencePropCB_1521392a? cb, uint8[]? opaque, CharRange[]? cr) {
+    int seq_prop_idx = 0
+    seq_prop_idx = unicode_find_name (unicode_sequence_prop_name_table, prop_name)
+    if (seq_prop_idx < 0) {
+        return -2
+    }
+    return unicode_sequence_prop1 (seq_prop_idx, cb, opaque, cr)
+}
+
+// c2vala-ptrs: head_obj[DEREF|WR|ARROW]=>T?
+[Wrap]
+void init_list_head (list_head? head) {
+    head.prev = head
+    head.next = head
+}
+
+// c2vala-ptrs: el_obj[DEREF|WR|ARROW]=>T? prev_obj[DEREF|WR|ARROW]=>T? next_obj[DEREF|WR|ARROW]=>T?
+[Wrap]
+void __list_add (list_head? el, list_head? prev, list_head? next) {
+    prev.next = el
+    el.prev = prev
+    el.next = next
+    next.prev = el
+}
+
+// c2vala-ptrs: el_obj[PLAIN]=>T? head_obj[DEREF|ARROW]=>T?
+[Wrap]
+void list_add (list_head? el, list_head? head) {
+    __list_add (el, head, head.next)
+}
+
+// c2vala-ptrs: el_obj[PLAIN]=>T? head_obj[DEREF|ARROW]=>T?
+[Wrap]
+void list_add_tail (list_head? el, list_head? head) {
+    __list_add (el, head.prev, head)
+}
+
+// c2vala-ptrs: el_obj[DEREF|WR|ARROW]=>T? prev_obj[DEREF|WR|ARROW]=>T? next_obj[DEREF|WR|ARROW]=>T?
+[Wrap]
+void list_del (list_head? el) {
+    list_head? prev = null
+    list_head? next = null
+    prev = el.prev
+    next = el.next
+    prev.next = next
+    next.prev = prev
+    el.prev = null
+    el.next = null
+}
+
+// c2vala-ptrs: el_obj[DEREF|ARROW]=>T?
+[Wrap]
+int list_empty (list_head? el) {
+    return (int) (((el.next == el)) ? 1 : 0)
+}
+
+// c2vala-ptrs: ctx_obj[PLAIN]=>T?
+[Wrap]
+JSValue __JS_NewFloat64 (JSContext[]? ctx, double d) {
+    JSValue v = new JSValue ()
+    v.tag = (int64) __anon_enum_30.JS_TAG_FLOAT64
+    v.u.float64 = d
+    return v
+}
+
+[Wrap]
+int JS_VALUE_IS_NAN (JSValue v) {
+    if (v.tag != ((int) __anon_enum_30.JS_TAG_FLOAT64)) {
+        return 0
+    }
+    uint64 u64 = float64_as_uint64 (v.u.float64)
+    return (int) ((((u64 & 0x7fffffffffffffff) > 0x7ff0000000000000)) ? 1 : 0)
+}
+
+// c2vala-ptrs: ctx_obj[PLAIN]=>T?
+[Wrap]
+JSValue __JS_NewShortBigInt (JSContext[]? ctx, int64 d) {
+    JSValue v = new JSValue ()
+    v.tag = (int64) __anon_enum_30.JS_TAG_SHORT_BIG_INT
+    v.u.short_big_int = (int32) d
+    return v
+}
+
+// c2vala-ptrs: ctx_obj[PLAIN]=>T?
+[Wrap]
+string JS_AtomToCString (JSContext[]? ctx, uint32 atom) {
+    return JS_AtomToCStringLen (ctx, null, atom)
+}
+
+// c2vala-ptrs: ctx_obj[PLAIN]=>T?
+[Wrap]
+JSValue JS_NewBool (JSContext[]? ctx, int val) {
+    return _c2v_lit_JSValue_b41849c8 (_c2v_lit_JSValueUnion_692500e0 ((uint64) (((uint32) (((val != 0)) ? 1 : 0)))), (int64) __anon_enum_30.JS_TAG_BOOL)
+}
+
+// c2vala-ptrs: ctx_obj[PLAIN]=>T?
+[Wrap]
+JSValue JS_NewInt32 (JSContext[]? ctx, int32 val) {
+    return _c2v_lit_JSValue_b41849c8 (_c2v_lit_JSValueUnion_692500e0 ((uint64) (((uint32) val))), (int64) __anon_enum_30.JS_TAG_INT)
+}
+
+// c2vala-ptrs: ctx_obj[PLAIN]=>T?
+[Wrap]
+JSValue JS_NewCatchOffset (JSContext[]? ctx, int32 val) {
+    return _c2v_lit_JSValue_b41849c8 (_c2v_lit_JSValueUnion_692500e0 ((uint64) (((uint32) val))), (int64) __anon_enum_30.JS_TAG_CATCH_OFFSET)
+}
+
+// c2vala-ptrs: ctx_obj[PLAIN]=>T?
+[Wrap]
+JSValue JS_NewInt64 (JSContext[]? ctx, int64 val) {
+    JSValue v = new JSValue ()
+    if (val == ((int64) ((int32) val))) 
+    {
+        v = JS_NewInt32 (ctx, (int32) val)
+    }
+    else 
+    {
+        v = __JS_NewFloat64 (ctx, (double) val)
+    }
+    return v
+}
+
+// c2vala-ptrs: ctx_obj[PLAIN]=>T?
+[Wrap]
+JSValue JS_NewUint32 (JSContext[]? ctx, uint32 val) {
+    JSValue v = new JSValue ()
+    if (val <= ((uint32) 0x7fffffff)) 
+    {
+        v = JS_NewInt32 (ctx, (int32) val)
+    }
+    else 
+    {
+        v = __JS_NewFloat64 (ctx, (double) val)
+    }
+    return v
+}
+
+// c2vala-ptrs: ctx_obj[PLAIN]=>T?
+[Wrap]
+JSValue JS_NewFloat64 (JSContext[]? ctx, double d) {
+    int32 val = 0
+    if ((d >= ((double) (-2147483647 - 1))) && (d <= ((double) 2147483647))) 
+    {
+        val = ((int32) d)
+        if (float64_as_uint64 (d) == float64_as_uint64 ((double) val)) {
+            return _c2v_lit_JSValue_b41849c8 (_c2v_lit_JSValueUnion_692500e0 ((uint64) (((uint32) val))), (int64) __anon_enum_30.JS_TAG_INT)
+        }
+    }
+    return __JS_NewFloat64 (ctx, d)
+}
+
+[Wrap]
+int JS_IsNumber (JSValue v) {
+    int tag = (int) (((int32) v.tag))
+    return (int) ((((tag == ((int) __anon_enum_30.JS_TAG_INT)) || (((uint32) tag) == ((int) __anon_enum_30.JS_TAG_FLOAT64)))) ? 1 : 0)
+}
+
+// c2vala-ptrs: ctx_obj[PLAIN]=>T?
+[Wrap]
+int JS_IsBigInt (JSContext[]? ctx, JSValue v) {
+    int tag = (int) (((int32) v.tag))
+    return (int) ((((tag == ((int) __anon_enum_30.JS_TAG_BIG_INT)) || (tag == ((int) __anon_enum_30.JS_TAG_SHORT_BIG_INT)))) ? 1 : 0)
+}
+
+[Wrap]
+int JS_IsBool (JSValue v) {
+    return (int) (((((int32) v.tag) == ((int) __anon_enum_30.JS_TAG_BOOL))) ? 1 : 0)
+}
+
+[Wrap]
+int JS_IsNull (JSValue v) {
+    return (int) (((((int32) v.tag) == ((int) __anon_enum_30.JS_TAG_NULL))) ? 1 : 0)
+}
+
+[Wrap]
+int JS_IsUndefined (JSValue v) {
+    return (int) (((((int32) v.tag) == ((int) __anon_enum_30.JS_TAG_UNDEFINED))) ? 1 : 0)
+}
+
+[Wrap]
+int JS_IsException (JSValue v) {
+    return (int) (((((int32) v.tag) == ((int) __anon_enum_30.JS_TAG_EXCEPTION))) ? 1 : 0)
+}
+
+[Wrap]
+int JS_IsUninitialized (JSValue v) {
+    return (int) (((((int32) v.tag) == ((int) __anon_enum_30.JS_TAG_UNINITIALIZED))) ? 1 : 0)
+}
+
+[Wrap]
+int JS_IsString (JSValue v) {
+    return (int) ((((((int32) v.tag) == ((int) __anon_enum_30.JS_TAG_STRING)) || (((int32) v.tag) == ((int) __anon_enum_30.JS_TAG_STRING_ROPE)))) ? 1 : 0)
+}
+
+[Wrap]
+int JS_IsSymbol (JSValue v) {
+    return (int) (((((int32) v.tag) == ((int) __anon_enum_30.JS_TAG_SYMBOL))) ? 1 : 0)
+}
+
+[Wrap]
+int JS_IsObject (JSValue v) {
+    return (int) (((((int32) v.tag) == ((int) __anon_enum_30.JS_TAG_OBJECT))) ? 1 : 0)
+}
+
+// c2vala-ptrs: ptr_ptr[ARITH|CAST->JSRefCountHeader]=>JSRefCountHeader.at
+[Wrap]
+JSRefCountHeader? __js_rc (uint8[]? ptr) {
+    return new JSRefCountHeader.at (ptr, 0)
+}
+
+// c2vala-ptrs: ctx_obj[PLAIN]=>T? p_obj[DEREF|ARROW]=>T?
+[Wrap]
+void JS_FreeValue (JSContext[]? ctx, JSValue v) {
+    if (((uint32) (((int32) v.tag))) >= ((uint32) __anon_enum_30.JS_TAG_FIRST)) 
+    {
+        JSRefCountHeader? p = __js_rc (v.u.ptr)
+        if (--p.ref_count <= 0) 
+        {
+            __JS_FreeValue (ctx, v)
+        }
+    }
+}
+
+// c2vala-ptrs: rt_obj[PLAIN]=>T? p_obj[DEREF|ARROW]=>T?
+[Wrap]
+void JS_FreeValueRT (JSRuntime[]? rt, JSValue v) {
+    if (((uint32) (((int32) v.tag))) >= ((uint32) __anon_enum_30.JS_TAG_FIRST)) 
+    {
+        JSRefCountHeader? p = __js_rc (v.u.ptr)
+        if (--p.ref_count <= 0) 
+        {
+            __JS_FreeValueRT (rt, v)
+        }
+    }
+}
+
+// c2vala-ptrs: ctx_obj[PLAIN]=>T? p_obj[DEREF|ARROW]=>T?
+[Wrap]
+JSValue JS_DupValue (JSContext[]? ctx, JSValue v) {
+    if (((uint32) (((int32) v.tag))) >= ((uint32) __anon_enum_30.JS_TAG_FIRST)) 
+    {
+        JSRefCountHeader? p = __js_rc (v.u.ptr)
+        p.ref_count++
+    }
+    return ((JSValue) v)
+}
+
+// c2vala-ptrs: rt_obj[PLAIN]=>T? p_obj[DEREF|ARROW]=>T?
+[Wrap]
+JSValue JS_DupValueRT (JSRuntime[]? rt, JSValue v) {
+    if (((uint32) (((int32) v.tag))) >= ((uint32) __anon_enum_30.JS_TAG_FIRST)) 
+    {
+        JSRefCountHeader? p = __js_rc (v.u.ptr)
+        p.ref_count++
+    }
+    return ((JSValue) v)
+}
+
+// c2vala-ptrs: ctx_obj[PLAIN]=>T? pres_obj[PLAIN]=>T?
+[Wrap]
+int JS_ToUint32 (JSContext[]? ctx, uint32[]? pres, JSValue val) {
+    int32[] tmp = new int32[1]
+    int r = JS_ToInt32 (ctx, tmp, val)
+    if (pres != null && pres.length > 0) {
+        pres[0] = (uint32) tmp[0]
+    }
+    return r
+}
+
+// c2vala-ptrs: ctx_obj[PLAIN]=>T? str_obj[PLAIN]=>T?
+[Wrap]
+JSValue JS_NewString (JSContext[]? ctx, uint8[]? str) {
+    return JS_NewStringLen (ctx, str, (size_t) (c_strlen_bytes (str, 0)))
+}
+
+// c2vala-ptrs: ctx_obj[PLAIN]=>T? plen_obj[PLAIN]=>T?
+[Wrap]
+string JS_ToCStringLen (JSContext[]? ctx, size_t[]? plen, JSValue val1) {
+    return JS_ToCStringLen2 (ctx, plen, val1, 0)
+}
+
+// c2vala-ptrs: ctx_obj[PLAIN]=>T?
+[Wrap]
+string JS_ToCString (JSContext[]? ctx, JSValue val1) {
+    return JS_ToCStringLen2 (ctx, null, val1, 0)
+}
+
+// c2vala-ptrs: ctx_obj[PLAIN]=>T?
+[Wrap]
+JSValue JS_GetProperty (JSContext[]? ctx, JSValue this_obj, uint32 prop) {
+    return JS_GetPropertyInternal (ctx, this_obj, prop, this_obj, 0)
+}
+
+// c2vala-ptrs: ctx_obj[PLAIN]=>T?
+[Wrap]
+int JS_SetProperty (JSContext[]? ctx, JSValue this_obj, uint32 prop, JSValue val) {
+    return JS_SetPropertyInternal (ctx, this_obj, prop, val, this_obj, (1 << 14))
+}
+
+// c2vala-ptrs: ctx_obj[PLAIN]=>T? name_obj[PLAIN]=>T?
+[Wrap]
+JSValue JS_NewCFunction (JSContext[]? ctx, _c2v_del_JSCFunction_7fc1c483? func, uint8[]? name, int length) {
+    return JS_NewCFunction2 (ctx, func, name, length, JSCFunctionEnum.JS_CFUNC_generic, 0)
+}
+
+// c2vala-ptrs: ctx_obj[PLAIN]=>T? name_obj[PLAIN]=>T?
+[Wrap]
+JSValue JS_NewCFunctionMagic (JSContext[]? ctx, _c2v_del_JSCFunctionMagic_5a86ab44? func, uint8[]? name, int length, JSCFunctionEnum cproto, int magic) {
+    JSCFunctionType ft = _c2v_lit_JSCFunctionType_ad40126a (func)
+    return JS_NewCFunction2 (ctx, ft.generic, name, length, cproto, magic)
+}
+
+public uint8[] typed_array_size_log2
+
+public uint8[] js_atom_init
+
+// c2vala-ptrs: vals_ptr[CAST->JSValue]=>JSValue.at
+[Wrap]
+JSValue? vc (JSValue[]? vals) {
+    if (vals == null || vals.length == 0) return null
+    return vals[0]
+}
+
+public JSClassExoticMethods js_arguments_exotic_methods
+
+public JSClassExoticMethods js_string_exotic_methods
+
+public JSClassExoticMethods js_proxy_exotic_methods
+
+public JSClassExoticMethods js_module_ns_exotic_methods
+
+public uint32 js_class_id_alloc
+
+public uint16[] js_malloc_block_sizes
+
+[Wrap]
+[Wrap]
+void js_malloc_init (JSMallocContext[]? s) {
+}
+
+[Wrap]
+uint8[]? __js_malloc (JSMallocContext[]? s, size_t size) {
+    return new uint8[size > 0 ? size : 1]
+}
+
+[Wrap]
+void __js_free (JSMallocContext[]? s, uint8[]? ptr) {
+}
+
+[Wrap]
+uint8[]? __js_realloc (JSMallocContext[]? s, uint8[]? ptr, size_t size) {
+    return c_realloc_u8 (ptr, size)
+}
+
+[Wrap]
+size_t __js_malloc_usable_size (JSMallocContext[]? s, uint8[]? ptr) {
+    return (ptr != null) ? (size_t) ((!) ptr).length : 0
+}
+
+[Wrap]
+void js_malloc_dump_arenas (JSMallocContext? s) {
+}
+
+// c2vala-ptrs: rt_obj[DEREF|WR|ARROW]=>T?
+[Wrap]
+void js_trigger_gc (JSRuntime[]? rt, size_t size) {
+    int force_gc = 0
+    force_gc = (int) ((((rt[0].malloc_ctx.malloc_state.malloc_size + size) > ((uint64) rt[0].malloc_gc_threshold))) ? 1 : 0)
+    if (force_gc != 0) 
+    {
+        JS_RunGC (rt)
+        rt[0].malloc_gc_threshold = (size_t) ((rt[0].malloc_ctx.malloc_state.malloc_size + (rt[0].malloc_ctx.malloc_state.malloc_size >> ((size_t) 1))))
+    }
+}
+
+// c2vala-ptrs: rt_obj[DEREF|ARROW]=>T?
+[Wrap]
+uint8[]? js_malloc_rt (JSRuntime[]? rt, size_t size) {
+    return __js_malloc (_c2v_box_JSMallocContext_arr (rt[0].malloc_ctx), size)
+}
+
+// c2vala-ptrs: rt_obj[DEREF|ARROW]=>T? ptr_ptr[PLAIN]=>C2VPtr
+[Wrap]
+void js_free_rt (JSRuntime[]? rt, uint8[]? ptr) {
+    __js_free (_c2v_box_JSMallocContext_arr (rt[0].malloc_ctx), ptr)
+}
+
+// c2vala-ptrs: rt_obj[DEREF|ARROW]=>T? ptr_ptr[PLAIN]=>C2VPtr
+[Wrap]
+uint8[]? js_realloc_rt (JSRuntime[]? rt, uint8[]? ptr, size_t size) {
+    return __js_realloc (_c2v_box_JSMallocContext_arr (rt[0].malloc_ctx), ptr, size)
+}
+
+// c2vala-ptrs: rt_obj[DEREF|ARROW]=>T? ptr_ptr[PLAIN]=>C2VPtr
+[Wrap]
+size_t js_malloc_usable_size_rt (JSRuntime[]? rt, uint8[]? ptr) {
+    return __js_malloc_usable_size (_c2v_box_JSMallocContext_arr (rt[0].malloc_ctx), ptr)
+}
+
+// c2vala-ptrs: rt_obj[PLAIN]=>T? ptr_ptr[WR|NULL]=>C2VPtr
+[Wrap]
+uint8[]? js_mallocz_rt (JSRuntime[]? rt, size_t size) {
+    return js_malloc_rt (rt, size)
+}
+
+// c2vala-ptrs: ctx_obj[DEREF|ARROW]=>T? ptr_ptr[NULL]=>C2VPtr
+[Wrap]
+uint8[]? js_malloc (JSContext[]? ctx, size_t size) {
+    uint8[]? ptr = null
+    ptr = js_malloc_rt (_c2v_box_JSRuntime_arr (ctx[0].rt), size)
+    if (!(!(!(ptr != null && ptr.length > 0)))) 
+    {
+        JS_ThrowOutOfMemory (ctx)
+        return null
+    }
+    return ptr
+}
+
+// c2vala-ptrs: ctx_obj[DEREF|ARROW]=>T? ptr_ptr[NULL]=>C2VPtr
+[Wrap]
+uint8[]? js_mallocz (JSContext[]? ctx, size_t size) {
+    uint8[]? ptr = null
+    ptr = js_mallocz_rt (_c2v_box_JSRuntime_arr (ctx[0].rt), size)
+    if (!(!(!(ptr != null && ptr.length > 0)))) 
+    {
+        JS_ThrowOutOfMemory (ctx)
+        return null
+    }
+    return ptr
+}
+
+// c2vala-ptrs: ctx_obj[DEREF|ARROW]=>T? ptr_ptr[NULL]=>C2VPtr
+[Wrap]
+uint8[]? js_malloc_array (JSContext[]? ctx, size_t nmemb, size_t elem_size) {
+    int _c2v_goto_state = 0
+    uint8[]? ptr = null
+    loop {
+        if (_c2v_goto_state == 0) {
+            do {
+                if ((elem_size != ((size_t) 0)) && (((uint64) nmemb) >= ((((uint64) 18446744073709551615) - ((uint64) 4096)) / ((uint64) elem_size)))) {
+                    _c2v_goto_state = 1
+                    break
+                }
+                if (_c2v_goto_state != 0) break;
+                ptr = js_malloc_rt (_c2v_box_JSRuntime_arr (ctx[0].rt), (size_t) ((nmemb * elem_size)))
+                if (!(!(!(ptr != null && ptr.length > 0)))) 
+                {
+                    _c2v_goto_state = 1
+                    break
+                }
+                if (_c2v_goto_state != 0) break;
+                return ptr
+            } while (false)
+        }
+        if (_c2v_goto_state == 1) {
+            _c2v_goto_state = 0
+            do {
+                JS_ThrowOutOfMemory (ctx)
+                return null
+            } while (false)
+        }
+        if (_c2v_goto_state == 0) break;
+    }
+    return null
+}
+
+// c2vala-ptrs: ctx_obj[DEREF|ARROW]=>T? ptr_ptr[NULL]=>C2VPtr
+[Wrap]
+uint8[]? js_mallocz_array (JSContext[]? ctx, size_t nmemb, size_t elem_size) {
+    int _c2v_goto_state = 0
+    uint8[]? ptr = null
+    loop {
+        if (_c2v_goto_state == 0) {
+            do {
+                if ((elem_size != ((size_t) 0)) && (((uint64) nmemb) >= ((((uint64) 18446744073709551615) - ((uint64) 4096)) / ((uint64) elem_size)))) {
+                    _c2v_goto_state = 1
+                    break
+                }
+                if (_c2v_goto_state != 0) break;
+                ptr = js_mallocz_rt (_c2v_box_JSRuntime_arr (ctx[0].rt), (size_t) ((nmemb * elem_size)))
+                if (!(!(!(ptr != null && ptr.length > 0)))) 
+                {
+                    _c2v_goto_state = 1
+                    break
+                }
+                if (_c2v_goto_state != 0) break;
+                return ptr
+            } while (false)
+        }
+        if (_c2v_goto_state == 1) {
+            _c2v_goto_state = 0
+            do {
+                JS_ThrowOutOfMemory (ctx)
+                return null
+            } while (false)
+        }
+        if (_c2v_goto_state == 0) break;
+    }
+    return null
+}
+
+// c2vala-ptrs: ctx_obj[DEREF|ARROW]=>T? ptr_ptr[PLAIN]=>C2VPtr
+[Wrap]
+void js_free (JSContext[]? ctx, uint8[]? ptr) {
+    js_free_rt (_c2v_box_JSRuntime_arr (ctx[0].rt), ptr)
+}
+
+// c2vala-ptrs: ctx_obj[DEREF|ARROW]=>T? ptr_ptr[PLAIN]=>C2VPtr ret_ptr[NULL]=>C2VPtr
+[Wrap]
+uint8[]? js_realloc (JSContext[]? ctx, uint8[]? ptr, size_t size) {
+    uint8[]? ret = null
+    ret = js_realloc_rt (_c2v_box_JSRuntime_arr (ctx[0].rt), ptr, size)
+    if (!(!((!(ret != null && ret.length > 0)) && (size != ((size_t) 0))))) 
+    {
+        JS_ThrowOutOfMemory (ctx)
+        return null
+    }
+    return ret
+}
+
+// c2vala-ptrs: ctx_obj[DEREF|ARROW]=>T? ptr_ptr[PLAIN]=>C2VPtr pslack_obj[DEREF|WR]=>T? ret_ptr[NULL]=>C2VPtr
+[Wrap]
+uint8[]? js_realloc_array (JSContext[]? ctx, uint8[]? ptr, size_t nmemb, size_t elem_size, size_t[]? pslack) {
+    int _c2v_goto_state = 0
+    uint8[]? ret = null
+    size_t size = 0
+    loop {
+        if (_c2v_goto_state == 0) {
+            do {
+                if ((elem_size != ((size_t) 0)) && (((uint64) nmemb) >= ((((uint64) 18446744073709551615) - ((uint64) 4096)) / ((uint64) elem_size)))) {
+                    _c2v_goto_state = 1
+                    break
+                }
+                if (_c2v_goto_state != 0) break;
+                size = (size_t) ((nmemb * elem_size))
+                ret = js_realloc_rt (_c2v_box_JSRuntime_arr (ctx[0].rt), ptr, size)
+                if (!(!((!(ret != null && ret.length > 0)) && (size != ((size_t) 0))))) 
+                {
+                    _c2v_goto_state = 1
+                    break
+                }
+                if (_c2v_goto_state != 0) break;
+                if (pslack != null && pslack.length > 0) 
+                {
+                    size_t new_size = js_malloc_usable_size_rt (_c2v_box_JSRuntime_arr (ctx[0].rt), ret)
+                    pslack[0] = ((new_size > size) ? ((new_size - size) / ((uint64) elem_size)) : 0)
+                }
+                if (_c2v_goto_state != 0) break;
+                return ret
+            } while (false)
+        }
+        if (_c2v_goto_state == 1) {
+            _c2v_goto_state = 0
+            do {
+                JS_ThrowOutOfMemory (ctx)
+                return null
+            } while (false)
+        }
+        if (_c2v_goto_state == 0) break;
+    }
+    return null
+}
+
+// c2vala-ptrs: ctx_obj[PLAIN]=>T? ptr_ptr[PLAIN]=>C2VPtr pslack_obj[PLAIN]=>T?
+[Wrap]
+uint8[]? js_realloc2 (JSContext[]? ctx, uint8[]? ptr, size_t size, size_t[]? pslack) {
+    return js_realloc_array (ctx, ptr, size, (size_t) 1, pslack)
+}
+
+// c2vala-ptrs: ctx_obj[DEREF|ARROW]=>T? ptr_ptr[PLAIN]=>C2VPtr
+[Wrap]
+size_t js_malloc_usable_size (JSContext[]? ctx, uint8[]? ptr) {
+    return js_malloc_usable_size_rt (_c2v_box_JSRuntime_arr (ctx[0].rt), ptr)
+}
+
+// c2vala-ptrs: ctx_obj[PLAIN]=>T? s_obj[PLAIN]=>T? ptr_buf[IDX|WR]=>uint8[]
+[Wrap]
+uint8[]? js_strndup (JSContext[]? ctx, uint8[]? s, size_t n) {
+    uint8[]? ptr = null
+    ptr = js_malloc (ctx, (n + ((size_t) 1)))
+    if (ptr != null && ptr.length > 0) 
+    {
+        c_memcpy_off (ptr, 0, s, 0, (size_t) (n))
+        ptr[(int) (n)] = (uint8) ('\0')
+    }
+    return ptr
+}
+
+// c2vala-ptrs: ctx_obj[PLAIN]=>T? str_obj[PLAIN]=>T?
+[Wrap]
+string js_strdup (JSContext[]? ctx, uint8[]? str) {
+    return c_bytes_to_str (js_strndup (ctx, str, (size_t) (c_strlen_bytes (str, 0))))
+}
+
+// c2vala ignored: __attribute__((noinline))
+// c2vala-ptrs: ctx_obj[PLAIN]=>T? parray_pp[DEREF|WR]=>C2VBox<T[]> psize_obj[DEREF|WR]=>T? new_array_ptr[NULL]=>C2VPtr
+[Wrap]
+int __js_expand_array_realloc (JSContext[]? ctx, _c2v_abox_uint8? parray, int elem_size, int[]? psize, int req_size, int min_size) {
+    uint32 new_size = 0
+    uint32 size = 0
+    size_t[] slack = new size_t[1]
+    uint8[]? new_array = null
+    size = (uint32) (psize[0])
+    new_size = max_uint32 (max_uint32 ((uint32) req_size, (uint32) min_size), (size + (size / ((uint32) 2))))
+    if (new_size > ((uint32) 2147483647)) 
+    {
+        JS_ThrowOutOfMemory (ctx)
+        return -1
+    }
+    new_array = js_realloc_array (ctx, parray.val, (size_t) new_size, (size_t) elem_size, slack)
+    if (!(new_array != null && new_array.length > 0)) {
+        return -1
+    }
+    new_size += (uint32) (slack[0])
+    psize[0] = (int) new_size
+    parray.val = new_array
+    return 0
+}
+
+// c2vala ignored: __attribute__((noinline))
+// c2vala-ptrs: ctx_obj[PLAIN]=>T? parray_pp[DEREF|WR]=>C2VBox<T[]> psize_obj[DEREF|WR]=>T? static_array_ptr[PLAIN]=>C2VPtr new_array_ptr[WR|NULL]=>C2VPtr array_ptr[NULL]=>C2VPtr
+[Wrap]
+int __js_expand_array_static_realloc (JSContext[]? ctx, _c2v_abox_uint8? parray, int elem_size, int[]? psize, int req_size, uint8[]? static_array) {
+    uint32 new_size = 0
+    uint32 size = 0
+    size_t[] slack = new size_t[1]
+    uint8[]? new_array = null
+    uint8[]? array = null
+    size = (uint32) (psize[0])
+    new_size = max_uint32 ((uint32) req_size, (size + (size / ((uint32) 2))))
+    if (new_size > ((uint32) 2147483647)) 
+    {
+        JS_ThrowOutOfMemory (ctx)
+        return -1
+    }
+    array = parray.val
+    if (c_ptr_u64 (array) == c_ptr_u64 (static_array)) 
+    {
+        new_array = js_realloc_array (ctx, null, (size_t) new_size, (size_t) elem_size, slack)
+        if (!(new_array != null && new_array.length > 0)) {
+            return -1
+        }
+        c_memcpy_off (new_array, 0, static_array, 0, (size_t) ((size * ((uint32) elem_size))))
+    }
+    else 
+    {
+        new_array = js_realloc_array (ctx, array, (size_t) new_size, (size_t) elem_size, slack)
+        if (!(new_array != null && new_array.length > 0)) {
+            return -1
+        }
+    }
+    new_size += (uint32) (slack[0])
+    psize[0] = (int) new_size
+    parray.val = new_array
+    return 0
+}
+
+// c2vala-ptrs: ctx_obj[PLAIN]=>T? parray_pp[PLAIN]=>C2VBox<T[]> psize_obj[DEREF]=>T?
+[Wrap]
+int __js_expand_array (JSContext[]? ctx, _c2v_abox_uint8? parray, int elem_size, int[]? psize, int req_size, int min_size) {
+    if (!(!(req_size > psize[0]))) {
+        return __js_expand_array_realloc (ctx, parray, elem_size, psize, req_size, min_size)
+    }
+    else {
+        return 0
+    }
+}
+
+// c2vala-ptrs: ctx_obj[PLAIN]=>T? parray_pp[PLAIN]=>C2VBox<T[]> psize_obj[DEREF]=>T? static_buf_ptr[PLAIN]=>C2VPtr
+[Wrap]
+int __js_expand_array_static (JSContext[]? ctx, _c2v_abox_uint8? parray, int elem_size, int[]? psize, int req_size, uint8[]? static_buf) {
+    if (!(!(req_size > psize[0]))) {
+        return __js_expand_array_static_realloc (ctx, parray, elem_size, psize, req_size, static_buf)
+    }
+    else {
+        return 0
+    }
+}
+
+// c2vala-ptrs: ctx_obj[DEREF|ARROW]=>T? s_obj[PLAIN]=>T?
+[Wrap]
+void js_dbuf_init (JSContext[]? ctx, DynBuf[]? s) {
+    dbuf_init2 (s, null, null)
+}
+
+[Wrap]
+uint8[]? js_realloc_bytecode_rt (uint8[]? opaque, uint8[]? ptr, size_t size) {
+    if (size > ((size_t) (2147483647 / 2))) {
+        return null
+    }
+    return c_realloc_u8 (ptr, size)
+}
+
+[Wrap]
+void js_dbuf_bytecode_init (JSContext[]? ctx, DynBuf[]? s) {
+    dbuf_init2 (s, null, js_realloc_bytecode_rt)
+}
+
+
+}
