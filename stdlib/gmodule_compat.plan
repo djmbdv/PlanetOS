@@ -90,18 +90,21 @@ namespace GModule {
         }
 
         private static int le16 (uint8[] b, int off) {
-            return ((int) b[off]) | (((int) b[off + 1]) << 8);
+            @(uint16[] v = b, off) {
+                return (int) v[0];
+            }
         }
 
         private static int le32 (uint8[] b, int off) {
-            return ((int) b[off]) | (((int) b[off + 1]) << 8)
-                | (((int) b[off + 2]) << 16) | (((int) b[off + 3]) << 24);
+            @(uint32[] v = b, off) {
+                return (int) v[0];
+            }
         }
 
         private static int le64 (uint8[] b, int off) {
-            int lo = le32 (b, off);
-            int hi = le32 (b, off + 4);
-            return lo | (hi << 32);
+            @(uint64[] v = b, off) {
+                return (int) v[0];
+            }
         }
 
         private static ModuleHandle open_dlib (string path) throws ModuleError {
@@ -123,12 +126,9 @@ namespace GModule {
             while (got < sz) {
                 int rem = sz - got;
                 if (rem > 65536) rem = 65536;
-                var chunk = new uint8[rem];
-                int r = Sys.read (fd, chunk, rem);
+                int r = Sys.read_into (fd, buf, got, rem);
                 if (r <= 0)
                     break;
-                for (int i = 0; i < r; i++)
-                    buf[got + i] = chunk[i];
                 got = got + r;
             }
             Sys.close (fd);
@@ -171,10 +171,10 @@ namespace GModule {
                 pos = pos + 12;
                 if (nlen <= 0 || pos + nlen > got)
                     break;
-                var nsl = new uint8[nlen];
-                for (int k = 0; k < nlen; k++)
-                    nsl[k] = buf[pos + k];
-                string sname = __planc_host_bytes_to_str (nsl, nlen);
+                string sname = "";
+                @(uint8[] nsl = buf, pos) {
+                    sname = __planc_host_bytes_to_str (nsl, nlen);
+                }
                 register_symbol (path, sname, sym_addr);
                 pos = pos + nlen;
             }

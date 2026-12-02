@@ -4207,8 +4207,9 @@ namespace Planc {
         }
 
         // string* __planc_bytes_to_str(uint8[]* rdi, int64 rsi_len)
-        public void emit_rt_bytes_to_str () {
+        public int emit_rt_bytes_to_str () {
             var l_alloc = new_label ();
+            var l_zero = new_label ();
             var l_done = new_label ();
             push_rbp ();
             mov_rsp_to_rbp ();
@@ -4218,19 +4219,39 @@ namespace Planc {
             // mov r12, rdi; mov r13, rsi
             code.u8 (0x49); code.u8 (0x89); code.u8 (0xFC);
             code.u8 (0x49); code.u8 (0x89); code.u8 (0xF5);
-            // test r12, r12; jz zero_len
+            // test r12, r12; jz l_zero
             code.u8 (0x4D); code.u8 (0x85); code.u8 (0xE4);
-            code.u8 (0x74); code.u8 (0x12);
-            // test r13, r13; js zero_len
+            branch (BranchKind.JE, l_zero);
+            // test r13, r13; js l_zero
             code.u8 (0x4D); code.u8 (0x85); code.u8 (0xED);
-            code.u8 (0x78); code.u8 (0x0D);
+            branch (BranchKind.JS, l_zero);
             // clamp r13 to [r12 + 8]
             code.u8 (0x49); code.u8 (0x8B); code.u8 (0x44); code.u8 (0x24); code.u8 (0x08); // mov rax, [r12 + 8]
             code.u8 (0x49); code.u8 (0x39); code.u8 (0xC5); // cmp r13, rax
-            branch (BranchKind.JBE, l_alloc);
+            var l_adv = new_label ();
+            branch (BranchKind.JBE, l_adv);
             code.u8 (0x49); code.u8 (0x89); code.u8 (0xC5); // mov r13, rax
+            bind (l_adv);
+            // add r12, 16 (data pointer)
+            code.u8 (0x49); code.u8 (0x83); code.u8 (0xC4); code.u8 (0x10);
             branch (BranchKind.JMP, l_alloc);
-            // zero_len: xor r13d, r13d
+
+            // __planc_bytes_to_str_raw(rdi = data_ptr, rsi = len)
+            int raw_off = here ();
+            push_rbp ();
+            mov_rsp_to_rbp ();
+            code.u8 (0x41); code.u8 (0x54); // push r12
+            code.u8 (0x41); code.u8 (0x55); // push r13
+            code.u8 (0x49); code.u8 (0x89); code.u8 (0xFC); // mov r12, rdi
+            code.u8 (0x49); code.u8 (0x89); code.u8 (0xF5); // mov r13, rsi
+            code.u8 (0x4D); code.u8 (0x85); code.u8 (0xE4); // test r12, r12
+            branch (BranchKind.JE, l_zero);
+            code.u8 (0x4D); code.u8 (0x85); code.u8 (0xED); // test r13, r13
+            branch (BranchKind.JS, l_zero);
+            branch (BranchKind.JMP, l_alloc);
+
+            bind (l_zero);
+            // xor r13d, r13d
             code.u8 (0x45); code.u8 (0x31); code.u8 (0xED);
 
             bind (l_alloc);
@@ -4245,8 +4266,8 @@ namespace Planc {
             // test r13, r13; je l_done
             code.u8 (0x4D); code.u8 (0x85); code.u8 (0xED);
             branch (BranchKind.JE, l_done);
-            // lea rsi, [r12 + 16]; mov rcx, r13; rep movsb
-            code.u8 (0x49); code.u8 (0x8D); code.u8 (0x74); code.u8 (0x24); code.u8 (0x10);
+            // mov rsi, r12; mov rcx, r13; rep movsb
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0xE6);
             code.u8 (0x4C); code.u8 (0x89); code.u8 (0xE9);
             code.u8 (0xF3); code.u8 (0xA4);
 
@@ -4257,6 +4278,7 @@ namespace Planc {
             code.u8 (0x41); code.u8 (0x5C); // pop r12
             leave ();
             ret ();
+            return raw_off;
         }
 
         // string* __planc_bytes_cast_str(uint8[]* rdi)

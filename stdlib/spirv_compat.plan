@@ -130,11 +130,9 @@ namespace Spv {
         }
 
         private static uint32 word_at (uint8[] buf, int word_idx) {
-            int off = word_idx * 4;
-            return (uint32) buf[off + 0]
-                | ((uint32) buf[off + 1] << 8)
-                | ((uint32) buf[off + 2] << 16)
-                | ((uint32) buf[off + 3] << 24);
+            @(uint32[] w = buf) {
+                return w[word_idx];
+            }
         }
 
         public static Module load (string path) {
@@ -157,12 +155,9 @@ namespace Spv {
                 int want = sz - got;
                 if (want > 4096)
                     want = 4096;
-                var chunk = new uint8[want];
-                int n = Sys.read (fd, chunk, want);
+                int n = Sys.read_into (fd, buf, got, want);
                 if (n <= 0)
                     break;
-                for (int i = 0; i < n; i++)
-                    buf[got + i] = chunk[i];
                 got = got + n;
             }
             Sys.close (fd);
@@ -187,12 +182,9 @@ namespace Spv {
             // Decode the module once: per-pixel evaluation then indexes words
             // directly instead of doing four byte loads per operand.
             wcache = new int[words];
-            for (int i = 0; i < words; i++) {
-                int off = i * 4;
-                wcache[i] = (int) ((uint32) buf[off]
-                    | ((uint32) buf[off + 1] << 8)
-                    | ((uint32) buf[off + 2] << 16)
-                    | ((uint32) buf[off + 3] << 24));
+            @(uint32[] w = buf) {
+                for (int i = 0; i < words; i++)
+                    wcache[i] = (int) w[i];
             }
 
             int max_ids = bound + 4;

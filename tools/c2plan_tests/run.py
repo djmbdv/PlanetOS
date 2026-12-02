@@ -50,7 +50,7 @@ GLIB_TIME = os.path.join(ROOT, "stdlib", "glib", "time.plan")
 GLIB_THREAD = os.path.join(ROOT, "stdlib", "glib", "thread.vala")
 GLIB_QUEUE = os.path.join(ROOT, "stdlib", "glib", "queue.plan")
 GLIB_ATOMIC = os.path.join(ROOT, "stdlib", "glib", "atomic.vala")
-GLIB_MEMORY = os.path.join(ROOT, "stdlib", "glib", "memory.vala")
+GLIB_MEMORY = os.path.join(ROOT, "stdlib", "glib", "memory.plan")
 PLANET_SYS = os.path.join(ROOT, "stdlib", "planet_sys.vala")
 
 IS_WINDOWS = os.name == "nt"

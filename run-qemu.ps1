@@ -317,7 +317,7 @@ if (-not $NoBuild) {
     $PlanetSys = Join-Path $StdDir 'planet_sys.vala'
     $GlibSrcs = @(
         (Join-Path $StdDir 'glib\core.vala'),
-        (Join-Path $StdDir 'glib\filestream.vala'),
+        (Join-Path $StdDir 'glib\filestream.plan'),
         (Join-Path $StdDir 'glib\utils.vala'),
         (Join-Path $StdDir 'glib\test_option.vala'),
         (Join-Path $StdDir 'glib\math.vala'),
@@ -330,7 +330,7 @@ if (-not $NoBuild) {
         (Join-Path $StdDir 'glib\thread.vala'),
         (Join-Path $StdDir 'glib\uuid.plan'),
         (Join-Path $StdDir 'glib\bit.plan'),
-        (Join-Path $StdDir 'glib\memory.vala'),
+        (Join-Path $StdDir 'glib\memory.plan'),
         (Join-Path $StdDir 'glib\slice.plan'),
         (Join-Path $StdDir 'glib\atomic.vala'),
         (Join-Path $StdDir 'glib\bytes.plan'),
@@ -355,7 +355,7 @@ if (-not $NoBuild) {
         (Join-Path $StdDir 'gio\types.vala'),
         (Join-Path $StdDir 'gio\streams.plan'),
         (Join-Path $StdDir 'gio\converter.vala'),
-        (Join-Path $StdDir 'gio\file.vala'),
+        (Join-Path $StdDir 'gio\file.plan'),
         (Join-Path $StdDir 'gio\models.vala'),
         (Join-Path $StdDir 'gio\planet.vala'),
         (Join-Path $StdDir 'gio\stack.vala'),
@@ -424,12 +424,12 @@ if (-not $NoBuild) {
     Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--format=dlib', "--image-base=$($DlibBases['cairo'])") + $CairoSrcs + @('-o', (Lib-Dlib 'cairo')))
     Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--import-lib=cairo', '--format=dlib', "--image-base=$($DlibBases['gdk'])") + $GdkSrcs + @('-o', (Lib-Dlib 'gdk')))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=cairo', '--format=dlib', "--image-base=$($DlibBases['pango'])", (Join-Path $StdDir 'schrift.vala'), (Join-Path $StdDir 'pango_compat.vala'), '-o', (Lib-Dlib 'pango'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--format=dlib', "--image-base=$($DlibBases['spirv'])", (Join-Path $StdDir 'spirv_compat.vala'), '-o', (Lib-Dlib 'spirv'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--format=dlib', "--image-base=$($DlibBases['venus'])", (Join-Path $StdDir 'venus_compat.vala'), '-o', (Lib-Dlib 'venus'))
+    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--format=dlib', "--image-base=$($DlibBases['spirv'])", (Join-Path $StdDir 'spirv_compat.plan'), '-o', (Lib-Dlib 'spirv'))
+    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--format=dlib', "--image-base=$($DlibBases['venus'])", (Join-Path $StdDir 'venus_compat.plan'), '-o', (Lib-Dlib 'venus'))
     Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=spirv', '--import-lib=venus', '--format=dlib', "--image-base=$($DlibBases['gsk'])") + $GskSrcs + @('-o', (Lib-Dlib 'gsk')))
     Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=gio', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=gsk', '--import-lib=pango', '--import-lib=spirv', '--import-lib=venus', '--format=dlib', "--image-base=$($DlibBases['gtk'])") + $GtkSrcs + @('-o', (Lib-Dlib 'gtk')))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--format=dlib', "--image-base=$($DlibBases['gobject'])", (Join-Path $StdDir 'gobject_compat.vala'), '-o', (Lib-Dlib 'gobject'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--format=dlib', "--image-base=$($DlibBases['gmodule'])", (Join-Path $StdDir 'gmodule_compat.vala'), '-o', (Lib-Dlib 'gmodule'))
+    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--format=dlib', "--image-base=$($DlibBases['gmodule'])", (Join-Path $StdDir 'gmodule_compat.plan'), '-o', (Lib-Dlib 'gmodule'))
     & python (Join-Path $Root 'tools/dlib_layout.py') verify $LibDir
     if ($LASTEXITCODE -ne 0) { throw "dlib_layout verify failed" }
 

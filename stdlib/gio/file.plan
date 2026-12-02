@@ -624,19 +624,17 @@ namespace Gio {
                 for (int i = 0; i < n; i++) {
                     if (buf[i] == '\n') {
                         if (i > start) {
-                            var slice = new uint8[i - start];
-                            for (int k = 0; k < i - start; k++)
-                                slice[k] = buf[start + k];
-                            list.add (__planc_host_bytes_to_str (slice, i - start));
+                            @(uint8[] slice = buf, start) {
+                                list.add (__planc_host_bytes_to_str (slice, i - start));
+                            }
                         }
                         start = i + 1;
                     }
                 }
                 if (n > start) {
-                    var slice = new uint8[n - start];
-                    for (int k = 0; k < n - start; k++)
-                        slice[k] = buf[start + k];
-                    list.add (__planc_host_bytes_to_str (slice, n - start));
+                    @(uint8[] slice = buf, start) {
+                        list.add (__planc_host_bytes_to_str (slice, n - start));
+                    }
                 }
             }
             return new FileEnumerator (normalize_fs_path (), list);

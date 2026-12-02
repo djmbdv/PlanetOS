@@ -111,16 +111,19 @@ namespace Venus {
         public void write_u32 (int v) {
             if (pos + 4 > cap)
                 return;
-            buf[pos + 0] = (uint8) (v & 0xFF);
-            buf[pos + 1] = (uint8) ((v >> 8) & 0xFF);
-            buf[pos + 2] = (uint8) ((v >> 16) & 0xFF);
-            buf[pos + 3] = (uint8) ((v >> 24) & 0xFF);
+            @(uint32[] w = buf, pos) {
+                w[0] = (uint32) v;
+            }
             pos += 4;
         }
 
         public void write_u64 (int v) {
-            write_u32 (v & 0xFFFFFFFF);
-            write_u32 ((v >> 32) & 0xFFFFFFFF);
+            if (pos + 8 > cap)
+                return;
+            @(uint64[] w = buf, pos) {
+                w[0] = (uint64) v;
+            }
+            pos += 8;
         }
 
         public void encode_header (int cmd_type, int cmd_flags) {

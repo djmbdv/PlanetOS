@@ -3177,8 +3177,9 @@ namespace Planc {
             }
             if (need_bytes_to_str) {
                 var start = emitter.here ();
-                emitter.emit_rt_bytes_to_str ();
-                symbols.add (new Symbol ("__planc_bytes_to_str", start, emitter.here () - start));
+                int raw_off = emitter.emit_rt_bytes_to_str ();
+                symbols.add (new Symbol ("__planc_bytes_to_str", start, raw_off - start));
+                symbols.add (new Symbol ("__planc_bytes_to_str_raw", raw_off, emitter.here () - raw_off));
                 var cstart = emitter.here ();
                 emitter.emit_rt_bytes_cast_str ();
                 symbols.add (new Symbol ("__planc_bytes_cast_str", cstart, emitter.here () - cstart));
@@ -4271,6 +4272,12 @@ namespace Planc {
                     throw new SemanticError.TYPE_MISMATCH (
                         @"'@' view '$( ((VarRef) e).name )' cannot escape its scope at $line:$col");
             }
+        }
+
+        private void reject_if_view_array_arg (Expr? e, int line, int col) throws SemanticError {
+            if (e != null && is_view_array_expr ((!) e))
+                throw new SemanticError.TYPE_MISMATCH (
+                    @"'@' view '$( ((VarRef) e).name )' cannot be passed as an array argument at $line:$col");
         }
 
         private void emit_convert_to_weak () {
@@ -11206,6 +11213,10 @@ namespace Planc {
             }
             if (e is ClassNewExpr) {
                 var cn = (ClassNewExpr) e;
+                for (int i = 0; i < cn.args.length; i++)
+                    reject_if_view_array_arg (cn.args[i], cn.args[i].line, cn.args[i].column);
+                for (int i = 0; i < cn.init_values.length; i++)
+                    reject_if_view_escape (cn.init_values[i], cn.init_values[i].line, cn.init_values[i].column);
                 if (cn.class_name == "Mutex" || cn.class_name.has_prefix ("Channel__")) {
                     if (cn.args.length != 0 || cn.init_names.length != 0)
                         throw new SemanticError.WRONG_ARG_COUNT (
@@ -11354,6 +11365,8 @@ namespace Planc {
             }
             if (e is MethodCallExpr) {
                 var mc = (MethodCallExpr) e;
+                for (int i = 0; i < mc.args.length; i++)
+                    reject_if_view_array_arg (mc.args[i], mc.args[i].line, mc.args[i].column);
                 string bi_kind = "";
                 ValaType bi_ret = ValaType.VOID;
                 if (is_builtin_method_call (mc, out bi_kind, out bi_ret)) {
@@ -11969,6 +11982,11 @@ namespace Planc {
                 return type_of_binary ((BinaryExpr) e, out tname);
             if (e is CallExpr) {
                 var ce = (CallExpr) e;
+                for (int i = 0; i < ce.args.length; i++) {
+                    if (i == 0 && ce.callee == "__planc_host_bytes_to_str")
+                        continue;
+                    reject_if_view_array_arg (ce.args[i], ce.args[i].line, ce.args[i].column);
+                }
                 if (ce.callee == "__planc_hash") {
                     if (ce.args.length != 1)
                         throw new SemanticError.WRONG_ARG_COUNT (
@@ -13440,6 +13458,8 @@ namespace Planc {
                 ValaType init_t = ValaType.NULL;
                 string init_tname = "";
                 bool has_init = (d.init != null);
+                if (has_init)
+                    reject_if_view_escape (d.init, d.line, d.column);
                 if (d.infer_type && d.init != null) {
                     vtype = expr_type_full (d.init, out vtname);
                     if (vtype == ValaType.NULL)
@@ -13824,6 +13844,7 @@ namespace Planc {
                 }
             } else if (s is FieldAssignStatement) {
                 var fa = (FieldAssignStatement) s;
+                reject_if_view_escape (fa.value, fa.line, fa.column);
                 check_borrow_escape (fa.value, fa.line, fa.column, @"field '$(fa.field_name)'");
                 if (fa.target is VarRef) {
                     var tvn = ((VarRef) fa.target).name;
@@ -19336,6 +19357,8 @@ namespace Planc {
         }
 
         private void gen_method_call (MethodCallExpr mc) throws SemanticError {
+            for (int i = 0; i < mc.args.length; i++)
+                reject_if_view_array_arg (mc.args[i], mc.args[i].line, mc.args[i].column);
             if (mc.is_null_cond) {
                 gen_null_cond_access (mc, (!) mc.target, mc.nc_slot);
                 return;
@@ -19722,6 +19745,34 @@ namespace Planc {
                 return;
             }
             if (e.callee == "__planc_host_bytes_to_str") {
+                if (is_view_array_expr (e.args[0])) {
+                    int vls = view_len_slot_of (e.args[0]);
+                    gen_expr (e.args[0]);
+                    emitter.push_rax ();
+                    push_depth++;
+                    gen_expr (e.args[1]);
+                    if (vls >= 0) {
+                        var l_ok = emitter.new_label ();
+                        emitter.mov_rcx_rax ();
+                        emitter.test_rax_rax ();
+                        emitter.branch (BranchKind.JS, l_ok);
+                        emitter.load_local (vls);
+                        emitter.load_rax_disp (8);
+                        emitter.cmp_rax_rcx ();
+                        emitter.branch (BranchKind.JAE, l_ok);
+                        emitter.mov_rcx_rax ();
+                        emitter.bind (l_ok);
+                        emitter.mov_rax_rcx ();
+                    }
+                    emitter.mov_rsi_rax ();
+                    emitter.pop_reg (Reg.RDI);
+                    push_depth--;
+                    need_bytes_to_str = true;
+                    call_aligned ("__planc_bytes_to_str_raw");
+                    if (program_uses_heap && e.ref_temp_slot >= 0)
+                        emitter.store_local (e.ref_temp_slot);
+                    return;
+                }
                 string an = "";
                 expr_type_full (e.args[0], out an);
                 gen_expr (e.args[0]);
@@ -19819,6 +19870,11 @@ namespace Planc {
         }
 
         private void gen_call (CallExpr e) throws SemanticError {
+            for (int i = 0; i < e.args.length; i++) {
+                if (i == 0 && e.callee == "__planc_host_bytes_to_str")
+                    continue;
+                reject_if_view_array_arg (e.args[i], e.args[i].line, e.args[i].column);
+            }
             if (e.callee == "__planc_hash") {
                 gen_planc_hash (e.args[0]);
                 return;

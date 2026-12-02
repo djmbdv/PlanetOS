@@ -80,9 +80,9 @@ wait_wave() {
     wave_pids=()
 }
 
-GLIB_SRCS=("$ROOT/stdlib/glib/core.vala" "$ROOT/stdlib/glib/filestream.vala" "$ROOT/stdlib/glib/utils.vala" "$ROOT/stdlib/glib/test_option.vala" "$ROOT/stdlib/glib/math.vala" "$ROOT/stdlib/glib/process.vala" "$ROOT/stdlib/glib/keyfile.vala" "$ROOT/stdlib/glib/mainloop.vala" "$ROOT/stdlib/glib/regex.vala" "$ROOT/stdlib/glib/variant.vala" "$ROOT/stdlib/glib/time.plan" "$ROOT/stdlib/glib/thread.vala" "$ROOT/stdlib/glib/uuid.plan" "$ROOT/stdlib/glib/bit.plan" "$ROOT/stdlib/glib/memory.vala" "$ROOT/stdlib/glib/slice.plan" "$ROOT/stdlib/glib/atomic.vala" "$ROOT/stdlib/glib/bytes.plan" "$ROOT/stdlib/glib/codec.vala" "$ROOT/stdlib/glib/hashtable.vala" "$ROOT/stdlib/glib/queue.plan" "$ROOT/stdlib/glib/uri.plan" "$ROOT/stdlib/glib/bookmark.vala" "$ROOT/stdlib/glib/arena.plan" "$ROOT/stdlib/glib/simd.plan" "$ROOT/stdlib/glib/str_rt.plan" "$ROOT/stdlib/glib/float_rt.plan")
+GLIB_SRCS=("$ROOT/stdlib/glib/core.vala" "$ROOT/stdlib/glib/filestream.plan" "$ROOT/stdlib/glib/utils.vala" "$ROOT/stdlib/glib/test_option.vala" "$ROOT/stdlib/glib/math.vala" "$ROOT/stdlib/glib/process.vala" "$ROOT/stdlib/glib/keyfile.vala" "$ROOT/stdlib/glib/mainloop.vala" "$ROOT/stdlib/glib/regex.vala" "$ROOT/stdlib/glib/variant.vala" "$ROOT/stdlib/glib/time.plan" "$ROOT/stdlib/glib/thread.vala" "$ROOT/stdlib/glib/uuid.plan" "$ROOT/stdlib/glib/bit.plan" "$ROOT/stdlib/glib/memory.plan" "$ROOT/stdlib/glib/slice.plan" "$ROOT/stdlib/glib/atomic.vala" "$ROOT/stdlib/glib/bytes.plan" "$ROOT/stdlib/glib/codec.vala" "$ROOT/stdlib/glib/hashtable.vala" "$ROOT/stdlib/glib/queue.plan" "$ROOT/stdlib/glib/uri.plan" "$ROOT/stdlib/glib/bookmark.vala" "$ROOT/stdlib/glib/arena.plan" "$ROOT/stdlib/glib/simd.plan" "$ROOT/stdlib/glib/str_rt.plan" "$ROOT/stdlib/glib/float_rt.plan")
 GEE_SRCS=("$ROOT/stdlib/gee/base.vala" "$ROOT/stdlib/gee/lists.plan" "$ROOT/stdlib/gee/maps.vala" "$ROOT/stdlib/gee/queues.vala" "$ROOT/stdlib/gee/trees.vala")
-GIO_SRCS=("$ROOT/stdlib/gio/types.vala" "$ROOT/stdlib/gio/streams.plan" "$ROOT/stdlib/gio/converter.vala" "$ROOT/stdlib/gio/file.vala" "$ROOT/stdlib/gio/models.vala" "$ROOT/stdlib/gio/planet.vala" "$ROOT/stdlib/gio/stack.vala" "$ROOT/stdlib/gio/net.vala" "$ROOT/stdlib/gio/tls.vala" "$ROOT/stdlib/gio/dns.vala" "$ROOT/stdlib/gio/subprocess.vala")
+GIO_SRCS=("$ROOT/stdlib/gio/types.vala" "$ROOT/stdlib/gio/streams.plan" "$ROOT/stdlib/gio/converter.vala" "$ROOT/stdlib/gio/file.plan" "$ROOT/stdlib/gio/models.vala" "$ROOT/stdlib/gio/planet.vala" "$ROOT/stdlib/gio/stack.vala" "$ROOT/stdlib/gio/net.vala" "$ROOT/stdlib/gio/tls.vala" "$ROOT/stdlib/gio/dns.vala" "$ROOT/stdlib/gio/subprocess.vala")
 CAIRO_SRCS=("$ROOT/stdlib/cairo/surface.vala" "$ROOT/stdlib/cairo/context.vala")
 GDK_SRCS=("$ROOT/stdlib/gdk/rgba.vala" "$ROOT/stdlib/gdk/event.vala" "$ROOT/stdlib/gdk/window.vala" "$ROOT/stdlib/gdk/clipboard.vala" "$ROOT/stdlib/gdk/display.vala")
 GSK_SRCS=("$ROOT/stdlib/gsk/path.vala" "$ROOT/stdlib/gsk/types.vala" "$ROOT/stdlib/gsk/nodes.vala" "$ROOT/stdlib/gsk/renderer.vala")
@@ -103,8 +103,8 @@ eval "$(python3 "$ROOT/tools/dlib_layout.py" plan "$LIBDIR" --shell)"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --format=dlib --image-base="$BASE_unsafe" "$ROOT/stdlib/planet_unsafe.vala" -o "$LIBDIR/unsafe/unsafe.dlib"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --format=dlib --image-base="$BASE_gee" "${GEE_SRCS[@]}" -o "$LIBDIR/gee/gee.dlib"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --format=dlib --image-base="$BASE_cairo" "${CAIRO_SRCS[@]}" -o "$LIBDIR/cairo/cairo.dlib"
-run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --format=dlib --image-base="$BASE_spirv" "$ROOT/stdlib/spirv_compat.vala" -o "$LIBDIR/spirv/spirv.dlib"
-run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --format=dlib --image-base="$BASE_venus" "$ROOT/stdlib/venus_compat.vala" -o "$LIBDIR/venus/venus.dlib"
+run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --format=dlib --image-base="$BASE_spirv" "$ROOT/stdlib/spirv_compat.plan" -o "$LIBDIR/spirv/spirv.dlib"
+run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --format=dlib --image-base="$BASE_venus" "$ROOT/stdlib/venus_compat.plan" -o "$LIBDIR/venus/venus.dlib"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --format=dlib --image-base="$BASE_gobject" "$ROOT/stdlib/gobject_compat.vala" -o "$LIBDIR/gobject/gobject.dlib"
 # In-guest compiles need the GLib declarations (c2plan_sdk.plan),
 # packed into one file because the guest shell line buffer is only 480 bytes.
@@ -182,7 +182,7 @@ wait_wave
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe --format=dlib --image-base="$BASE_gio" "${GIO_SRCS[@]}" -o "$LIBDIR/gio/gio.dlib"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe --import-lib=cairo --format=dlib --image-base="$BASE_gdk" "${GDK_SRCS[@]}" -o "$LIBDIR/gdk/gdk.dlib"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=cairo --format=dlib --image-base="$BASE_pango" "$ROOT/stdlib/schrift.vala" "$ROOT/stdlib/pango_compat.vala" -o "$LIBDIR/pango/pango.dlib"
-run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe --format=dlib --image-base="$BASE_gmodule" "$ROOT/stdlib/gmodule_compat.vala" -o "$LIBDIR/gmodule/gmodule.dlib"
+run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe --format=dlib --image-base="$BASE_gmodule" "$ROOT/stdlib/gmodule_compat.plan" -o "$LIBDIR/gmodule/gmodule.dlib"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gee "$ROOT/user/wc.plan" -o "$OUT/wc.elf"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gobject "$ROOT/user/gobject_demo.vala" -o "$OUT/gobject_demo.elf"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe "$ROOT/user/sys_demo.vala" -o "$OUT/sys_demo.elf"

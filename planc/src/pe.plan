@@ -117,28 +117,22 @@ namespace Planc {
 
             // IMAGE_IMPORT_DESCRIPTOR[0] at offset 0:
             //   OriginalFirstThunk (+0), TimeDateStamp (+4), ForwarderChain (+8), Name (+12), FirstThunk (+16)
-            put_u32 (raw, 0, idata_rva + ilt_off);
-            put_u32 (raw, 12, dll_name_rva);
-            put_u32 (raw, 16, idata_rva + iat_off);
+            @(uint32[] desc = raw) {
+                desc[0] = idata_rva + ilt_off;
+                desc[3] = dll_name_rva;
+                desc[4] = idata_rva + iat_off;
+            }
 
             // Fill ILT and IAT with Hint/Name RVAs
-            for (int i = 0; i < n; i++) {
-                put_u64 (raw, (int) ilt_off + i * 8, (uint64) hn_rvas[i]);
-                put_u64 (raw, (int) iat_off + i * 8, (uint64) hn_rvas[i]);
+            @(uint64[] ilt = raw, (int) ilt_off) {
+                for (int i = 0; i < n; i++)
+                    ilt[i] = (uint64) hn_rvas[i];
+            }
+            @(uint64[] iat = raw, (int) iat_off) {
+                for (int i = 0; i < n; i++)
+                    iat[i] = (uint64) hn_rvas[i];
             }
             return raw;
-        }
-
-        private static void put_u32 (uint8[] buf, int off, uint32 v) {
-            buf[off + 0] = (uint8) (v & 0xff);
-            buf[off + 1] = (uint8) ((v >> 8) & 0xff);
-            buf[off + 2] = (uint8) ((v >> 16) & 0xff);
-            buf[off + 3] = (uint8) ((v >> 24) & 0xff);
-        }
-
-        private static void put_u64 (uint8[] buf, int off, uint64 v) {
-            for (int k = 0; k < 8; k++)
-                buf[off + k] = (uint8) ((v >> (8 * k)) & 0xff);
         }
 
         public static PeLayout compute (int text_len, int rodata_len, int data_len, int bss_len, uint64 image_base = 0) {

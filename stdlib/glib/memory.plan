@@ -585,9 +585,9 @@ namespace GLib {
                 return "";
             if (off == 0)
                 return __planc_host_bytes_to_str (buf, (int) n);
-            var tmp = new uint8[(int) n];
-            copy_bytes (tmp, 0, buf, off, n);
-            return __planc_host_bytes_to_str (tmp, (int) n);
+            @(uint8[] view = (!) buf, (int) off) {
+                return __planc_host_bytes_to_str (view, (int) n);
+            }
         }
 
         public static int16[]? bytes_to_i16_arr (uint8[]? buf, size_t off = 0) {

@@ -215,8 +215,7 @@ namespace GLib {
                     got = n;
                     continue;
                 }
-                var tmp = new uint8[rem];
-                int n = Sys.read (fd, tmp, rem);
+                int n = Sys.read_into (fd, buf, got, rem);
                 if (n < 0) {
                     err_flag = (Sys.errno_code () != 0) ? Sys.errno_code () : Sys.EIO;
                     break;
@@ -225,7 +224,6 @@ namespace GLib {
                     eof_flag = true;
                     break;
                 }
-                Memory.copy (Sys.byte_arr_addr (buf) + got, Sys.byte_arr_addr (tmp), (size_t) n);
                 cur_pos = cur_pos + n;
                 got = got + n;
             }
@@ -236,14 +234,7 @@ namespace GLib {
             int off = 0;
             while (off < len) {
                 int rem = len - off;
-                uint8[] slice;
-                if (off == 0) {
-                    slice = data;
-                } else {
-                    slice = new uint8[rem];
-                    Memory.copy (Sys.byte_arr_addr (slice), Sys.byte_arr_addr (data) + off, (size_t) rem);
-                }
-                int n = Sys.write (fd, slice, rem);
+                int n = Sys.write_from (fd, data, off, rem);
                 if (n <= 0) {
                     err_flag = (Sys.errno_code () != 0) ? Sys.errno_code () : Sys.EIO;
                     return (off > 0) ? off : -1;
