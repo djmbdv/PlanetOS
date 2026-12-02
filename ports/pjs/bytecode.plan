@@ -79,7 +79,8 @@ namespace PJS {
         RETURN_UNDEF,
         THROW,
         PUSH_CATCH,     // i32 rel_offset
-        POP_CATCH
+        POP_CATCH,
+        INHERIT_CLASS   // pops super_ctor, peeks sub_ctor, wires prototypes
     }
 
     public sealed class JSClosureVarDef : Object {

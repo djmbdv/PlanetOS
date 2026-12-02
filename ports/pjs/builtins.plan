@@ -1325,6 +1325,17 @@ namespace PJS {
             re_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (ctx.regexp_proto), 0);
             ctx.global_obj.set_own_property (ctx.atoms.intern ("RegExp"), JSValue.from_object (re_ctor));
             def_fn (ctx, ctx.string_proto, "match", js_str_match);
+
+            // Promise (§25.4)
+            def_fn (ctx, ctx.promise_proto, "then", js_promise_then);
+            def_fn (ctx, ctx.promise_proto, "catch", js_promise_catch);
+            var prom_ctor = JSObject.new_native_func ("Promise", js_promise_ctor, ctx.function_proto);
+            prom_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (ctx.promise_proto), 0);
+            def_fn (ctx, prom_ctor, "resolve", js_promise_static_resolve);
+            def_fn (ctx, prom_ctor, "reject", js_promise_static_reject);
+            def_fn (ctx, prom_ctor, "all", js_promise_all);
+            def_fn (ctx, prom_ctor, "race", js_promise_race);
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("Promise"), JSValue.from_object (prom_ctor));
         }
 
         // ---- Map & Set (§23, backed by GLib.HashTable) ----
@@ -1635,6 +1646,218 @@ namespace PJS {
             }
             var re_val = js_regexp_ctor (ctx, JSValue.undefined (), new JSValue[] { arg0 });
             return js_regexp_exec (ctx, re_val, new JSValue[] { JSValue.from_string (s) });
+        }
+
+        // ---- Promise (§25.4, Microtask Job Queue §8.4) ----
+
+        private static JSObject new_promise (JSContext ctx) {
+            var p = new JSObject (JSClassId.PROMISE, ctx.promise_proto);
+            p.promise_state = 0;
+            p.promise_thens = new GenericArray<JSObject> ();
+            p.promise_catches = new GenericArray<JSObject> ();
+            p.promise_targets = new GenericArray<JSObject> ();
+            return p;
+        }
+
+        private static void schedule_reaction (JSContext ctx, JSObject? handler, JSObject target, bool is_reject, JSValue val) {
+            ctx.enqueue_job ((c, tv, a) => {
+                if (handler == null) {
+                    if (is_reject) Builtins.promise_reject (c, target, val);
+                    else Builtins.promise_resolve (c, target, val);
+                    return JSValue.undefined ();
+                }
+                var res = VM.call_value (c, JSValue.from_object ((!) handler), JSValue.undefined (), new JSValue[] { val });
+                if (res.is_exception ()) {
+                    var err = c.current_exception;
+                    c.has_exception = false;
+                    Builtins.promise_reject (c, target, err);
+                } else {
+                    Builtins.promise_resolve (c, target, res);
+                }
+                return JSValue.undefined ();
+            });
+        }
+
+        private static void promise_resolve (JSContext ctx, JSObject p, JSValue val) {
+            if (p.promise_state != 0) return;
+            if (val.is_object () && ((!) val.obj_val).class_id == JSClassId.PROMISE) {
+                var inner = (!) val.obj_val;
+                if (inner == p) {
+                    promise_reject (ctx, p, JSValue.from_string ("TypeError: Chaining cycle detected"));
+                    return;
+                }
+                if (inner.promise_state == 0) {
+                    var on_ok = JSObject.new_native_func ("resolve", (c, tv, a) => {
+                        Builtins.promise_resolve (c, p, Builtins.arg_at (a, 0));
+                        return JSValue.undefined ();
+                    }, ctx.function_proto);
+                    var on_err = JSObject.new_native_func ("reject", (c, tv, a) => {
+                        Builtins.promise_reject (c, p, Builtins.arg_at (a, 0));
+                        return JSValue.undefined ();
+                    }, ctx.function_proto);
+                    inner.promise_thens.add (on_ok);
+                    inner.promise_catches.add (on_err);
+                    inner.promise_targets.add (new_promise (ctx));
+                    return;
+                } else if (inner.promise_state == 1) {
+                    val = inner.promise_result;
+                } else {
+                    promise_reject (ctx, p, inner.promise_result);
+                    return;
+                }
+            }
+            p.promise_state = 1;
+            p.promise_result = val;
+            if (p.promise_thens != null && p.promise_targets != null) {
+                var thens = (!) p.promise_thens;
+                var targets = (!) p.promise_targets;
+                for (int i = 0; i < targets.length; i++) {
+                    var h = thens[i];
+                    schedule_reaction (ctx, (h.class_id == JSClassId.FUNCTION) ? h : null, targets[i], false, val);
+                }
+                p.promise_thens = null;
+                p.promise_catches = null;
+                p.promise_targets = null;
+            }
+        }
+
+        private static void promise_reject (JSContext ctx, JSObject p, JSValue reason) {
+            if (p.promise_state != 0) return;
+            p.promise_state = 2;
+            p.promise_result = reason;
+            if (p.promise_catches != null && p.promise_targets != null) {
+                var catches = (!) p.promise_catches;
+                var targets = (!) p.promise_targets;
+                for (int i = 0; i < targets.length; i++) {
+                    var h = catches[i];
+                    schedule_reaction (ctx, (h.class_id == JSClassId.FUNCTION) ? h : null, targets[i], true, reason);
+                }
+                p.promise_thens = null;
+                p.promise_catches = null;
+                p.promise_targets = null;
+            }
+        }
+
+        private static JSValue js_promise_ctor (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var exec = arg_at (args, 0);
+            if (!exec.is_object () || ((!) exec.obj_val).class_id != JSClassId.FUNCTION) {
+                return ctx.throw_error ("TypeError", "Promise resolver is not a function");
+            }
+            var p = new_promise (ctx);
+            var res_fn = JSObject.new_native_func ("resolve", (c, tv, a) => {
+                Builtins.promise_resolve (c, p, Builtins.arg_at (a, 0));
+                return JSValue.undefined ();
+            }, ctx.function_proto);
+            var rej_fn = JSObject.new_native_func ("reject", (c, tv, a) => {
+                Builtins.promise_reject (c, p, Builtins.arg_at (a, 0));
+                return JSValue.undefined ();
+            }, ctx.function_proto);
+            var argv = new JSValue[] { JSValue.from_object (res_fn), JSValue.from_object (rej_fn) };
+            var r = VM.call_value (ctx, exec, JSValue.undefined (), argv);
+            if (r.is_exception ()) {
+                var err = ctx.current_exception;
+                ctx.has_exception = false;
+                promise_reject (ctx, p, err);
+            }
+            return JSValue.from_object (p);
+        }
+
+        private static JSValue js_promise_then (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.PROMISE) {
+                return ctx.throw_error ("TypeError", "Promise.prototype.then called on non-Promise");
+            }
+            var p = (!) this_val.obj_val;
+            var on_ok_v = arg_at (args, 0);
+            var on_err_v = arg_at (args, 1);
+            JSObject? on_ok = (on_ok_v.is_object () && ((!) on_ok_v.obj_val).class_id == JSClassId.FUNCTION) ? on_ok_v.obj_val : null;
+            JSObject? on_err = (on_err_v.is_object () && ((!) on_err_v.obj_val).class_id == JSClassId.FUNCTION) ? on_err_v.obj_val : null;
+            var next_p = new_promise (ctx);
+            if (p.promise_state == 0) {
+                var dummy = new JSObject (JSClassId.OBJECT, null);
+                ((!) p.promise_thens).add ((on_ok != null) ? (!) on_ok : dummy);
+                ((!) p.promise_catches).add ((on_err != null) ? (!) on_err : dummy);
+                ((!) p.promise_targets).add (next_p);
+            } else if (p.promise_state == 1) {
+                schedule_reaction (ctx, on_ok, next_p, false, p.promise_result);
+            } else {
+                schedule_reaction (ctx, on_err, next_p, true, p.promise_result);
+            }
+            return JSValue.from_object (next_p);
+        }
+
+        private static JSValue js_promise_catch (JSContext ctx, JSValue this_val, JSValue[] args) {
+            return js_promise_then (ctx, this_val, new JSValue[] { JSValue.undefined (), arg_at (args, 0) });
+        }
+
+        private static JSValue js_promise_static_resolve (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var v = arg_at (args, 0);
+            if (v.is_object () && ((!) v.obj_val).class_id == JSClassId.PROMISE) return v;
+            var p = new_promise (ctx);
+            promise_resolve (ctx, p, v);
+            return JSValue.from_object (p);
+        }
+
+        private static JSValue js_promise_static_reject (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var p = new_promise (ctx);
+            promise_reject (ctx, p, arg_at (args, 0));
+            return JSValue.from_object (p);
+        }
+
+        private static JSValue js_promise_all (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var arr_v = arg_at (args, 0);
+            if (!arr_v.is_object () || ((!) arr_v.obj_val).class_id != JSClassId.ARRAY) {
+                return ctx.throw_error ("TypeError", "Promise.all expects an Array");
+            }
+            var arr = (!) arr_v.obj_val;
+            int total = arr.elem_count;
+            var out_p = new_promise (ctx);
+            if (total == 0) {
+                promise_resolve (ctx, out_p, JSValue.from_object (JSObject.new_array (ctx.array_proto)));
+                return JSValue.from_object (out_p);
+            }
+            var results = JSObject.new_array (ctx.array_proto);
+            for (int i = 0; i < total; i++) results.set_element (i, JSValue.undefined ());
+            int[] rem = { total };
+            for (int i = 0; i < total; i++) {
+                int idx = i;
+                var item = js_promise_static_resolve (ctx, JSValue.undefined (), new JSValue[] { arr.get_element (i) });
+                var on_ok = JSObject.new_native_func ("all_ok", (c, tv, a) => {
+                    results.set_element (idx, Builtins.arg_at (a, 0));
+                    rem[0]--;
+                    if (rem[0] == 0) {
+                        Builtins.promise_resolve (c, out_p, JSValue.from_object (results));
+                    }
+                    return JSValue.undefined ();
+                }, ctx.function_proto);
+                var on_err = JSObject.new_native_func ("all_err", (c, tv, a) => {
+                    Builtins.promise_reject (c, out_p, Builtins.arg_at (a, 0));
+                    return JSValue.undefined ();
+                }, ctx.function_proto);
+                js_promise_then (ctx, item, new JSValue[] { JSValue.from_object (on_ok), JSValue.from_object (on_err) });
+            }
+            return JSValue.from_object (out_p);
+        }
+
+        private static JSValue js_promise_race (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var arr_v = arg_at (args, 0);
+            if (!arr_v.is_object () || ((!) arr_v.obj_val).class_id != JSClassId.ARRAY) {
+                return ctx.throw_error ("TypeError", "Promise.race expects an Array");
+            }
+            var arr = (!) arr_v.obj_val;
+            var out_p = new_promise (ctx);
+            var on_ok = JSObject.new_native_func ("race_ok", (c, tv, a) => {
+                Builtins.promise_resolve (c, out_p, Builtins.arg_at (a, 0));
+                return JSValue.undefined ();
+            }, ctx.function_proto);
+            var on_err = JSObject.new_native_func ("race_err", (c, tv, a) => {
+                Builtins.promise_reject (c, out_p, Builtins.arg_at (a, 0));
+                return JSValue.undefined ();
+            }, ctx.function_proto);
+            for (int i = 0; i < arr.elem_count; i++) {
+                var item = js_promise_static_resolve (ctx, JSValue.undefined (), new JSValue[] { arr.get_element (i) });
+                js_promise_then (ctx, item, new JSValue[] { JSValue.from_object (on_ok), JSValue.from_object (on_err) });
+            }
+            return JSValue.from_object (out_p);
         }
     }
 }

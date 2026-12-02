@@ -12,7 +12,15 @@ namespace PJS {
         ERROR = 3,
         REGEXP = 4,
         MAP = 5,
-        SET = 6
+        SET = 6,
+        PROMISE = 7
+    }
+
+    public sealed class JSJobItem : Object {
+        public JSNativeFunc fn;
+        public JSJobItem (JSNativeFunc fn) {
+            this.fn = fn;
+        }
     }
 
     public enum JSPropFlags {
@@ -75,6 +83,13 @@ namespace PJS {
         public string regex_pattern = "";
         public string regex_flags = "";
         public int regex_last_index = 0;
+
+        // Promise payload (for JSClassId.PROMISE): 0=pending, 1=fulfilled, 2=rejected
+        public int promise_state = 0;
+        public JSValue promise_result = JSValue.undefined ();
+        public GenericArray<JSObject>? promise_thens = null;
+        public GenericArray<JSObject>? promise_catches = null;
+        public GenericArray<JSObject>? promise_targets = null;
 
         public JSObject (JSClassId class_id = JSClassId.OBJECT, JSObject? proto = null) {
             this.class_id = class_id;
@@ -225,8 +240,10 @@ namespace PJS {
         public JSObject map_proto;
         public JSObject set_proto;
         public JSObject regexp_proto;
+        public JSObject promise_proto;
         public JSValue current_exception = JSValue.undefined ();
         public bool has_exception = false;
+        private GenericArray<JSJobItem> job_queue;
 
         public JSContext () {
             atoms = new JSAtomTable ();
@@ -240,7 +257,23 @@ namespace PJS {
             map_proto = new JSObject (JSClassId.OBJECT, object_proto);
             set_proto = new JSObject (JSClassId.OBJECT, object_proto);
             regexp_proto = new JSObject (JSClassId.OBJECT, object_proto);
+            promise_proto = new JSObject (JSClassId.OBJECT, object_proto);
             global_obj = new JSObject (JSClassId.OBJECT, object_proto);
+            job_queue = new GenericArray<JSJobItem> ();
+        }
+
+        public void enqueue_job (JSNativeFunc fn) {
+            job_queue.add (new JSJobItem (fn));
+        }
+
+        public void drain_jobs () {
+            int idx = 0;
+            var empty = new JSValue[0];
+            while (idx < job_queue.length) {
+                var item = job_queue[idx++];
+                item.fn (this, JSValue.undefined (), empty);
+            }
+            job_queue = new GenericArray<JSJobItem> ();
         }
 
         public JSValue throw_error (string kind, string msg) {

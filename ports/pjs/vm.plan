@@ -763,6 +763,20 @@ namespace PJS {
                     case OpCode.POP_CATCH:
                         if (catch_sp > 0) catch_sp--;
                         break;
+                    case OpCode.INHERIT_CLASS:
+                        {
+                            var sup = stack[--sp];
+                            var sub = stack[sp - 1];
+                            if (sub.is_object () && sup.is_object ()) {
+                                var sub_obj = (!) sub.obj_val;
+                                var sup_obj = (!) sup.obj_val;
+                                sub_obj.proto = sup_obj;
+                                var sup_proto_val = sup_obj.get_property (ctx.atoms, ctx.atoms.atom_prototype);
+                                JSObject? sup_proto = sup_proto_val.is_object () ? sup_proto_val.obj_val : ctx.object_proto;
+                                sub_obj.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (new JSObject (JSClassId.OBJECT, sup_proto)));
+                            }
+                        }
+                        break;
                 }
             }
             return (sp > 0) ? stack[sp - 1] : JSValue.undefined ();

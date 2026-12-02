@@ -20,6 +20,9 @@ namespace PJS {
                 return;
             }
             var res = VM.exec_bytecode (ctx, (!) bc, null, JSValue.from_object (ctx.global_obj), new JSValue[0]);
+            if (!res.is_exception ()) {
+                ctx.drain_jobs ();
+            }
             if (res.is_exception ()) {
                 string ex_str = ctx.current_exception.to_js_string ();
                 if (ctx.current_exception.is_object ()) {
@@ -35,6 +38,30 @@ namespace PJS {
                 return;
             }
             string actual = res.to_js_string ();
+            if (actual == expected) {
+                print (@"PASS [$(name)]\n");
+                passed++;
+            } else {
+                print (@"FAIL [$(name)]: expected '$(expected)', got '$(actual)'\n");
+                failed++;
+            }
+        }
+
+        private static void check_async (string name, string source, string after_expr, string expected) {
+            var ctx = new JSContext ();
+            Builtins.install (ctx);
+            var c1 = new Compiler (ctx, source);
+            var bc1 = c1.compile_program ();
+            if (bc1 == null) { print (@"FAIL [$(name)]: compile error\n"); failed++; return; }
+            var r1 = VM.exec_bytecode (ctx, (!) bc1, null, JSValue.from_object (ctx.global_obj), new JSValue[0]);
+            if (r1.is_exception ()) { print (@"FAIL [$(name)]: uncaught\n"); failed++; return; }
+            ctx.drain_jobs ();
+            var c2 = new Compiler (ctx, after_expr);
+            var bc2 = c2.compile_program ();
+            if (bc2 == null) { print (@"FAIL [$(name)]: compile error 2\n"); failed++; return; }
+            var r2 = VM.exec_bytecode (ctx, (!) bc2, null, JSValue.from_object (ctx.global_obj), new JSValue[0]);
+            if (r2.is_exception ()) { print (@"FAIL [$(name)]: uncaught 2\n"); failed++; return; }
+            string actual = r2.to_js_string ();
             if (actual == expected) {
                 print (@"PASS [$(name)]\n");
                 passed++;
@@ -102,6 +129,13 @@ namespace PJS {
             check ("regexp_test_exec", "let re = new RegExp('([a-z]+)-([0-9]+)', 'i'); let m = re.exec('ID: Planet-42!'); re.test('abc-123') + ',' + re.test('nope') + ',' + re.ignoreCase + ',' + m[0] + ',' + m[1] + ',' + m[2] + ',' + m.index", "true,false,true,Planet-42,Planet,42,4");
             check ("regexp_alt_quant", "let r1 = new RegExp('^(?:foo|bar)-(ab)+$'); r1.test('bar-abab') + ',' + r1.test('baz-ab') + ',' + r1.exec('foo-ab')[1]", "true,false,ab");
             check ("string_match_re", "let m = 'hello 2026'.match(new RegExp('([0-9]+)')); m[1]", "2026");
+
+            // 13. Classes, Inheritance & super (§14.5)
+            check ("class_extends_super", "class Animal { constructor(name) { this.name = name; } speak() { return this.name + ' makes a sound'; } static kind() { return 'Animal'; } } class Dog extends Animal { constructor(name, breed) { super(name); this.breed = breed; } speak() { return super.speak() + ' (' + this.breed + ')'; } } let d = new Dog('Rex', 'Husky'); d.speak() + '|' + (d instanceof Dog) + '|' + (d instanceof Animal) + '|' + Dog.kind()", "Rex makes a sound (Husky)|true|true|Animal");
+
+            // 14. Promise & Microtask Queue (§25.4, §8.4)
+            check_async ("promise_chain_catch", "log = []; Promise.resolve(5).then(x => x * 2).then(x => { log.push(x); throw 'err1'; }).catch(e => { log.push(e); return 99; }).then(v => log.push(v));", "log.join(',')", "10,err1,99");
+            check_async ("promise_all_race", "out = ''; Promise.all([Promise.resolve(1), 2, new Promise(r => r(3))]).then(a => { out = a.join('+'); });", "out", "1+2+3");
 
             print (@"PJS Regression Suite: $(passed) passed, $(failed) failed\n");
             if (failed == 0) {

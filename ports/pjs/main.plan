@@ -10,7 +10,11 @@ namespace PJS {
         if (bc == null) {
             return JSValue.exception ();
         }
-        return VM.exec_bytecode (ctx, (!) bc, null, JSValue.from_object (ctx.global_obj), new JSValue[0]);
+        var res = VM.exec_bytecode (ctx, (!) bc, null, JSValue.from_object (ctx.global_obj), new JSValue[0]);
+        if (!res.is_exception ()) {
+            ctx.drain_jobs ();
+        }
+        return res;
     }
 
     public static int main (string[] args) {
