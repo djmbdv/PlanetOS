@@ -137,6 +137,12 @@ namespace PJS {
             check_async ("promise_chain_catch", "log = []; Promise.resolve(5).then(x => x * 2).then(x => { log.push(x); throw 'err1'; }).catch(e => { log.push(e); return 99; }).then(v => log.push(v));", "log.join(',')", "10,err1,99");
             check_async ("promise_all_race", "out = ''; Promise.all([Promise.resolve(1), 2, new Promise(r => r(3))]).then(a => { out = a.join('+'); });", "out", "1+2+3");
 
+            // 15. Default/Rest Params, Spread, for-in/for-of, Destructuring
+            check ("default_rest_params", "function f(a, b = 10, ...rest) { return a + b + rest.reduce((s, x) => s + x, 0); } let g = (x, y = 2) => x * y; f(1) + ',' + f(1, 2, 3, 4) + ',' + g(5)", "11,10,10");
+            check ("spread_array_call", "let a = [2, 3]; let b = [1, ...a, 4]; function sum(w, x, y, z) { return w + x + y + z; } b.join('-') + '|' + sum(...b) + '|' + Math.max(...b)", "1-2-3-4|10|4");
+            check ("for_in_of", "let obj = { a: 1, b: 2 }; let ks = []; for (let k in obj) ks.push(k); let vals = []; for (let v of [10, 20, 30]) vals.push(v); let mp = []; for (let [k, v] of new Map([['x', 7], ['y', 8]])) mp.push(k + ':' + v); ks.join(',') + '|' + vals.join(',') + '|' + mp.join(',')", "a,b|10,20,30|x:7,y:8");
+            check ("destructuring", "let [a, , b = 99, ...rest] = [1, 2, undefined, 4, 5]; let { x, y: z, w = 7 } = { x: 3, y: 6 }; a + ',' + b + ',' + rest.join(':') + '|' + x + ',' + z + ',' + w", "1,99,4:5|3,6,7");
+
             print (@"PJS Regression Suite: $(passed) passed, $(failed) failed\n");
             if (failed == 0) {
                 print ("ALL TESTS PASSED\n");

@@ -167,6 +167,13 @@ namespace PJS {
                 JSValue v = (i < call_args.length) ? call_args[i] : JSValue.undefined ();
                 args[i] = new JSVarRef (v);
             }
+            if (bc.rest_param_slot >= 0 && bc.rest_param_slot < n_args) {
+                var rest_arr = JSObject.new_array (ctx.array_proto);
+                for (int i = bc.named_param_count; i < call_args.length; i++) {
+                    rest_arr.set_element (rest_arr.elem_count, call_args[i]);
+                }
+                args[bc.rest_param_slot] = new JSVarRef (JSValue.from_object (rest_arr));
+            }
             var locals = new JSVarRef[bc.local_count];
             for (int i = 0; i < bc.local_count; i++) {
                 locals[i] = new JSVarRef (JSValue.undefined ());
@@ -775,6 +782,135 @@ namespace PJS {
                                 JSObject? sup_proto = sup_proto_val.is_object () ? sup_proto_val.obj_val : ctx.object_proto;
                                 sub_obj.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (new JSObject (JSClassId.OBJECT, sup_proto)));
                             }
+                        }
+                        break;
+                    case OpCode.ARRAY_APPEND:
+                        {
+                            var val = stack[--sp];
+                            var arr_v = stack[sp - 1];
+                            if (arr_v.is_object ()) {
+                                var ao = (!) arr_v.obj_val;
+                                ao.set_element (ao.elem_count, val);
+                            }
+                        }
+                        break;
+                    case OpCode.ARRAY_SPREAD:
+                        {
+                            var it = stack[--sp];
+                            var arr_v = stack[sp - 1];
+                            if (arr_v.is_object ()) {
+                                var ao = (!) arr_v.obj_val;
+                                if (it.is_object ()) {
+                                    var io = (!) it.obj_val;
+                                    if (io.class_id == JSClassId.ARRAY) {
+                                        for (int i = 0; i < io.elem_count; i++) ao.set_element (ao.elem_count, io.get_element (i));
+                                    } else if (io.class_id == JSClassId.SET && io.map_raw_keys != null) {
+                                        var rk = (!) io.map_raw_keys;
+                                        for (int i = 0; i < io.map_count; i++) ao.set_element (ao.elem_count, rk[i]);
+                                    }
+                                } else if (it.is_string ()) {
+                                    for (int i = 0; i < it.str_val.length; i++) ao.set_element (ao.elem_count, JSValue.from_string (it.str_val.substring (i, 1)));
+                                }
+                            }
+                        }
+                        break;
+                    case OpCode.CALL_SPREAD:
+                        {
+                            var args_v = stack[--sp];
+                            var callee = stack[--sp];
+                            JSValue[] argv;
+                            if (args_v.is_object ()) {
+                                var ao = (!) args_v.obj_val;
+                                argv = new JSValue[ao.elem_count];
+                                for (int i = 0; i < ao.elem_count; i++) argv[i] = ao.get_element (i);
+                            } else {
+                                argv = new JSValue[0];
+                            }
+                            var res = call_value (ctx, callee, JSValue.undefined (), argv);
+                            if (res.is_exception ()) {
+                                if (catch_sp > 0) {
+                                    var ce = catches[--catch_sp];
+                                    sp = ce.sp;
+                                    stack[sp++] = ctx.current_exception;
+                                    ctx.has_exception = false;
+                                    pc = ce.catch_pc;
+                                    break;
+                                }
+                                return res;
+                            }
+                            stack[sp++] = res;
+                        }
+                        break;
+                    case OpCode.CALL_METHOD_SPREAD:
+                        {
+                            var args_v = stack[--sp];
+                            var callee = stack[--sp];
+                            var recv = stack[--sp];
+                            JSValue[] argv;
+                            if (args_v.is_object ()) {
+                                var ao = (!) args_v.obj_val;
+                                argv = new JSValue[ao.elem_count];
+                                for (int i = 0; i < ao.elem_count; i++) argv[i] = ao.get_element (i);
+                            } else {
+                                argv = new JSValue[0];
+                            }
+                            var res = call_value (ctx, callee, recv, argv);
+                            if (res.is_exception ()) {
+                                if (catch_sp > 0) {
+                                    var ce = catches[--catch_sp];
+                                    sp = ce.sp;
+                                    stack[sp++] = ctx.current_exception;
+                                    ctx.has_exception = false;
+                                    pc = ce.catch_pc;
+                                    break;
+                                }
+                                return res;
+                            }
+                            stack[sp++] = res;
+                        }
+                        break;
+                    case OpCode.ITER_KEYS:
+                        {
+                            var v = stack[--sp];
+                            var out_arr = JSObject.new_array (ctx.array_proto);
+                            if (v.is_object ()) {
+                                var obj = (!) v.obj_val;
+                                if (obj.class_id == JSClassId.ARRAY) {
+                                    for (int i = 0; i < obj.elem_count; i++) out_arr.set_element (out_arr.elem_count, JSValue.from_string (i.to_string ()));
+                                }
+                                var atoms = obj.own_enumerable_atoms ();
+                                for (int i = 0; i < atoms.length; i++) out_arr.set_element (out_arr.elem_count, JSValue.from_string (ctx.atoms.get_name (atoms[i])));
+                            }
+                            stack[sp++] = JSValue.from_object (out_arr);
+                        }
+                        break;
+                    case OpCode.ITER_VALUES:
+                        {
+                            var v = stack[--sp];
+                            var out_arr = JSObject.new_array (ctx.array_proto);
+                            if (v.is_object ()) {
+                                var obj = (!) v.obj_val;
+                                if (obj.class_id == JSClassId.ARRAY) {
+                                    for (int i = 0; i < obj.elem_count; i++) out_arr.set_element (out_arr.elem_count, obj.get_element (i));
+                                } else if (obj.class_id == JSClassId.SET && obj.map_raw_keys != null) {
+                                    var rk = (!) obj.map_raw_keys;
+                                    for (int i = 0; i < obj.map_count; i++) out_arr.set_element (out_arr.elem_count, rk[i]);
+                                } else if (obj.class_id == JSClassId.MAP && obj.map_keys != null && obj.map_raw_keys != null && obj.map_table != null) {
+                                    var keys = (!) obj.map_keys;
+                                    var rk = (!) obj.map_raw_keys;
+                                    var tbl = (!) obj.map_table;
+                                    for (int i = 0; i < obj.map_count; i++) {
+                                        var pair = JSObject.new_array (ctx.array_proto);
+                                        pair.set_element (0, rk[i]);
+                                        var mv = tbl.lookup (keys[i]);
+                                        pair.set_element (1, (mv != null) ? (!) mv : JSValue.undefined ());
+                                        out_arr.set_element (out_arr.elem_count, JSValue.from_object (pair));
+                                    }
+                                }
+                            } else if (v.is_string ()) {
+                                for (int i = 0; i < v.str_val.length; i++) out_arr.set_element (out_arr.elem_count, JSValue.from_string (v.str_val.substring (i, 1)));
+                            }
+                            stack[sp++] = JSValue.from_object (out_arr);
                         }
                         break;
                 }

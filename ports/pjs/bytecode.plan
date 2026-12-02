@@ -80,7 +80,13 @@ namespace PJS {
         THROW,
         PUSH_CATCH,     // i32 rel_offset
         POP_CATCH,
-        INHERIT_CLASS   // pops super_ctor, peeks sub_ctor, wires prototypes
+        INHERIT_CLASS,  // pops super_ctor, peeks sub_ctor, wires prototypes
+        ARRAY_APPEND,   // pops val, peeks arr, appends val
+        ARRAY_SPREAD,   // pops iterable, peeks arr, appends elements
+        CALL_SPREAD,    // pops args_arr, pops callee
+        CALL_METHOD_SPREAD, // pops args_arr, pops callee, pops recv
+        ITER_KEYS,      // pops obj, pushes Array of enumerable keys
+        ITER_VALUES     // pops iterable, pushes Array of values
     }
 
     public sealed class JSClosureVarDef : Object {
@@ -112,6 +118,8 @@ namespace PJS {
         public string func_name = "<anonymous>";
         public int arg_count = 0;
         public int local_count = 0;
+        public int rest_param_slot = -1;
+        public int named_param_count = 0;
         public bool is_strict = false;
 
         public uint8[] code;
