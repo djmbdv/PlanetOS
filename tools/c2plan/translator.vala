@@ -15,6 +15,7 @@ namespace C2Plan {
         private NameIndexMap enum_map = new NameIndexMap (512);
         private NameIndexMap struct_map = new NameIndexMap (2048);
         private NameIndexMap byte_cast_struct_map = new NameIndexMap (256);
+        private NameIndexMap mutable_char_fields = new NameIndexMap (256);
         private NameIndexMap sig_map = new NameIndexMap (4096);
         private NameIndexMap global_map = new NameIndexMap (1024);
         private NameIndexMap enum_member_map = new NameIndexMap (8192);
@@ -139,6 +140,8 @@ namespace C2Plan {
 
         private string ensure_slice_helper (CType elem_type) throws RefuseError {
             string vt = vala_type (elem_type, false);
+            if (vt.has_suffix ("[]?"))
+                vt = vt.substring (0, vt.length - 1);
             Host.spin_lock (del_lock);
             int idx = slice_map.get_index (vt);
             if (idx >= 0) {
@@ -305,6 +308,7 @@ namespace C2Plan {
             this.enum_map = src.enum_map;
             this.struct_map = src.struct_map;
             this.byte_cast_struct_map = src.byte_cast_struct_map;
+            this.mutable_char_fields = src.mutable_char_fields;
             this.sig_map = src.sig_map;
             this.global_map = src.global_map;
             this.enum_member_map = src.enum_member_map;
@@ -800,6 +804,23 @@ namespace C2Plan {
                                 if (!li.has_ptr_arith) { li.has_ptr_arith = true; changed = true; }
                             }
                         }
+                        if (ib0.op == "+" || ib0.op == "-") {
+                            var li = find_local (locals, d.name);
+                            if (li != null && li.ctype.kind == CTypeKind.PTR && !li.ctype.is_struct_ptr ()) {
+                                ExprIdent? base_id = null;
+                                if (ib0.left is ExprIdent)
+                                    base_id = (ExprIdent) ib0.left;
+                                else if (ib0.op == "+" && ib0.right is ExprIdent)
+                                    base_id = (ExprIdent) ib0.right;
+                                if (base_id != null) {
+                                    var bli = find_local (locals, base_id.name);
+                                    if (bli != null && (bli.is_array || bli.has_ptr_arith || bli.ctype.kind == CTypeKind.ARRAY)) {
+                                        if (!li.is_array) { li.is_array = true; changed = true; }
+                                        if (!li.has_ptr_arith) { li.has_ptr_arith = true; changed = true; }
+                                    }
+                                }
+                            }
+                        }
                     }
                     if (scan_expr_for_arrays ((CExpr) d.init, locals)) changed = true;
                 }
@@ -1069,7 +1090,10 @@ namespace C2Plan {
             if (ct.kind == CTypeKind.ARRAY && ct.inner != null) {
                 if (((CType) ct.inner).is_scalar ("char"))
                     return "uint8[]";
-                return vala_type ((CType) ct.inner, false) + "[]";
+                string iv = vala_type ((CType) ct.inner, false);
+                if (iv.has_suffix ("[]?"))
+                    iv = iv.substring (0, iv.length - 1);
+                return iv + "[]";
             }
             if (ct.kind == CTypeKind.PTR && ct.inner != null) {
                 var inner = (CType) ct.inner;
@@ -1081,6 +1105,8 @@ namespace C2Plan {
                     string ia = vala_type (inner, false);
                     if (ia.has_suffix ("[]") || ia.has_suffix ("[]?"))
                         return @"$(ensure_arr_box_helper (ia.has_suffix ("?") ? ia.substring (0, ia.length - 1) : ia))?";
+                    if (ia.has_suffix ("?"))
+                        ia = ia.substring (0, ia.length - 1);
                     return ia + "[]?";
                 }
                 if (inner.is_scalar ("char"))
@@ -1105,6 +1131,8 @@ namespace C2Plan {
                 string ib = vala_type (inner, false);
                 if (ib.has_suffix ("[]") || ib.has_suffix ("[]?"))
                     return @"$(ensure_arr_box_helper (ib.has_suffix ("?") ? ib.substring (0, ib.length - 1) : ib))?";
+                if (ib.has_suffix ("?"))
+                    ib = ib.substring (0, ib.length - 1);
                 return ib + "[]?";
             }
             throw new RefuseError.FAILED ("unsupported type");
@@ -1168,6 +1196,18 @@ namespace C2Plan {
                 if (sfn.body != null)
                     scan_stmt_byte_casts ((CStmt) sfn.body);
             }
+            for (int fi_m = 0; fi_m < tu.funcs.length; fi_m++) {
+                var mfn = tu.funcs[fi_m];
+                if (mfn.body != null) {
+                    cur_fn = mfn;
+                    cur_locals = new GenericArray<LocalInfo> ();
+                    for (int pi = 0; pi < mfn.params.length; pi++)
+                        cur_locals.add (new LocalInfo (mfn.params[pi].name, mfn.params[pi].ctype, false));
+                    scan_mutable_char_stmt ((CStmt) mfn.body);
+                    cur_locals = null;
+                    cur_fn = null;
+                }
+            }
 
             int nfuncs = tu.funcs.length;
             int ncpus = Host.cpu_count ();
@@ -1212,11 +1252,7 @@ namespace C2Plan {
                 string kind = tu.top_kinds[ti];
                 if (kind == "enum") {
                     var ed = tu.enums[ei++];
-                    try {
-                        emit_enum (types_sb, ed);
-                    } catch (RefuseError e) {
-                        types_sb.append (@"// c2vala: UNTRANSLATED enum $(ed.name) -- $(e.message)\n// TODO: port this type by hand.\n");
-                    }
+                    emit_enum (types_sb, ed);
                     types_sb.append ("\n");
                 } else if (kind == "struct") {
                     var sd = tu.structs[si++];
@@ -1379,6 +1415,7 @@ namespace C2Plan {
             int[] box_ord = sorted_order (box_names);
             for (int bi_i = 0; bi_i < box_ord.length; bi_i++) {
                 int bi = box_ord[bi_i];
+                if (bi_i > 0 && box_names[box_ord[bi_i - 1]] == box_names[bi]) continue;
                 string bvt = box_types[bi];
                 if (bvt == "Time" || bvt == "RecMutex" || bvt == "Cond") {
                     sb.append (@"private static $bvt[] $(box_names[bi])_arr ($bvt v) {\n");
@@ -1408,8 +1445,9 @@ namespace C2Plan {
             for (int xi_i = 0; xi_i < idx_set_ord.length; xi_i++) {
                 int xi = idx_set_ord[xi_i];
                 string xvt = idx_set_vtypes[xi];
-                sb.append (@"private static $xvt $(idx_set_names[xi]) ($xvt[] arr, int idx, $xvt v) {\n");
-                sb.append ("    arr[idx] = v;\n");
+                string axvt = xvt.has_suffix ("[]?") ? xvt.substring (0, xvt.length - 1) : xvt;
+                sb.append (@"private static $xvt $(idx_set_names[xi]) ($axvt[]? arr, int idx, $xvt v) {\n");
+                sb.append ("    if (arr != null) arr[idx] = v;\n");
                 sb.append ("    return v;\n");
                 sb.append ("}\n\n");
             }
@@ -1427,15 +1465,62 @@ namespace C2Plan {
                 int abi = arr_box_ord[abi_i];
                 string abcls = arr_box_names[abi];
                 string abvt = arr_box_vtypes[abi];
+                string nabvt = abvt.has_suffix ("[]") ? (abvt + "?") : abvt;
                 sb.append (@"public sealed class $abcls : Object {\n");
-                sb.append (@"    public $abvt val;\n");
-                sb.append (@"    public $abcls ($abvt v) { val = v; }\n");
+                sb.append (@"    public $nabvt val;\n");
+                sb.append (@"    public $abcls ($nabvt v) { val = v; }\n");
                 sb.append ("}\n\n");
             }
             sb.append (body_sb.str);
             if (ns_name != "")
                 sb.append ("}\n");
             return plan_mode ? strip_plan_semis (sb.str) : sb.str;
+        }
+
+        private static GenericArray<GLib.Regex>? semi_keep_res = null;
+
+        private static GenericArray<GLib.Regex> get_semi_keep_res () {
+            if (semi_keep_res != null)
+                return (!) semi_keep_res;
+            var res = new GenericArray<GLib.Regex> ();
+            string[] pats = {
+                "^\\s*//",
+                "^\\s*/\\*",
+                "^\\s*\\*",
+                "^\\s*for\\s*\\(",
+                "^\\s*while\\s*\\(",
+                "^\\s*if\\s*\\(",
+                "^\\s*else\\s*$",
+                "^\\s*else[\\s{]",
+                "^\\s*return\\s*;\\s*$"
+            };
+            for (int i = 0; i < pats.length; i++) {
+                try {
+                    res.add (new GLib.Regex (pats[i]));
+                } catch (GLib.RegexError e) {}
+            }
+            semi_keep_res = res;
+            return res;
+        }
+
+        private static bool should_keep_semi (string line) {
+            var res = get_semi_keep_res ();
+            for (int i = 0; i < res.length; i++) {
+                if (res[i].match (line))
+                    return true;
+            }
+            return false;
+        }
+
+        private static GLib.Regex? open_brace_re = null;
+
+        private static bool line_starts_with_brace (string line) {
+            if (open_brace_re == null) {
+                try {
+                    open_brace_re = new GLib.Regex ("^\\s*\\{");
+                } catch (GLib.RegexError e) {}
+            }
+            return (open_brace_re != null) && ((!) open_brace_re).match (line);
         }
 
         private static string strip_plan_semis (string src) {
@@ -1446,24 +1531,16 @@ namespace C2Plan {
                 int nl = src.index_of ("\n", pos);
                 int end = (nl >= 0) ? nl : slen;
                 string line = src.substring (pos, end - pos);
-                int ls = 0;
-                while (ls < line.length && (line[ls] == ' ' || line[ls] == '\t'))
-                    ls++;
+                string next_line = "";
+                if (nl >= 0 && nl + 1 < slen) {
+                    int nl2 = src.index_of ("\n", nl + 1);
+                    int end2 = (nl2 >= 0) ? nl2 : slen;
+                    next_line = src.substring (nl + 1, end2 - (nl + 1));
+                }
                 int le = line.length;
-                while (le > ls && (line[le - 1] == ' ' || line[le - 1] == '\t' || line[le - 1] == '\r'))
+                while (le > 0 && (line[le - 1] == ' ' || line[le - 1] == '\t' || line[le - 1] == '\r'))
                     le--;
-                string trimmed = (le > ls) ? line.substring (ls, le - ls) : "";
-                if (trimmed.length > 1 && trimmed.has_suffix (";")
-                    && !trimmed.has_prefix ("//")
-                    && !trimmed.has_prefix ("/*")
-                    && !trimmed.has_prefix ("*")
-                    && !trimmed.has_prefix ("for (")
-                    && !trimmed.has_prefix ("for(")
-                    && !trimmed.has_prefix ("while (")
-                    && !trimmed.has_prefix ("while(")
-                    && !trimmed.has_prefix ("if (")
-                    && !trimmed.has_prefix ("if(")
-                    && !trimmed.has_prefix ("else")) {
+                if (le > 1 && line[le - 1] == ';' && !should_keep_semi (line) && !line_starts_with_brace (next_line)) {
                     line = line.substring (0, le - 1);
                 }
                 out_sb.append (line);
@@ -1832,6 +1909,19 @@ namespace C2Plan {
                     idx_s = (pli2 != null && pli2.has_ptr_arith) ? @"_off_$pn2" : "0";
                     elem_vt = index_elem_vtype (ict2);
                     return elem_vt != null;
+                } else if (inner_e is ExprUnary && (((ExprUnary) inner_e).op == "++" || ((ExprUnary) inner_e).op == "--")
+                           && ((ExprUnary) inner_e).operand is ExprIdent) {
+                    var iu = (ExprUnary) inner_e;
+                    string pn3 = ((ExprIdent) iu.operand).name;
+                    var it3 = infer_type (iu.operand);
+                    var pli3 = find_local (cur_locals, pn3);
+                    if (it3 != null && it3.inner != null && pli3 != null && pli3.has_ptr_arith) {
+                        base_s = esc_ident (pn3);
+                        idx_s = iu.is_post ? @"_off_$pn3$(iu.op)" : @"$(iu.op)_off_$pn3";
+                        elem_vt = index_elem_vtype ((CType) it3.inner);
+                        return elem_vt != null;
+                    }
+                    return false;
                 } else {
                     return false;
                 }
@@ -2116,6 +2206,118 @@ namespace C2Plan {
             return false;
         }
 
+        private void mark_mutable_char_expr (CExpr e) {
+            if (e is ExprMember) {
+                var m = (ExprMember) e;
+                try {
+                    var ft = infer_type (e);
+                    if (ft == null || !ft.is_char_ptr ())
+                        return;
+                    var ot = infer_type (m.obj);
+                    var base_ot = (ot != null && ot.kind == CTypeKind.PTR && ot.inner != null) ? (CType) ot.inner : ot;
+                    if (base_ot != null && (base_ot.kind == CTypeKind.STRUCT || base_ot.kind == CTypeKind.UNION)) {
+                        string key = @"$(base_ot.name).$(m.field)";
+                        if (mutable_char_fields.get_index (key) < 0)
+                            mutable_char_fields.set_index (key, 1);
+                    }
+                } catch {}
+            } else if (e is ExprBinary && (((ExprBinary) e).op == "+" || ((ExprBinary) e).op == "-")) {
+                mark_mutable_char_expr (((ExprBinary) e).left);
+            } else if (e is ExprCast) {
+                mark_mutable_char_expr (((ExprCast) e).expr);
+            }
+        }
+
+        private void scan_mutable_char_expr (CExpr e) {
+            if (e is ExprAssign) {
+                var a = (ExprAssign) e;
+                if (a.lvalue is ExprIndex)
+                    mark_mutable_char_expr (((ExprIndex) a.lvalue).array);
+                scan_mutable_char_expr (a.lvalue);
+                scan_mutable_char_expr (a.rvalue);
+            } else if (e is ExprUnary) {
+                var u = (ExprUnary) e;
+                if ((u.op == "++" || u.op == "--" || u.op == "&") && u.operand is ExprIndex)
+                    mark_mutable_char_expr (((ExprIndex) u.operand).array);
+                scan_mutable_char_expr (u.operand);
+            } else if (e is ExprBinary) {
+                var b = (ExprBinary) e;
+                scan_mutable_char_expr (b.left);
+                scan_mutable_char_expr (b.right);
+            } else if (e is ExprCall) {
+                var c = (ExprCall) e;
+                if (c.callee is ExprIdent && c.args.length >= 1) {
+                    string fn = ((ExprIdent) c.callee).name;
+                    if (fn == "memcpy" || fn == "memmove" || fn == "memset"
+                        || fn == "strcpy" || fn == "strncpy" || fn == "strcat" || fn == "strncat")
+                        mark_mutable_char_expr (c.args[0]);
+                }
+                scan_mutable_char_expr (c.callee);
+                for (int i = 0; i < c.args.length; i++)
+                    scan_mutable_char_expr (c.args[i]);
+            } else if (e is ExprIndex) {
+                var ix = (ExprIndex) e;
+                scan_mutable_char_expr (ix.array);
+                scan_mutable_char_expr (ix.index);
+            } else if (e is ExprMember) {
+                scan_mutable_char_expr (((ExprMember) e).obj);
+            } else if (e is ExprCast) {
+                scan_mutable_char_expr (((ExprCast) e).expr);
+            } else if (e is ExprTernary) {
+                var t = (ExprTernary) e;
+                scan_mutable_char_expr (t.cond);
+                scan_mutable_char_expr (t.if_true);
+                scan_mutable_char_expr (t.if_false);
+            }
+        }
+
+        private void scan_mutable_char_stmt (CStmt s) {
+            if (s is StmtBlock) {
+                var b = (StmtBlock) s;
+                for (int i = 0; i < b.stmts.length; i++)
+                    scan_mutable_char_stmt (b.stmts[i]);
+            } else if (s is StmtExpr) {
+                var es = (StmtExpr) s;
+                if (es.expr != null)
+                    scan_mutable_char_expr ((CExpr) es.expr);
+            } else if (s is StmtDecl) {
+                var ds = (StmtDecl) s;
+                if (cur_locals != null && ds.name != "")
+                    cur_locals.add (new LocalInfo (ds.name, ds.ctype, false));
+                if (ds.init != null)
+                    scan_mutable_char_expr ((CExpr) ds.init);
+            } else if (s is StmtIf) {
+                var is_ = (StmtIf) s;
+                scan_mutable_char_expr (is_.cond);
+                scan_mutable_char_stmt (is_.then_branch);
+                if (is_.else_branch != null)
+                    scan_mutable_char_stmt ((CStmt) is_.else_branch);
+            } else if (s is StmtWhile) {
+                var ws = (StmtWhile) s;
+                scan_mutable_char_expr (ws.cond);
+                scan_mutable_char_stmt (ws.body);
+            } else if (s is StmtFor) {
+                var fs = (StmtFor) s;
+                if (fs.init_decl != null) scan_mutable_char_stmt ((CStmt) fs.init_decl);
+                if (fs.init_expr != null) scan_mutable_char_expr ((CExpr) fs.init_expr);
+                if (fs.cond != null) scan_mutable_char_expr ((CExpr) fs.cond);
+                if (fs.next != null) scan_mutable_char_expr ((CExpr) fs.next);
+                scan_mutable_char_stmt (fs.body);
+            } else if (s is StmtSwitch) {
+                var sw = (StmtSwitch) s;
+                scan_mutable_char_expr (sw.cond);
+                for (int i = 0; i < sw.cases.length; i++)
+                    for (int j = 0; j < sw.cases[i].stmts.length; j++)
+                        scan_mutable_char_stmt (sw.cases[i].stmts[j]);
+            } else if (s is StmtReturn) {
+                var rs = (StmtReturn) s;
+                if (rs.expr != null)
+                    scan_mutable_char_expr ((CExpr) rs.expr);
+            } else if (s is StmtLabel) {
+                scan_mutable_char_stmt (((StmtLabel) s).stmt);
+            }
+        }
+
         // planc unions cannot hold reference-counted fields, so those C unions
         // are emitted as classes instead.
         private void scan_stmt_byte_casts (CStmt s) {
@@ -2269,12 +2471,13 @@ namespace C2Plan {
                 rd = @"(($elem) c_u_get_u64_at ((!) _c2v_data, $off_s + _i * 8))";
                 wr = @"c_u_set_u64_at ((!) _c2v_data, $off_s + _i * 8, (uint64) value[_i])";
             }
-            sb.append (@"    private $vt _$fn = new $elem[$(alen)];\n");
+            string bfn = fn.has_prefix ("@") ? ("_" + fn.substring (1)) : ("_" + fn);
+            sb.append (@"    private $vt $bfn = new $elem[$(alen)];\n");
             sb.append (@"    public $vt $fn {\n");
             // The getter builds the array from the buffer, so it hands over
             // ownership (valac rejects a plain `get` that returns a local).
             sb.append ("        owned get {\n");
-            sb.append (@"            if (_c2v_data == null) return _$fn;\n");
+            sb.append (@"            if (_c2v_data == null) return $bfn;\n");
             // A trailing array in a C struct is a flexible member: the byte
             // buffer, not the declared length, bounds it (e.g. patch_t's
             // columnofs[8] holds `width` entries).
@@ -2292,7 +2495,7 @@ namespace C2Plan {
             sb.append ("            return _r;\n");
             sb.append ("        }\n");
             sb.append ("        set {\n");
-            sb.append (@"            if (_c2v_data == null) { _$fn = value; return; }\n");
+            sb.append (@"            if (_c2v_data == null) { $bfn = value; return; }\n");
             if (is_last)
                 sb.append (@"            int _n = (((!) _c2v_data).length - ($off_s)) / $eb;\n");
             sb.append (@"            for (int _i = 0; _i < $count_s && _i < value.length; _i++)\n");
@@ -2305,11 +2508,11 @@ namespace C2Plan {
             // columnofs would copy the whole lump on each access).
             string wr_v = replace_all (wr, "value[_i]", "_v");
             sb.append (@"    public $elem $(fn)_at (int _i) {\n");
-            sb.append (@"        if (_c2v_data == null) return _$fn[_i];\n");
+            sb.append (@"        if (_c2v_data == null) return $bfn[_i];\n");
             sb.append (@"        return $rd;\n");
             sb.append ("    }\n");
             sb.append (@"    public void $(fn)_set (int _i, $elem _v) {\n");
-            sb.append (@"        if (_c2v_data == null) { _$fn[_i] = _v; return; }\n");
+            sb.append (@"        if (_c2v_data == null) { $bfn[_i] = _v; return; }\n");
             sb.append (@"        $wr_v;\n");
             sb.append ("    }\n");
             foff += alen * eb;
@@ -2403,6 +2606,10 @@ namespace C2Plan {
                         if (arr_b > ubytes) ubytes = arr_b;
                     } else {
                         string vt = vala_type (f.ctype, false);
+                        if (f.ctype.is_char_ptr () && mutable_char_fields.get_index (@"$(sd.name).$(f.name)") >= 0)
+                            vt = "uint8[]?";
+                    if (f.ctype.is_char_ptr () && mutable_char_fields.get_index (@"$(sd.name).$(f.name)") >= 0)
+                        vt = "uint8[]?";
                         int nb = union_scalar_bytes (vt);
                         if (nb > ubytes) ubytes = nb;
                     }
@@ -2414,6 +2621,8 @@ namespace C2Plan {
                     if (f.name == "")
                         continue;
                     string vt = vala_type (f.ctype, false);
+                    if (f.ctype.is_char_ptr () && mutable_char_fields.get_index (@"$(sd.name).$(f.name)") >= 0)
+                        vt = "uint8[]?";
                     string fn = (sd.name == "tm") ? map_tm_field (f.name) : esc_ident (f.name);
                     int nb = union_scalar_bytes (vt);
                     if (f.ctype.kind == CTypeKind.ARRAY && vt == "uint8[]") {
@@ -2456,8 +2665,8 @@ namespace C2Plan {
                     }
                 }
                 sb.append (@"    public $sname () {}\n");
-                sb.append (@"    public $sname.at (uint8[] buf, int off = 0) {\n");
-                sb.append ("        data = (off <= 0) ? buf : c_bytes_add (buf, off);\n");
+                sb.append (@"    public $sname.at (uint8[]? buf, int off = 0) {\n");
+                sb.append ("        if (buf != null) data = (off <= 0) ? (!) buf : c_bytes_add ((!) buf, off);\n");
                 sb.append ("    }\n");
                 sb.append (@"    public $sname copy_from ($sname src) {\n");
                 sb.append ("        c_u_copy (data, src.data);\n");
@@ -2482,7 +2691,7 @@ namespace C2Plan {
                 if (need_byte_view) {
                     sb.append ("    public uint8[]? _c2v_data = null;\n");
                     sb.append ("    public int _off = 0;\n");
-                    sb.append (@"    public $sname.at (uint8[] buf, int off = 0) {\n");
+                    sb.append (@"    public $sname.at (uint8[]? buf, int off = 0) {\n");
                     sb.append ("        _c2v_data = buf;\n");
                     sb.append ("        _off = off;\n");
                     sb.append ("    }\n");
@@ -2493,6 +2702,8 @@ namespace C2Plan {
                     if (f.name == "")
                         continue;
                     string vt = vala_type (f.ctype, false);
+                    if (f.ctype.is_char_ptr () && mutable_char_fields.get_index (@"$(sd.name).$(f.name)") >= 0)
+                        vt = "uint8[]?";
                     string fn = (sd.name == "tm") ? map_tm_field (f.name) : esc_ident (f.name);
                     int nb = union_scalar_bytes (vt);
                     if (need_byte_view && f.ctype.kind == CTypeKind.ENUM) {
@@ -2553,7 +2764,7 @@ namespace C2Plan {
             if (need_byte_view) {
                 sb.append ("    public uint8[]? _c2v_data = null;\n");
                 sb.append ("    public int _off = 0;\n");
-                sb.append (@"    public $sname.at (uint8[] buf, int off = 0) {\n");
+                sb.append (@"    public $sname.at (uint8[]? buf, int off = 0) {\n");
                 sb.append ("        _c2v_data = buf;\n");
                 sb.append ("        _off = off;\n");
                 sb.append ("    }\n");
@@ -2568,6 +2779,10 @@ namespace C2Plan {
                 if (f.bit_width < 0) {
                     if (f.name != "") {
                         string vt = vala_type (f.ctype, false);
+                        if (f.ctype.is_char_ptr () && mutable_char_fields.get_index (@"$(sd.name).$(f.name)") >= 0)
+                            vt = "uint8[]?";
+                    if (f.ctype.is_char_ptr () && mutable_char_fields.get_index (@"$(sd.name).$(f.name)") >= 0)
+                        vt = "uint8[]?";
                         string fn = (sd.name == "tm") ? map_tm_field (f.name) : esc_ident (f.name);
                         int nb = union_scalar_bytes (vt);
                         if (need_byte_view && f.ctype.kind == CTypeKind.ENUM) {
@@ -2637,6 +2852,8 @@ namespace C2Plan {
                 }
                 if (f.name != "") {
                     string vt = vala_type (f.ctype, false);
+                    if (f.ctype.is_char_ptr () && mutable_char_fields.get_index (@"$(sd.name).$(f.name)") >= 0)
+                        vt = "uint8[]?";
                     string fn = (sd.name == "tm") ? map_tm_field (f.name) : esc_ident (f.name);
                     uint64 mask = (w >= 64) ? uint64.MAX : (((uint64) 1 << w) - 1);
                     string mask_s = @"((uint64) $(mask.to_string ()))";
@@ -2644,7 +2861,7 @@ namespace C2Plan {
                     bf_sb.append (@"    public $vt $fn {\n");
                     bf_sb.append ("        get {\n");
                     if (need_byte_view)
-                        bf_sb.append (@"            uint64 _w = (data != null) ? c_u_get_u64_at ((!) data, _off + $bf_byte_off) : _bf$bf_word;\n            uint64 raw = (_w >> $bf_off) & $mask_s;\n");
+                        bf_sb.append (@"            uint64 _w = (_c2v_data != null) ? c_u_get_u64_at ((!) _c2v_data, _off + $bf_byte_off) : _bf$bf_word;\n            uint64 raw = (_w >> $bf_off) & $mask_s;\n");
                     else
                         bf_sb.append (@"            uint64 raw = (_bf$bf_word >> $bf_off) & $mask_s;\n");
                     if (vt == "bool") {
@@ -2661,9 +2878,9 @@ namespace C2Plan {
                     bf_sb.append ("        set {\n");
                     string vcast = (vt == "bool") ? "(value ? ((uint64) 1) : ((uint64) 0))" : "((uint64) value)";
                     if (need_byte_view) {
-                        bf_sb.append (@"            if (data != null) {\n");
-                        bf_sb.append (@"                uint64 _w = c_u_get_u64_at ((!) data, _off + $bf_byte_off);\n");
-                        bf_sb.append (@"                c_u_set_u64_at ((!) data, _off + $bf_byte_off, (_w & ~($mask_s << $bf_off)) | (($vcast & $mask_s) << $bf_off));\n");
+                        bf_sb.append (@"            if (_c2v_data != null) {\n");
+                        bf_sb.append (@"                uint64 _w = c_u_get_u64_at ((!) _c2v_data, _off + $bf_byte_off);\n");
+                        bf_sb.append (@"                c_u_set_u64_at ((!) _c2v_data, _off + $bf_byte_off, (_w & ~($mask_s << $bf_off)) | (($vcast & $mask_s) << $bf_off));\n");
                         bf_sb.append ("            } else {\n");
                         bf_sb.append (@"                _bf$bf_word = (_bf$bf_word & ~($mask_s << $bf_off)) | (($vcast & $mask_s) << $bf_off);\n");
                         bf_sb.append ("            }\n");
@@ -2877,6 +3094,8 @@ namespace C2Plan {
                         if (pl.has_addr_taken && cur_locals[pi].is_param && !cur_locals[pi].is_array) {
                             cur_locals[pi].has_addr_taken = true;
                             string bpt = vala_type (cur_locals[pi].ctype, false);
+                            if (bpt.has_suffix ("[]?"))
+                                bpt = bpt.substring (0, bpt.length - 1);
                             string en = esc_ident (cur_locals[pi].name);
                             sb.append (@"    $bpt[] $en = { $(esc_ident (@"_p_$(cur_locals[pi].name)")) };\n");
                         }
@@ -2895,20 +3114,35 @@ namespace C2Plan {
                 cur_prescan = prescan_locals;
 
                 plan_gotos (blk);
-                for (int gi = 0; gi < cur_gotos.length; gi++) {
-                    sb.append (@"    bool $(cur_gotos[gi].flag_name) = false;\n");
-                }
                 bool has_gen = false;
+                int next_state = 1;
                 for (int gi = 0; gi < cur_gotos.length; gi++) {
                     if (cur_gotos[gi].is_general) {
                         has_gen = true;
-                        break;
+                        cur_gotos[gi].state_id = next_state++;
+                    } else {
+                        sb.append (@"    bool $(cur_gotos[gi].flag_name) = false;\n");
                     }
                 }
+                if (has_gen)
+                    sb.append ("    int _c2v_goto_state = 0;\n");
                 if (!has_gen) {
                     emit_stmt_list (sb, blk.stmts, 1);
                 } else {
                     emit_body_with_general_gotos (sb, blk);
+                    if (!fn.ret_type.is_scalar ("void")) {
+                        if (fn.ret_type.kind == CTypeKind.PTR || fn.ret_type.kind == CTypeKind.ARRAY || fn.ret_type.kind == CTypeKind.FUNC_PTR) {
+                            sb.append ("    return null;\n");
+                        } else if (fn.ret_type.kind == CTypeKind.STRUCT || fn.ret_type.kind == CTypeKind.UNION) {
+                            string rvt = vala_type (fn.ret_type, false);
+                            sb.append (@"    return new $rvt ();\n");
+                        } else if (fn.ret_type.is_scalar ("bool") || fn.ret_type.is_scalar ("_Bool")) {
+                            sb.append ("    return false;\n");
+                        } else {
+                            string rvt = vala_type (fn.ret_type, false);
+                            sb.append (@"    return ($rvt) 0;\n");
+                        }
+                    }
                 }
             }
             sb.append ("}\n");
@@ -2922,7 +3156,12 @@ namespace C2Plan {
                 return null;
             var sb = new StrBuilder ();
             int cnt = 0;
+            bool has_gen = false;
             for (int i = 0; i < cur_gotos.length; i++) {
+                if (cur_gotos[i].is_general) {
+                    has_gen = true;
+                    continue;
+                }
                 if (current_loop != null && cur_gotos[i].loop_continue_stmt == current_loop)
                     continue;
                 if (cur_gotos[i].switch_case_sw != null)
@@ -2931,26 +3170,34 @@ namespace C2Plan {
                 sb.append (cur_gotos[i].flag_name);
                 cnt++;
             }
+            if (has_gen) {
+                if (cnt > 0) sb.append (" || ");
+                sb.append ("_c2v_goto_state != 0");
+                cnt++;
+            }
             return cnt > 0 ? sb.str : null;
         }
 
         private void emit_body_with_general_gotos (StrBuilder sb, StmtBlock blk) throws RefuseError {
             // Collect sorted general goto target indices
             var lbl_indices = new GenericArray<int> ();
-            var lbl_flags = new GenericArray<string> ();
+            var lbl_states = new GenericArray<int> ();
+            var lbl_is_nested = new GenericArray<bool> ();
             for (int i = 0; i < blk.stmts.length; i++) {
                 if (blk.stmts[i] is StmtLabel) {
                     var ls = (StmtLabel) blk.stmts[i];
                     var gp = find_goto_plan (ls.label);
                     if (gp != null && gp.is_general) {
                         lbl_indices.add (i);
-                        lbl_flags.add (gp.flag_name);
+                        lbl_states.add (gp.state_id);
+                        lbl_is_nested.add (false);
                     }
                 } else {
                     for (int gi = 0; gi < cur_gotos.length; gi++) {
                         if (cur_gotos[gi].nested_target_block != null && cur_gotos[gi].top_stmt_idx == i) {
                             lbl_indices.add (i);
-                            lbl_flags.add (cur_gotos[gi].flag_name);
+                            lbl_states.add (cur_gotos[gi].state_id);
+                            lbl_is_nested.add (true);
                             break;
                         }
                     }
@@ -2966,29 +3213,18 @@ namespace C2Plan {
                 }
             }
 
+            // State-machine dispatcher: supports forward, backward, and hoisted gotos
+            sb.append (plan_mode ? "    loop {\n" : "    while (true) {\n");
             int seg_start = 0;
             for (int k = 0; k <= lbl_indices.length; k++) {
                 int seg_end = (k < lbl_indices.length) ? lbl_indices[k] : blk.stmts.length;
-                if (k > 0) {
-                    // Skip this label's block only if a later general goto is active
-                    bool has_later = (k < lbl_flags.length);
-                    if (has_later) {
-                        sb.append ("    if (");
-                        for (int li = k; li < lbl_flags.length; li++) {
-                            if (li > k) sb.append (" && ");
-                            sb.append (@"!$(lbl_flags[li])");
-                        }
-                        sb.append (") {\n");
-                    }
-                    bool is_nested = false;
-                    for (int gi = 0; gi < cur_gotos.length; gi++) {
-                        if (cur_gotos[gi].nested_target_block != null && cur_gotos[gi].top_stmt_idx == seg_start) {
-                            is_nested = true;
-                            break;
-                        }
-                    }
-                    if (!is_nested)
-                        sb.append (@"    $(lbl_flags[k - 1]) = false;\n");
+                if (k == 0) {
+                    sb.append ("        if (_c2v_goto_state == 0) {\n");
+                } else if (!lbl_is_nested[k - 1]) {
+                    sb.append (@"        if (_c2v_goto_state == $(lbl_states[k - 1])) _c2v_goto_state = 0;\n");
+                    sb.append ("        if (_c2v_goto_state == 0) {\n");
+                } else {
+                    sb.append (@"        if (_c2v_goto_state == 0 || _c2v_goto_state == $(lbl_states[k - 1])) {\n");
                 }
                 bool wrap_do = true;
                 if (k == lbl_indices.length) {
@@ -2999,8 +3235,8 @@ namespace C2Plan {
                         wrap_do = false;
                 }
                 if (wrap_do)
-                    sb.append ("    do {\n");
-                int body_lvl = wrap_do ? 2 : 1;
+                    sb.append ("            do {\n");
+                int body_lvl = wrap_do ? 4 : 3;
                 for (int si = seg_start; si < seg_end; si++) {
                     var st = blk.stmts[si];
                     if (st is StmtDecl) {
@@ -3031,27 +3267,37 @@ namespace C2Plan {
                     }
                 }
                 if (wrap_do)
-                    sb.append ("    } while (false);\n");
-                if (k > 0 && k < lbl_flags.length)
-                    sb.append ("    }\n");
+                    sb.append ("            } while (false);\n");
+                sb.append ("        }\n");
                 seg_start = seg_end;
             }
             for (int gi = 0; gi < cur_gotos.length; gi++) {
                 var gp = cur_gotos[gi];
                 if (gp.hoisted_block != null) {
                     var hb = (StmtBlock) gp.hoisted_block;
-                    sb.append (@"    if ($(gp.flag_name)) {\n");
-                    sb.append (@"        $(gp.flag_name) = false;\n");
+                    sb.append (@"        if (_c2v_goto_state == $(gp.state_id)) {\n");
+                    sb.append ("            _c2v_goto_state = 0;\n");
+                    sb.append ("            do {\n");
                     for (int hi = gp.hoisted_label_idx; hi < hb.stmts.length; hi++) {
                         var hs = hb.stmts[hi];
                         if (hi == gp.hoisted_label_idx && hs is StmtLabel)
-                            emit_stmt (sb, ((StmtLabel) hs).stmt, 2);
+                            emit_stmt (sb, ((StmtLabel) hs).stmt, 4);
                         else
-                            emit_stmt (sb, hs, 2);
+                            emit_stmt (sb, hs, 4);
+                        if (hs is StmtFor || hs is StmtWhile || hs is StmtIf || hs is StmtBlock || hs is StmtSwitch) {
+                            string? gc = all_goto_cond ();
+                            if (gc != null) {
+                                indent (sb, 4);
+                                sb.append (@"if ($gc) break;\n");
+                            }
+                        }
                     }
-                    sb.append ("    }\n");
+                    sb.append ("            } while (false);\n");
+                    sb.append ("        }\n");
                 }
             }
+            sb.append ("        if (_c2v_goto_state == 0) break;\n");
+            sb.append ("    }\n");
         }
 
         private bool is_empty_stmt (CStmt s) {
@@ -3169,6 +3415,18 @@ namespace C2Plan {
                     return true;
                 if (ifs.else_branch != null && find_nested_if_label ((CStmt) ifs.else_branch, label, out out_blk, out out_idx))
                     return true;
+            } else if (s is StmtWhile) {
+                return find_nested_if_label (((StmtWhile) s).body, label, out out_blk, out out_idx);
+            } else if (s is StmtFor) {
+                return find_nested_if_label (((StmtFor) s).body, label, out out_blk, out out_idx);
+            } else if (s is StmtSwitch) {
+                var sw = (StmtSwitch) s;
+                for (int i = 0; i < sw.cases.length; i++) {
+                    for (int j = 0; j < sw.cases[i].stmts.length; j++) {
+                        if (find_nested_if_label (sw.cases[i].stmts[j], label, out out_blk, out out_idx))
+                            return true;
+                    }
+                }
             }
             return false;
         }
@@ -3184,6 +3442,17 @@ namespace C2Plan {
                 var ifs = (StmtIf) s;
                 if (stmt_contains_block (ifs.then_branch, target)) return true;
                 if (stmt_contains_block (ifs.else_branch, target)) return true;
+            } else if (s is StmtWhile) {
+                return stmt_contains_block (((StmtWhile) s).body, target);
+            } else if (s is StmtFor) {
+                return stmt_contains_block (((StmtFor) s).body, target);
+            } else if (s is StmtSwitch) {
+                var sw = (StmtSwitch) s;
+                for (int i = 0; i < sw.cases.length; i++) {
+                    for (int j = 0; j < sw.cases[i].stmts.length; j++) {
+                        if (stmt_contains_block (sw.cases[i].stmts[j], target)) return true;
+                    }
+                }
             }
             return false;
         }
@@ -3299,18 +3568,16 @@ namespace C2Plan {
                 }
                 if (!found) {
                     for (int ti = 0; ti < blk.stmts.length; ti++) {
-                        if (blk.stmts[ti] is StmtIf) {
-                            StmtBlock? nblk = null;
-                            int nidx = 0;
-                            if (find_nested_if_label (blk.stmts[ti], g.label, out nblk, out nidx)) {
-                                found = true;
-                                var gp = new GotoPlan (g.label, "c2v_goto_" + g.label, true, ti);
-                                gp.nested_target_block = nblk;
-                                gp.nested_label_idx = nidx;
-                                gp.top_stmt_idx = ti;
-                                cur_gotos.add (gp);
-                                break;
-                            }
+                        StmtBlock? nblk = null;
+                        int nidx = 0;
+                        if (find_nested_if_label (blk.stmts[ti], g.label, out nblk, out nidx)) {
+                            found = true;
+                            var gp = new GotoPlan (g.label, "c2v_goto_" + g.label, true, ti);
+                            gp.nested_target_block = nblk;
+                            gp.nested_label_idx = nidx;
+                            gp.top_stmt_idx = ti;
+                            cur_gotos.add (gp);
+                            break;
                         }
                     }
                 }
@@ -3426,7 +3693,10 @@ namespace C2Plan {
                         for (int pi = 0; pi < cur_gotos[gi].hoisted_label_idx; pi++)
                             emit_stmt (sb, b.stmts[pi], level + 1);
                         indent (sb, level + 1);
-                        sb.append (@"$(cur_gotos[gi].flag_name) = true;\n");
+                        if (cur_gotos[gi].is_general)
+                            sb.append (@"_c2v_goto_state = $(cur_gotos[gi].state_id);\n");
+                        else
+                            sb.append (@"$(cur_gotos[gi].flag_name) = true;\n");
                         indent (sb, level + 1);
                         sb.append ("break;\n");
                         indent (sb, level);
@@ -3439,14 +3709,14 @@ namespace C2Plan {
                         int nidx = cur_gotos[gi].nested_label_idx;
                         if (nidx > 0) {
                             indent (sb, level + 1);
-                            sb.append (@"if (!$(cur_gotos[gi].flag_name)) {\n");
+                            sb.append (@"if (_c2v_goto_state != $(cur_gotos[gi].state_id)) {\n");
                             for (int pi = 0; pi < nidx; pi++)
                                 emit_stmt (sb, b.stmts[pi], level + 2);
                             indent (sb, level + 1);
                             sb.append ("}\n");
                         }
                         indent (sb, level + 1);
-                        sb.append (@"$(cur_gotos[gi].flag_name) = false;\n");
+                        sb.append ("_c2v_goto_state = 0;\n");
                         for (int pi = nidx; pi < b.stmts.length; pi++)
                             emit_stmt (sb, b.stmts[pi], level + 1);
                         indent (sb, level);
@@ -3499,9 +3769,9 @@ namespace C2Plan {
                     var ntb = cur_gotos[gi].nested_target_block;
                     if (ntb != null) {
                         if (stmt_contains_block (ifs.then_branch, (StmtBlock) ntb))
-                            cond_s = @"(($cond_s) || $(cur_gotos[gi].flag_name))";
+                            cond_s = @"(($cond_s) || _c2v_goto_state == $(cur_gotos[gi].state_id))";
                         else if (ifs.else_branch != null && stmt_contains_block (ifs.else_branch, (StmtBlock) ntb))
-                            cond_s = @"(($cond_s) && !$(cur_gotos[gi].flag_name))";
+                            cond_s = @"(($cond_s) && _c2v_goto_state != $(cur_gotos[gi].state_id))";
                     }
                 }
                 if (out_ref_decls.length > 0) {
@@ -3576,6 +3846,11 @@ namespace C2Plan {
                         for (int ori = 0; ori < out_ref_writebacks.length; ori++) wb_copy.add (out_ref_writebacks[ori]);
                         out_ref_decls.length = 0;
                         out_ref_writebacks.length = 0;
+                        for (int gi = 0; gi < cur_gotos.length; gi++) {
+                            var ntb = cur_gotos[gi].nested_target_block;
+                            if (ntb != null && stmt_contains_block (ws.body, (StmtBlock) ntb))
+                                wcond_s = @"(($wcond_s) || _c2v_goto_state == $(cur_gotos[gi].state_id))";
+                        }
                         indent (sb, level);
                         sb.append (plan_mode ? "loop {\n" : "while (true) {\n");
                         for (int ori = 0; ori < decls_copy.length; ori++) {
@@ -3606,6 +3881,11 @@ namespace C2Plan {
                     } else {
                         out_ref_decls.length = 0;
                         out_ref_writebacks.length = 0;
+                        for (int gi = 0; gi < cur_gotos.length; gi++) {
+                            var ntb = cur_gotos[gi].nested_target_block;
+                            if (ntb != null && stmt_contains_block (ws.body, (StmtBlock) ntb))
+                                wcond_s = @"(($wcond_s) || _c2v_goto_state == $(cur_gotos[gi].state_id))";
+                        }
                         indent (sb, level);
                         if (plan_mode && wcond_s == "true") {
                             sb.append ("loop ");
@@ -3694,8 +3974,15 @@ namespace C2Plan {
                     sb.append (emit_comma_list ((CExpr) fs.init_expr));
                 }
                 sb.append ("; ");
-                if (fs.cond != null)
-                    sb.append (emit_top_cond ((CExpr) fs.cond));
+                if (fs.cond != null) {
+                    string fcond_s = emit_top_cond ((CExpr) fs.cond);
+                    for (int gi = 0; gi < cur_gotos.length; gi++) {
+                        var ntb = cur_gotos[gi].nested_target_block;
+                        if (ntb != null && stmt_contains_block (fs.body, (StmtBlock) ntb))
+                            fcond_s = @"(($fcond_s) || _c2v_goto_state == $(cur_gotos[gi].state_id))";
+                    }
+                    sb.append (fcond_s);
+                }
                 sb.append ("; ");
                 bool next_multi = (fs.next is ExprBinary && ((ExprBinary) fs.next).op == ",");
                 if (fs.next != null && !next_multi)
@@ -3716,7 +4003,6 @@ namespace C2Plan {
                     emit_loop_body (sb, fs.body, loop_level, loop_gf);
                 }
                 cur_loop_stmt = prev_loop;
-                cur_loop_multi_next = prev_multi_next;
                 cur_loop_multi_next = prev_multi_next;
                 if (prev_loop != null) {
                     for (int gi = 0; gi < cur_gotos.length; gi++) {
@@ -3758,7 +4044,10 @@ namespace C2Plan {
                 } else if (cur_fn != null && cur_fn.ret_type.kind == CTypeKind.PTR
                            && is_null_ptr_expr ((CExpr) rs.expr)) {
                     indent (sb, level);
-                    sb.append (@"return $(ptr_null_value (cur_fn.ret_type));\n");
+                    if (cur_sig != null && cur_sig.ret_is_array)
+                        sb.append ("return null;\n");
+                    else
+                        sb.append (@"return $(ptr_null_value (cur_fn.ret_type));\n");
                 } else {
                     out_ref_decls.length = 0;
                     out_ref_writebacks.length = 0;
@@ -3774,9 +4063,11 @@ namespace C2Plan {
                                && !cur_fn.ret_type.is_scalar ("void")) {
                         ex = coerce_value ((CExpr) rs.expr, cur_fn.ret_type.name);
                     } else if (cur_fn != null && cur_fn.ret_type.kind == CTypeKind.PTR
-                               && cur_fn.ret_type.inner != null
-                               && !((CType) cur_fn.ret_type.inner).is_scalar ("void")) {
-                        int ret_view = vala_type (cur_fn.ret_type, cur_sig != null && cur_sig.ret_is_array).has_suffix ("[]") ? 2 : 1;
+                               && cur_fn.ret_type.inner != null) {
+                        string rvt_ret = vala_type (cur_fn.ret_type, cur_sig != null && cur_sig.ret_is_array);
+                        int ret_view = (rvt_ret.has_suffix ("[]") || rvt_ret.has_suffix ("[]?")) ? 2 : 1;
+                        if (((CType) cur_fn.ret_type.inner).is_scalar ("void"))
+                            ret_view = 2;
                         var rexpr = (CExpr) rs.expr;
                         if (!is_null_ptr_expr (rexpr)) {
                             ex = coerce_ptr (rexpr, cur_fn.ret_type, null, ret_view);
@@ -3825,7 +4116,10 @@ namespace C2Plan {
                     return;
                 }
                 indent (sb, level);
-                sb.append (@"$(gp.flag_name) = true;\n");
+                if (gp.is_general)
+                    sb.append (@"_c2v_goto_state = $(gp.state_id);\n");
+                else
+                    sb.append (@"$(gp.flag_name) = true;\n");
                 indent (sb, level);
                 sb.append ("break;\n");
                 return;
@@ -3890,6 +4184,12 @@ namespace C2Plan {
                 // Handle `p++;` / `++p;` on byte/char pointer without `_off_p` (e.g. globals)
                 if (es.expr is ExprUnary) {
                     var eu = (ExprUnary) es.expr;
+                    if ((eu.op == "++" || eu.op == "--") && !eu.is_post
+                        && (eu.operand is ExprIndex || (eu.operand is ExprUnary && ((ExprUnary) eu.operand).op == "*"))) {
+                        indent (sb, level);
+                        sb.append (@"$(emit_expr (eu.operand))$(eu.op);\n");
+                        return;
+                    }
                     if ((eu.op == "++" || eu.op == "--") && eu.operand is ExprIdent) {
                         string pnm = ((ExprIdent) eu.operand).name;
                         var pli = find_local (cur_locals, pnm);
@@ -3998,6 +4298,18 @@ namespace C2Plan {
                             }
                         }
                     }
+                }
+                if (es.expr is ExprAssign && ((ExprAssign) es.expr).lvalue is ExprMember
+                    && ((ExprMember) ((ExprAssign) es.expr).lvalue).obj is ExprCast) {
+                    var ca = (ExprAssign) es.expr;
+                    var cm = (ExprMember) ca.lvalue;
+                    string rhs_s = (ca.op == "=") ? coerce_assign (ca.lvalue, ca.rvalue) : emit_expr (ca.rvalue);
+                    string ctmp = @"_c2v_cast_$(out_ref_id++)";
+                    indent (sb, level);
+                    sb.append (@"var $ctmp = $(emit_expr (cm.obj));\n");
+                    indent (sb, level);
+                    sb.append (@"$ctmp.$(esc_ident (cm.field)) $(ca.op) $rhs_s;\n");
+                    return;
                 }
                 if (es.expr is ExprAssign && ((ExprAssign) es.expr).op == "=") {
                     // `fp = (fp != 0)` assigns a boolean in C but means "keep
@@ -4351,11 +4663,19 @@ namespace C2Plan {
             if (a.rvalue is ExprAssign) {
                 var inner = (ExprAssign) a.rvalue;
                 emit_chained_assign (sb, inner, level);
-                indent (sb, level);
-                sb.append (@"$(emit_expr (a.lvalue)) $(a.op) $(emit_expr (inner.lvalue));\n");
+                emit_stmt (sb, new StmtExpr () {
+                    expr = new ExprAssign () {
+                        op = a.op,
+                        lvalue = a.lvalue,
+                        rvalue = inner.lvalue,
+                        file = a.file,
+                        line = a.line
+                    },
+                    file = a.file,
+                    line = a.line
+                }, level);
             } else {
-                indent (sb, level);
-                sb.append (@"$(emit_expr (a.lvalue)) $(a.op) $(emit_expr (a.rvalue));\n");
+                emit_stmt (sb, new StmtExpr () { expr = a, file = a.file, line = a.line }, level);
             }
         }
 
@@ -4367,6 +4687,8 @@ namespace C2Plan {
                 indent (sb, level);
                 if (f.ctype.kind == CTypeKind.STRUCT) {
                     string vt = vala_type (f.ctype, false);
+                    if (f.ctype.is_char_ptr () && mutable_char_fields.get_index (@"$(sd.name).$(f.name)") >= 0)
+                        vt = "uint8[]?";
                     if (vt.has_suffix ("?"))
                         sb.append (@"$lhs.$fn = null;\n");
                     else if (vt == "Time" || vt == "RecMutex" || vt == "Cond")
@@ -4375,17 +4697,24 @@ namespace C2Plan {
                         sb.append (@"$lhs.$fn = new $vt ();\n");
                 } else if (f.ctype.kind == CTypeKind.UNION) {
                     string vt = vala_type (f.ctype, false);
+                    if (f.ctype.is_char_ptr () && mutable_char_fields.get_index (@"$(sd.name).$(f.name)") >= 0)
+                        vt = "uint8[]?";
                     var usd = find_struct (f.ctype.name);
                     bool u_class = (usd != null) && union_needs_class (usd);
                     sb.append (u_class ? @"$lhs.$fn = new $vt ();\n" : @"$lhs.$fn = $vt ();\n");
                 } else if (f.ctype.kind == CTypeKind.ARRAY && f.ctype.inner != null && f.ctype.array_len != null) {
                     string et = vala_type ((CType) f.ctype.inner, false);
+                    if (et.has_suffix ("[]?"))
+                        et = et.substring (0, et.length - 1);
                     string ls = emit_expr ((CExpr) f.ctype.array_len);
                     sb.append (@"$lhs.$fn = new $et[$ls];\n");
                 } else if (f.ctype.kind == CTypeKind.PTR || f.ctype.kind == CTypeKind.FUNC_PTR) {
-                    sb.append (@"$lhs.$fn = $(f.ctype.is_char_ptr () ? "\"\"" : "null");\n");
+                    bool mut_c = f.ctype.is_char_ptr () && mutable_char_fields.get_index (@"$(sd.name).$(f.name)") >= 0;
+                    sb.append (@"$lhs.$fn = $((f.ctype.is_char_ptr () && !mut_c) ? "\"\"" : "null");\n");
                 } else if (f.ctype.kind == CTypeKind.ENUM) {
                     string vt = vala_type (f.ctype, false);
+                    if (f.ctype.is_char_ptr () && mutable_char_fields.get_index (@"$(sd.name).$(f.name)") >= 0)
+                        vt = "uint8[]?";
                     sb.append (@"$lhs.$fn = ($vt) 0;\n");
                 } else {
                     sb.append (@"$lhs.$fn = 0;\n");
@@ -4423,8 +4752,9 @@ namespace C2Plan {
                         sb.append (@"$fpath = $(emit_compound_struct_or_union (f.ctype, sub_il));\n");
                     }
                 } else if ((f.ctype.kind == CTypeKind.PTR || f.ctype.kind == CTypeKind.FUNC_PTR) && is_null_ptr_expr (il.items[fi])) {
+                    bool mut_c = f.ctype.is_char_ptr () && mutable_char_fields.get_index (@"$(sd.name).$(f.name)") >= 0;
                     indent (sb, level);
-                    sb.append (@"$fpath = $(ptr_null_value (f.ctype));\n");
+                    sb.append (@"$fpath = $(mut_c ? "null" : ptr_null_value (f.ctype));\n");
                 } else if (f.ctype.kind == CTypeKind.ARRAY && il.items[fi] is ExprStr
                            && vala_type (f.ctype, false) == "uint8[]") {
                     // `char name[8] = "pistol"`: copy the bytes, the field is a
@@ -4440,6 +4770,13 @@ namespace C2Plan {
                     string link_s = emit_expr (link_operand);
                     indent (sb, level);
                     sb.append (@"$fpath = $link_s;\n");
+                } else if (f.ctype.kind == CTypeKind.PTR) {
+                    string fvt = vala_type (f.ctype, false);
+                    if (f.ctype.is_char_ptr () && mutable_char_fields.get_index (@"$(sd.name).$(f.name)") >= 0)
+                        fvt = "uint8[]?";
+                    int ftv = (fvt.has_suffix ("[]") || fvt.has_suffix ("[]?")) ? 2 : 1;
+                    indent (sb, level);
+                    sb.append (@"$fpath = $(coerce_ptr (il.items[fi], f.ctype, null, ftv));\n");
                 } else {
                     string? ft = (f.ctype.kind == CTypeKind.SCALAR || f.ctype.kind == CTypeKind.ENUM)
                         ? vala_type (f.ctype, false) : null;
@@ -4450,6 +4787,8 @@ namespace C2Plan {
         }
 
         private void emit_decl (StrBuilder sb, StmtDecl d, int level) throws RefuseError {
+            if (d.name == "")
+                return;
             // `extern int x;` only re-states a global declaration.
             if (d.is_extern)
                 return;
@@ -4465,9 +4804,7 @@ namespace C2Plan {
                     li.has_addr_taken = pl.has_addr_taken;
                 }
             }
-            if (cur_ptr_analysis != null && cur_ptr_analysis.is_field_ref_native (d.name))
-                li.is_native_ptr = true;
-            else if (cur_ptr_analysis != null && cur_ptr_analysis.is_field_ref (d.name))
+            if (cur_ptr_analysis != null && cur_ptr_analysis.is_field_ref (d.name))
                 li.is_field_ref = true;
             cur_locals.add (li);
             if (d.is_static && d.ctype.kind == CTypeKind.ARRAY && d.ctype.array_len != null
@@ -4520,6 +4857,8 @@ namespace C2Plan {
                 // view the runtime shims (c_fgets, c_fread, ...) accept.
                 string elem_t = (elem_ct.is_scalar ("char") || elem_ct.is_scalar ("void"))
                     ? "uint8" : vala_type (elem_ct, false);
+                if (elem_t.has_suffix ("[]?"))
+                    elem_t = elem_t.substring (0, elem_t.length - 1);
                 if (d.init is ExprInitList) {
                     var il = (ExprInitList) d.init;
                     if (can_emit_inline_array_init (elem_ct, il, d.ctype.array_len)) {
@@ -4605,17 +4944,18 @@ namespace C2Plan {
             }
             // `&x` needs a box only for scalars; structs/pointers already map
             // to references/arrays in Vala.
-            if (li.has_addr_taken && d.ctype.kind == CTypeKind.PTR && vt.has_suffix ("[]")) {
+            if (li.has_addr_taken && d.ctype.kind == CTypeKind.PTR && (vt.has_suffix ("[]") || vt.has_suffix ("[]?"))) {
                 string init_v = (d.init != null && !is_null_ptr_expr (d.init))
                     ? coerce_ptr ((CExpr) d.init, d.ctype, null, 2)
                     : ptr_null_value (d.ctype);
-                string abcls = ensure_arr_box_helper (vt);
+                string box_vt = vt.has_suffix ("[]?") ? vt.substring (0, vt.length - 1) : vt;
+                string abcls = ensure_arr_box_helper (box_vt);
                 indent (sb, level);
                 sb.append (@"$abcls $dname = new $abcls ($init_v);\n");
                 return;
             }
             if (li.has_addr_taken && (d.ctype.kind == CTypeKind.SCALAR || d.ctype.kind == CTypeKind.ENUM
-                || ((d.ctype.is_char_ptr () || d.ctype.is_struct_ptr ()) && !vt.has_suffix ("[]")))) {
+                || ((d.ctype.is_char_ptr () || d.ctype.is_struct_ptr ()) && !vt.has_suffix ("[]") && !vt.has_suffix ("[]?")))) {
                 indent (sb, level);
                 sb.append (@"$(vt)[] $dname = new $vt[1];\n");
                 if (d.init != null) {
@@ -4643,7 +4983,8 @@ namespace C2Plan {
                     sb.append (@"$decl_vt $dname = null;\n");
                 } else if (d.ctype.kind == CTypeKind.PTR && is_null_ptr_expr (d.init)) {
                     indent (sb, level);
-                    sb.append (@"$decl_vt $dname = $(ptr_null_value (d.ctype));\n");
+                    bool is_arr_t = li.is_array || vt.has_suffix ("[]") || vt.has_suffix ("[]?");
+                    sb.append (@"$decl_vt $dname = $(is_arr_t ? "null" : ptr_null_value (d.ctype));\n");
                 } else if (d.ctype.kind == CTypeKind.PTR && d.init is ExprStr
                            && vala_type (d.ctype, false).has_suffix ("[]")) {
                     // Read-only `char *p = "text"` uses zero-copy `.data`;
@@ -4653,6 +4994,43 @@ namespace C2Plan {
                     bool written = (cur_ptr_analysis == null) || cur_ptr_analysis.is_ptr_written (d.name);
                     string rhs_s = written ? @"c_str_to_bytes ($sv)" : @"$sv.data";
                     sb.append (@"$decl_vt $dname = $rhs_s;\n");
+                } else if (li.has_ptr_arith && (decl_vt.has_suffix ("[]") || decl_vt.has_suffix ("[]?")) && d.init is ExprBinary) {
+                    var ib = (ExprBinary) d.init;
+                    CExpr? base_e = null;
+                    CExpr? off_e = null;
+                    string sign = "+";
+                    if ((ib.op == "+" || ib.op == "-") && ib.left is ExprIdent) {
+                        var bt = infer_type (ib.left);
+                        if (bt != null && (bt.kind == CTypeKind.PTR || bt.kind == CTypeKind.ARRAY)) {
+                            base_e = ib.left;
+                            off_e = ib.right;
+                            sign = ib.op;
+                        }
+                    }
+                    if (base_e == null && ib.op == "+" && ib.right is ExprIdent) {
+                        var bt = infer_type (ib.right);
+                        if (bt != null && (bt.kind == CTypeKind.PTR || bt.kind == CTypeKind.ARRAY)) {
+                            base_e = ib.right;
+                            off_e = ib.left;
+                            sign = "+";
+                        }
+                    }
+                    if (base_e != null && off_e != null) {
+                        string bnm = ((ExprIdent) base_e).name;
+                        var bli = find_local (cur_locals, bnm);
+                        string base_off = (bli != null && bli.has_ptr_arith) ? @"_off_$bnm" : "0";
+                        string base_rhs = (bli != null && bli.is_array)
+                            ? esc_ident (bnm)
+                            : coerce_ptr ((CExpr) base_e, d.ctype, null, 2);
+                        indent (sb, level);
+                        sb.append (@"$decl_vt $dname = $base_rhs;\n");
+                        indent (sb, level);
+                        sb.append (@"int _off_$(d.name) = $base_off $sign (int) ($(emit_expr ((CExpr) off_e)));\n");
+                        return;
+                    }
+                    string init_rhs = coerce_ptr ((CExpr) d.init, d.ctype, null, 2);
+                    indent (sb, level);
+                    sb.append (@"$decl_vt $dname = $init_rhs;\n");
                 } else {
                     out_ref_decls.length = 0;
                     out_ref_writebacks.length = 0;
@@ -4661,7 +5039,7 @@ namespace C2Plan {
                     string? tgt = (d.ctype.kind == CTypeKind.SCALAR
                                    || d.ctype.kind == CTypeKind.ENUM) ? vt : null;
                     string init_rhs = (d.ctype.kind == CTypeKind.PTR)
-                        ? coerce_ptr ((CExpr) d.init, d.ctype, null, li.is_array ? 2 : 0)
+                        ? coerce_ptr ((CExpr) d.init, d.ctype, null, (li.is_array || decl_vt.has_suffix ("[]") || decl_vt.has_suffix ("[]?")) ? 2 : 0)
                         : coerce_value ((CExpr) d.init, tgt);
                     cur_allow_out_ref = prev_aor_d;
                     for (int ori = 0; ori < out_ref_decls.length; ori++) {
@@ -5078,8 +5456,14 @@ namespace C2Plan {
                     if (!terminates && i + 1 < sw.cases.length)
                         has_fallthrough = true;
                 }
-                for (int j = 0; j < sc.stmts.length; j++)
+                for (int j = 0; j < sc.stmts.length; j++) {
                     if (stmt_has_top_continue (sc.stmts[j])) has_cont = true;
+                    for (int gi = 0; gi < cur_gotos.length; gi++) {
+                        var ntb = cur_gotos[gi].nested_target_block;
+                        if (ntb != null && stmt_contains_block (sc.stmts[j], (StmtBlock) ntb))
+                            has_fallthrough = true;
+                    }
+                }
             }
 
             if (!has_fallthrough) {
@@ -5180,6 +5564,13 @@ namespace C2Plan {
                     grp_cond.append (@" || $sw_var == $sce");
                 }
                 if (has_def) {}
+                for (int j = 0; j < sc.stmts.length; j++) {
+                    for (int gi = 0; gi < cur_gotos.length; gi++) {
+                        var ntb = cur_gotos[gi].nested_target_block;
+                        if (ntb != null && stmt_contains_block (sc.stmts[j], (StmtBlock) ntb))
+                            grp_cond.append (@" || _c2v_goto_state == $(cur_gotos[gi].state_id)");
+                    }
+                }
 
                 indent (sb, level + 1);
                 sb.append (@"if ($(grp_cond.str)) {\n");
@@ -5418,6 +5809,23 @@ namespace C2Plan {
 
         // Vala requires an assignment's right-hand side to have exactly the
         // target's type; C converts implicitly. Insert the cast C leaves out.
+        // Emits `expr` cast to `target_vt` only when its inferred type or
+        // literal kind does not already match `target_vt`.
+        private string cast_to (CExpr e, string target_vt) throws RefuseError {
+            if (target_vt == "int" && e is ExprInt) {
+                var ei = (ExprInt) e;
+                if (!ei.is_unsigned && !ei.is_long && ei.val >= -2147483648L && ei.val <= 2147483647L)
+                    return emit_expr (e);
+            }
+            if (target_vt == "double" && e is ExprFloat && !((ExprFloat) e).is_float)
+                return emit_expr (e);
+            var it = infer_type (e);
+            if (it != null && it.kind == CTypeKind.SCALAR && vala_type (it, false) == target_vt
+                && !(target_vt == "char" && is_byte_element_read (e)))
+                return emit_expr (e);
+            return @"(($target_vt) $(wrap_operand (emit_expr (e))))";
+        }
+
         private string coerce_value (CExpr value, string? target) throws RefuseError {
             string rt = emit_expr (value);
             if (target == null)
@@ -5524,6 +5932,14 @@ namespace C2Plan {
                 if (li != null && li.is_array)
                     return 2;
             }
+            if (e is ExprMember) {
+                var m = (ExprMember) e;
+                var ot = infer_type (m.obj);
+                var base_ot = (ot != null && ot.kind == CTypeKind.PTR && ot.inner != null) ? (CType) ot.inner : ot;
+                if (base_ot != null && (base_ot.kind == CTypeKind.STRUCT || base_ot.kind == CTypeKind.UNION)
+                    && mutable_char_fields.get_index (@"$(base_ot.name).$(m.field)") >= 0)
+                    return 2;
+            }
             // Any scalar pointer other than `char *` (e.g. `void *`, `uint8 *`,
             // `int *`) is always emitted as a Vala array `T[]` (view 2).
             var ct_inner = (CType) ct.inner;
@@ -5553,8 +5969,16 @@ namespace C2Plan {
             // `&p[n]` and `p + n` are slices of a buffer: array view.
             if (e is ExprUnary && ((ExprUnary) e).op == "&" && ((ExprUnary) e).operand is ExprIndex)
                 return 2;
-            if (e is ExprBinary && (((ExprBinary) e).op == "+" || ((ExprBinary) e).op == "-"))
+            if (e is ExprBinary && (((ExprBinary) e).op == "+" || ((ExprBinary) e).op == "-")) {
+                var eb = (ExprBinary) e;
+                var lt_b = infer_type (eb.left);
+                if (lt_b != null && lt_b.is_char_ptr () && ptr_view (eb.left, lt_b) == 1)
+                    return 1;
+                var rt_b = infer_type (eb.right);
+                if (eb.op == "+" && rt_b != null && rt_b.is_char_ptr () && ptr_view (eb.right, rt_b) == 1)
+                    return 1;
                 return 2;
+            }
             if (e is ExprCall && ((ExprCall) e).callee is ExprIdent) {
                 var csig = find_sig (((ExprIdent) ((ExprCall) e).callee).name);
                 if (csig != null && csig.ret_is_array)
@@ -5641,6 +6065,32 @@ namespace C2Plan {
         }
 
         // `target_view` forces the Vala view of the destination: 1 = string,
+        private static string? bytes_to_arr_fn (string arr_vt) {
+            string b = arr_vt.has_suffix ("?") ? arr_vt.substring (0, arr_vt.length - 1) : arr_vt;
+            if (b == "int16[]") return "c_bytes_to_i16_arr";
+            if (b == "uint16[]") return "c_bytes_to_u16_arr";
+            if (b == "int[]") return "c_bytes_to_i32_arr";
+            if (b == "uint32[]") return "c_bytes_to_u32_arr";
+            if (b == "int64[]") return "c_bytes_to_i64_arr";
+            if (b == "uint64[]") return "c_bytes_to_u64_arr";
+            if (b == "float[]") return "c_bytes_to_f32_arr";
+            if (b == "double[]") return "c_bytes_to_f64_arr";
+            return null;
+        }
+
+        private static string? arr_to_bytes_fn (string arr_vt) {
+            string b = arr_vt.has_suffix ("?") ? arr_vt.substring (0, arr_vt.length - 1) : arr_vt;
+            if (b == "int16[]") return "c_i16_arr_to_bytes";
+            if (b == "uint16[]") return "c_u16_arr_to_bytes";
+            if (b == "int[]") return "c_i32_arr_to_bytes";
+            if (b == "uint32[]") return "c_u32_arr_to_bytes";
+            if (b == "int64[]") return "c_i64_arr_to_bytes";
+            if (b == "uint64[]") return "c_u64_arr_to_bytes";
+            if (b == "float[]") return "c_f32_arr_to_bytes";
+            if (b == "double[]") return "c_f64_arr_to_bytes";
+            return null;
+        }
+
         // 2 = array, 0 = derive it (from `target_expr` or the C type).
         private string coerce_ptr (CExpr value, CType? target, CExpr? target_expr = null,
                                    int target_view = 0) throws RefuseError {
@@ -5669,18 +6119,57 @@ namespace C2Plan {
             int tv = target_view;
             if (tv == 0)
                 tv = target_expr != null ? ptr_view (target_expr, target) : 1;
+            if (tv == 2 && target.kind == CTypeKind.PTR && target.inner != null) {
+                var tinner_s = (CType) target.inner;
+                if ((tinner_s.is_scalar ("void") || tinner_s.is_scalar ("char")
+                     || tinner_s.is_scalar ("uint8") || tinner_s.is_scalar ("uchar"))
+                    && rt.has_prefix ("c_str_add ("))
+                    return @"$(wrap_operand (rt)).data";
+            }
             if (vv == 1 && tv == 2) {
                 var tinner = (CType) target.inner;
-                if ((tinner.is_scalar ("void") || tinner.is_scalar ("char"))
-                    && vt != null && vt.is_char_ptr ())
+                if ((tinner.is_scalar ("void") || tinner.is_scalar ("char")
+                     || tinner.is_scalar ("uint8") || tinner.is_scalar ("uchar"))
+                    && vt != null && vt.is_char_ptr ()) {
+                    if (value is ExprStr || rt.has_prefix ("c_str_add ("))
+                        return @"$(wrap_operand (rt)).data";
                     return @"c_str_to_bytes ($rt)";
+                }
+                if (tinner.is_scalar ("void") && vt != null && vt.kind == CTypeKind.PTR
+                    && vt.inner != null && vt.inner.kind == CTypeKind.STRUCT)
+                    return @"($rt != null ? $rt._c2v_data : null)";
                 if (tinner.kind == CTypeKind.STRUCT)
                     return @"$(ensure_box_helper (esc_ident (tinner.name)))_arr ($rt)";
+            }
+            if (value is ExprIdent && vv == 2) {
+                var vli = find_local (cur_locals, ((ExprIdent) value).name);
+                if (vli != null && vli.has_ptr_arith && tv == 2 && (target_expr == null || target_expr is ExprMember)) {
+                    if (vli.ctype.is_char_ptr () || vli.ctype.is_void_ptr ())
+                        rt = @"c_bytes_add ($rt, _off_$(vli.name))";
+                    else if (vli.ctype.inner != null) {
+                        string sh = ensure_slice_helper ((CType) vli.ctype.inner);
+                        rt = @"$sh ($rt, _off_$(vli.name))";
+                    } else
+                        refuse_loc (value.file, value.line, "pointer with offset passed as a value");
+                }
+            }
+            if (vv == 2 && tv == 2 && vt != null) {
+                string tvt = vala_type (target, true);
+                string svt = vala_type (vt, true);
+                if (tvt == "uint8[]?" && svt != "uint8[]?" && svt != "uint8[]") {
+                    string? afn = arr_to_bytes_fn (svt);
+                    if (afn != null)
+                        return @"$afn ($rt)";
+                } else if ((svt == "uint8[]?" || svt == "uint8[]") && tvt != "uint8[]?" && tvt != "uint8[]") {
+                    string? bfn = bytes_to_arr_fn (tvt);
+                    if (bfn != null)
+                        return @"$bfn ($rt)";
+                }
             }
             if (vv == 2 && tv == 1) {
                 var tinner2 = (CType) target.inner;
                 if (tinner2.is_scalar ("char") || tinner2.is_scalar ("void"))
-                    return @"(string) $rt";
+                    return @"c_bytes_to_str ($rt)";
                 if (tinner2.kind == CTypeKind.STRUCT) {
                     string uvt = esc_ident (tinner2.name);
                     if (vt != null && (vt.is_void_ptr () || vt.is_char_ptr () || is_byte_or_char_ptr (vt))
@@ -5692,18 +6181,6 @@ namespace C2Plan {
                     return @"$(ensure_box_helper (uvt))_obj ($rt)";
                 }
             }
-            if (value is ExprIdent && vv == 2) {
-                var vli = find_local (cur_locals, ((ExprIdent) value).name);
-                if (vli != null && vli.has_ptr_arith && tv == 2 && target_expr == null) {
-                    if (vli.ctype.is_char_ptr () || vli.ctype.is_void_ptr ())
-                        return @"c_bytes_add ($rt, _off_$(vli.name))";
-                    if (vli.ctype.inner != null) {
-                        string sh = ensure_slice_helper ((CType) vli.ctype.inner);
-                        return @"$sh ($rt, _off_$(vli.name))";
-                    }
-                    refuse_loc (value.file, value.line, "pointer with offset passed as a value");
-                }
-            }
             return rt;
         }
 
@@ -5713,7 +6190,7 @@ namespace C2Plan {
                 var tt = infer_type (target);
                 if (tt != null && (tt.kind == CTypeKind.PTR || tt.kind == CTypeKind.FUNC_PTR)) {
                     if (is_null_ptr_expr (value))
-                        return ptr_null_value (tt);
+                        return (tt.kind == CTypeKind.PTR && ptr_view (target, tt) == 2) ? "null" : ptr_null_value (tt);
                     if (tt.kind == CTypeKind.PTR)
                         return coerce_ptr (value, tt, target);
                 }
@@ -6235,6 +6712,8 @@ namespace C2Plan {
                     return null;
             }
             string obj_s = emit_expr (im.obj);
+            if (omt != null && omt.kind == CTypeKind.PTR && ptr_view (im.obj, omt) == 2)
+                obj_s = @"$obj_s[0]";
             return @"$obj_s.$(of)_at ((int) ($(emit_expr (index))))";
         }
 
@@ -6264,6 +6743,8 @@ namespace C2Plan {
                     return null;
             }
             string obj_s = emit_expr (im.obj);
+            if (omt != null && omt.kind == CTypeKind.PTR && ptr_view (im.obj, omt) == 2)
+                obj_s = @"$obj_s[0]";
             string idx_s = @"(int) ($(emit_expr (ix.index)))";
             if (op != "=") {
                 string bin = op.substring (0, op.length - 1);
@@ -6312,10 +6793,15 @@ namespace C2Plan {
             }
             if (e is ExprCast) {
                 var c = (ExprCast) e;
+                if (c.target_type.kind == CTypeKind.SCALAR && c.target_type.name == "void")
+                    return emit_expr (c.expr);
                 bool is_null_zero = (c.expr is ExprInt && ((ExprInt) c.expr).val == 0)
                     || (c.expr is ExprIdent && ((ExprIdent) c.expr).name == "NULL");
-                if ((c.target_type.kind == CTypeKind.PTR || c.target_type.kind == CTypeKind.FUNC_PTR)
-                    && is_null_zero) {
+                bool is_fn_int_sentinel = (c.target_type.kind == CTypeKind.FUNC_PTR)
+                    && ((c.expr is ExprInt)
+                        || (c.expr is ExprUnary && ((ExprUnary) c.expr).op == "-" && ((ExprUnary) c.expr).operand is ExprInt));
+                if (((c.target_type.kind == CTypeKind.PTR || c.target_type.kind == CTypeKind.FUNC_PTR)
+                    && is_null_zero) || is_fn_int_sentinel) {
                     if (c.target_type.is_char_ptr ())
                         return "\"\"";
                     return "null";
@@ -6333,6 +6819,29 @@ namespace C2Plan {
                         && (c.target_type.is_void_ptr () || c.target_type.inner.is_scalar ("uint8")
                             || c.target_type.inner.is_scalar ("uchar")))
                         return @"c_str_to_bytes ($(emit_expr (c.expr)))";
+                    if (c.expr is ExprIdent && cit != null && (cit.kind == CTypeKind.PTR || cit.kind == CTypeKind.ARRAY)) {
+                        var pli = find_local (cur_locals, ((ExprIdent) c.expr).name);
+                        if (pli != null && pli.has_ptr_arith) {
+                            string inner_e = emit_expr (c.expr);
+                            if (cit.is_void_ptr () || cit.is_char_ptr ()
+                                || (cit.inner != null && (cit.inner.is_scalar ("uint8") || cit.inner.is_scalar ("uchar"))))
+                                return @"c_bytes_add ($inner_e, _off_$(pli.name))";
+                            if (cit.inner != null && cit.inner.kind != CTypeKind.ARRAY)
+                                return @"$(ensure_slice_helper ((CType) cit.inner)) ($inner_e, _off_$(pli.name))";
+                        }
+                    }
+                    if (cit != null && (cit.kind == CTypeKind.PTR || cit.kind == CTypeKind.ARRAY) && ptr_view (c.expr, cit) == 2) {
+                        string svt = vala_type (cit, true);
+                        if ((vt == "uint8[]?" || vt == "uint8[]") && svt != "uint8[]?" && svt != "uint8[]") {
+                            string? afn = arr_to_bytes_fn (svt);
+                            if (afn != null)
+                                return @"$afn ($(emit_expr (c.expr)))";
+                        } else if ((svt == "uint8[]?" || svt == "uint8[]") && vt != "uint8[]?" && vt != "uint8[]") {
+                            string? bfn = bytes_to_arr_fn (vt);
+                            if (bfn != null)
+                                return @"$bfn ($(emit_expr (c.expr)))";
+                        }
+                    }
                     return emit_expr (c.expr);
                 }
                 if (vt == "string") {
@@ -6343,9 +6852,9 @@ namespace C2Plan {
                         if (c.expr is ExprIdent) {
                             var pli = find_local (cur_locals, ((ExprIdent) c.expr).name);
                             if (pli != null && pli.has_ptr_arith)
-                                return @"(string) c_bytes_add ($inner_c, _off_$(pli.name))";
+                                return @"c_bytes_to_str ($inner_c, _off_$(pli.name))";
                         }
-                        return @"(string) $inner_c";
+                        return @"c_bytes_to_str ($inner_c)";
                     }
                     return inner_c;
                 }
@@ -6436,6 +6945,16 @@ namespace C2Plan {
                     string cond_s = wrap_operand (emit_expr (inner_expr));
                     return (vt == "int") ? @"($cond_s ? 1 : 0)" : @"(($vt) ($cond_s ? 1 : 0))";
                 }
+                if (vt == "int" && inner_expr is ExprInt) {
+                    var ei = (ExprInt) inner_expr;
+                    if (!ei.is_unsigned && !ei.is_long && ei.val >= -2147483648L && ei.val <= 2147483647L)
+                        return emit_expr (inner_expr);
+                }
+                if (vt == "double" && inner_expr is ExprFloat && !((ExprFloat) inner_expr).is_float)
+                    return emit_expr (inner_expr);
+                if (inner_t != null && inner_t.kind == CTypeKind.ENUM && c.target_type.kind == CTypeKind.ENUM
+                    && inner_t.name == c.target_type.name)
+                    return emit_expr (inner_expr);
                 if (inner_t != null && !(inner_expr is ExprInt) && !(inner_expr is ExprChar)
                     && inner_t.kind == CTypeKind.SCALAR && c.target_type.kind == CTypeKind.SCALAR
                     && vala_type (inner_t, false) == vt
@@ -6496,6 +7015,8 @@ namespace C2Plan {
                             }
                             if (at.inner.kind != CTypeKind.ARRAY) {
                                 string sh = ensure_slice_helper ((CType) at.inner);
+                                if (at.kind == CTypeKind.PTR && at.inner.kind == CTypeKind.STRUCT && ptr_view (ix.array, at) == 1)
+                                    base_e = @"$(ensure_box_helper (esc_ident (at.inner.name)))_arr ($base_e)";
                                 return @"$sh ($base_e, $off_e)";
                             }
                         }
@@ -6527,12 +7048,13 @@ namespace C2Plan {
                                 if (oli != null && oli.has_ptr_arith && rvt.has_suffix ("[]"))
                                     init_s = @"($lval_s != null ? $(lval_s)[_off_$(oli.name):$(lval_s).length] : null)";
                                 string rtmp = @"_c2v_ref_$(out_ref_id++)";
-                                if (rvt.has_suffix ("[]")) {
-                                    string abcls = ensure_arr_box_helper (rvt);
+                                if (rvt.has_suffix ("[]") || rvt.has_suffix ("[]?")) {
+                                    string box_vt = rvt.has_suffix ("[]?") ? rvt.substring (0, rvt.length - 1) : rvt;
+                                    string abcls = ensure_arr_box_helper (box_vt);
                                     if (oli != null && oli.has_ptr_arith) {
                                         string orig = @"_c2v_orig_$(out_ref_id++)";
                                         out_ref_decls.add (@"$abcls $rtmp = new $abcls ($init_s);");
-                                        out_ref_decls.add (@"unowned $rvt $orig = $rtmp.val;");
+                                        out_ref_decls.add (@"unowned $box_vt $orig = $rtmp.val;");
                                         out_ref_writebacks.add (@"if ($rtmp.val != $orig) { $lval_s = $rtmp.val; _off_$(oli.name) = 0; }");
                                     } else {
                                         out_ref_decls.add (@"$abcls $rtmp = new $abcls ($init_s);");
@@ -6595,9 +7117,10 @@ namespace C2Plan {
                         }
                     }
                     var uot = infer_type (u.operand);
-                    if (uot != null && uot.kind == CTypeKind.PTR && uot.inner != null
-                        && vala_type ((CType) uot.inner, false).has_suffix ("[]")) {
-                        return @"$(wrap_operand (emit_expr (u.operand))).val";
+                    if (uot != null && uot.kind == CTypeKind.PTR && uot.inner != null) {
+                        string ivt = vala_type ((CType) uot.inner, false);
+                        if (ivt.has_suffix ("[]") || ivt.has_suffix ("[]?"))
+                            return @"$(wrap_operand (emit_expr (u.operand))).val";
                     }
                     return @"$(emit_expr (u.operand))[0]";
                 }
@@ -6723,6 +7246,8 @@ namespace C2Plan {
                                     if (base_t.inner != null && base_t.inner.kind != CTypeKind.ARRAY
                                         && (base_t.inner.kind != CTypeKind.PTR || !vala_type ((CType) base_t.inner, false).has_suffix ("[]"))) {
                                         string sh = ensure_slice_helper ((CType) base_t.inner);
+                                        if (base_t.kind == CTypeKind.PTR && base_t.inner.kind == CTypeKind.STRUCT && ptr_view (cur_b, base_t) == 1)
+                                            base_s = @"$(ensure_box_helper (esc_ident (base_t.inner.name)))_arr ($base_s)";
                                         return @"$sh ($base_s, $off_s)";
                                     }
                                 }
@@ -6741,7 +7266,7 @@ namespace C2Plan {
                             }
                             if (b.op == "+")
                                 return @"c_bytes_add ($(emit_expr (b.left)), (int) ($(emit_expr (b.right))))";
-                            return @"new C2VPtr.from_bytes ($(emit_expr (b.left)), 0).add (-(int) ($(emit_expr (b.right)))).as_bytes ()";
+                            return @"c_bytes_add ($(emit_expr (b.left)), -((int) ($(emit_expr (b.right)))))";
                         }
                         if (b.op == "+" && b.left is ExprCast && lt.kind == CTypeKind.PTR && lt.inner != null) {
                             var inner_e = ((ExprCast) b.left).expr;
@@ -6761,10 +7286,12 @@ namespace C2Plan {
                                     return @"$sh ($(esc_ident (pnm)), _off_$pnm $(b.op) (int) ($(emit_expr (b.right))))";
                                 }
                             }
-                            if (b.op == "+") {
-                                string sh = ensure_slice_helper ((CType) lt.inner);
-                                return @"$sh ($(emit_expr (b.left)), (int) ($(emit_expr (b.right))))";
-                            }
+                            string sh = ensure_slice_helper ((CType) lt.inner);
+                            string sign = (b.op == "+") ? "" : "-";
+                            string base_e = emit_expr (b.left);
+                            if (lt.kind == CTypeKind.PTR && lt.inner.kind == CTypeKind.STRUCT && ptr_view (b.left, lt) == 1)
+                                base_e = @"$(ensure_box_helper (esc_ident (lt.inner.name)))_arr ($base_e)";
+                            return @"$sh ($base_e, $sign((int) ($(emit_expr (b.right)))))";
                         }
                     }
                     if (b.op == "+" || b.op == "-")
@@ -6825,6 +7352,24 @@ namespace C2Plan {
                                 return @"($ls != $rs || $lo != $ro)";
                             }
                         }
+                        if ((lt.is_void_ptr () || is_byte_or_char_ptr (lt))
+                            && (rt.is_void_ptr () || is_byte_or_char_ptr (rt))
+                            && ptr_view (b.left, lt) == 2 && ptr_view (b.right, rt) == 2) {
+                            return @"(c_ptr_u64 ($ls) $(b.op) c_ptr_u64 ($rs))";
+                        }
+                        if (lt.kind == CTypeKind.PTR && rt.kind == CTypeKind.PTR
+                            && lt.inner != null && rt.inner != null
+                            && lt.inner.kind == CTypeKind.STRUCT && rt.inner.kind == CTypeKind.STRUCT
+                            && lt.inner.name == rt.inner.name) {
+                            int lv = ptr_view (b.left, lt);
+                            int rv = ptr_view (b.right, rt);
+                            if (lv != rv) {
+                                string bn = ensure_box_helper (esc_ident (lt.inner.name));
+                                if (lv == 2) ls = @"$(bn)_obj ($ls)";
+                                if (rv == 2) rs = @"$(bn)_obj ($rs)";
+                                return @"($ls $(b.op) $rs)";
+                            }
+                        }
                     }
                 } else if ((b.op == "<" || b.op == "<=" || b.op == ">" || b.op == ">=")
                            && lt != null && rt != null
@@ -6834,6 +7379,8 @@ namespace C2Plan {
                     while (ul is ExprCast) ul = ((ExprCast) ul).expr;
                     CExpr ur = b.right;
                     while (ur is ExprCast) ur = ((ExprCast) ur).expr;
+                    string l_u64 = (lt.is_char_ptr () && ptr_view (b.left, lt) == 1) ? @"c_ptr_u64 ($(wrap_operand (ls)).data)" : @"c_ptr_u64 ($ls)";
+                    string r_u64 = (rt.is_char_ptr () && ptr_view (b.right, rt) == 1) ? @"c_ptr_u64 ($(wrap_operand (rs)).data)" : @"c_ptr_u64 ($rs)";
                     if (ul is ExprIdent && ur is ExprIdent) {
                         string ln = ((ExprIdent) ul).name;
                         string rn = ((ExprIdent) ur).name;
@@ -6842,10 +7389,10 @@ namespace C2Plan {
                         if ((lli != null && lli.has_ptr_arith) || (rli != null && rli.has_ptr_arith)) {
                             string lo = (lli != null && lli.has_ptr_arith) ? @"_off_$ln" : "0";
                             string ro = (rli != null && rli.has_ptr_arith) ? @"_off_$rn" : "0";
-                            return @"($ls == $rs ? ($lo $(b.op) $ro) : (uintptr.from_pointer ((void*) ($ls)) $(b.op) uintptr.from_pointer ((void*) ($rs))))";
+                            return @"((($l_u64) == ($r_u64)) ? ($lo $(b.op) $ro) : (($l_u64) $(b.op) ($r_u64)))";
                         }
                     }
-                    return @"(uintptr.from_pointer ((void*) ($ls)) $(b.op) uintptr.from_pointer ((void*) ($rs)))";
+                    return @"(($l_u64) $(b.op) ($r_u64))";
                 }
                 if (lt != null && rt != null && lt.kind == CTypeKind.SCALAR && rt.kind == CTypeKind.SCALAR) {
                     if (lt.name != rt.name && lt.name != "bool" && rt.name != "bool") {
@@ -7016,6 +7563,12 @@ namespace C2Plan {
                     string bvt = esc_ident (((CType) at.inner).name);
                     return @"$(ensure_box_helper (bvt))_arr ($base_s)[$idx_s]";
                 }
+                if (at != null && at.kind == CTypeKind.PTR && at.inner != null
+                    && (at.inner.kind == CTypeKind.PTR || at.inner.kind == CTypeKind.ARRAY)) {
+                    string abox_vt = vala_type (at, false);
+                    if (abox_vt.has_prefix ("_c2v_abox_"))
+                        return @"$base_s.val";
+                }
                 return @"$base_s[$idx_s]";
             }
             if (e is ExprMember) {
@@ -7110,6 +7663,8 @@ namespace C2Plan {
                 refuse_loc (call.file, call.line, "malloc of structs is not supported");
             }
             string elem_t = (inner.is_scalar ("char") || inner.is_scalar ("void")) ? "uint8" : vala_type (inner, false);
+            if (elem_t.has_suffix ("[]?"))
+                elem_t = elem_t.substring (0, elem_t.length - 1);
 
             if (fn == "realloc") {
                 if (call.args.length != 2)
@@ -7230,7 +7785,7 @@ namespace C2Plan {
                     var pt = fp_ct.fp_params[i].ctype;
                     if (pt.kind == CTypeKind.PTR) {
                         if (is_null_ptr_expr (c.args[i])) {
-                            sb.append (ptr_null_value (pt));
+                            sb.append ((pt.is_char_ptr () || pt.is_void_ptr ()) ? "null" : ptr_null_value (pt));
                             continue;
                         }
                         bool prev_ca = cur_in_call_arg;
@@ -7600,6 +8155,11 @@ namespace C2Plan {
                             if (at != null && at.kind == CTypeKind.PTR && ptr_view (c.args[i], at) == 1
                                 && !a_s.has_prefix ("_c2v_slice_")) {
                                 a_s = (i == 0 && fn != "memcmp") ? @"c_str_to_bytes ($a_s)" : @"$(wrap_operand (a_s)).data";
+                            } else if (at != null && (at.kind == CTypeKind.PTR || at.kind == CTypeKind.ARRAY)
+                                       && ptr_view (c.args[i], at) == 2 && (i == 1 || fn == "memcmp")) {
+                                string? afn = arr_to_bytes_fn (vala_type (at, true));
+                                if (afn != null)
+                                    a_s = @"$afn ($a_s)";
                             }
                         }
                     }
@@ -7684,40 +8244,36 @@ namespace C2Plan {
             if ((fn == "isspace" || fn == "isdigit" || fn == "isalpha" || fn == "isalnum"
                  || fn == "isxdigit" || fn == "isupper" || fn == "islower"
                  || fn == "tolower" || fn == "toupper") && c.args.length == 1)
-                return @"c_$fn ((int) ($(emit_expr (c.args[0]))))";
+                return @"c_$fn ($(cast_to (c.args[0], "int")))";
             if (fn == "puts" && c.args.length == 1)
                 return @"c_puts ($(emit_expr (c.args[0])))";
             if (fn == "isnan" && c.args.length == 1)
-                return @"Math.isnan ((double) ($(emit_expr (c.args[0]))))";
+                return @"Math.isnan ($(cast_to (c.args[0], "double")))";
             if (fn == "isfinite" && c.args.length == 1)
-                return @"Math.isfinite ((double) ($(emit_expr (c.args[0]))))";
+                return @"Math.isfinite ($(cast_to (c.args[0], "double")))";
             if ((fn == "fabs" || fn == "trunc" || fn == "floor" || fn == "ceil") && c.args.length == 1)
-                return @"Math.$fn ((double) ($(emit_expr (c.args[0]))))";
+                return @"Math.$fn ($(cast_to (c.args[0], "double")))";
             if ((fn == "sqrt" || fn == "cbrt" || fn == "round" || fn == "exp" || fn == "exp2" || fn == "expm1"
                  || fn == "log" || fn == "log2" || fn == "log10" || fn == "log1p"
                  || fn == "sin" || fn == "cos" || fn == "tan" || fn == "asin" || fn == "acos" || fn == "atan"
                  || fn == "sinh" || fn == "cosh" || fn == "tanh" || fn == "asinh" || fn == "acosh" || fn == "atanh")
                 && c.args.length == 1)
-                return @"Math.$fn ((double) ($(emit_expr (c.args[0]))))";
+                return @"Math.$fn ($(cast_to (c.args[0], "double")))";
             if (fn == "lrint" && c.args.length == 1)
-                return @"Math.lrint ((double) ($(emit_expr (c.args[0]))))";
+                return @"Math.lrint ($(cast_to (c.args[0], "double")))";
             if (fn == "signbit" && c.args.length == 1)
-                return @"Math.signbit ((double) ($(emit_expr (c.args[0]))))";
+                return @"Math.signbit ($(cast_to (c.args[0], "double")))";
             if ((fn == "pow" || fn == "hypot" || fn == "atan2" || fn == "fmod" || fn == "fmin" || fn == "fmax"
                  || fn == "copysign") && c.args.length == 2)
-                return @"Math.$fn ((double) ($(emit_expr (c.args[0]))), (double) ($(emit_expr (c.args[1]))))";
+                return @"Math.$fn ($(cast_to (c.args[0], "double")), $(cast_to (c.args[1], "double")))";
             if (fn == "putchar" && c.args.length == 1)
-                return @"c_putchar ((int) ($(emit_expr (c.args[0]))))";
+                return @"c_putchar ($(cast_to (c.args[0], "int")))";
             if (fn == "abs" && c.args.length == 1)
-                return @"int.abs ((int) ($(emit_expr (c.args[0]))))";
+                return @"int.abs ($(cast_to (c.args[0], "int")))";
             if ((fn == "labs" || fn == "llabs") && c.args.length == 1)
-                return @"int64.abs ((int64) ($(emit_expr (c.args[0]))))";
-            if (fn == "isnan" && c.args.length == 1)
-                return @"(double.is_nan ((double) ($(emit_expr (c.args[0])))) ? 1 : 0)";
-            if (fn == "isfinite" && c.args.length == 1)
-                return @"(double.is_finite ((double) ($(emit_expr (c.args[0])))) ? 1 : 0)";
+                return @"int64.abs ($(cast_to (c.args[0], "int64")))";
             if (fn == "isinf" && c.args.length == 1)
-                return @"(double.is_infinity ((double) ($(emit_expr (c.args[0])))) ? 1 : 0)";
+                return @"(double.is_infinity ($(cast_to (c.args[0], "double"))) ? 1 : 0)";
             if (fn == "strdup" && c.args.length == 1)
                 return @"($(emit_expr (c.args[0])))";
             if (fn == "strstr" && c.args.length == 2)
@@ -8015,14 +8571,21 @@ namespace C2Plan {
                     tgt = pt.name;
                 if ((pt.kind == CTypeKind.PTR || pt.kind == CTypeKind.FUNC_PTR)
                     && is_null_ptr_expr (c.args[i])) {
-                    sb.append (ptr_null_value (pt));
+                    bool parr_n = (pt.kind == CTypeKind.PTR) && (i < sig.param_is_array.length) && sig.param_is_array[i];
+                    string pvt_n = (pt.kind == CTypeKind.PTR) ? vala_type (pt, parr_n) : "";
+                    if (parr_n || pvt_n.has_suffix ("[]") || pvt_n.has_suffix ("[]?"))
+                        sb.append ("null");
+                    else
+                        sb.append (ptr_null_value (pt));
                     continue;
                 }
                 if (pt.kind == CTypeKind.PTR) {
                     bool parr = (i < sig.param_is_array.length) && sig.param_is_array[i];
+                    string pvt_call = vala_type (pt, parr);
+                    int ptv = (parr || pvt_call.has_suffix ("[]") || pvt_call.has_suffix ("[]?")) ? 2 : 1;
                     bool prev_ca = cur_in_call_arg;
                     cur_in_call_arg = !pt.is_void_ptr ();
-                    string arg_coerced = coerce_ptr (c.args[i], pt, null, parr ? 2 : 1);
+                    string arg_coerced = coerce_ptr (c.args[i], pt, null, ptv);
                     cur_in_call_arg = prev_ca;
                     sb.append (arg_coerced);
                 } else

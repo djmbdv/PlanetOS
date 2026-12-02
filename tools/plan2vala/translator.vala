@@ -20,6 +20,7 @@ namespace Plan2Vala {
         private bool strip_asm = true;
         private HashTable<string, bool> str_vars;
         private HashTable<string, string> arr_elem_types;
+        private HashTable<string, bool> view_ptr_vars;
         private HashTable<string, bool> emitted_tuples;
         private StrBuilder tuple_defs;
         private string cur_tuple_ret = "";
@@ -29,6 +30,7 @@ namespace Plan2Vala {
             this.strip_asm = strip_asm;
             str_vars = new HashTable<string, bool> (str_hash, str_equal);
             arr_elem_types = new HashTable<string, string> (str_hash, str_equal);
+            view_ptr_vars = new HashTable<string, bool> (str_hash, str_equal);
         }
 
         public string translate (string raw_source, GenericArray<string> defines) throws LexError {
@@ -48,6 +50,7 @@ namespace Plan2Vala {
             n = toks.length;
             str_vars = new HashTable<string, bool> (str_hash, str_equal);
             arr_elem_types = new HashTable<string, string> (str_hash, str_equal);
+            view_ptr_vars = new HashTable<string, bool> (str_hash, str_equal);
             emitted_tuples = new HashTable<string, bool> (str_hash, str_equal);
             tuple_defs = new StrBuilder ();
             cur_tuple_ret = "";
@@ -313,6 +316,88 @@ namespace Plan2Vala {
                     }
                     sb.append ("\n");
                     i++;
+                    continue;
+                }
+
+                // Lower `@(Type name = src[, off]) { ... }` zero-copy views to Vala C pointers / unowned arrays.
+                if (t.kind == TokenKind.AT && i + 1 < to && toks[i + 1].kind == TokenKind.LPAREN) {
+                    int close_p = find_matching (i + 1, TokenKind.LPAREN, TokenKind.RPAREN);
+                    if (close_p > i + 2 && close_p + 1 < to && toks[close_p + 1].kind == TokenKind.LBRACE) {
+                        int eq = -1;
+                        for (int k = i + 2; k < close_p; k++) {
+                            if (toks[k].kind == TokenKind.ASSIGN) { eq = k; break; }
+                        }
+                        if (eq >= i + 4 && toks[eq - 1].kind == TokenKind.IDENTIFIER) {
+                            string vname = toks[eq - 1].text;
+                            bool is_arr = (eq - 3 >= i + 2 && toks[eq - 3].kind == TokenKind.LBRACKET
+                                           && toks[eq - 2].kind == TokenKind.RBRACKET);
+                            int type_end = is_arr ? (eq - 3) : (eq - 1);
+                            var tsb = new StrBuilder ();
+                            for (int k = i + 2; k < type_end; k++) {
+                                if (k > i + 2 && toks[k].kind != TokenKind.DOT && toks[k - 1].kind != TokenKind.DOT)
+                                    tsb.append (" ");
+                                tsb.append (tok_raw (toks[k]));
+                            }
+                            string elem_t = tsb.str.strip ();
+                            int comma = -1;
+                            int c_pd = 0, c_bd = 0;
+                            for (int k = eq + 1; k < close_p; k++) {
+                                if (toks[k].kind == TokenKind.LPAREN) c_pd++;
+                                else if (toks[k].kind == TokenKind.RPAREN) c_pd--;
+                                else if (toks[k].kind == TokenKind.LBRACKET) c_bd++;
+                                else if (toks[k].kind == TokenKind.RBRACKET) c_bd--;
+                                else if (toks[k].kind == TokenKind.COMMA && c_pd == 0 && c_bd == 0) {
+                                    comma = k;
+                                    break;
+                                }
+                            }
+                            int src_end = (comma >= 0) ? comma : close_p;
+                            var s_sb = new StrBuilder ();
+                            emit_range (s_sb, eq + 1, src_end);
+                            string src_s = s_sb.str.strip ();
+                            string off_s = "0";
+                            if (comma >= 0) {
+                                var o_sb = new StrBuilder ();
+                                emit_range (o_sb, comma + 1, close_p);
+                                off_s = o_sb.str.strip ();
+                            }
+                            string src_elem_t = "uint8";
+                            if (src_end == eq + 2 && toks[eq + 1].kind == TokenKind.IDENTIFIER) {
+                                string? looked = arr_elem_types.lookup (toks[eq + 1].text);
+                                if (looked != null && looked != "")
+                                    src_elem_t = looked;
+                            }
+                            int close_b = find_matching (close_p + 1, TokenKind.LBRACE, TokenKind.RBRACE);
+                            int id = tmp_id++;
+                            sb.append ("{\n");
+                            sb.append (@"    unowned var _pv_src_$(id) = $(src_s);\n");
+                            sb.append (@"    int _pv_off_$(id) = $(off_s);\n");
+                            sb.append (@"    uint8* _pv_raw_$(id) = (uint8*) _pv_src_$(id) + _pv_off_$(id);\n");
+                            if (is_arr) {
+                                sb.append (@"    int _pv_avail_$(id) = _pv_src_$(id).length * (int) sizeof ($(src_elem_t)) - _pv_off_$(id);\n");
+                                sb.append (@"    if (_pv_avail_$(id) < 0) _pv_avail_$(id) = 0;\n");
+                                sb.append (@"    unowned $(elem_t)[] $(vname) = ($(elem_t)[]) _pv_raw_$(id);\n");
+                                sb.append (@"    $(vname).length = _pv_avail_$(id) / (int) sizeof ($(elem_t));\n");
+                                arr_elem_types.set (vname, elem_t);
+                            } else {
+                                sb.append (@"    $(elem_t)* $(vname) = ($(elem_t)*) _pv_raw_$(id);\n");
+                                view_ptr_vars.set (vname, true);
+                            }
+                            emit_range_ex (sb, close_p + 2, close_b, defer_stack, defer_err_stack, brace_is_init);
+                            if (!is_arr)
+                                view_ptr_vars.remove (vname);
+                            sb.append ("\n}\n");
+                            i = close_b + 1;
+                            continue;
+                        }
+                    }
+                }
+
+                if (t.kind == TokenKind.IDENTIFIER && view_ptr_vars.contains (t.text)
+                    && i + 1 < to && toks[i + 1].kind == TokenKind.DOT) {
+                    sb.append (t.text);
+                    sb.append ("->");
+                    i += 2;
                     continue;
                 }
 

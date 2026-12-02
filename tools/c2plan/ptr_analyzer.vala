@@ -302,7 +302,11 @@ namespace C2Plan {
                 return root_ident (((ExprIndex) e).array);
             if (e is ExprBinary) {
                 var b = (ExprBinary) e;
-                if (b.op == "+" || b.op == "-")
+                if (b.op == "+") {
+                    string? l = root_ident (b.left);
+                    return (l != null) ? l : root_ident (b.right);
+                }
+                if (b.op == "-")
                     return root_ident (b.left);
             }
             return null;

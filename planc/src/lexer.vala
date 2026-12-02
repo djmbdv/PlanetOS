@@ -63,6 +63,7 @@ namespace Planc {
         NE,          // !=
         ANDAND,      // &&
         OROR,        // ||
+        AT,          // @
         EOF
     }
 
@@ -502,6 +503,12 @@ namespace Planc {
                         is_escaped = true
                     };
                 }
+                advance ();
+                return Token () {
+                    kind = TokenKind.AT,
+                    text = "@",
+                    line = l, column = c
+                };
             }
 
             // Multi-character operators first: <<= >>= == => != <= >= << >> && || ++ -- += -= *= /= %= &= |= ^=

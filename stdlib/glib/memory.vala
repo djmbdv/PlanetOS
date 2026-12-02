@@ -276,6 +276,48 @@ namespace GLib {
     ")]
     private extern int __mem_peek64 (int addr);
 
+    [AsmBody(@"
+        add $16, %rdi
+        mov %rdi, %rax
+        ret
+    ")]
+    private extern int __mem_i16_arr_data (int16[] a);
+
+    [AsmBody(@"
+        add $16, %rdi
+        mov %rdi, %rax
+        ret
+    ")]
+    private extern int __mem_u16_arr_data (uint16[] a);
+
+    [AsmBody(@"
+        add $16, %rdi
+        mov %rdi, %rax
+        ret
+    ")]
+    private extern int __mem_u32_arr_data (uint32[] a);
+
+    [AsmBody(@"
+        add $16, %rdi
+        mov %rdi, %rax
+        ret
+    ")]
+    private extern int __mem_i64_arr_data (int64[] a);
+
+    [AsmBody(@"
+        add $16, %rdi
+        mov %rdi, %rax
+        ret
+    ")]
+    private extern int __mem_u64_arr_data (uint64[] a);
+
+    [AsmBody(@"
+        add $16, %rdi
+        mov %rdi, %rax
+        ret
+    ")]
+    private extern int __mem_f32_arr_data (float[] a);
+
     /**
      * Raw memory operations and page-backed allocator (GLib.Memory).
      */
@@ -305,10 +347,7 @@ namespace GLib {
         public static void copy (int dest, int src, size_t n) {
             if (dest == 0 || src == 0 || n == 0 || dest == src)
                 return;
-            if (avx2_available ())
-                __mem_copy_avx2 (dest, src, n);
-            else
-                __mem_copy_scalar (dest, src, n);
+            __mem_copy_avx2 (dest, src, n);
         }
 
 #if PLANC
@@ -318,17 +357,10 @@ namespace GLib {
             if (dest == 0 || src == 0 || n == 0 || dest == src)
                 return;
             bool up = dest > src && (uint64) dest < (uint64) src + (uint64) n;
-            if (avx2_available ()) {
-                if (up)
-                    __mem_copy_back (dest, src, n);
-                else
-                    __mem_copy_avx2 (dest, src, n);
-            } else {
-                if (up)
-                    __mem_copy_back_scalar (dest, src, n);
-                else
-                    __mem_copy_scalar (dest, src, n);
-            }
+            if (up)
+                __mem_copy_back (dest, src, n);
+            else
+                __mem_copy_avx2 (dest, src, n);
         }
 
         // Raw 64-bit helpers used by Aligned and other allocators.
@@ -350,14 +382,12 @@ namespace GLib {
 
 #if PLANC
         [NoAlloc]
+        [AlwaysInline]
 #endif
         public static void set (int dest, int val, size_t n) {
             if (dest == 0 || n == 0)
                 return;
-            if (avx2_available ())
-                __mem_set_avx2 (dest, val, n);
-            else
-                __mem_set_scalar (dest, val, n);
+            __mem_set_avx2 (dest, val, n);
         }
 
 #if PLANC
@@ -558,6 +588,166 @@ namespace GLib {
             var tmp = new uint8[(int) n];
             copy_bytes (tmp, 0, buf, off, n);
             return __planc_host_bytes_to_str (tmp, (int) n);
+        }
+
+        public static int16[]? bytes_to_i16_arr (uint8[]? buf, size_t off = 0) {
+            if (buf == null) return null;
+            uint8[] b = (!) buf;
+            if (off >= (size_t) b.length) return new int16[0];
+            int n = (b.length - (int) off) / 2;
+            var res = new int16[n];
+            if (n > 0)
+                copy (__mem_i16_arr_data (res), Sys.byte_arr_addr (b) + (int) off, (size_t) (n * 2));
+            return res;
+        }
+
+        public static uint16[]? bytes_to_u16_arr (uint8[]? buf, size_t off = 0) {
+            if (buf == null) return null;
+            uint8[] b = (!) buf;
+            if (off >= (size_t) b.length) return new uint16[0];
+            int n = (b.length - (int) off) / 2;
+            var res = new uint16[n];
+            if (n > 0)
+                copy (__mem_u16_arr_data (res), Sys.byte_arr_addr (b) + (int) off, (size_t) (n * 2));
+            return res;
+        }
+
+        public static int[]? bytes_to_i32_arr (uint8[]? buf, size_t off = 0) {
+            if (buf == null) return null;
+            uint8[] b = (!) buf;
+            if (off >= (size_t) b.length) return new int[0];
+            int n = (b.length - (int) off) / 4;
+            var res = new int[n];
+            if (n > 0)
+                copy (Sys.int_arr_addr (res), Sys.byte_arr_addr (b) + (int) off, (size_t) (n * 4));
+            return res;
+        }
+
+        public static uint32[]? bytes_to_u32_arr (uint8[]? buf, size_t off = 0) {
+            if (buf == null) return null;
+            uint8[] b = (!) buf;
+            if (off >= (size_t) b.length) return new uint32[0];
+            int n = (b.length - (int) off) / 4;
+            var res = new uint32[n];
+            if (n > 0)
+                copy (__mem_u32_arr_data (res), Sys.byte_arr_addr (b) + (int) off, (size_t) (n * 4));
+            return res;
+        }
+
+        public static int64[]? bytes_to_i64_arr (uint8[]? buf, size_t off = 0) {
+            if (buf == null) return null;
+            uint8[] b = (!) buf;
+            if (off >= (size_t) b.length) return new int64[0];
+            int n = (b.length - (int) off) / 8;
+            var res = new int64[n];
+            if (n > 0)
+                copy (__mem_i64_arr_data (res), Sys.byte_arr_addr (b) + (int) off, (size_t) (n * 8));
+            return res;
+        }
+
+        public static uint64[]? bytes_to_u64_arr (uint8[]? buf, size_t off = 0) {
+            if (buf == null) return null;
+            uint8[] b = (!) buf;
+            if (off >= (size_t) b.length) return new uint64[0];
+            int n = (b.length - (int) off) / 8;
+            var res = new uint64[n];
+            if (n > 0)
+                copy (__mem_u64_arr_data (res), Sys.byte_arr_addr (b) + (int) off, (size_t) (n * 8));
+            return res;
+        }
+
+        public static float[]? bytes_to_f32_arr (uint8[]? buf, size_t off = 0) {
+            if (buf == null) return null;
+            uint8[] b = (!) buf;
+            if (off >= (size_t) b.length) return new float[0];
+            int n = (b.length - (int) off) / 4;
+            var res = new float[n];
+            if (n > 0)
+                copy (__mem_f32_arr_data (res), Sys.byte_arr_addr (b) + (int) off, (size_t) (n * 4));
+            return res;
+        }
+
+        public static double[]? bytes_to_f64_arr (uint8[]? buf, size_t off = 0) {
+            if (buf == null) return null;
+            uint8[] b = (!) buf;
+            if (off >= (size_t) b.length) return new double[0];
+            int n = (b.length - (int) off) / 8;
+            var res = new double[n];
+            if (n > 0)
+                copy (Sys.double_arr_addr (res), Sys.byte_arr_addr (b) + (int) off, (size_t) (n * 8));
+            return res;
+        }
+
+        public static uint8[]? i16_arr_to_bytes (int16[]? a) {
+            if (a == null) return null;
+            int16[] av = (!) a;
+            var res = new uint8[av.length * 2];
+            if (av.length > 0)
+                copy (Sys.byte_arr_addr (res), __mem_i16_arr_data (av), (size_t) (av.length * 2));
+            return res;
+        }
+
+        public static uint8[]? u16_arr_to_bytes (uint16[]? a) {
+            if (a == null) return null;
+            uint16[] av = (!) a;
+            var res = new uint8[av.length * 2];
+            if (av.length > 0)
+                copy (Sys.byte_arr_addr (res), __mem_u16_arr_data (av), (size_t) (av.length * 2));
+            return res;
+        }
+
+        public static uint8[]? i32_arr_to_bytes (int[]? a) {
+            if (a == null) return null;
+            int[] av = (!) a;
+            var res = new uint8[av.length * 4];
+            if (av.length > 0)
+                copy (Sys.byte_arr_addr (res), Sys.int_arr_addr (av), (size_t) (av.length * 4));
+            return res;
+        }
+
+        public static uint8[]? u32_arr_to_bytes (uint32[]? a) {
+            if (a == null) return null;
+            uint32[] av = (!) a;
+            var res = new uint8[av.length * 4];
+            if (av.length > 0)
+                copy (Sys.byte_arr_addr (res), __mem_u32_arr_data (av), (size_t) (av.length * 4));
+            return res;
+        }
+
+        public static uint8[]? i64_arr_to_bytes (int64[]? a) {
+            if (a == null) return null;
+            int64[] av = (!) a;
+            var res = new uint8[av.length * 8];
+            if (av.length > 0)
+                copy (Sys.byte_arr_addr (res), __mem_i64_arr_data (av), (size_t) (av.length * 8));
+            return res;
+        }
+
+        public static uint8[]? u64_arr_to_bytes (uint64[]? a) {
+            if (a == null) return null;
+            uint64[] av = (!) a;
+            var res = new uint8[av.length * 8];
+            if (av.length > 0)
+                copy (Sys.byte_arr_addr (res), __mem_u64_arr_data (av), (size_t) (av.length * 8));
+            return res;
+        }
+
+        public static uint8[]? f32_arr_to_bytes (float[]? a) {
+            if (a == null) return null;
+            float[] av = (!) a;
+            var res = new uint8[av.length * 4];
+            if (av.length > 0)
+                copy (Sys.byte_arr_addr (res), __mem_f32_arr_data (av), (size_t) (av.length * 4));
+            return res;
+        }
+
+        public static uint8[]? f64_arr_to_bytes (double[]? a) {
+            if (a == null) return null;
+            double[] av = (!) a;
+            var res = new uint8[av.length * 8];
+            if (av.length > 0)
+                copy (Sys.byte_arr_addr (res), Sys.double_arr_addr (av), (size_t) (av.length * 8));
+            return res;
         }
     }
 }

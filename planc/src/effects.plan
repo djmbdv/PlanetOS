@@ -196,6 +196,10 @@ namespace Planc {
             if (s is LockStatement) {
                 return collect_stmt (((LockStatement) s).body, mod, ref_out_writes);
             }
+            if (s is ViewStatement) {
+                var vs = (ViewStatement) s;
+                return collect_stmt (vs.body, mod, ref_out_writes);
+            }
             if (s is ThrowStatement) {
                 return collect_expr (((ThrowStatement) s).message, mod, ref_out_writes);
             }
@@ -425,6 +429,12 @@ namespace Planc {
                 var lk = (LockStatement) s;
                 return collect_reads_expr (lk.target, reads)
                     && collect_reads_stmt (lk.body, reads);
+            }
+            if (s is ViewStatement) {
+                var vs = (ViewStatement) s;
+                return collect_reads_expr (vs.source_expr, reads)
+                    && (vs.offset_expr == null || collect_reads_expr ((Expr) vs.offset_expr, reads))
+                    && collect_reads_stmt (vs.body, reads);
             }
             if (s is DeferStatement) return collect_reads_stmt (((DeferStatement) s).body, reads);
             if (s is CtorChainStatement) {

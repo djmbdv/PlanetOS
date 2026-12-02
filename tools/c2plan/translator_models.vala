@@ -61,6 +61,7 @@ namespace C2Plan {
     public class GotoPlan : Object {
         public string label;
         public string flag_name;
+        public int state_id = 0;
         public bool is_general = false;
         public int target_idx = -1;
         public StmtIf? hoisted_if = null;

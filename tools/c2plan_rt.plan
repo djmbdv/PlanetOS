@@ -72,11 +72,11 @@ public string c_hex (uint64 v, bool upper) {
 
 public uint64 c_ptr_u64 (uint8[]? a) {
     if (a == null) return 0;
-    return (uint64) (uintptr.from_pointer ((void*) ((!) a)) + (uintptr) 16);
+    return (uint64) Planet.Sys.byte_arr_addr ((!) a);
 }
 
 private int __c2v_arr_addr (uint8[] a) {
-    return (int) c_ptr_u64 (a);
+    return Planet.Sys.byte_arr_addr (a);
 }
 
 public string c_bytes_to_str (uint8[]? buf, int off = 0) {
@@ -94,13 +94,7 @@ public string c_bytes_to_str (uint8[]? buf, int off = 0) {
 }
 
 public int c_strlen_bytes (uint8[]? buf, int off = 0) {
-    if (buf == null || off >= ((!) buf).length)
-        return 0;
-    int start = (off < 0) ? 0 : off;
-    int i = start;
-    while (i < ((!) buf).length && ((!) buf)[i] != 0)
-        i++;
-    return i - start;
+    return (int) GLib.Memory.c_strlen (buf, (size_t) (off < 0 ? 0 : off));
 }
 
 public int c_strcmp_bytes (uint8[]? a, int a_off, uint8[]? b, int b_off) {
@@ -135,72 +129,44 @@ public void c_memmove (uint8[]? dst, uint8[]? src, size_t n) {
 
 // Offset forms: copying from `buf + off` must not slice the buffer, which
 // would copy its whole tail before the memcpy even starts.
-public void c_memcpy_off (uint8[] dst, int doff, uint8[] src, int soff, size_t n) {
+public void c_memcpy_off (uint8[]? dst, int doff, uint8[]? src, int soff, size_t n) {
+    if (dst == null || src == null) return;
+    uint8[] dv = (!) dst;
+    uint8[] sv = (!) src;
     int limit = (int) n;
     if (doff < 0) { limit += doff; doff = 0; }
     if (soff < 0) { limit += soff; soff = 0; }
     if (limit <= 0) return;
-    if (doff + limit > dst.length) limit = dst.length - doff;
-    if (soff + limit > src.length) limit = src.length - soff;
+    if (doff + limit > dv.length) limit = dv.length - doff;
+    if (soff + limit > sv.length) limit = sv.length - soff;
     if (limit <= 0) return;
-#if PLANC
-    GLib.Memory.copy (__c2v_arr_addr (dst) + doff, __c2v_arr_addr (src) + soff, (size_t) limit);
-#else
-    for (int i = 0; i < limit; i++)
-        dst[doff + i] = src[soff + i];
-#endif
+    GLib.Memory.copy (__c2v_arr_addr (dv) + doff, __c2v_arr_addr (sv) + soff, (size_t) limit);
 }
 
-public void c_memmove_off (uint8[] dst, int doff, uint8[] src, int soff, size_t n) {
+public void c_memmove_off (uint8[]? dst, int doff, uint8[]? src, int soff, size_t n) {
+    if (dst == null || src == null) return;
+    uint8[] dv = (!) dst;
+    uint8[] sv = (!) src;
     int limit = (int) n;
     if (doff < 0) { limit += doff; doff = 0; }
     if (soff < 0) { limit += soff; soff = 0; }
     if (limit <= 0) return;
-    if (doff + limit > dst.length) limit = dst.length - doff;
-    if (soff + limit > src.length) limit = src.length - soff;
+    if (doff + limit > dv.length) limit = dv.length - doff;
+    if (soff + limit > sv.length) limit = sv.length - soff;
     if (limit <= 0) return;
-#if PLANC
-    GLib.Memory.move (__c2v_arr_addr (dst) + doff, __c2v_arr_addr (src) + soff, (size_t) limit);
-#else
-    // glib-2.0's Memory.move takes void*, so stage the source for the overlap.
-    var tmp = new uint8[limit];
-    for (int i = 0; i < limit; i++)
-        tmp[i] = src[soff + i];
-    for (int i = 0; i < limit; i++)
-        dst[doff + i] = tmp[i];
-#endif
+    GLib.Memory.move (__c2v_arr_addr (dv) + doff, __c2v_arr_addr (sv) + soff, (size_t) limit);
 }
 
-public void c_memset (uint8[] dst, int c, size_t n) {
-    int limit = (int) n;
-    if (limit <= 0) return;
-    if (limit > dst.length) limit = dst.length;
-    if (limit <= 0) return;
-#if PLANC
-    GLib.Memory.set (__c2v_arr_addr (dst), c, (size_t) limit);
-#else
-    for (int i = 0; i < limit; i++)
-        dst[i] = (uint8) c;
-#endif
+public void c_memset (uint8[]? dst, int c, size_t n) {
+    if (dst == null) return;
+    GLib.Memory.set_bytes ((!) dst, 0, (uint8) c, n);
 }
 
-public int c_memcmp (uint8[] a, uint8[] b, size_t n) {
-    int limit = (int) n;
-    if (limit <= 0) return 0;
-    if (limit > a.length) limit = a.length;
-    if (limit > b.length) limit = b.length;
-    if (limit <= 0) return 0;
-#if PLANC
-    int diff = GLib.Memory.cmp (__c2v_arr_addr (a), __c2v_arr_addr (b), (size_t) limit);
+public int c_memcmp (uint8[]? a, uint8[]? b, size_t n) {
+    if (a == null || b == null) return 0;
+    int diff = GLib.Memory.cmp_bytes ((!) a, 0, (!) b, 0, n);
     if (diff == 0) return 0;
     return (diff < 0) ? -1 : 1;
-#else
-    for (int i = 0; i < limit; i++) {
-        if (a[i] != b[i])
-            return (a[i] < b[i]) ? -1 : 1;
-    }
-    return 0;
-#endif
 }
 
 public uint8[] c_realloc_u8 (uint8[]? old, size_t new_len) {
@@ -208,56 +174,44 @@ public uint8[] c_realloc_u8 (uint8[]? old, size_t new_len) {
     var res = new uint8[n];
     if (old != null) {
         int copy_n = (old.length < n) ? old.length : n;
-        for (int i = 0; i < copy_n; i++)
-            res[i] = old[i];
+        if (copy_n > 0)
+            GLib.Memory.copy (__c2v_arr_addr (res), __c2v_arr_addr ((!) old), (size_t) copy_n);
     }
     return res;
 }
 
 public int c_ctz32 (uint32 v) {
     if (v == 0) return 32;
-    int n = 0;
-    uint32 x = v;
-    while ((x & 1u) == 0u) { n++; x >>= 1; }
-    return n;
+    return GLib.Bit.nth_lsf ((ulong) v, -1);
 }
 
 public int c_ctz64 (uint64 v) {
     if (v == 0) return 64;
-    int n = 0;
-    uint64 x = v;
-    while ((x & 1UL) == 0UL) { n++; x >>= 1; }
-    return n;
+    return GLib.Bit.nth_lsf ((ulong) v, -1);
 }
 
 public int c_clz32 (uint32 v) {
     if (v == 0) return 32;
-    int n = 0;
-    uint32 x = v;
-    while ((x & 0x80000000u) == 0u) { n++; x <<= 1; }
-    return n;
+    return 31 - GLib.Bit.nth_msf ((ulong) v, 32);
 }
 
 public int c_clz64 (uint64 v) {
     if (v == 0) return 64;
-    int n = 0;
-    uint64 x = v;
-    while ((x & ((uint64) 1 << 63)) == 0UL) { n++; x <<= 1; }
-    return n;
+    return 63 - GLib.Bit.nth_msf ((ulong) v, -1);
 }
 
 public int c_popcount32 (uint32 v) {
-    int n = 0;
-    uint32 x = v;
-    while (x != 0u) { n += (int) (x & 1u); x >>= 1; }
-    return n;
+    uint32 x = v - ((v >> 1) & 0x55555555u);
+    x = (x & 0x33333333u) + ((x >> 2) & 0x33333333u);
+    x = (x + (x >> 4)) & 0x0F0F0F0Fu;
+    return (int) ((x * 0x01010101u) >> 24);
 }
 
 public int c_popcount64 (uint64 v) {
-    int n = 0;
-    uint64 x = v;
-    while (x != 0UL) { n += (int) (x & 1UL); x >>= 1; }
-    return n;
+    uint64 x = v - ((v >> 1) & 0x5555555555555555UL);
+    x = (x & 0x3333333333333333UL) + ((x >> 2) & 0x3333333333333333UL);
+    x = (x + (x >> 4)) & 0x0F0F0F0F0F0F0F0FUL;
+    return (int) ((x * 0x0101010101010101UL) >> 56);
 }
 
 public uint16 c_bswap16 (uint16 v) {
@@ -305,21 +259,15 @@ public double c_fabs (double x) {
 }
 
 public double c_trunc (double x) {
-    return (double) ((int64) x);
+    return Math.trunc (x);
 }
 
 public double c_floor (double x) {
-    int64 t = (int64) x;
-    if ((double) t > x)
-        t--;
-    return (double) t;
+    return Math.floor (x);
 }
 
 public double c_ceil (double x) {
-    int64 t = (int64) x;
-    if ((double) t < x)
-        t++;
-    return (double) t;
+    return Math.ceil (x);
 }
 
 public int c_putchar (int ch) {
@@ -400,13 +348,14 @@ public string c_str_add (string s, int off) {
     return s.substring (off);
 }
 
-public uint8[] c_bytes_add (uint8[] b, int off) {
-    if (off <= 0) return b;
-    if (off >= b.length) return new uint8[0];
-    int n = b.length - off;
+public uint8[]? c_bytes_add (uint8[]? b, int off) {
+    if (b == null) return null;
+    uint8[] bv = (!) b;
+    if (off <= 0) return bv;
+    if (off >= bv.length) return new uint8[0];
+    int n = bv.length - off;
     uint8[] out_b = new uint8[n];
-    for (int i = 0; i < n; i++)
-        out_b[i] = b[off + i];
+    GLib.Memory.copy (__c2v_arr_addr (out_b), __c2v_arr_addr (bv) + off, (size_t) n);
     return out_b;
 }
 
@@ -424,8 +373,8 @@ public uint8[] c_str_to_bytes (string? s) {
 public uint8[] c_strcpy_buf (uint8[] dst, string src) {
     int n = src.length;
     if (n >= dst.length) n = dst.length > 0 ? dst.length - 1 : 0;
-    for (int i = 0; i < n; i++)
-        dst[i] = src[i];
+    if (n > 0)
+        GLib.Memory.copy_bytes (dst, 0, src.data, 0, (size_t) n);
     if (dst.length > 0) dst[n] = 0;
     return dst;
 }
@@ -433,27 +382,22 @@ public uint8[] c_strcpy_buf (uint8[] dst, string src) {
 public uint8[] c_strncpy_buf (uint8[] dst, string src, size_t max_n) {
     int lim = (int) max_n;
     if (lim > dst.length) lim = dst.length;
-    int i = 0;
-    while (i < lim && i < src.length) {
-        dst[i] = src[i];
-        i++;
-    }
-    while (i < lim) {
-        dst[i] = 0;
-        i++;
-    }
+    if (lim <= 0) return dst;
+    int copy_n = (src.length < lim) ? src.length : lim;
+    if (copy_n > 0)
+        GLib.Memory.copy_bytes (dst, 0, src.data, 0, (size_t) copy_n);
+    if (lim > copy_n)
+        GLib.Memory.set_bytes (dst, (size_t) copy_n, 0, (size_t) (lim - copy_n));
     return dst;
 }
 
 public uint8[] c_strcat_buf (uint8[] dst, string src) {
-    int pos = 0;
-    while (pos < dst.length && dst[pos] != 0)
-        pos++;
+    int pos = c_strlen_bytes (dst, 0);
     int n = src.length;
     if (pos + n >= dst.length)
         n = (dst.length - 1 > pos) ? (dst.length - 1 - pos) : 0;
-    for (int i = 0; i < n; i++)
-        dst[pos + i] = src[i];
+    if (n > 0)
+        GLib.Memory.copy_bytes (dst, (size_t) pos, src.data, 0, (size_t) n);
     if (pos + n < dst.length)
         dst[pos + n] = 0;
     return dst;
@@ -496,8 +440,8 @@ public class C2VArena {
             int ncap = buf.length * 2;
             while (ncap < need) ncap *= 2;
             uint8[] nbuf = new uint8[ncap];
-            for (int i = 0; i < used; i++)
-                nbuf[i] = buf[i];
+            if (used > 0)
+                GLib.Memory.copy (__c2v_arr_addr (nbuf), __c2v_arr_addr (buf), (size_t) used);
             buf = nbuf;
         }
         used = need;
@@ -548,7 +492,7 @@ public class C2VArena {
     }
 
     public uint8[] slice (int off) {
-        return c_bytes_add (buf, off);
+        return (!) c_bytes_add (buf, off);
     }
 
     public C2VPtr alloc_ptr (int bytes, int align = 8) {
@@ -649,7 +593,7 @@ public class C2VPtr : Object {
             return new uint8[0];
         if (offset <= 0)
             return (!) data;
-        return c_bytes_add ((!) data, offset);
+        return (!) c_bytes_add ((!) data, offset);
     }
 }
 
@@ -820,12 +764,13 @@ public uint64 c_u_get_u64 (uint8[] data, int nbytes) {
     return v;
 }
 
-public void c_u_set_u64 (uint8[] data, int nbytes, uint64 val) {
-    if (nbytes <= 0)
+public void c_u_set_u64 (uint8[]? data, int nbytes, uint64 val) {
+    if (data == null || nbytes <= 0)
         return;
-    int lim = (nbytes < data.length) ? nbytes : data.length;
+    uint8[] dv = (!) data;
+    int lim = (nbytes < dv.length) ? nbytes : dv.length;
     for (int i = 0; i < lim; i++)
-        data[i] = (uint8) ((val >> (i * 8)) & 0xff);
+        dv[i] = (uint8) ((val >> (i * 8)) & 0xff);
 }
 
 public uint16 c_u_get_u16 (uint8[] data) {
@@ -1213,3 +1158,21 @@ public bool c_s_isreg (int m) {
 public int c_getpid () {
     return 1;
 }
+
+public int16[]? c_bytes_to_i16_arr (uint8[]? buf) { return GLib.Memory.bytes_to_i16_arr (buf); }
+public uint16[]? c_bytes_to_u16_arr (uint8[]? buf) { return GLib.Memory.bytes_to_u16_arr (buf); }
+public int[]? c_bytes_to_i32_arr (uint8[]? buf) { return GLib.Memory.bytes_to_i32_arr (buf); }
+public uint32[]? c_bytes_to_u32_arr (uint8[]? buf) { return GLib.Memory.bytes_to_u32_arr (buf); }
+public int64[]? c_bytes_to_i64_arr (uint8[]? buf) { return GLib.Memory.bytes_to_i64_arr (buf); }
+public uint64[]? c_bytes_to_u64_arr (uint8[]? buf) { return GLib.Memory.bytes_to_u64_arr (buf); }
+public float[]? c_bytes_to_f32_arr (uint8[]? buf) { return GLib.Memory.bytes_to_f32_arr (buf); }
+public double[]? c_bytes_to_f64_arr (uint8[]? buf) { return GLib.Memory.bytes_to_f64_arr (buf); }
+
+public uint8[]? c_i16_arr_to_bytes (int16[]? a) { return GLib.Memory.i16_arr_to_bytes (a); }
+public uint8[]? c_u16_arr_to_bytes (uint16[]? a) { return GLib.Memory.u16_arr_to_bytes (a); }
+public uint8[]? c_i32_arr_to_bytes (int[]? a) { return GLib.Memory.i32_arr_to_bytes (a); }
+public uint8[]? c_u32_arr_to_bytes (uint32[]? a) { return GLib.Memory.u32_arr_to_bytes (a); }
+public uint8[]? c_i64_arr_to_bytes (int64[]? a) { return GLib.Memory.i64_arr_to_bytes (a); }
+public uint8[]? c_u64_arr_to_bytes (uint64[]? a) { return GLib.Memory.u64_arr_to_bytes (a); }
+public uint8[]? c_f32_arr_to_bytes (float[]? a) { return GLib.Memory.f32_arr_to_bytes (a); }
+public uint8[]? c_f64_arr_to_bytes (double[]? a) { return GLib.Memory.f64_arr_to_bytes (a); }

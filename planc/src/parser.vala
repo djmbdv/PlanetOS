@@ -3831,6 +3831,43 @@ namespace Planc {
                 return b;
             }
 
+            if (current.kind == TokenKind.AT) {
+                var l = current.line;
+                var c = current.column;
+                advance ();
+                expect (TokenKind.LPAREN, "'('");
+                ValaType vt;
+                string vtn;
+                if (!parse_type_with_ns (out vt, out vtn))
+                    throw new ParseError.UNEXPECTED_TOKEN (@"expected type in '@' view at $(current.line):$(current.column)");
+                parse_type_suffix (ref vt, ref vtn);
+                bool is_arr = (vt == ValaType.ARRAY);
+                if (current.kind != TokenKind.IDENTIFIER || is_tok_reserved (current))
+                    throw new ParseError.UNEXPECTED_TOKEN (@"expected identifier in '@' view at $(current.line):$(current.column)");
+                string vname = current.text;
+                advance ();
+                expect (TokenKind.ASSIGN, "'='");
+                var src = parse_expr ();
+                Expr? off = null;
+                if (current.kind == TokenKind.COMMA) {
+                    advance ();
+                    off = parse_expr ();
+                }
+                expect (TokenKind.RPAREN, "')'");
+                var body = parse_statement ();
+                return new ViewStatement () {
+                    target_type = vt,
+                    target_type_name = vtn,
+                    target_is_array = is_arr,
+                    var_name = vname,
+                    source_expr = src,
+                    offset_expr = off,
+                    body = body,
+                    line = l,
+                    column = c
+                };
+            }
+
             if (current.kind == TokenKind.IDENTIFIER && !current.is_escaped) {
                 var l = current.line;
                 var c = current.column;

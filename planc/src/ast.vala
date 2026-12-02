@@ -443,6 +443,16 @@ namespace Planc {
         public Statement body { get; set; }
     }
 
+    public class ViewStatement : Statement {
+        public ValaType target_type { get; set; default = ValaType.INT; }
+        public string target_type_name { get; set; default = ""; }
+        public bool target_is_array { get; set; default = false; }
+        public string var_name { get; set; default = ""; }
+        public Expr source_expr { get; set; }
+        public Expr? offset_expr { get; set; default = null; }
+        public Statement body { get; set; }
+    }
+
     public class ForeachStatement : Statement {
         public ValaType elem_type { get; set; default = ValaType.INT; }
         public string elem_type_name { get; set; default = ""; }
@@ -1977,6 +1987,22 @@ namespace Planc {
                 return new BreakStatement () { line = s.line, column = s.column };
             if (s is ContinueStatement)
                 return new ContinueStatement () { line = s.line, column = s.column };
+            if (s is ViewStatement) {
+                var o = (ViewStatement) s;
+                var vt = o.target_type;
+                var vn = o.target_type_name;
+                substitute_type (ref vt, ref vn, tparams, targs, targ_names);
+                return new ViewStatement () {
+                    target_type = vt,
+                    target_type_name = vn,
+                    target_is_array = o.target_is_array,
+                    var_name = o.var_name,
+                    source_expr = clone_expr (o.source_expr, tparams, targs, targ_names),
+                    offset_expr = (o.offset_expr != null) ? clone_expr (o.offset_expr, tparams, targs, targ_names) : null,
+                    body = clone_stmt (o.body, tparams, targs, targ_names),
+                    line = o.line, column = o.column
+                };
+            }
             if (s is ForeachStatement) {
                 var o = (ForeachStatement) s;
                 var et = o.elem_type;

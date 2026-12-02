@@ -239,6 +239,9 @@ namespace Planc {
         private GenericArray<bool> local_is_unowned;
         private GenericArray<int> local_borrow_src;
         private GenericArray<bool> local_borrow_dead;
+        private GenericArray<int> local_view_len_slots;
+        private GenericArray<bool> local_is_view;
+        private GenericArray<int> local_pinned;
         private const int BORROW_TEMP = -2;
         private GenericArray<string> cg_bce_arrs = new GenericArray<string> ();
         private GenericArray<string> cg_bce_idxs = new GenericArray<string> ();
@@ -383,6 +386,9 @@ namespace Planc {
             local_is_unowned = new GenericArray<bool> ();
             local_borrow_src = new GenericArray<int> ();
             local_borrow_dead = new GenericArray<bool> ();
+            local_view_len_slots = new GenericArray<int> ();
+            local_is_view = new GenericArray<bool> ();
+            local_pinned = new GenericArray<int> ();
             break_labels = new GenericArray<Label> ();
             continue_labels = new GenericArray<Label> ();
             break_scope_marks = new GenericArray<int> ();
@@ -2636,6 +2642,8 @@ namespace Planc {
                 scan_weak_stmt (((ForeachStatement) s).body);
             } else if (s is LockStatement) {
                 scan_weak_stmt (((LockStatement) s).body);
+            } else if (s is ViewStatement) {
+                scan_weak_stmt (((ViewStatement) s).body);
             } else if (s is SwitchStatement) {
                 var sw = (SwitchStatement) s;
                 foreach (var sc in sw.cases) {
@@ -3372,6 +3380,9 @@ namespace Planc {
             local_is_unowned = new GenericArray<bool> ();
             local_borrow_src = new GenericArray<int> ();
             local_borrow_dead = new GenericArray<bool> ();
+            local_view_len_slots = new GenericArray<int> ();
+            local_is_view = new GenericArray<bool> ();
+            local_pinned = new GenericArray<int> ();
             local_unmanaged = new GenericArray<bool> ();
             local_by_ref = new GenericArray<bool> ();
             local_used = new GenericArray<bool> ();
@@ -4215,6 +4226,41 @@ namespace Planc {
             local_is_unowned.add (false);
             local_borrow_src.add (-1);
             local_borrow_dead.add (false);
+            local_view_len_slots.add (-1);
+            local_is_view.add (false);
+            local_pinned.add (0);
+        }
+
+        private int view_len_slot_of (Expr e) {
+            if (e is VarRef) {
+                int idx = lookup (((VarRef) e).name);
+                if (idx >= 0 && local_view_len_slots[idx] >= 0)
+                    return local_view_len_slots[idx];
+            }
+            return -1;
+        }
+
+        private void emit_bounds_check_target (Expr target, int line, int col) {
+            int vls = view_len_slot_of (target);
+            if (vls >= 0) {
+                emitter.push_rax ();
+                emitter.load_local (vls);
+                emitter.cmp_rax_rcx ();
+                emitter.pop_rax ();
+                emit_bounds_branch_at (BranchKind.JA, line, col);
+                return;
+            }
+            emitter.cmp_rcx_rax_len ();
+            emit_bounds_branch_at (BranchKind.JB, line, col);
+        }
+
+        private void reject_if_view_escape (Expr? e, int line, int col) throws SemanticError {
+            if (e != null && e is VarRef) {
+                int idx = lookup (((VarRef) e).name);
+                if (idx >= 0 && local_is_view[idx])
+                    throw new SemanticError.TYPE_MISMATCH (
+                        @"'@' view '$( ((VarRef) e).name )' cannot escape its scope at $line:$col");
+            }
         }
 
         private void emit_convert_to_weak () {
@@ -4775,6 +4821,12 @@ namespace Planc {
                 var l = (LockStatement) s;
                 return expr_writes_name (l.target, name) || stmt_writes_name (l.body, name);
             }
+            if (s is ViewStatement) {
+                var vs = (ViewStatement) s;
+                return expr_writes_name (vs.source_expr, name)
+                    || (vs.offset_expr != null && expr_writes_name ((Expr) vs.offset_expr, name))
+                    || stmt_writes_name (vs.body, name);
+            }
             if (s is ForeachStatement) {
                 var fe = (ForeachStatement) s;
                 if (fe.var_name == name) {
@@ -5126,6 +5178,15 @@ namespace Planc {
                 int saved = bound.length;
                 collect_unbound_names_stmt (ls.body, bound, out_names);
                 while (bound.length > saved) bound.remove_index (bound.length - 1);
+            } else if (s is ViewStatement) {
+                var vs = (ViewStatement) s;
+                collect_unbound_names_expr (vs.source_expr, bound, out_names);
+                if (vs.offset_expr != null)
+                    collect_unbound_names_expr ((Expr) vs.offset_expr, bound, out_names);
+                int saved = bound.length;
+                bound.add (vs.var_name);
+                collect_unbound_names_stmt (vs.body, bound, out_names);
+                while (bound.length > saved) bound.remove_index (bound.length - 1);
             } else if (s is DeferStatement) {
                 collect_unbound_names_stmt (((DeferStatement) s).body, bound, out_names);
             }
@@ -5274,6 +5335,12 @@ namespace Planc {
                 var ls = (LockStatement) s;
                 collect_lambda_caps_expr (ls.target, caps);
                 collect_lambda_caps_stmt (ls.body, caps);
+            } else if (s is ViewStatement) {
+                var vs = (ViewStatement) s;
+                collect_lambda_caps_expr (vs.source_expr, caps);
+                if (vs.offset_expr != null)
+                    collect_lambda_caps_expr ((Expr) vs.offset_expr, caps);
+                collect_lambda_caps_stmt (vs.body, caps);
             } else if (s is DeferStatement) {
                 collect_lambda_caps_stmt (((DeferStatement) s).body, caps);
             }
@@ -6253,6 +6320,23 @@ namespace Planc {
                 push_local (@"#lock_$(lock_mark)", ValaType.CLASS, strip_null (lk_tn), lk_slot, true);
                 prepare_stmt (lk.body, ref struct_temps, ref ref_temps);
                 deactivate_from (lock_mark);
+            } else if (s is ViewStatement) {
+                var vs = (ViewStatement) s;
+                prepare_expr (vs.source_expr, ref struct_temps, ref ref_temps);
+                if (vs.offset_expr != null)
+                    prepare_expr ((Expr) vs.offset_expr, ref struct_temps, ref ref_temps);
+                var view_mark = locals.length;
+                var v_slot = next_var_slot++;
+                if (vs.target_is_array) {
+                    push_local (vs.var_name, ValaType.ARRAY, vs.target_type_name, v_slot, true);
+                    var v_len_slot = next_var_slot++;
+                    local_view_len_slots[view_mark] = v_len_slot;
+                } else {
+                    push_local (vs.var_name, ValaType.STRUCT, strip_null (vs.target_type_name), v_slot, true, true);
+                }
+                local_is_view[view_mark] = true;
+                prepare_stmt (vs.body, ref struct_temps, ref ref_temps);
+                deactivate_from (view_mark);
             } else if (s is ExprStatement) {
                 prepare_expr (((ExprStatement) s).expr, ref struct_temps, ref ref_temps);
             } else if (s is BlockStatement) {
@@ -12697,8 +12781,7 @@ namespace Planc {
                     throw new SemanticError.TYPE_MISMATCH (
                         @"cannot pass a packed array element ($(strip_null (tt_name))) by ref or out at $(e.line):$(e.column)");
                 if (bounds_check) {
-                    emitter.cmp_rcx_rax_len ();
-                    emit_bounds_branch_at (BranchKind.JB, e.line, e.column);
+                    emit_bounds_check_target (ix.target, e.line, e.column);
                 }
                 emit_index_elem_addr (is_struct_elem (la_et, la_etn)
                     ? elem_stride_bytes (la_et, la_etn) : 8);
@@ -13131,6 +13214,7 @@ namespace Planc {
                             throw new SemanticError.RETURN_MISMATCH (
                                 @"void function '$(current.name)' cannot return a value at $(r.line):$(r.column)");
                         check_borrow_escape (r.value, r.line, r.column, "the return value");
+                        reject_if_view_escape (r.value, r.line, r.column);
                         coerce_byte_array_literal (r.value, current.return_type, current.return_type_name);
                         string rt_name = "";
                         var rt = expr_type_full (r.value, out rt_name);
@@ -13195,6 +13279,7 @@ namespace Planc {
                             throw new SemanticError.RETURN_MISMATCH (
                                 @"void function '$(current.name)' cannot return a value at $(r.line):$(r.column)");
                         check_borrow_escape (r.value, r.line, r.column, "the return value");
+                        reject_if_view_escape (r.value, r.line, r.column);
                         coerce_byte_array_literal (r.value, current.return_type, current.return_type_name);
                         string rt_name = "";
                         var rt = expr_type_full (r.value, out rt_name);
@@ -13457,6 +13542,13 @@ namespace Planc {
             } else if (s is AssignStatement) {
                 var a = (AssignStatement) s;
                 var idx = lookup (a.name);
+                reject_if_view_escape (a.value, a.line, a.column);
+                if (idx >= 0 && local_is_view[idx])
+                    throw new SemanticError.TYPE_MISMATCH (
+                        @"cannot reassign '@' view '$(a.name)' at $(a.line):$(a.column)");
+                if (idx >= 0 && local_pinned[idx] > 0)
+                    throw new SemanticError.TYPE_MISMATCH (
+                        @"cannot reassign pinned variable '$(a.name)' inside '@' view at $(a.line):$(a.column)");
                 if (idx < 0)
                     check_borrow_escape (a.value, a.line, a.column, @"global '$(a.name)'");
                 if (idx >= 0) {
@@ -13982,8 +14074,7 @@ namespace Planc {
                     }
                     emitter.load_rax_disp (16);
                 } else if (bounds_check && !cg_bce_is_safe (ia.target, ia.index)) {
-                    emitter.cmp_rcx_rax_len ();
-                    emit_bounds_branch_at (BranchKind.JB, ia.line, ia.column);
+                    emit_bounds_check_target (ia.target, ia.line, ia.column);
                 }
                 if (elem_kind != ElemLayout.SLOT) {
                     emit_index_elem_addr (packed_stride (elem_kind));
@@ -14018,6 +14109,132 @@ namespace Planc {
                 cleanup_expr_temps (lk.target);
                 unref_locals_from (lock_mark);
                 deactivate_from (lock_mark);
+            } else if (s is ViewStatement) {
+                var vs = (ViewStatement) s;
+                string st_name = "";
+                var st = expr_type_full (vs.source_expr, out st_name);
+                if (st != ValaType.ARRAY)
+                    throw new SemanticError.TYPE_MISMATCH (
+                        @"'@' view requires an array source, got $(type_label (st, st_name)) at $(vs.line):$(vs.column)");
+                if (is_2d_array_type (st_name))
+                    throw new SemanticError.TYPE_MISMATCH (
+                        @"'@' view does not support 2D arrays at $(vs.line):$(vs.column)");
+                ValaType src_et = ValaType.INT;
+                string src_etn = "";
+                parse_array_elem (st_name, out src_et, out src_etn);
+                if (is_ref_type (src_et) || (is_struct_elem (src_et, src_etn) && struct_has_string (program.find_struct (strip_null (src_etn)))))
+                    throw new SemanticError.TYPE_MISMATCH (
+                        @"'@' view source must be a POD array without references at $(vs.line):$(vs.column)");
+                int src_stride = elem_stride_bytes (src_et, src_etn);
+
+                ValaType dst_et = vs.target_type;
+                string dst_etn = vs.target_type_name;
+                if (vs.target_is_array) {
+                    if (is_2d_array_type (vs.target_type_name))
+                        throw new SemanticError.TYPE_MISMATCH (
+                            @"'@' view does not support 2D arrays at $(vs.line):$(vs.column)");
+                    parse_array_elem (vs.target_type_name, out dst_et, out dst_etn);
+                }
+                if (is_ref_type (dst_et) || dst_et == ValaType.ARRAY)
+                    throw new SemanticError.TYPE_MISMATCH (
+                        @"'@' view target must be a POD primitive or struct without references at $(vs.line):$(vs.column)");
+                if (dst_et == ValaType.STRUCT) {
+                    unowned var dst_sd = program.find_struct (strip_null (dst_etn));
+                    if (dst_sd == null)
+                        throw new SemanticError.TYPE_MISMATCH (
+                            @"unknown struct '$(dst_etn)' in '@' view at $(vs.line):$(vs.column)");
+                    if (struct_has_string (dst_sd))
+                        throw new SemanticError.TYPE_MISMATCH (
+                            @"'@' view struct '$(dst_sd.name)' cannot contain references at $(vs.line):$(vs.column)");
+                } else if (!vs.target_is_array) {
+                    throw new SemanticError.TYPE_MISMATCH (
+                        @"'@' view on a primitive type must be an array (e.g. '$(vs.target_type_name)[]') at $(vs.line):$(vs.column)");
+                }
+                int dst_stride = elem_stride_bytes (dst_et, dst_etn);
+
+                var view_mark = locals.length;
+                var src_slot = next_var_slot++;
+                var ptr_slot = next_var_slot++;
+                var len_slot = vs.target_is_array ? (next_var_slot++) : -1;
+
+                gen_expr (vs.source_expr);
+                emit_null_check_if_nullable_at (st, st_name, vs.line, vs.column);
+                emitter.store_local (src_slot);
+
+                // rax = avail_bytes = src.length * src_stride
+                emitter.load_rax_disp (8);
+                if (src_stride != 1)
+                    emitter.imul_rax_imm ((int32) src_stride);
+
+                if (vs.offset_expr != null) {
+                    string ot_name = "";
+                    var ot = expr_type_full ((Expr) vs.offset_expr, out ot_name);
+                    if (ot != ValaType.INT)
+                        throw new SemanticError.TYPE_MISMATCH (
+                            @"'@' view offset must be an integer at $(vs.line):$(vs.column)");
+                    emitter.push_rax ();
+                    push_depth++;
+                    gen_expr ((Expr) vs.offset_expr);
+                    emitter.mov_rcx_rax ();
+                    emitter.pop_rax ();
+                    push_depth--;
+                    // Require 0 <= offset <= avail_bytes (unsigned cmp)
+                    need_bounds_panic = true;
+                    emitter.cmp_rax_rcx ();
+                    emitter.branch (BranchKind.JB, bounds_panic_label);
+                    emitter.sub_rax_rcx ();
+                    // data_ptr = src_ptr + 16 + offset
+                    emitter.push_rax ();
+                    push_depth++;
+                    emitter.load_local (src_slot);
+                    emitter.add_rax_imm (16);
+                    emitter.add_rax_rcx ();
+                    if (vs.target_is_array)
+                        emitter.sub_rax_imm (16);
+                    emitter.store_local (ptr_slot);
+                    emitter.pop_rax ();
+                    push_depth--;
+                } else {
+                    emitter.push_rax ();
+                    push_depth++;
+                    emitter.load_local (src_slot);
+                    if (!vs.target_is_array)
+                        emitter.add_rax_imm (16);
+                    emitter.store_local (ptr_slot);
+                    emitter.pop_rax ();
+                    push_depth--;
+                }
+
+                if (vs.target_is_array) {
+                    if (dst_stride != 1) {
+                        emitter.cqo ();
+                        emitter.mov_rcx_imm ((uint64) dst_stride);
+                        emitter.div_rcx ();
+                    }
+                    emitter.store_local (len_slot);
+                    push_local (vs.var_name, ValaType.ARRAY, vs.target_type_name, ptr_slot, true);
+                    local_view_len_slots[view_mark] = len_slot;
+                } else {
+                    need_bounds_panic = true;
+                    emitter.mov_rcx_imm ((uint64) dst_stride);
+                    emitter.cmp_rax_rcx ();
+                    emitter.branch (BranchKind.JB, bounds_panic_label);
+                    push_local (vs.var_name, ValaType.STRUCT, strip_null (vs.target_type_name), ptr_slot, true, true);
+                }
+                local_is_view[view_mark] = true;
+
+                int pin_idx = -1;
+                if (vs.source_expr is VarRef)
+                    pin_idx = lookup (((VarRef) vs.source_expr).name);
+                if (pin_idx >= 0) local_pinned[pin_idx] = local_pinned[pin_idx] + 1;
+                gen_statement (vs.body);
+                if (pin_idx >= 0) local_pinned[pin_idx] = local_pinned[pin_idx] - 1;
+
+                cleanup_expr_temps (vs.source_expr);
+                if (vs.offset_expr != null)
+                    cleanup_expr_temps ((Expr) vs.offset_expr);
+                unref_locals_from (view_mark);
+                deactivate_from (view_mark);
             } else if (s is ExprStatement) {
                 var e = ((ExprStatement) s).expr;
                 if (e is CallExpr) {
@@ -16273,6 +16490,11 @@ namespace Planc {
                     return;
                 }
                 if (tt == ValaType.STRING || tt == ValaType.ARRAY) {
+                    int vls = view_len_slot_of (m.target);
+                    if (vls >= 0) {
+                        emitter.load_local (vls);
+                        return;
+                    }
                     gen_expr (m.target);
                     emit_null_check_if_nullable_at (tt, tt_name, m.line, m.column);
                     emitter.load_rax_disp (8);
@@ -16469,8 +16691,7 @@ namespace Planc {
                     }
                 } else {
                     if (bounds_check && !cg_bce_is_safe (ix.target, ix.index)) {
-                        emitter.cmp_rcx_rax_len ();
-                        emit_bounds_branch_at (BranchKind.JB, ix.line, ix.column);
+                        emit_bounds_check_target (ix.target, ix.line, ix.column);
                     }
                     if (tt == ValaType.ARRAY) {
                         ValaType arr_et = ValaType.INT;
@@ -17166,8 +17387,7 @@ namespace Planc {
                         emitter.pop_rax ();
                         push_depth--;
                         if (bounds_check) {
-                            emitter.cmp_rcx_rax_len ();
-                            emit_bounds_branch_at (BranchKind.JB, ix.line, ix.column);
+                            emit_bounds_check_target (ix.target, ix.line, ix.column);
                         }
                         int inc_stride = packed_stride (inc_kind);
                         emit_index_elem_addr (inc_stride);

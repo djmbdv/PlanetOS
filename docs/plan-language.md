@@ -245,6 +245,22 @@ var fa = f32x4 () { x = 1.0f, y = 2.0f, z = 3.0f, w = 4.0f }
 float dp = fa.dot (fa) // 30.0f
 ```
 
+### Scoped Zero-Copy Memory Views (`@(Type name = src[, offset])`)
+`planc` supports zero-copy scoped memory reinterpretation for POD buffers and structs using `@(...)`:
+```plan
+uint8[] buf = new uint8[16]
+@(int32[] ints = buf) {
+    ints[0] = 42
+    ints[1] = -7
+}
+@(PackedHdr hdr = buf, 4) {
+    hdr.size = 128u
+}
+```
+- **Zero-copy semantics:** For `T[]` targets, `name` aliases the underlying buffer at `offset` bytes with `name.length == (src_bytes - offset) / sizeof (T)` (runtime bounds-checked). For POD `struct` targets, `name` is a by-reference alias (`local_by_ref`) at `src_ptr + offset` (bounds-checked for `offset + sizeof (Struct) <= src_bytes`).
+- **Compile-time safety:** Source and target must be POD (no reference types, `string`, structs containing strings/classes, or 2D arrays). Views cannot escape their `@(...)` scope (e.g. via `return` or outer assignment), and the source variable is pinned against reassignment while a view is active.
+- **`plan2vala` lowering:** [tools/plan2vala/translator.vala](../tools/plan2vala/translator.vala) lowers `@(Type name = src[, off])` to `unowned` slices (for `T[]`) or `Type*` pointers with `.` -> `->` rewriting (for POD `struct`) for `valac`.
+
 ---
 
 ## 5. `c2plan` Integration (C -> Plan)
