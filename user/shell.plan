@@ -558,6 +558,14 @@ namespace PlanetShell {
             should_exit = true;
             return (args.length > 1) ? parse_int_s (args[1]) : last_status;
         }
+        if (cmd == "poweroff" || cmd == "shutdown") {
+            Sys.sys (76, 0, 0, 0);
+            return 0;
+        }
+        if (cmd == "reboot") {
+            Sys.sys (76, 1, 0, 0);
+            return 0;
+        }
         if (cmd == "true" || cmd == ":")
             return 0;
         if (cmd == "false")

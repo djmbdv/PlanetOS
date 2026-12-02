@@ -32,9 +32,12 @@ namespace Planet.Kernel {
     private const int RING_ST_DONE = 2;
     private const int RING_ST_ERROR = 3;
     private const int RING_MAX_XFER = 16384;
-    // A2 per-frame ownership (R-40): one 32-bit owner CR3 per 4 KiB frame
-    // (0 = kernel/unowned), allocated contiguously from Pmm at boot so
-    // tracking is O(1) per frame and never overflows a fixed block list.
+    // A2 per-page ownership (R-40): one 32-bit owner CR3 per tracked 4 KiB page
+    // (0 = kernel/unowned). Covers all ZONE_LOW frames (up to 2 GiB) plus the
+    // 256 MiB user VA arena [USER_ARENA_BASE, USER_ARENA_END).
+    private const int OWNER_LOW_MAX = 131072;    // 512 MiB
+    private const int OWNER_ARENA_SLOTS = 61440; // 240 MiB
+    private static int owner_low_slots = 0;
     private static int owner_table_base = 0;
     private static int owner_table_frames = 0;
     private static int owner_hi_frame = 0;
@@ -46,7 +49,7 @@ namespace Planet.Kernel {
     private const int R_SEEK  = 4;
     private const int R_POLL  = 8;
     private const int R_CLOSE = 16;
-    private const int USER_LIMIT = 0x40000000; // 1 GiB, the PMM cap and identity map
+    private const int USER_LIMIT = 0x40000000;
     private const int MAX_PATH = 512;
     private const int MAX_XFER = 1048576;
     // Per-call frame ceiling for SYS_ALLOC_PAGE: 16 MiB, enough for a HiDPI
@@ -167,9 +170,9 @@ namespace Planet.Kernel {
             return false;
         int cr3 = Sched.current_cr3 ();
         if (cr3 == 0)
-            return end <= USER_LIMIT;
+            return end <= 0x80000000;
         if (cr3 == Vmm.kernel_cr3 ())
-            return end <= USER_LIMIT;
+            return end <= 0x80000000;
         if (end > USER_LIMIT)
             return false;
         int page = ptr & ~0xFFF;
@@ -411,21 +414,61 @@ namespace Planet.Kernel {
         return KernelLayout.GRANT_ACL + index * 16;
     }
 
+    private static int owner_slot_of (int addr) {
+        if (addr < 0)
+            return -1;
+        if (addr >= KernelLayout.USER_ARENA_BASE) {
+            if (addr >= KernelLayout.USER_ARENA_END)
+                return -1;
+            int s = owner_low_slots + ((addr - KernelLayout.USER_ARENA_BASE) >> 12);
+            return (s < owner_table_frames) ? s : -1;
+        }
+        int f = addr >> 12;
+        return (f < owner_low_slots && f < owner_table_frames) ? f : -1;
+    }
+
+    private static int owner_addr_of (int slot) {
+        if (slot < owner_low_slots)
+            return slot << 12;
+        return KernelLayout.USER_ARENA_BASE + ((slot - owner_low_slots) << 12);
+    }
+
+    private static int arena_alloc_va (int pages) {
+        if (owner_table_base == 0 || pages <= 0 || pages > OWNER_ARENA_SLOTS)
+            return 0;
+        int run = 0;
+        int s = owner_low_slots;
+        int end = owner_table_frames;
+        while (s < end) {
+            if (mmio_read32 (owner_table_base + s * 4) == 0) {
+                run = run + 1;
+                if (run == pages) {
+                    int first = s - pages + 1;
+                    return KernelLayout.USER_ARENA_BASE + ((first - owner_low_slots) << 12);
+                }
+            } else {
+                run = 0;
+            }
+            s = s + 1;
+        }
+        return 0;
+    }
+
     public static void alloc_track_for (int owner_cr3, uint64 phys, uint32 pages) {
         uint32 owner = (uint32) owner_cr3;
         if (owner == 0 || phys == 0 || pages == 0 || owner_table_base == 0)
             return;
-        uint64 start_f = phys >> 12;
-        uint64 end_f = start_f + (uint64) pages;
-        if (end_f > (uint64) owner_table_frames) {
+        int start_s = owner_slot_of ((int) phys);
+        int end_s = owner_slot_of ((int) (phys + (uint64) (pages - 1) * 4096));
+        if (start_s < 0 || end_s < start_s) {
             if (alloc_track_full == 0) {
                 alloc_track_full = 1;
                 print (@"pmm:alloc_track_full phys=$phys pages=$pages\n");
             }
             return;
         }
-        int f = (int) start_f;
-        int ef = (int) end_f;
+        int f = start_s;
+        int ef = end_s + 1;
         while (f < ef) {
             mmio_write32 (owner_table_base + f * 4, (int) owner);
             f = f + 1;
@@ -439,31 +482,40 @@ namespace Planet.Kernel {
     }
 
     private static void alloc_untrack_page (int addr, int owner_cr3) {
-        if (owner_table_base == 0 || addr < 0)
+        if (owner_table_base == 0)
             return;
-        int f = addr >> 12;
-        if (f < 0 || f >= owner_table_frames)
+        int f = owner_slot_of (addr);
+        if (f < 0)
             return;
         if (mmio_read32 (owner_table_base + f * 4) == owner_cr3)
             mmio_write32 (owner_table_base + f * 4, 0);
     }
 
+    private static int page_owner_of (int addr) {
+        if (owner_table_base == 0)
+            return 0;
+        int f = owner_slot_of (addr);
+        if (f < 0)
+            return 0;
+        return mmio_read32 (owner_table_base + f * 4);
+    }
+
     // 1 when `addr` is owned by `cr3`, 0 otherwise.
     private static int page_owned_by (int addr, int cr3) {
-        if (owner_table_base == 0 || addr < 0 || cr3 == 0)
+        if (owner_table_base == 0 || cr3 == 0)
             return 0;
-        int f = addr >> 12;
-        if (f < 0 || f >= owner_table_frames)
+        int f = owner_slot_of (addr);
+        if (f < 0)
             return 0;
         return (mmio_read32 (owner_table_base + f * 4) == cr3) ? 1 : 0;
     }
 
     // 1 when `addr` is owned by another task.
     private static int page_owned_by_other (int addr) {
-        if (owner_table_base == 0 || addr < 0)
+        if (owner_table_base == 0)
             return 0;
-        int f = addr >> 12;
-        if (f < 0 || f >= owner_table_frames)
+        int f = owner_slot_of (addr);
+        if (f < 0)
             return 0;
         int owner = mmio_read32 (owner_table_base + f * 4);
         if (owner == 0)
@@ -571,6 +623,28 @@ namespace Planet.Kernel {
     // (the entry is marked and nothing else was touched). Phase D enforces:
     // - data region separation: buffer must sit past header + descriptor table
     // - mapped/writable user-range check matching direction
+    // Reads `sectors` 512-byte sectors from VirtioBlk at `lba` into a user
+    // buffer `user_va` by bouncing through IO_SCRATCH (16 KiB), so DMA works
+    // even when `user_va` is backed by non-contiguous or >4 GiB frames.
+    private static bool blk_read_user (int lba, int user_va, int sectors) {
+        if (lba < 0 || sectors <= 0)
+            return false;
+        int done = 0;
+        while (done < sectors) {
+            int chunk = sectors - done;
+            if (chunk > 32)
+                chunk = 32; // 32 * 512 = 16 KiB == KernelLayout.IO_SCRATCH_SIZE
+            if (!VirtioBlk.read (lba + done, KernelLayout.IO_SCRATCH, chunk))
+                return false;
+            int bytes = chunk * 512;
+            int dst = user_va + done * 512;
+            for (int i = 0; i < bytes; i += 8)
+                mmio_write64 (dst + i, mmio_read64 (KernelLayout.IO_SCRATCH + i));
+            done = done + chunk;
+        }
+        return true;
+    }
+
     private static int ring_run_one (int rstart, int rlen, int entries, int desc, int rkind) {
         int addr = mmio_read64 (desc);
         int len = mmio_read32 (desc + 8);
@@ -602,7 +676,7 @@ namespace Planet.Kernel {
         }
         if (rkind == KIND_RING_BLK) {
             int lba = mmio_read64 (desc + 24);
-            if (lba < 0 || !VirtioBlk.read (lba, addr, len / 512)) {
+            if (lba < 0 || !blk_read_user (lba, addr, len / 512)) {
                 mmio_write32 (desc + 20, RING_ST_ERROR);
                 return 0;
             }
@@ -637,7 +711,14 @@ namespace Planet.Kernel {
             int slot = owner_table_base + f * 4;
             if (mmio_read32 (slot) == ucr3) {
                 mmio_write32 (slot, 0);
-                Pmm.free_frame (f * 0x1000);
+                int va = owner_addr_of (f);
+                if (va >= KernelLayout.USER_ARENA_BASE) {
+                    uint64 pa = Vmm.virt_to_phys64 (ucr3, (uint64) va);
+                    if (pa != 0)
+                        Pmm.free_frame64 (pa);
+                } else {
+                    Pmm.free_frame (va);
+                }
             }
             f = f + 1;
         }
@@ -776,36 +857,33 @@ namespace Planet.Kernel {
             case 2: // SYS_TICKS()
                 return Hal.ticks ();
             case 3: // SYS_ALLOC_PAGE(num_pages)
-                // 4096 pages = 16 MiB. The old 1024-page ceiling (4 MiB) was the
-                // frame-buffer budget; a HiDPI client double buffer needs more,
-                // and the Pmm can serve a contiguous run that large.
+                // 4096 pages = 16 MiB. User spaces receive contiguous virtual
+                // addresses in USER_ARENA_BASE backed by non-contiguous 64-bit
+                // physical frames (HW-02); early boot tests (ucr3 == 0) still
+                // allocate physical pages directly.
                 if (a0 < 0 || a0 > ALLOC_MAX_PAGES) {
                     print (@"sys:alloc_page_reject n=$a0\n");
                     return -1;
                 }
                 int count = (a0 > 1) ? a0 : 1;
+                int ucr3_3 = Sched.current_cr3 ();
+                if (ucr3_3 != 0) {
+                    int va3 = arena_alloc_va (count);
+                    if (va3 == 0 || !Vmm.map_frames_va (ucr3_3, (uint64) va3, count)) {
+                        print (@"sys:alloc_page_fail n=$count va=$va3\n");
+                        return 0;
+                    }
+                    alloc_track (va3, count);
+                    return va3;
+                }
                 int phys = (count > 1) ? Pmm.alloc_contiguous (count) : Pmm.alloc_frame ();
                 if (phys == 0) {
                     print (@"sys:alloc_page_fail n=$count\n");
                     return 0;
                 }
-                if (phys != 0) {
-                    int ucr3 = Sched.current_cr3 ();
-                    if (ucr3 != 0) {
-                        // A block that cannot be mapped in full is not a buffer: give
-                        // the frames back and report failure instead of handing
-                        // userland memory whose first write would page fault.
-                        if (Vmm.map_user_range_checked (ucr3, phys, count * 4096) == 0) {
-                            print (@"sys:alloc_page_mapfail n=$count phys=$phys\n");
-                            for (int i = 0; i < count; i++)
-                                Pmm.free_frame (phys + i * 4096);
-                            return 0;
-                        }
-                    }
-                    alloc_track (phys, count);
-                }
+                alloc_track (phys, count);
                 return phys;
-            case 4: // SYS_FREE_PAGE(phys)
+            case 4: // SYS_FREE_PAGE(addr)
                 if (a0 < 0x100000 || (a0 & 0xFFF) != 0)
                     return fail (E_INVAL);
                 // A2: only the owner frees, and never underneath a live grant.
@@ -814,11 +892,15 @@ namespace Planet.Kernel {
                 if (range_in_live_grant (a0, 0x1000))
                     return fail (E_ACCES);
                 int ucr3 = Sched.current_cr3 ();
+                uint64 pa4 = (ucr3 != 0 && a0 >= KernelLayout.USER_ARENA_BASE)
+                    ? Vmm.virt_to_phys64 (ucr3, (uint64) a0)
+                    : (uint64) a0;
                 alloc_untrack_page (a0, ucr3);
-                Pmm.free_frame (a0);
                 if (ucr3 != 0) {
                     Vmm.unmap_user_4k (ucr3, a0);
                 }
+                if (pa4 != 0)
+                    Pmm.free_frame64 (pa4);
                 return 0;
             case 5: // SYS_READ_KEY() -> ASCII char, -(char+0x100) on release, or -1
                 int in_fd = Sched.get_stdio_in ();
@@ -995,7 +1077,11 @@ namespace Planet.Kernel {
                     exec_return_to_parent (a0, KernelLayout.EXEC_SLOTS + ElfLoader.exec_depth * KernelLayout.EXEC_SLOT_SIZE);
                 }
                 qemu_debug_exit (a0);
-                return 0;
+                print (@"sys:exit code=$a0; halting\n");
+                cpu_irq_save ();
+                while (true) {
+                    cpu_hlt ();
+                }
             case 12: // SYS_READDIR(buf, max_bytes)
                 int n1 = Xfs.list_root (a0, a1);
                 if (n1 < 0)
@@ -1336,7 +1422,7 @@ namespace Planet.Kernel {
             case 50: // SYS_MAP_USER_AT(start, size) -> 0 or -1 (for .dlib loading)
                 // A HiDPI client block can exceed 8 MiB, so the mapping ceiling
                 // follows the allocation ceiling.
-                if (a0 < KernelLayout.RESERVED_END || a1 <= 0 || a1 > ALLOC_MAX_PAGES * 4096 || a0 + a1 > 0x40000000)
+                if (a0 < KernelLayout.RESERVED_END || a1 <= 0 || a1 > ALLOC_MAX_PAGES * 4096 || a0 + a1 > USER_LIMIT)
                     return -1;
                 // A2: mapping is allowed for what the caller owns, for a range a
                 // grant shared with it, and for image segments nobody owns (the
@@ -1354,6 +1440,22 @@ namespace Planet.Kernel {
                     }
                 }
                 int ucr3_50 = Sched.current_cr3 ();
+                if (a0 >= KernelLayout.USER_ARENA_BASE) {
+                    if (ucr3_50 == 0 || range_owned (a0, a1))
+                        return 0;
+                    int p_start = a0 & ~0xFFF;
+                    int p_end = (a0 + a1 + 0xFFF) & ~0xFFF;
+                    int p_cur = p_start;
+                    while (p_cur < p_end) {
+                        int src_cr3 = page_owner_of (p_cur);
+                        uint64 pa_50 = (src_cr3 != 0) ? Vmm.virt_to_phys64 (src_cr3, (uint64) p_cur) : 0;
+                        if (pa_50 == 0)
+                            return fail (E_INVAL);
+                        Vmm.map_user_4k_phys64 (ucr3_50, (uint64) p_cur, pa_50, 0x07);
+                        p_cur = p_cur + 0x1000;
+                    }
+                    return 0;
+                }
                 Pmm.reserve_range (a0, a1);
                 if (ucr3_50 != 0)
                     Vmm.map_user_range (ucr3_50, a0, a1);
@@ -1520,7 +1622,7 @@ namespace Planet.Kernel {
                 // A grant turns a block the caller owns into a capability (A2).
                 // The ceiling matches SYS_ALLOC_PAGE so a whole client block can
                 // be granted in one call.
-                if (a0 < KernelLayout.RESERVED_END || a1 <= 0 || a1 > ALLOC_MAX_PAGES * 4096 || a0 + a1 > 0x40000000)
+                if (a0 < KernelLayout.RESERVED_END || a1 <= 0 || a1 > ALLOC_MAX_PAGES * 4096 || a0 + a1 > USER_LIMIT)
                     return fail (E_INVAL);
                 if ((a0 & 0xFFF) != 0)
                     return fail (E_INVAL);
@@ -1637,7 +1739,7 @@ namespace Planet.Kernel {
                     return fail (E_INVAL);
                 if (!user_ok_w (a0, a2 * 512))
                     return fail (E_INVAL);
-                if (!VirtioBlk.read (a1, a0, a2))
+                if (!blk_read_user (a1, a0, a2))
                     return fail (E_IO);
                 ok ();
                 return a2 * 512;
@@ -1754,7 +1856,15 @@ namespace Planet.Kernel {
                 int sh_dst = sh_va;
                 int sh_slot_i = sh_slot;
                 while (sh_src < sh_end) {
-                    Vmm.map_user_4k_phys (sh_cr3, sh_dst, sh_src, 0x07);
+                    if (sh_src >= KernelLayout.USER_ARENA_BASE) {
+                        int src_cr3 = page_owner_of (sh_src);
+                        uint64 pa_sh = (src_cr3 != 0) ? Vmm.virt_to_phys64 (src_cr3, (uint64) sh_src) : 0;
+                        if (pa_sh == 0)
+                            return fail (E_INVAL);
+                        Vmm.map_user_4k_phys64 (sh_cr3, (uint64) sh_dst, pa_sh, 0x07);
+                    } else {
+                        Vmm.map_user_4k_phys (sh_cr3, sh_dst, sh_src, 0x07);
+                    }
                     mirror_mark (sh_bits, sh_slot_i, true);
                     sh_src = sh_src + 0x1000;
                     sh_dst = sh_dst + 0x1000;
@@ -1786,6 +1896,12 @@ namespace Planet.Kernel {
                 }
                 Vmm.unmap_user_range (un_cr3, a0, a1);
                 ok ();
+                return 0;
+            case 76: // SYS_POWER(op) -> 0=poweroff (ACPI S5), 1=reset (ACPI/CF9/8042)
+                if (a0 == 1)
+                    Acpi.reset ();
+                else
+                    Acpi.poweroff ();
                 return 0;
             default:
                 return -1;
@@ -1832,20 +1948,72 @@ namespace Planet.Kernel {
 
     private static int fault_depth = 0;
 
-    public int fault_dispatch (int vec, int err, int rip, int cr2) {
+    private static void fault_print_hex_digit (int nib) {
+        switch (nib & 0xF) {
+            case 0: print ("0"); break;
+            case 1: print ("1"); break;
+            case 2: print ("2"); break;
+            case 3: print ("3"); break;
+            case 4: print ("4"); break;
+            case 5: print ("5"); break;
+            case 6: print ("6"); break;
+            case 7: print ("7"); break;
+            case 8: print ("8"); break;
+            case 9: print ("9"); break;
+            case 10: print ("a"); break;
+            case 11: print ("b"); break;
+            case 12: print ("c"); break;
+            case 13: print ("d"); break;
+            case 14: print ("e"); break;
+            default: print ("f"); break;
+        }
+    }
+
+    private static void fault_print_hex64 (uint64 v) {
+        print ("0x");
+        bool started = false;
+        for (int sh = 60; sh >= 0; sh -= 4) {
+            int nib = (int) ((v >> sh) & 0xF);
+            if (nib != 0 || started || sh == 0) {
+                started = true;
+                fault_print_hex_digit (nib);
+            }
+        }
+    }
+
+    public int fault_dispatch (int vec, int err, uint64 rip, uint64 cr2) {
         // A kernel-mode fault inside a guarded copy is recoverable: restore the
         // copy frame and let it return 1 to the syscall handler (KR-07).
         if (vec == 14 && (err & 4) == 0 && mmio_read64 (KernelLayout.COPY_VARS) == 1) {
             copy_recover ();
         }
+        if (Vmm.kernel_cr3 () != 0 && vmm_read_cr3 () != Vmm.kernel_cr3 ())
+            vmm_write_cr3 (Vmm.kernel_cr3 ());
         fault_depth = fault_depth + 1;
         if (fault_depth > 1) {
-            print ("\n[fault] nested fault\n");
+            print ("\n[fault] nested vec=");
+            fault_print_hex64 ((uint64) vec);
+            print (" err=");
+            fault_print_hex64 ((uint64) err);
+            print (" rip=");
+            fault_print_hex64 (rip);
+            print (" cr2=");
+            fault_print_hex64 (cr2);
+            print ("\n");
             cpu_irq_save ();
             while (true) {
                 cpu_hlt ();
             }
         }
+        print ("\n[fault] vec=");
+        fault_print_hex64 ((uint64) vec);
+        print (" err=");
+        fault_print_hex64 ((uint64) err);
+        print (" rip=");
+        fault_print_hex64 (rip);
+        print (" cr2=");
+        fault_print_hex64 (cr2);
+        print ("\n");
         int cur_cr3 = Sched.current_cr3 ();
         int tid = Sched.current_tid ();
         if (cur_cr3 != 0)
@@ -1858,7 +2026,7 @@ namespace Planet.Kernel {
             string u_str = ((err & 4) != 0) ? "user" : "kernel";
             pf_info = @" [$u_str/$w_str/$p_str]";
         }
-        string msg = @"\n[fault] $(fault_name (vec))$pf_info (tid=$tid vec=$vec err=$err rip=$(hex64 (rip)) cr2=$(hex64 (cr2)))\n";
+        string msg = @"\n[fault] $(fault_name (vec))$pf_info (tid=$tid vec=$vec err=$err rip=$(hex64 ((int) rip)) cr2=$(hex64 ((int) cr2)))\n";
         Klog.error (Klog.CAT_SCHED, msg);
         print (msg);
         for (int i = 0; i < msg.length; i++)
@@ -1934,15 +2102,24 @@ namespace Planet.Kernel {
 
     public sealed class Syscalls : Object {
         public static void init () {
+            mmio_write64 (KernelLayout.COPY_VARS + 0, 0);
+            mmio_write64 (KernelLayout.COPY_VARS + 8, 0);
+            mmio_write64 (KernelLayout.COPY_VARS + 16, 0);
+            for (int i = 0; i < KernelLayout.SHARED_MIRROR_BITS_SIZE; i += 4)
+                mmio_write32 (KernelLayout.SHARED_MIRROR_BITS + i, 0);
             for (int slot = 0; slot < MAX_FDS; slot++) {
                 mmio_write64 (KernelLayout.FD_TABLE + slot * 32 + 0, 0);
                 mmio_write64 (KernelLayout.FD_TABLE + slot * 32 + 8, 0);
                 mmio_write64 (KernelLayout.FD_TABLE + slot * 32 + 16, 0);
                 mmio_write64 (KernelLayout.FD_TABLE + slot * 32 + 24, 0);
             }
-            int total_f = Pmm.total_frames ();
-            if (total_f <= 0)
-                total_f = 262144;
+            int low_f = Pmm.total_frames ();
+            if (low_f <= 0)
+                low_f = 262144;
+            if (low_f > OWNER_LOW_MAX)
+                low_f = OWNER_LOW_MAX;
+            owner_low_slots = low_f;
+            int total_f = low_f + OWNER_ARENA_SLOTS;
             int opages = (total_f * 4 + 4095) / 4096;
             int obase = Pmm.alloc_contiguous (opages);
             if (obase == 0) {

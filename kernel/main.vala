@@ -64,6 +64,7 @@ int main () {
             cpu_hlt ();
         }
     }
+    Sched.clear_boot_state ();
     Hal.print_cpu_vendor ();
     if (Hal.report_cpu_level () != 0) {
         // D-20: this build emits AVX2 unconditionally in `Fb.copy_fast` and in
@@ -81,11 +82,14 @@ int main () {
     // intermediate tables) and before anything that reads firmware memory above
     // the 1 GiB identity map: ACPI tables live there on a 2 GiB machine.
     Dmap.init ();
+    // Now that RAM >= 1 GiB is identity-mapped, add high memory to the PMM pool.
+    Pmm.init_high ();
     // ACPI before Vmm.init: the EBDA pointer lives at 0x40E, inside page 0,
     // which Vmm.init unmaps on purpose to catch NULL dereferences. The boot
     // page tables still map it here, and the parser needs nothing else.
     Acpi.init ();
     Vmm.init ();
+    Pci.init ();
     Env.init ();
     Ramfs.init ();
     Syscalls.init ();
@@ -159,7 +163,15 @@ int main () {
         Klog.info (Klog.CAT_GPU, "no virtio-gpu device, using VGA");
     }
 
-    int xok = Xfs.mount () ? 1 : 0;
+    bool xmounted = Xfs.mount ();
+    if (!xmounted) {
+        var mdev = MemBlockDev.boot_module ();
+        if (mdev != null) {
+            xmounted = Xfs.mount_dev ((!) mdev);
+            print (@"ramdisk:size_kb=$((int) (MemBlockDev.boot_module_size () >> 10)) xfs=$(xmounted ? 1 : 0)\n");
+        }
+    }
+    int xok = xmounted ? 1 : 0;
     print (@"xfs:mounted=$xok\n");
     if (xok == 1) {
         int xbuf = Pmm.alloc_frame ();
@@ -215,6 +227,7 @@ int main () {
             int esz = invoke_syscall (9, efd, 0, 0);
             int pages = (esz + 4095) / 4096;
             int ebuf = Pmm.alloc_contiguous (pages);
+            print (@"exec:shell esz=$esz ebuf=$ebuf\n");
             if (ebuf != 0) {
                 int got = 0;
                 while (got < esz) {
@@ -233,9 +246,19 @@ int main () {
                     ElfLoader.load_and_run (ebuf, esz);
                 }
             }
+        } else {
+            print ("exec:shell not found\n");
         }
     }
 
+    if (xok == 0) {
+        qemu_debug_exit (0);
+        print ("kernel:no_root_fs; halting\n");
+        cpu_irq_save ();
+        while (true) {
+            cpu_hlt ();
+        }
+    }
     invoke_syscall (11, 0, 0, 0);
     return 0;
 }

@@ -42,13 +42,27 @@ namespace Planet.Kernel {
 
         // Shared-memory window: SYS_MAP_SHARED mirrors a block a task already
         // owns to a kernel-chosen virtual address in here, so no program has to
-        // know (or be compiled for) the physical address of its surfaces. The
-        // offset inside the window is the block's own offset above the frame
-        // pool, which keeps the mapping injective without any bookkeeping.
+        // know (or be compiled for) the physical address of its surfaces.
         public const int SHARED_WINDOW_BASE = 0x30000000;
         public const int SHARED_WINDOW_SIZE = 0x04000000; // 64 MiB per task
         public const int SHARED_WINDOW_END = SHARED_WINDOW_BASE + SHARED_WINDOW_SIZE;
         public const int SHARED_WINDOW_PAGES = SHARED_WINDOW_SIZE / 0x1000;
+
+        // Kernel MMIO window (model A', docs/10 §5.3): 512 MiB of 2 MiB slots
+        // at PML4[384] PDPT[0], disjoint from user VA and the direct map.
+        public const uint64 MMIO_WINDOW_BASE = 0xFFFFC00000000000;
+        public const uint64 MMIO_WINDOW_SIZE = 0x20000000; // 512 MiB (256 x 2 MiB)
+
+        // Non-contiguous user VA arena (HW-02, docs/10 §5.3-5.4): 240 MiB in
+        // [0x2100_0000, 0x3000_0000), disjoint from low images/dlibs (< 32 MiB)
+        // and SHARED_WINDOW_BASE (0x3000_0000), keeping bits 30..31 clear.
+        public const int USER_ARENA_BASE = 0x21000000;
+        public const int USER_ARENA_SIZE = 0x0F000000;
+        public const int USER_ARENA_END = USER_ARENA_BASE + USER_ARENA_SIZE;
+        // Fixed virtual base for per-process user stacks (below USER_ARENA_BASE)
+        // so physical stack frames from ZONE_LOW (>= 1 GiB) still map into
+        // pdpt[0] and stay below USER_LIMIT.
+        public const int USER_STACK_BASE = 0x20000000;
         // One bit per window page, per task: each task has its own page tables,
         // so two tasks can mirror different blocks at the same address. Without
         // the bitmap the window had to be indexed by the block's own offset in
@@ -148,10 +162,12 @@ namespace Planet.Kernel {
         // Mirror bitmap for SYS_MAP_SHARED, one word per 32 window pages.
         public const int SHARED_MIRROR_BITS = SURFACE_ARENA_BITS + SURFACE_ARENA_BITS_SIZE;
         public const int SHARED_MIRROR_BITS_SIZE = SHARED_MIRROR_TASKS * SHARED_MIRROR_WORDS * 4;
-        // The PMM metadata is the largest fixed structure (one 16-bit word per
-        // 4 KiB frame), so it is placed last: it grows with the RAM cap.
+        // AVAIL_LOW[32], AVAIL_HIGH[32], and FIB[32] live here (384 bytes).
+        // The per-frame META array is placed dynamically in usable <1 GiB RAM
+        // during Pmm.init () so it scales past 1 GiB without crowding the
+        // low-memory window.
         public const int PMM_BITMAP = SHARED_MIRROR_BITS + SHARED_MIRROR_BITS_SIZE;
-        public const int PMM_BITMAP_SIZE = 0x80200;
+        public const int PMM_BITMAP_SIZE = 0x400;
         public const int WINDOW_END = PMM_BITMAP + PMM_BITMAP_SIZE;
 
         // --- legacy bootstrap stack used by ElfLoader.load_and_run --------
@@ -253,6 +269,8 @@ namespace Planet.Kernel {
                 return 302; // Pmm would hand out frames inside the window
             if (IMAGE_BASE < WINDOW_END)
                 return 303; // the image grows into the window
+            if (SHARED_WINDOW_BASE < 0x2000000 || SHARED_WINDOW_END > 0x40000000)
+                return 304; // shared window overlaps low reserved/dlib or >1 GiB
             return 0;
         }
     }

@@ -32,6 +32,36 @@ namespace Planet.Kernel {
     ")]
     public extern uint64 acpi_rd64 (uint64 addr);
 
+    [AsmBody(@"
+        mov %sil, (%rdi)
+        ret
+    ")]
+    private extern void acpi_wr8 (uint64 addr, int val);
+
+    [AsmBody(@"
+        mov %edi, %edx
+        mov %esi, %eax
+        out %al, %dx
+        ret
+    ")]
+    private extern void acpi_out8 (int port, int val);
+
+    [AsmBody(@"
+        mov %edi, %edx
+        mov %esi, %eax
+        out %ax, %dx
+        ret
+    ")]
+    private extern void acpi_out16 (int port, int val);
+
+    [AsmBody(@"
+        cli
+    _acpi_hlt:
+        hlt
+        jmp _acpi_hlt
+    ")]
+    private extern void acpi_halt ();
+
     public sealed class Acpi : Object {
         private const uint64 IDENT_LIMIT = 0x40000000;   // 1 GiB identity map
         private const int SIG_FADT = 0x50434146;         // "FACP"
@@ -54,13 +84,20 @@ namespace Planet.Kernel {
         private static int acpi_ioapics = 0;
         private static int acpi_isos = 0;
         private static int acpi_lapic = 0;
-        private static int acpi_ecam = 0;
+        private static uint64 acpi_ecam = 0;
+        private static int acpi_ecam_seg = 0;
+        private static int acpi_ecam_bus_start = 0;
+        private static int acpi_ecam_bus_end = 0;
         private static int acpi_sci = 0;
         private static int acpi_pm1a_cnt = 0;
         private static int acpi_pm1b_cnt = 0;
-        private static int acpi_reset_reg = 0;
+        private static int acpi_reset_space = 0;
+        private static uint64 acpi_reset_addr = 0;
         private static int acpi_reset_value = 0;
         private static bool acpi_reset_sup = false;
+        private static int acpi_slp_typa = 0;
+        private static int acpi_slp_typb = 0;
+        private static bool acpi_s5_ok = false;
         private static bool acpi_skipped = false;
         private static bool acpi_via_hhdm = false;
 
@@ -78,13 +115,18 @@ namespace Planet.Kernel {
         public static int revision () { return acpi_rev; }
         public static int table_count () { return acpi_tables; }
         public static int lapic_base () { return acpi_lapic; }
-        public static int ecam_base () { return acpi_ecam; }
+        public static int ecam_base () { return (int) (acpi_ecam & (uint64) 0xFFFFFFFF); }
+        public static uint64 ecam_base64 () { return acpi_ecam; }
+        public static int ecam_segment () { return acpi_ecam_seg; }
+        public static int ecam_start_bus () { return acpi_ecam_bus_start; }
+        public static int ecam_end_bus () { return acpi_ecam_bus_end; }
         public static int sci_irq () { return acpi_sci; }
         public static int pm1a_cnt () { return acpi_pm1a_cnt; }
         public static int pm1b_cnt () { return acpi_pm1b_cnt; }
-        public static int reset_register () { return acpi_reset_reg; }
+        public static uint64 reset_register () { return acpi_reset_addr; }
         public static int reset_value () { return acpi_reset_value; }
         public static bool reset_supported () { return acpi_reset_sup; }
+        public static bool s5_supported () { return acpi_s5_ok; }
         // True when a table lived above the 1 GiB window, i.e. when the direct
         // map (Dmap) was what made it readable.
         public static bool read_above_1g () { return acpi_via_hhdm; }
@@ -177,6 +219,74 @@ namespace Planet.Kernel {
             return scan_rsdp (0xE0000, 0x20000);
         }
 
+        private static bool read_aml_int (uint64 dsdt, int dlen, ref int pos, out int val) {
+            val = 0;
+            if (pos >= dlen)
+                return false;
+            int op = rd8 (dsdt + (uint64) pos) & 0xFF;
+            if (op == 0x00) { // ZeroOp
+                pos = pos + 1;
+                val = 0;
+                return true;
+            }
+            if (op == 0x01) { // OneOp
+                pos = pos + 1;
+                val = 1;
+                return true;
+            }
+            if (op == 0x0A && pos + 2 <= dlen) { // BytePrefix
+                val = rd8 (dsdt + (uint64) (pos + 1)) & 0xFF;
+                pos = pos + 2;
+                return true;
+            }
+            if (op == 0x0B && pos + 3 <= dlen) { // WordPrefix
+                val = rd16 (dsdt + (uint64) (pos + 1)) & 0xFFFF;
+                pos = pos + 3;
+                return true;
+            }
+            if (op == 0x0C && pos + 5 <= dlen) { // DWordPrefix
+                val = rd32 (dsdt + (uint64) (pos + 1));
+                pos = pos + 5;
+                return true;
+            }
+            return false;
+        }
+
+        private static void parse_dsdt_s5 (uint64 dsdt) {
+            if (dsdt == 0 || !readable (dsdt, 36))
+                return;
+            if (rd32 (dsdt) != 0x54445344) // "DSDT"
+                return;
+            int dlen = rd32 (dsdt + 4);
+            if (dlen < 36 || dlen > 0x100000 || !readable (dsdt, dlen))
+                return;
+            int p = 36;
+            while (p + 8 <= dlen) {
+                if (rd32 (dsdt + (uint64) p) == 0x5F35535F) { // "_S5_"
+                    int q = p + 4;
+                    if (q + 3 <= dlen && (rd8 (dsdt + (uint64) q) & 0xFF) == 0x12) { // PackageOp
+                        q = q + 1;
+                        int lead = rd8 (dsdt + (uint64) q) & 0xFF;
+                        q = q + 1 + ((lead >> 6) & 3);
+                        if (q < dlen) {
+                            q = q + 1; // NumElements
+                            int ty_a = 0;
+                            int ty_b = 0;
+                            if (read_aml_int (dsdt, dlen, ref q, out ty_a)) {
+                                if (!read_aml_int (dsdt, dlen, ref q, out ty_b))
+                                    ty_b = ty_a;
+                                acpi_slp_typa = ty_a & 7;
+                                acpi_slp_typb = ty_b & 7;
+                                acpi_s5_ok = true;
+                                return;
+                            }
+                        }
+                    }
+                }
+                p = p + 1;
+            }
+        }
+
         private static void parse_fadt (uint64 t, int len) {
             acpi_fadt = 1;
             if (len >= 48)
@@ -190,9 +300,17 @@ namespace Planet.Kernel {
                 acpi_reset_sup = (flags & 0x400) != 0;
             }
             if (len >= FADT_RESET_VALUE + 1 && acpi_reset_sup) {
-                acpi_reset_reg = rd8 (t + FADT_RESET_REG) & 0xFF;
+                acpi_reset_space = rd8 (t + FADT_RESET_REG) & 0xFF;
+                acpi_reset_addr = rd64 (t + FADT_RESET_REG + 4);
                 acpi_reset_value = rd8 (t + FADT_RESET_VALUE) & 0xFF;
             }
+            uint64 dsdt = (len >= 44) ? ((uint64) rd32 (t + 40) & (uint64) 0xFFFFFFFF) : 0;
+            if (len >= 148) {
+                uint64 x_dsdt = rd64 (t + 140);
+                if (x_dsdt != 0)
+                    dsdt = x_dsdt;
+            }
+            parse_dsdt_s5 (dsdt);
         }
 
         private static void parse_madt (uint64 t, int len) {
@@ -216,7 +334,10 @@ namespace Planet.Kernel {
             if (len < 60)
                 return;
             acpi_mcfg = 1;
-            acpi_ecam = (int) (rd64 (t + 44) & 0xFFFFFFFF);
+            acpi_ecam = rd64 (t + 44);
+            acpi_ecam_seg = rd16 (t + 52) & 0xFFFF;
+            acpi_ecam_bus_start = rd8 (t + 54) & 0xFF;
+            acpi_ecam_bus_end = rd8 (t + 55) & 0xFF;
         }
 
         private static void parse_table (uint64 t) {
@@ -291,8 +412,38 @@ namespace Planet.Kernel {
             return ok;
         }
 
+        public static void poweroff () {
+            cpu_irq_save ();
+            if (acpi_s5_ok && acpi_pm1a_cnt != 0) {
+                acpi_out16 (acpi_pm1a_cnt, ((acpi_slp_typa & 7) << 10) | 0x2000);
+                if (acpi_pm1b_cnt != 0)
+                    acpi_out16 (acpi_pm1b_cnt, ((acpi_slp_typb & 7) << 10) | 0x2000);
+            }
+            // QEMU/Bochs PIIX4/ICH9 fallback if DSDT _S5_ was absent.
+            acpi_out16 (0x604, 0x2000);
+            acpi_out16 (0xB004, 0x2000);
+            acpi_halt ();
+        }
+
+        public static void reset () {
+            cpu_irq_save ();
+            if (acpi_reset_sup && acpi_reset_addr != 0) {
+                if (acpi_reset_space == 1) {
+                    acpi_out8 ((int) acpi_reset_addr, acpi_reset_value);
+                } else if (acpi_reset_space == 0) {
+                    uint64 va = Vmm.map_mmio_region (acpi_reset_addr, 4096);
+                    if (va != 0)
+                        acpi_wr8 (va, acpi_reset_value);
+                }
+            }
+            // PCI CF9 and 8042 keyboard controller reset fallbacks.
+            acpi_out8 (0xCF9, 0x06);
+            acpi_out8 (0x64, 0xFE);
+            acpi_halt ();
+        }
+
         private static void report (int ok) {
-            print (@"acpi:ok=$ok tables=$acpi_tables fadt=$acpi_fadt madt=$acpi_madt mcfg=$acpi_mcfg hpet=$acpi_hpet ioapics=$acpi_ioapics isos=$acpi_isos lapic_ok=$(acpi_lapic != 0 ? 1 : 0) ecam_ok=$(acpi_ecam != 0 ? 1 : 0) reset_sup=$(acpi_reset_sup ? 1 : 0) skipped=$(acpi_skipped ? 1 : 0) high=$(acpi_via_hhdm ? 1 : 0)\n");
+            print (@"acpi:ok=$ok tables=$acpi_tables fadt=$acpi_fadt madt=$acpi_madt mcfg=$acpi_mcfg hpet=$acpi_hpet ioapics=$acpi_ioapics isos=$acpi_isos lapic_ok=$(acpi_lapic != 0 ? 1 : 0) ecam_ok=$(acpi_ecam != 0 ? 1 : 0) reset_sup=$(acpi_reset_sup ? 1 : 0) s5=$(acpi_s5_ok ? 1 : 0) skipped=$(acpi_skipped ? 1 : 0) high=$(acpi_via_hhdm ? 1 : 0)\n");
             if (ok == 1)
                 Klog.info (Klog.CAT_BOOT, "acpi tables parsed");
             else

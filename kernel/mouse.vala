@@ -119,6 +119,10 @@ namespace Planet.Kernel {
         }
 
         public static void init () {
+            if (in64 () == 0xFF) {
+                Klog.info (Klog.CAT_INPUT, "ps2 mouse: no i8042 controller");
+                return;
+            }
             for (int f = 0; f < 32 && (in64 () & 0x01) != 0; f++) {
                 in60 ();
             }

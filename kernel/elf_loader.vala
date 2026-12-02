@@ -663,8 +663,11 @@ namespace Planet.Kernel {
             int child_stack = Pmm.alloc_contiguous (stack_pages);
             if (child_stack == 0)
                 throws -1;
-            Vmm.map_user_range (user_cr3, child_stack + 4096, (stack_pages - 1) * 4096);
-            Vmm.unmap_user_4k (user_cr3, child_stack);
+            int stack_va = KernelLayout.USER_STACK_BASE;
+            int va_delta = stack_va - child_stack;
+            for (int p = 1; p < stack_pages; p++)
+                Vmm.map_user_4k_phys (user_cr3, stack_va + p * 4096, child_stack + p * 4096, 0x07);
+            Vmm.unmap_user_4k (user_cr3, stack_va);
 
             // Build Linux-compatible argc/argv[] at top of child_stack
             int stack_top = child_stack + stack_pages * 4096;
@@ -685,7 +688,7 @@ namespace Planet.Kernel {
                     if (b == 0)
                         break;
                     if (argc < 30) {
-                        mmio_write64 (ptr_base + 8 + argc * 8, str_base + s_pos);
+                        mmio_write64 (ptr_base + 8 + argc * 8, str_base + s_pos + va_delta);
                         argc = argc + 1;
                     }
                     while (b != 0 && b != ' ' && s_pos < 1020) {
@@ -699,7 +702,7 @@ namespace Planet.Kernel {
                 }
             }
             if (argc == 0) {
-                mmio_write64 (ptr_base + 8, str_base);
+                mmio_write64 (ptr_base + 8, str_base + va_delta);
                 for (int k = 0; k < name_len && k < 250; k++) {
                     mmio_write8 (str_base + k, read_u8 (name_ptr + k));
                 }
@@ -708,7 +711,7 @@ namespace Planet.Kernel {
             }
             mmio_write64 (ptr_base + 0, argc);
             mmio_write64 (ptr_base + 8 + argc * 8, 0);
-            return (entry, child_stack, ptr_base, user_cr3);
+            return (entry, child_stack, ptr_base + va_delta, user_cr3);
         }
 
         public static int exec_from_xfs (int name_ptr, int name_len, int cmdline_ptr) {

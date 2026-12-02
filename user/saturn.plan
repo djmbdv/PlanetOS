@@ -418,6 +418,7 @@ namespace SaturnIDE {
         if (shm > 0) {
             defer {
                 Sys.unsetenv ("PLANET_WIN_SHM");
+                Sys.unsetenv ("PLANET_WIN_PLANES");
                 for (int p = 0; p < pages; p++)
                     Sys.free_page (shm + p * 4096);
             }
@@ -426,6 +427,7 @@ namespace SaturnIDE {
             Unsafe.poke32 (shm + SharedSurface.OFF_HEIGHT, h);
             Unsafe.poke32 (shm + SharedSurface.OFF_SEQ, 0);
             Sys.setenv ("PLANET_WIN_SHM", @"$shm");
+            Sys.setenv ("PLANET_WIN_PLANES", "1");
             Sys.setenv ("PLANET_WIN_W", @"$w");
             Sys.setenv ("PLANET_WIN_H", @"$h");
 

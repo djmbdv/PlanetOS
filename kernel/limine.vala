@@ -142,7 +142,7 @@ namespace Planet.Kernel {
             }
             int p = KernelLayout.PAGE_TABLES;
             int k = 0;
-            while (k < 0x3000) {
+            while (k < KernelLayout.PAGE_TABLES_SIZE) {
                 lm_wr64 (hhdm + (uint64) (p + k), 0);
                 k = k + 8;
             }
@@ -192,7 +192,7 @@ namespace Planet.Kernel {
         // Called from `_start` (planetrt/boot_limine.vala) before the kernel's
         // own main (). The three arguments are the *responses*, not the request
         // structs: Limine writes one response pointer per request it accepts.
-        public static void boot (uint64 hhdm_resp, uint64 memmap_resp, uint64 fb_resp, uint64 rsdp_resp) {
+        public static void boot (uint64 hhdm_resp, uint64 memmap_resp, uint64 fb_resp, uint64 rsdp_resp, uint64 mod_resp) {
             serial_init ();
             print ("limine:base-revision-3\n");
             if (hhdm_resp == 0) {
@@ -215,6 +215,17 @@ namespace Planet.Kernel {
             if (rsdp_resp != 0)
                 Acpi.set_hint ((int) lm_rd64 (rsdp_resp + 8));
             print (@"limine:rsdp_hint=1\n");
+            if (mod_resp != 0) {
+                uint64 mcnt = lm_rd64 (mod_resp + 8);
+                if (mcnt > 0) {
+                    uint64 marr = lm_rd64 (mod_resp + 16);
+                    uint64 mf0 = lm_rd64 (marr);
+                    uint64 maddr = lm_rd64 (mf0 + 8);
+                    uint64 msize = lm_rd64 (mf0 + 16);
+                    MemBlockDev.register_boot_module (maddr, msize);
+                    print (@"limine:mod0 size_kb=$((int) (msize >> 10))\n");
+                }
+            }
             // Multiboot1 stores its info pointer here; with Limine there is no
             // Multiboot info, so clear it before Pmm.init reads it.
             lm_wr64 (hhdm + (uint64) KernelLayout.MB_INFO, 0);
@@ -239,8 +250,8 @@ namespace Planet.Kernel {
         }
     }
 
-    public void limine_boot (uint64 hhdm, uint64 memmap, uint64 fb, uint64 rsdp) {
-        Limine.boot (hhdm, memmap, fb, rsdp);
+    public void limine_boot (uint64 hhdm, uint64 memmap, uint64 fb, uint64 rsdp, uint64 mods) {
+        Limine.boot (hhdm, memmap, fb, rsdp, mods);
     }
 
     public void limine_bad_revision () {

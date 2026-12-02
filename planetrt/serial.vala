@@ -31,6 +31,8 @@ namespace Planet.Rt {
     [AsmBody(@"
         mov $0x3FD, %dx
         in %dx, %al
+        cmp $0xff, %al
+        je _ser_rx_empty
         and $0x01, %eax
         jz _ser_rx_empty
         mov $0x3F8, %dx

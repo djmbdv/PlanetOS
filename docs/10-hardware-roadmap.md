@@ -886,3 +886,20 @@ Wi-Fi (firmware + WPA supplicant), Bluetooth, suspensión a RAM, IOMMU completo
 más allá de lo que exija D-15, drivers completos de GPU con 3D, y cualquier
 forma de compatibilidad binaria con Linux. Se agendan después de M-6 o cuando
 una fase los necesite de verdad.
+
+## 17. Estado actual del trabajo en curso
+
+Resumen de avances integrados y pendientes tras las primeras pruebas en portátil
+real UEFI (16 GiB RAM, `ecam=1`, `nvme=1`, `xhci=2`, `s5=1`):
+
+- **Completado y verificado en QEMU (`acpi`, `system`, `exec`, `fault`, `run-uefi.ps1 -Mem 8192M`):**
+  - **F1.4 (`layout.vala`, `dmap.vala`, `pmm.vala`):** eliminación del tope de 1 GiB, `META` dinámico en `<1 GiB`, `ZONE_LOW`/`ZONE_HIGH`, `alloc_frame64`/`free_frame64` y lectura/escritura 64-bit en `Dmap`.
+  - **HW-02 / ventanas de VA (`vmm.vala`, `syscall.vala`, `elf_loader.vala`, `saturn.plan`):** `MMIO_WINDOW_BASE` (`0xFFFFC00000000000`), arena de usuario (`USER_ARENA_BASE = 0x21000000..0x30000000`), pila de usuario fija (`USER_STACK_BASE = 0x20000000`) y creación bajo demanda de tablas en `ensure_pt_in_pd` para `user_dir`.
+  - **HW-10 (`acpi.vala`, `syscall.vala`, `shell.plan`):** parser `_S5_` en DSDT, `RESET_REG` en FADT, `Acpi.poweroff`/`reset` (`SYS_POWER`) y comandos `poweroff`/`reboot`.
+  - **Fase 2 parcial (`pci.vala`, `blockdev.vala`, `ata.vala`, `xfs.vala`):** enumeración PCI por ECAM con recursión de puentes y BARs de 64 bits, abstracción `BlockDev`/`PartBlockDev`, `AtaBlockDev` LBA48 y `Xfs.mount_dev`.
+  - **Arranque real UEFI + `MemBlockDev` (`boot_limine.vala`, `limine.vala`, `main.vala`, `sched.vala`, `mouse.vala`, `cpu.vala`, `keyboard.vala`, `serial.vala`):** carga de `disk.img` como módulo Limine hacia `MemBlockDev` cuando no hay disco IDE/ATA, limpieza de estado de planificador al arranque, guardas contra lecturas `0xFF` sin UART/PS2 (`serial_rx_ready`, `serial_try_read`, `ps2_drain`, `Mouse.init`) y ajuste de `user_range_ok` para punteros del kernel en `ZONE_LOW` (`<= 0x80000000`).
+  - **Compilador (`planc/src/codegen.vala`):** corrección de `@(uint64[] ...)` para preservar `ElemLayout.SLOT`.
+- **Pendiente para cerrar hardware real:**
+  - **M-2:** drivers AHCI / NVMe y GPT sobre `BlockDev` para almacenamiento persistente sin depender de `disk.img` en RAM.
+  - **M-3:** xHCI + HID (teclado/ratón USB) y soporte FAT32/exFAT para leer desde la unidad USB real.
+  - **M-5:** backend `DisplayBackend` sobre UEFI GOP (`FbCon`) en `kernel/fb.vala` para habilitar el compositor (`saturn`) y aplicaciones gráficas (`doom`) en hardware real.

@@ -16853,8 +16853,6 @@ namespace Planc {
                             } else {
                                 int arr_kind = (arr_et == ValaType.INT)
                                     ? packed_kind (tt_name) : ElemLayout.SLOT;
-                                if (arr_kind == ElemLayout.SLOT)
-                                    arr_kind = ElemLayout.U8;
                                 emit_view_index_elem_addr (view_stride);
                                 emit_view_packed_load (arr_kind);
                                 if (arr_et == ValaType.INT)

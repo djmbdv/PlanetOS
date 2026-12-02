@@ -33,10 +33,11 @@ namespace Planet.Kernel {
 
     public sealed class Ata : Object {
         private static int ata_present = 0;
-        private static int ata_sectors = 0;
+        private static uint64 ata_sectors = 0;
         private static int ata_lba48 = 0;
         private static int ata_last_err = 0;
         private static int ata_retries = 0;
+        private static BlockDev? ata_blk_dev;
         private const int BASE = 0x1F0;
         private const int CTRL = 0x3F6;
         private const int MAX_RETRIES = 2;
@@ -52,6 +53,8 @@ namespace Planet.Kernel {
         }
 
         public static bool init () {
+            if (Pci.count () > 0 && Pci.find_by_class (0x01, 0x01, -1) < 0)
+                return false;
             int buf = Pmm.alloc_frame ();
             if (buf == 0)
                 return false;
@@ -65,28 +68,31 @@ namespace Planet.Kernel {
                 int w83 = (mmio_read32 (buf + 82 * 2) >> 16) & 0xFFFF;
                 if ((w83 & 0x0400) != 0) {
                     ata_lba48 = 1;
-                    int lo = mmio_read32 (buf + 100 * 2) & 0xFFFFFFFF;
-                    int hi = mmio_read32 (buf + 102 * 2) & 0xFFFFFFFF;
+                    uint64 lo = (uint64) mmio_read32 (buf + 100 * 2) & (uint64) 0xFFFFFFFF;
+                    uint64 hi = (uint64) mmio_read32 (buf + 102 * 2) & (uint64) 0xFFFFFFFF;
                     ata_sectors = (hi << 32) | lo;
                 } else {
                     ata_lba48 = 0;
-                    ata_sectors = mmio_read32 (buf + 60 * 2) & 0xFFFFFFFF;
+                    ata_sectors = (uint64) mmio_read32 (buf + 60 * 2) & (uint64) 0xFFFFFFFF;
                 }
+                ata_blk_dev = new AtaBlockDev (ata_sectors);
             }
             Pmm.free_frame (buf);
             return ok;
         }
 
-        public static int total_sectors () { return ata_sectors; }
+        public static BlockDev? as_block_dev () { return ata_blk_dev; }
+        public static int total_sectors () { return (int) ata_sectors; }
+        public static uint64 total_sectors64 () { return ata_sectors; }
         public static bool has_lba48 () { return ata_lba48 != 0; }
         public static bool is_present () { return ata_present != 0; }
         public static int last_error () { return ata_last_err; }
         public static int retry_count () { return ata_retries; }
 
-        private static bool range_ok (int lba, int count, int buf_addr) {
-            if (ata_present == 0 || buf_addr == 0 || lba < 0 || count <= 0)
+        private static bool range_ok (uint64 lba, int count, int buf_addr) {
+            if (ata_present == 0 || buf_addr == 0 || count <= 0)
                 return false;
-            if (ata_sectors > 0 && (lba > ata_sectors || count > ata_sectors - lba))
+            if (ata_sectors > 0 && (lba > ata_sectors || (uint64) count > ata_sectors - lba))
                 return false;
             return true;
         }
@@ -146,29 +152,29 @@ namespace Planet.Kernel {
             return wait_not_bsy ();
         }
 
-        private static void issue_rw_cmd (int lba, int chunk, bool is_write) {
-            if (ata_lba48 != 0 && lba >= 0x10000000) {
+        private static void issue_rw_cmd (uint64 lba, int chunk, bool is_write) {
+            if (ata_lba48 != 0 && lba >= (uint64) 0x10000000) {
                 port_out8 (BASE + 6, 0x40);
                 port_out8 (BASE + 2, (chunk >> 8) & 0xFF);
-                port_out8 (BASE + 3, (lba >> 24) & 0xFF);
-                port_out8 (BASE + 4, (lba >> 32) & 0xFF);
-                port_out8 (BASE + 5, (lba >> 40) & 0xFF);
+                port_out8 (BASE + 3, (int) ((lba >> 24) & 0xFF));
+                port_out8 (BASE + 4, (int) ((lba >> 32) & 0xFF));
+                port_out8 (BASE + 5, (int) ((lba >> 40) & 0xFF));
                 port_out8 (BASE + 2, chunk & 0xFF);
-                port_out8 (BASE + 3, lba & 0xFF);
-                port_out8 (BASE + 4, (lba >> 8) & 0xFF);
-                port_out8 (BASE + 5, (lba >> 16) & 0xFF);
+                port_out8 (BASE + 3, (int) (lba & 0xFF));
+                port_out8 (BASE + 4, (int) ((lba >> 8) & 0xFF));
+                port_out8 (BASE + 5, (int) ((lba >> 16) & 0xFF));
                 port_out8 (BASE + 7, is_write ? 0x34 : 0x24);
             } else {
-                port_out8 (BASE + 6, 0xE0 | ((lba >> 24) & 0x0F));
+                port_out8 (BASE + 6, 0xE0 | (int) ((lba >> 24) & 0x0F));
                 port_out8 (BASE + 2, chunk & 0xFF);
-                port_out8 (BASE + 3, lba & 0xFF);
-                port_out8 (BASE + 4, (lba >> 8) & 0xFF);
-                port_out8 (BASE + 5, (lba >> 16) & 0xFF);
+                port_out8 (BASE + 3, (int) (lba & 0xFF));
+                port_out8 (BASE + 4, (int) ((lba >> 8) & 0xFF));
+                port_out8 (BASE + 5, (int) ((lba >> 16) & 0xFF));
                 port_out8 (BASE + 7, is_write ? 0x30 : 0x20);
             }
         }
 
-        private static bool read_chunk_once (int lba, int chunk, int buf_addr) {
+        private static bool read_chunk_once (uint64 lba, int chunk, int buf_addr) {
             if (!wait_not_bsy ())
                 return false;
             issue_rw_cmd (lba, chunk, false);
@@ -182,7 +188,7 @@ namespace Planet.Kernel {
             return true;
         }
 
-        private static bool write_chunk_once (int lba, int chunk, int buf_addr) {
+        private static bool write_chunk_once (uint64 lba, int chunk, int buf_addr) {
             if (!wait_not_bsy ())
                 return false;
             issue_rw_cmd (lba, chunk, true);
@@ -196,11 +202,11 @@ namespace Planet.Kernel {
             return true;
         }
 
-        public static bool read_sectors (int lba, int count, int buf_addr) {
+        public static bool read_sectors_u64 (uint64 lba, int count, int buf_addr) {
             if (!range_ok (lba, count, buf_addr))
                 return false;
             int rem = count;
-            int cur_lba = lba;
+            uint64 cur_lba = lba;
             int cur_buf = buf_addr;
             while (rem > 0) {
                 int chunk = (rem > 128) ? 128 : rem;
@@ -217,18 +223,18 @@ namespace Planet.Kernel {
                     Klog.error (Klog.CAT_VFS, @"ata: read_err lba=$cur_lba cnt=$chunk err=$ata_last_err");
                     return false;
                 }
-                cur_lba += chunk;
+                cur_lba += (uint64) chunk;
                 cur_buf += chunk * 512;
                 rem -= chunk;
             }
             return true;
         }
 
-        public static bool write_sectors (int lba, int count, int buf_addr) {
+        public static bool write_sectors_u64 (uint64 lba, int count, int buf_addr) {
             if (!range_ok (lba, count, buf_addr))
                 return false;
             int rem = count;
-            int cur_lba = lba;
+            uint64 cur_lba = lba;
             int cur_buf = buf_addr;
             while (rem > 0) {
                 int chunk = (rem > 128) ? 128 : rem;
@@ -245,11 +251,23 @@ namespace Planet.Kernel {
                     Klog.error (Klog.CAT_VFS, @"ata: write_err lba=$cur_lba cnt=$chunk err=$ata_last_err");
                     return false;
                 }
-                cur_lba += chunk;
+                cur_lba += (uint64) chunk;
                 cur_buf += chunk * 512;
                 rem -= chunk;
             }
             return flush_cache ();
+        }
+
+        public static bool read_sectors (int lba, int count, int buf_addr) {
+            if (lba < 0)
+                return false;
+            return read_sectors_u64 ((uint64) lba, count, buf_addr);
+        }
+
+        public static bool write_sectors (int lba, int count, int buf_addr) {
+            if (lba < 0)
+                return false;
+            return write_sectors_u64 ((uint64) lba, count, buf_addr);
         }
 
         public static bool read_sector (int lba, int buf_addr) {
@@ -258,6 +276,25 @@ namespace Planet.Kernel {
 
         public static bool write_sector (int lba, int buf_addr) {
             return write_sectors (lba, 1, buf_addr);
+        }
+    }
+
+    public sealed class AtaBlockDev : BlockDev {
+        public AtaBlockDev (uint64 sectors) {
+            sector_count = sectors;
+            dev_id = "ata0";
+        }
+
+        public override bool read_sectors (uint64 lba, int count, int buf_addr) {
+            return Ata.read_sectors_u64 (lba, count, buf_addr);
+        }
+
+        public override bool write_sectors (uint64 lba, int count, int buf_addr) {
+            return Ata.write_sectors_u64 (lba, count, buf_addr);
+        }
+
+        public override bool flush () {
+            return Ata.flush_cache ();
         }
     }
 }

@@ -16,6 +16,24 @@
 
 namespace Planet.Kernel {
 
+    [AsmBody(@"
+        mov (%rdi), %rax
+        ret
+    ")]
+    private extern uint64 dmap_rd64 (uint64 addr);
+
+    [AsmBody(@"
+        mov %rsi, (%rdi)
+        ret
+    ")]
+    private extern void dmap_wr64 (uint64 addr, uint64 val);
+
+    [AsmBody(@"
+        mov %cr3, %rax
+        ret
+    ")]
+    private extern uint64 dmap_read_cr3 ();
+
     public sealed class Dmap : Object {
         private const uint64 TWO_MIB = 0x200000;
         private const uint64 IDENT_LIMIT = 0x40000000;
@@ -49,11 +67,11 @@ namespace Planet.Kernel {
         // Public because Vmm walks tables the bootloader owns when it clones the
         // kernel's PML4 entries into a user address space.
         public static uint64 read_phys (uint64 pa) {
-            return (uint64) mmio_read64 ((int) at (pa));
+            return dmap_rd64 (at (pa));
         }
 
         public static void write_phys (uint64 pa, uint64 value) {
-            mmio_write64 ((int) at (pa), value);
+            dmap_wr64 (at (pa), value);
         }
 
         private static uint64 rd_table (uint64 pa) {
@@ -64,60 +82,61 @@ namespace Planet.Kernel {
             write_phys (pa, value);
         }
 
-        private static void zero_page (int addr) {
+        private static void zero_page (uint64 addr) {
             int k = 0;
             while (k < 0x1000) {
-                mmio_write64 (addr + k, 0);
+                dmap_wr64 (addr + (uint64) k, 0);
                 k = k + 8;
             }
         }
 
-        private static int new_table () {
+        private static uint64 new_table () {
             int t = Pmm.alloc_frame ();
             if (t == 0)
                 return 0;
-            zero_page (t);
+            uint64 pa = (uint64) t;
+            zero_page (pa);
             dmap_tables = dmap_tables + 1;
-            return t;
+            return pa;
         }
 
         // One 2 MiB page for physical `pa`, reachable at `offset + pa`.
         private static void map_2m (uint64 offset, uint64 pa) {
             uint64 aligned = pa & ~(TWO_MIB - 1);
             uint64 va = offset + aligned;
-            int cr3 = vmm_read_cr3 () & ~0xFFF;
+            uint64 cr3 = dmap_read_cr3 () & ~(uint64) 0xFFF;
             int pml4_idx = (int) ((va >> 39) & 0x1FF);
-            uint64 pml4e = rd_table ((uint64) (cr3 + pml4_idx * 8));
-            int pdpt = 0;
+            uint64 pml4e = rd_table (cr3 + (uint64) (pml4_idx * 8));
+            uint64 pdpt = 0;
             if ((pml4e & 1) == 0) {
                 pdpt = new_table ();
                 if (pdpt == 0) {
                     dmap_failed = dmap_failed + 1;
                     return;
                 }
-                wr_table ((uint64) (cr3 + pml4_idx * 8), ((uint64) pdpt) | 0x03);
+                wr_table (cr3 + (uint64) (pml4_idx * 8), pdpt | 0x03);
             } else {
-                pdpt = (int) (pml4e & ~0xFFF);
+                pdpt = pml4e & ~(uint64) 0xFFF;
             }
             int pdpt_idx = (int) ((va >> 30) & 0x1FF);
-            uint64 pdpte = rd_table ((uint64) (pdpt + pdpt_idx * 8));
-            int pd = 0;
+            uint64 pdpte = rd_table (pdpt + (uint64) (pdpt_idx * 8));
+            uint64 pd = 0;
             if ((pdpte & 1) != 0) {
                 if ((pdpte & 0x80) != 0)
                     return;  // already a 1 GiB page
-                pd = (int) (pdpte & ~0xFFF);
+                pd = pdpte & ~(uint64) 0xFFF;
             } else {
                 pd = new_table ();
                 if (pd == 0) {
                     dmap_failed = dmap_failed + 1;
                     return;
                 }
-                wr_table ((uint64) (pdpt + pdpt_idx * 8), ((uint64) pd) | 0x03);
+                wr_table (pdpt + (uint64) (pdpt_idx * 8), pd | 0x03);
             }
             int pd_idx = (int) ((va >> 21) & 0x1FF);
-            if ((rd_table ((uint64) (pd + pd_idx * 8)) & 1) != 0)
+            if ((rd_table (pd + (uint64) (pd_idx * 8)) & 1) != 0)
                 return;
-            wr_table ((uint64) (pd + pd_idx * 8), aligned | DIRECT_FLAGS);
+            wr_table (pd + (uint64) (pd_idx * 8), aligned | DIRECT_FLAGS);
             dmap_pages = dmap_pages + 1;
         }
 

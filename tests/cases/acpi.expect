@@ -1,3 +1,4 @@
 acpi:ok=1
+s5=1
 !acpi:ok=0
 !fault:

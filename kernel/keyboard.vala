@@ -34,6 +34,8 @@ namespace Planet.Kernel {
     [AsmBody(@"
     _ps2_drain:
         in $0x64, %al
+        cmp $0xff, %al
+        je _ps2_done
         test $0x01, %al
         jz _ps2_done
         in $0x60, %al

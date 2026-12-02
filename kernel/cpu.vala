@@ -87,10 +87,16 @@ namespace Planet.Kernel {
     public extern void cpu_sti ();
 
     // Non-consuming check of COM1 Line Status Register (0x3FD) bit 0 (DR).
+    // Returns 0 when no UART is present (LSR == 0xFF).
     [AsmBody(@"
         mov $0x3fd, %dx
         in %dx, %al
+        cmp $0xff, %al
+        je _srx_none
         and $1, %eax
+        ret
+    _srx_none:
+        xor %eax, %eax
         ret
     ")]
     public extern int serial_rx_ready ();
@@ -225,6 +231,17 @@ namespace Planet.Kernel {
         ret
     ")]
     public extern int cpuid_leaf1_ecx_raw ();
+
+    [AsmBody(@"
+        push %rbx
+        mov $1, %eax
+        xor %ecx, %ecx
+        cpuid
+        mov %edx, %eax
+        pop %rbx
+        ret
+    ")]
+    public extern int cpuid_leaf1_edx_raw ();
 
     // Leaf 7 EBX, or 0 when the CPU's highest leaf is below 7.
     [AsmBody(@"
@@ -864,6 +881,13 @@ namespace Planet.Kernel {
                 mmio_write32 (ioregsel, 0x11 + i * 2);
                 mmio_write32 (iowin, 0);
                 i = i + 1;
+            }
+            // Mask only a firmware-armed xAPIC LVT Timer when xAPIC MMIO is enabled
+            // (leave LINT0/LINT1 untouched since LINT0 carries 8259 ExtINT).
+            if ((cpuid_leaf1_edx_raw () & (1 << 9)) != 0 && (rdmsr64 (0x1B) & 0xC00) == 0x800) {
+                int lapic = rdmsr64 (0x1B) & ~0xFFF;
+                Vmm.map_mmio_2m (lapic);
+                mmio_write32 (lapic + 0x320, 0x00010000); // LVT Timer
             }
             print (@"ioapic:masked=$(maxred + 1)\n");
         }

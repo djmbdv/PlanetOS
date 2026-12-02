@@ -50,6 +50,13 @@ namespace Planet.Rt {
         .quad 0x27637845accdcf3c
         .quad 0
         .quad 0
+    limine_module_request:
+        .quad 0xc7b1dd30df4c8b88
+        .quad 0x0a82e883a194f07b
+        .quad 0x3e7e279702be32af
+        .quad 0xca1c4f3bd1280cee
+        .quad 0
+        .quad 0
 
         .text
     _start:
@@ -59,8 +66,7 @@ namespace Planet.Rt {
         lea limine_base_revision(%rip), %rax
         cmpq $0, 16(%rax)
         jne _limine_bad_revision
-        # rdi = hhdm response, rsi = memmap response, rdx = framebuffer response
-        # rcx = RSDP response (UEFI has no EBDA, so the firmware tells us)
+        # rdi = hhdm, rsi = memmap, rdx = framebuffer, rcx = RSDP, r8 = modules
         lea limine_hhdm_request(%rip), %rax
         mov 40(%rax), %rdi
         lea limine_memmap_request(%rip), %rax
@@ -69,6 +75,8 @@ namespace Planet.Rt {
         mov 40(%rax), %rdx
         lea limine_rsdp_request(%rip), %rax
         mov 40(%rax), %rcx
+        lea limine_module_request(%rip), %rax
+        mov 40(%rax), %r8
         call limine_boot
         call main
         cli

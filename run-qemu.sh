@@ -156,6 +156,7 @@ run_job "$PLANC" $OPT --freestanding \
     "$ROOT/kernel/pmm.vala" \
     "$ROOT/kernel/vmm.vala" \
     "$ROOT/kernel/acpi.vala" \
+    "$ROOT/kernel/pci.vala" \
     "$ROOT/kernel/memmap.vala" \
     "$ROOT/kernel/dmap.vala" \
     "$ROOT/kernel/fbcon.vala" \
@@ -168,6 +169,7 @@ run_job "$PLANC" $OPT --freestanding \
     "$ROOT/kernel/keyboard.vala" \
     "$ROOT/kernel/rtc.vala" \
     "$ROOT/kernel/mouse.vala" \
+    "$ROOT/kernel/blockdev.vala" \
     "$ROOT/kernel/ata.vala" \
     "$ROOT/kernel/xfs.vala" \
     "$ROOT/kernel/vfs.plan" \

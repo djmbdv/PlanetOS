@@ -26,6 +26,7 @@ namespace Planet.Kernel {
     public extern void xfs_memcpy (int dst, int src, int len);
 
     public sealed class Xfs : Object {
+        private static BlockDev? xfs_dev;
         private static bool xfs_mounted = false;
         private static int xfs_blocksize = 4096;
         private static int xfs_agblocks = 0;
@@ -139,6 +140,14 @@ namespace Planet.Kernel {
         }
 
         public static bool mount () {
+            var dev = Ata.as_block_dev ();
+            if (dev == null)
+                return false;
+            return mount_dev ((!) dev);
+        }
+
+        public static bool mount_dev (BlockDev dev) {
+            xfs_dev = dev;
             if (xfs_sec_buf == 0)
                 xfs_sec_buf = Pmm.alloc_frame ();
             if (xfs_sec_buf == 0)
@@ -150,7 +159,7 @@ namespace Planet.Kernel {
                 xfs_bcache_lba = new int[XFS_CACHE_SLOTS];
             }
             invalidate_cache ();
-            if (!Ata.read_sector (0, xfs_sec_buf))
+            if (!xfs_dev.read_sector (0, xfs_sec_buf))
                 return false;
             int magic = be32 (xfs_sec_buf);
             if (magic != 0x58465342) // "XFSB"
@@ -189,7 +198,7 @@ namespace Planet.Kernel {
                 return true;
             int off = 0;
             int lba = inode_lba (ino, out off);
-            if (!Ata.read_sectors (lba, 4, buf)) {
+            if (xfs_dev == null || !xfs_dev.read_sectors ((uint64) lba, 4, buf)) {
                 xfs_cached_ino = -1;
                 return false;
             }
@@ -419,12 +428,12 @@ namespace Planet.Kernel {
             if (existing > 0) {
                 int eoff = 0;
                 int elba = inode_lba (existing, out eoff);
-                if (!Ata.read_sector (elba, xfs_sec_buf))
+                if (xfs_dev == null || !xfs_dev.read_sector ((uint64) elba, xfs_sec_buf))
                     return -1;
                 int eb = xfs_sec_buf + eoff;
                 be64_write (eb + 56, 0); // size = 0
                 be32_write (eb + 76, 0); // nextents = 0
-                if (!Ata.write_sector (elba, xfs_sec_buf))
+                if (!xfs_dev.write_sector ((uint64) elba, xfs_sec_buf))
                     return -1;
                 invalidate_cache ();
                 return existing;
@@ -438,7 +447,7 @@ namespace Planet.Kernel {
             // Initialize new XFS v2 extent-based file inode on disk
             int ioff = 0;
             int ilba = inode_lba (new_ino, out ioff);
-            if (!Ata.read_sector (ilba, xfs_sec_buf))
+            if (xfs_dev == null || !xfs_dev.read_sector ((uint64) ilba, xfs_sec_buf))
                 return -1;
             int ib = xfs_sec_buf + ioff;
             for (int i = 0; i < xfs_inodesize; i += 4)
@@ -447,13 +456,13 @@ namespace Planet.Kernel {
             be16_write (ib + 2, 0x81A4); // S_IFREG | 0644
             mmio_write8 (ib + 4, 2);     // version 2
             mmio_write8 (ib + 5, 2);     // XFS_DINODE_FMT_EXTENTS
-            if (!Ata.write_sector (ilba, xfs_sec_buf))
+            if (!xfs_dev.write_sector ((uint64) ilba, xfs_sec_buf))
                 return -1;
 
             // Append entry to root shortform directory (4 sectors of root inode)
             int roff = 0;
             int rlba = inode_lba (xfs_rootino, out roff);
-            if (!Ata.read_sectors (rlba, 4, xfs_sec_buf))
+            if (!xfs_dev.read_sectors ((uint64) rlba, 4, xfs_sec_buf))
                 return -1;
             int rbase = xfs_sec_buf + roff;
             int ver = read_u8 (rbase + 4);
@@ -480,7 +489,7 @@ namespace Planet.Kernel {
             else
                 be32_write (cur + 3 + name_len, new_ino);
             mmio_write8 (df, count + 1);
-            if (!Ata.write_sectors (rlba, 4, xfs_sec_buf))
+            if (!xfs_dev.write_sectors ((uint64) rlba, 4, xfs_sec_buf))
                 return -1;
             invalidate_cache ();
             return new_ino;
@@ -491,7 +500,7 @@ namespace Planet.Kernel {
                 return -1;
             int roff = 0;
             int rlba = inode_lba (xfs_rootino, out roff);
-            if (!Ata.read_sectors (rlba, 4, xfs_sec_buf))
+            if (xfs_dev == null || !xfs_dev.read_sectors ((uint64) rlba, 4, xfs_sec_buf))
                 return -1;
             int rbase = xfs_sec_buf + roff;
             if (read_u8 (rbase + 5) != 1)
@@ -521,7 +530,7 @@ namespace Planet.Kernel {
             for (int k = 0; k < tail; k++)
                 mmio_write8 (found_start + k, read_u8 (found_end + k));
             mmio_write8 (df, count - 1);
-            if (!Ata.write_sectors (rlba, 4, xfs_sec_buf))
+            if (!xfs_dev.write_sectors ((uint64) rlba, 4, xfs_sec_buf))
                 return -1;
             invalidate_cache ();
             return 0;
@@ -533,7 +542,7 @@ namespace Planet.Kernel {
             scan_alloc_state ();
             int ioff = 0;
             int ilba = inode_lba (ino, out ioff);
-            if (!Ata.read_sector (ilba, xfs_sec_buf))
+            if (xfs_dev == null || !xfs_dev.read_sector ((uint64) ilba, xfs_sec_buf))
                 return -1;
             int ib = xfs_sec_buf + ioff;
             if (be16 (ib) != 0x494E || read_u8 (ib + 5) != 2)
@@ -609,11 +618,11 @@ namespace Planet.Kernel {
                     if (chunk > rem)
                         chunk = rem;
                     if (skip > 0 || chunk < 512) {
-                        if (!Ata.read_sector (lba + s, tmp))
+                        if (!xfs_dev.read_sector ((uint64) (lba + s), tmp))
                             return written;
                     }
                     xfs_memcpy (tmp + skip, src_buf + written, chunk);
-                    if (!Ata.write_sector (lba + s, tmp))
+                    if (!xfs_dev.write_sector ((uint64) (lba + s), tmp))
                         return written;
                     written += chunk;
                     skip = 0;
@@ -621,7 +630,7 @@ namespace Planet.Kernel {
             }
             if (offset + written > fsize)
                 be64_write (ib + 56, offset + written);
-            Ata.write_sector (ilba, xfs_sec_buf);
+            xfs_dev.write_sector ((uint64) ilba, xfs_sec_buf);
             invalidate_cache ();
             return written;
         }
@@ -636,7 +645,7 @@ namespace Planet.Kernel {
             int slot = xfs_bcache_next;
             xfs_bcache_next = (xfs_bcache_next + 1) % XFS_CACHE_SLOTS;
             int dst = xfs_bcache_mem + slot * 4096;
-            if (!Ata.read_sectors (base_lba, secs, dst)) {
+            if (xfs_dev == null || !xfs_dev.read_sectors ((uint64) base_lba, secs, dst)) {
                 xfs_bcache_lba[slot] = -1;
                 return 0;
             }
@@ -709,7 +718,7 @@ namespace Planet.Kernel {
                         }
                     }
                     if (src_ptr == 0) {
-                        if (!Ata.read_sectors (lba + s, batch, tmp))
+                        if (xfs_dev == null || !xfs_dev.read_sectors ((uint64) (lba + s), batch, tmp))
                             return copied;
                         src_ptr = tmp;
                     }

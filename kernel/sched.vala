@@ -216,10 +216,26 @@ namespace Planet.Kernel {
             Hal.set_idt_gate_dpl (32, addr_isr_sched_irq0 (), 0);
         }
 
+        public static void clear_boot_state () {
+            mmio_write64 (KernelLayout.SCHED_CUR, 0);
+            mmio_write64 (KernelLayout.SCHED_ENABLED, 0);
+            for (int i = 0; i < KernelLayout.TCB_TABLE_SIZE; i += 8)
+                mmio_write64 (KernelLayout.TCB_TABLE + i, 0);
+            for (int i = 0; i < KernelLayout.FXSAVE_AREA_SIZE; i += 8)
+                mmio_write64 (KernelLayout.FXSAVE_AREA + i, 0);
+            for (int i = 0; i < KernelLayout.EXEC_SLOTS_SIZE; i += 8)
+                mmio_write64 (KernelLayout.EXEC_SLOTS + i, 0);
+            for (int i = 0; i < KernelLayout.SYSCALL_SCRATCH_SIZE; i += 8)
+                mmio_write64 (KernelLayout.SYSCALL_SCRATCH + i, 0);
+        }
+
         public static int current_tid () {
             if (mmio_read64 (KernelLayout.SCHED_ENABLED) == 0)
                 return 0;
-            return mmio_read64 (KernelLayout.SCHED_CUR);
+            int tid = mmio_read64 (KernelLayout.SCHED_CUR);
+            if (tid < 0 || tid >= MAX_TASKS)
+                return 0;
+            return tid;
         }
 
         // --- errno ----------------------------------------------------------
