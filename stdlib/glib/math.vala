@@ -17,14 +17,14 @@ namespace GLib {
             .byte 0x66, 0x48, 0x0f, 0x7e, 0xc0
             ret
         ")]
-        private static extern uint64 dbl_bits (double x);
+        public static extern uint64 dbl_bits (double x);
 
         [AsmBody(@"
             # movq %rdi, %xmm0
             .byte 0x66, 0x48, 0x0f, 0x6e, 0xc7
             ret
         ")]
-        private static extern double bits_to_dbl (uint64 b);
+        public static extern double bits_to_dbl (uint64 b);
 
         private static double nan_val () {
             return bits_to_dbl (0x7FF8000000000000UL);

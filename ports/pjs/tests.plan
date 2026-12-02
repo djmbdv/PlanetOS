@@ -143,6 +143,15 @@ namespace PJS {
             check ("for_in_of", "let obj = { a: 1, b: 2 }; let ks = []; for (let k in obj) ks.push(k); let vals = []; for (let v of [10, 20, 30]) vals.push(v); let mp = []; for (let [k, v] of new Map([['x', 7], ['y', 8]])) mp.push(k + ':' + v); ks.join(',') + '|' + vals.join(',') + '|' + mp.join(',')", "a,b|10,20,30|x:7,y:8");
             check ("destructuring", "let [a, , b = 99, ...rest] = [1, 2, undefined, 4, 5]; let { x, y: z, w = 7 } = { x: 3, y: 6 }; a + ',' + b + ',' + rest.join(':') + '|' + x + ',' + z + ',' + w", "1,99,4:5|3,6,7");
 
+            // 16. Date (§20.3)
+            check ("date_iso", "let d = new Date(0); let d2 = new Date(1700000000123); d.toISOString() + '|' + d2.getUTCFullYear() + '-' + d2.getUTCMilliseconds() + '|' + (Date.now() >= 0)", "1970-01-01T00:00:00.000Z|2023-123|true");
+
+            // 17. ArrayBuffer & TypedArray (§24.1, §22.2)
+            check ("typed_array", "let ab = new ArrayBuffer(8); let u8 = new Uint8Array(ab); u8[0] = 1; u8[1] = 2; let i32 = new Int32Array(ab); let f64 = new Float64Array([1.5, 2.5]); i32[0] + ',' + u8.byteLength + ',' + ArrayBuffer.isView(i32) + ',' + (f64[0] + f64[1])", "513,8,true,4");
+
+            // 18. Proxy & Reflect (§26)
+            check ("proxy_reflect", "let target = { a: 10 }; let p = new Proxy(target, { get(t, k) { return k in t ? Reflect.get(t, k) * 2 : 42; }, set(t, k, v) { return Reflect.set(t, k, v + 1); }, has(t, k) { return k === 'secret' || Reflect.has(t, k); } }); p.b = 5; p.a + ',' + p.missing + ',' + target.b + ',' + ('secret' in p)", "20,42,6,true");
+
             print (@"PJS Regression Suite: $(passed) passed, $(failed) failed\n");
             if (failed == 0) {
                 print ("ALL TESTS PASSED\n");

@@ -1336,6 +1336,46 @@ namespace PJS {
             def_fn (ctx, prom_ctor, "all", js_promise_all);
             def_fn (ctx, prom_ctor, "race", js_promise_race);
             ctx.global_obj.set_own_property (ctx.atoms.intern ("Promise"), JSValue.from_object (prom_ctor));
+
+            // Date (§20.3)
+            def_fn (ctx, ctx.date_proto, "getTime", js_date_get_time);
+            def_fn (ctx, ctx.date_proto, "getUTCFullYear", js_date_utc_year);
+            def_fn (ctx, ctx.date_proto, "getUTCMonth", js_date_utc_month);
+            def_fn (ctx, ctx.date_proto, "getUTCDate", js_date_utc_date);
+            def_fn (ctx, ctx.date_proto, "getUTCHours", js_date_utc_hours);
+            def_fn (ctx, ctx.date_proto, "getUTCMinutes", js_date_utc_minutes);
+            def_fn (ctx, ctx.date_proto, "getUTCSeconds", js_date_utc_seconds);
+            def_fn (ctx, ctx.date_proto, "getUTCMilliseconds", js_date_utc_ms);
+            def_fn (ctx, ctx.date_proto, "toISOString", js_date_to_iso);
+            def_fn (ctx, ctx.date_proto, "toString", js_date_to_iso);
+            var date_ctor = JSObject.new_native_func ("Date", js_date_ctor, ctx.function_proto);
+            date_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (ctx.date_proto), 0);
+            def_fn (ctx, date_ctor, "now", js_date_now);
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("Date"), JSValue.from_object (date_ctor));
+
+            // ArrayBuffer & TypedArrays (§24.1, §22.2)
+            def_fn (ctx, ctx.ab_proto, "slice", js_ab_slice);
+            var ab_ctor = JSObject.new_native_func ("ArrayBuffer", js_ab_ctor, ctx.function_proto);
+            ab_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (ctx.ab_proto), 0);
+            def_fn (ctx, ab_ctor, "isView", js_ab_is_view);
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("ArrayBuffer"), JSValue.from_object (ab_ctor));
+
+            install_typed_array (ctx, "Uint8Array", 0, ctx.u8_proto);
+            install_typed_array (ctx, "Int32Array", 1, ctx.i32_proto);
+            install_typed_array (ctx, "Float64Array", 2, ctx.f64_proto);
+
+            // Reflect & Proxy (§26)
+            var refl_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            def_fn (ctx, refl_obj, "get", js_reflect_get);
+            def_fn (ctx, refl_obj, "set", js_reflect_set);
+            def_fn (ctx, refl_obj, "has", js_reflect_has);
+            def_fn (ctx, refl_obj, "ownKeys", js_object_keys);
+            def_fn (ctx, refl_obj, "apply", js_reflect_apply);
+            def_fn (ctx, refl_obj, "construct", js_reflect_construct);
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("Reflect"), JSValue.from_object (refl_obj));
+
+            var proxy_ctor = JSObject.new_native_func ("Proxy", js_proxy_ctor, ctx.function_proto);
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("Proxy"), JSValue.from_object (proxy_ctor));
         }
 
         // ---- Map & Set (§23, backed by GLib.HashTable) ----
@@ -1858,6 +1898,247 @@ namespace PJS {
                 js_promise_then (ctx, item, new JSValue[] { JSValue.from_object (on_ok), JSValue.from_object (on_err) });
             }
             return JSValue.from_object (out_p);
+        }
+
+        // ---- Date (§20.3, backed by GLib.DateTime / GLib.get_real_time) ----
+
+        private static JSValue js_date_now (JSContext ctx, JSValue this_val, JSValue[] args) {
+            return JSValue.from_double ((double) (get_real_time () / 1000));
+        }
+
+        private static JSValue js_date_ctor (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var d = new JSObject (JSClassId.DATE, ctx.date_proto);
+            if (args.length == 0) {
+                d.date_ms = (double) (get_real_time () / 1000);
+            } else {
+                d.date_ms = args[0].to_number ();
+            }
+            return JSValue.from_object (d);
+        }
+
+        private static DateTime date_to_dt (double ms) {
+            int64 secs = (int64) Math.floor (ms / 1000.0);
+            return DateTime.from_unix_utc (secs);
+        }
+
+        private static string pad2 (int n) {
+            return (n < 10) ? ("0" + n.to_string ()) : n.to_string ();
+        }
+
+        private static string pad3 (int n) {
+            if (n < 10) return "00" + n.to_string ();
+            if (n < 100) return "0" + n.to_string ();
+            return n.to_string ();
+        }
+
+        private static JSValue js_date_get_time (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.DATE) {
+                return ctx.throw_error ("TypeError", "Date method called on non-Date");
+            }
+            return JSValue.from_double (((!) this_val.obj_val).date_ms);
+        }
+
+        private static JSValue js_date_utc_year (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.DATE) return JSValue.from_double (double.NAN);
+            return JSValue.from_int (date_to_dt (((!) this_val.obj_val).date_ms).get_year ());
+        }
+        private static JSValue js_date_utc_month (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.DATE) return JSValue.from_double (double.NAN);
+            return JSValue.from_int (date_to_dt (((!) this_val.obj_val).date_ms).get_month () - 1);
+        }
+        private static JSValue js_date_utc_date (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.DATE) return JSValue.from_double (double.NAN);
+            return JSValue.from_int (date_to_dt (((!) this_val.obj_val).date_ms).get_day_of_month ());
+        }
+        private static JSValue js_date_utc_hours (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.DATE) return JSValue.from_double (double.NAN);
+            return JSValue.from_int (date_to_dt (((!) this_val.obj_val).date_ms).get_hour ());
+        }
+        private static JSValue js_date_utc_minutes (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.DATE) return JSValue.from_double (double.NAN);
+            return JSValue.from_int (date_to_dt (((!) this_val.obj_val).date_ms).get_minute ());
+        }
+        private static JSValue js_date_utc_seconds (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.DATE) return JSValue.from_double (double.NAN);
+            return JSValue.from_int (date_to_dt (((!) this_val.obj_val).date_ms).get_second ());
+        }
+        private static JSValue js_date_utc_ms (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.DATE) return JSValue.from_double (double.NAN);
+            double ms = ((!) this_val.obj_val).date_ms;
+            int rem = (int) (Math.fmod (ms, 1000.0));
+            if (rem < 0) rem += 1000;
+            return JSValue.from_int (rem);
+        }
+
+        private static JSValue js_date_to_iso (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.DATE) {
+                return ctx.throw_error ("TypeError", "Date method called on non-Date");
+            }
+            double ms = ((!) this_val.obj_val).date_ms;
+            var dt = date_to_dt (ms);
+            int rem = (int) (Math.fmod (ms, 1000.0));
+            if (rem < 0) rem += 1000;
+            return JSValue.from_string (@"$(dt.get_year ())-$(pad2 (dt.get_month ()))-$(pad2 (dt.get_day_of_month ()))T$(pad2 (dt.get_hour ())):$(pad2 (dt.get_minute ())):$(pad2 (dt.get_second ())).$(pad3 (rem))Z");
+        }
+
+        // ---- ArrayBuffer & TypedArray (§24.1, §22.2) ----
+
+        private static JSValue js_ab_ctor (JSContext ctx, JSValue this_val, JSValue[] args) {
+            int len = (args.length > 0) ? args[0].to_int32 () : 0;
+            if (len < 0) return ctx.throw_error ("RangeError", "Invalid ArrayBuffer length");
+            var ab = new JSObject (JSClassId.ARRAY_BUFFER, ctx.ab_proto);
+            ab.buf_data = new uint8[len];
+            return JSValue.from_object (ab);
+        }
+
+        private static JSValue js_ab_is_view (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var v = arg_at (args, 0);
+            return JSValue.from_bool (v.is_object () && ((!) v.obj_val).class_id == JSClassId.TYPED_ARRAY);
+        }
+
+        private static JSValue js_ab_slice (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.ARRAY_BUFFER) {
+                return ctx.throw_error ("TypeError", "ArrayBuffer.prototype.slice called on non-ArrayBuffer");
+            }
+            var src = (!) ((!) this_val.obj_val).buf_data;
+            int len = src.length;
+            int start = (args.length > 0 && !args[0].is_undefined ()) ? args[0].to_int32 () : 0;
+            int end = (args.length > 1 && !args[1].is_undefined ()) ? args[1].to_int32 () : len;
+            if (start < 0) start = (len + start < 0) ? 0 : len + start;
+            if (start > len) start = len;
+            if (end < 0) end = (len + end < 0) ? 0 : len + end;
+            if (end > len) end = len;
+            int new_len = (end > start) ? (end - start) : 0;
+            var out_ab = new JSObject (JSClassId.ARRAY_BUFFER, ctx.ab_proto);
+            out_ab.buf_data = new uint8[new_len];
+            var dst = (!) out_ab.buf_data;
+            for (int i = 0; i < new_len; i++) dst[i] = src[start + i];
+            return JSValue.from_object (out_ab);
+        }
+
+        private static void install_typed_array (JSContext ctx, string name, int kind, JSObject proto) {
+            int bpe = (kind == 2) ? 8 : ((kind == 1) ? 4 : 1);
+            proto.set_own_property (ctx.atoms.intern ("BYTES_PER_ELEMENT"), JSValue.from_int (bpe), 0);
+            def_fn (ctx, proto, "subarray", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).class_id != JSClassId.TYPED_ARRAY) return JSValue.undefined ();
+                var obj = (!) tv.obj_val;
+                int len = obj.ta_length;
+                int s = (a.length > 0 && !a[0].is_undefined ()) ? a[0].to_int32 () : 0;
+                int e = (a.length > 1 && !a[1].is_undefined ()) ? a[1].to_int32 () : len;
+                if (s < 0) s = (len + s < 0) ? 0 : len + s;
+                if (s > len) s = len;
+                if (e < 0) e = (len + e < 0) ? 0 : len + e;
+                if (e > len) e = len;
+                int nl = (e > s) ? (e - s) : 0;
+                var sub = new JSObject (JSClassId.TYPED_ARRAY, proto);
+                sub.ta_kind = kind;
+                sub.ta_buffer = obj.ta_buffer;
+                sub.ta_offset = obj.ta_offset + s * bpe;
+                sub.ta_length = nl;
+                return JSValue.from_object (sub);
+            });
+            def_fn (ctx, proto, "set", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).class_id != JSClassId.TYPED_ARRAY) return JSValue.undefined ();
+                var dst = (!) tv.obj_val;
+                var src_v = Builtins.arg_at (a, 0);
+                int off = (a.length > 1) ? a[1].to_int32 () : 0;
+                if (src_v.is_object ()) {
+                    var src = (!) src_v.obj_val;
+                    if (src.class_id == JSClassId.ARRAY) {
+                        for (int i = 0; i < src.elem_count; i++) VM.ta_set_elem (dst, off + i, src.get_element (i));
+                    } else if (src.class_id == JSClassId.TYPED_ARRAY) {
+                        for (int i = 0; i < src.ta_length; i++) VM.ta_set_elem (dst, off + i, VM.ta_get_elem (src, i));
+                    }
+                }
+                return JSValue.undefined ();
+            });
+            var ctor = JSObject.new_native_func (name, (c, tv, a) => {
+                var ta = new JSObject (JSClassId.TYPED_ARRAY, proto);
+                ta.ta_kind = kind;
+                if (a.length > 0 && a[0].is_object ()) {
+                    var arg0 = (!) a[0].obj_val;
+                    if (arg0.class_id == JSClassId.ARRAY_BUFFER) {
+                        int byte_off = (a.length > 1) ? a[1].to_int32 () : 0;
+                        int avail = ((!) arg0.buf_data).length - byte_off;
+                        int count = (a.length > 2) ? a[2].to_int32 () : (avail / bpe);
+                        ta.ta_buffer = arg0;
+                        ta.ta_offset = byte_off;
+                        ta.ta_length = count;
+                        return JSValue.from_object (ta);
+                    }
+                    if (arg0.class_id == JSClassId.ARRAY) {
+                        int n = arg0.elem_count;
+                        var ab = new JSObject (JSClassId.ARRAY_BUFFER, c.ab_proto);
+                        ab.buf_data = new uint8[n * bpe];
+                        ta.ta_buffer = ab;
+                        ta.ta_offset = 0;
+                        ta.ta_length = n;
+                        for (int i = 0; i < n; i++) VM.ta_set_elem (ta, i, arg0.get_element (i));
+                        return JSValue.from_object (ta);
+                    }
+                }
+                int count = (a.length > 0) ? a[0].to_int32 () : 0;
+                if (count < 0) return c.throw_error ("RangeError", "Invalid TypedArray length");
+                var ab = new JSObject (JSClassId.ARRAY_BUFFER, c.ab_proto);
+                ab.buf_data = new uint8[count * bpe];
+                ta.ta_buffer = ab;
+                ta.ta_offset = 0;
+                ta.ta_length = count;
+                return JSValue.from_object (ta);
+            }, ctx.function_proto);
+            ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (proto), 0);
+            ctor.set_own_property (ctx.atoms.intern ("BYTES_PER_ELEMENT"), JSValue.from_int (bpe), 0);
+            ctx.global_obj.set_own_property (ctx.atoms.intern (name), JSValue.from_object (ctor));
+        }
+
+        // ---- Reflect & Proxy (§26) ----
+
+        private static JSValue js_reflect_get (JSContext ctx, JSValue this_val, JSValue[] args) {
+            return VM.get_elem_val (ctx, arg_at (args, 0), arg_at (args, 1));
+        }
+
+        private static JSValue js_reflect_set (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var t = arg_at (args, 0);
+            if (!t.is_object ()) return JSValue.from_bool (false);
+            VM.set_elem_val (ctx, t, arg_at (args, 1), arg_at (args, 2));
+            return JSValue.from_bool (!ctx.has_exception);
+        }
+
+        private static JSValue js_reflect_has (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var t = arg_at (args, 0);
+            if (!t.is_object ()) return JSValue.from_bool (false);
+            int atom = ctx.atoms.intern (arg_at (args, 1).to_js_string ());
+            return JSValue.from_bool (!((!) t.obj_val).get_property (ctx.atoms, atom).is_undefined ());
+        }
+
+        private static JSValue js_reflect_apply (JSContext ctx, JSValue this_val, JSValue[] args) {
+            return js_fn_apply (ctx, arg_at (args, 0), new JSValue[] { arg_at (args, 1), arg_at (args, 2) });
+        }
+
+        private static JSValue js_reflect_construct (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var target = arg_at (args, 0);
+            var arr_v = arg_at (args, 1);
+            JSValue[] fwd;
+            if (arr_v.is_object ()) {
+                var arr = (!) arr_v.obj_val;
+                fwd = new JSValue[arr.elem_count];
+                for (int i = 0; i < arr.elem_count; i++) fwd[i] = arr.get_element (i);
+            } else {
+                fwd = new JSValue[0];
+            }
+            return VM.construct_value (ctx, target, fwd);
+        }
+
+        private static JSValue js_proxy_ctor (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var target = arg_at (args, 0);
+            var handler = arg_at (args, 1);
+            if (!target.is_object () || !handler.is_object ()) {
+                return ctx.throw_error ("TypeError", "Cannot create proxy with a non-object as target or handler");
+            }
+            var p = new JSObject (JSClassId.PROXY, ((!) target.obj_val).proto);
+            p.proxy_target = target.obj_val;
+            p.proxy_handler = handler.obj_val;
+            return JSValue.from_object (p);
         }
     }
 }

@@ -22,6 +22,17 @@ namespace PJS {
                 return ctx.throw_error ("TypeError", "value is not a function");
             }
             var fn_obj = (!) callee.obj_val;
+            if (fn_obj.class_id == JSClassId.PROXY && fn_obj.proxy_target != null && fn_obj.proxy_handler != null) {
+                var trap = ((!) fn_obj.proxy_handler).get_property (ctx.atoms, ctx.atoms.intern ("apply"));
+                if (trap.is_object () && ((!) trap.obj_val).class_id == JSClassId.FUNCTION) {
+                    var arg_arr = JSObject.new_array (ctx.array_proto);
+                    for (int i = 0; i < args.length; i++) arg_arr.set_element (i, args[i]);
+                    return call_value (ctx, trap, JSValue.from_object ((!) fn_obj.proxy_handler), new JSValue[] {
+                        JSValue.from_object ((!) fn_obj.proxy_target), this_val, JSValue.from_object (arg_arr)
+                    });
+                }
+                return call_value (ctx, JSValue.from_object ((!) fn_obj.proxy_target), this_val, args);
+            }
             if (fn_obj.class_id != JSClassId.FUNCTION) {
                 return ctx.throw_error ("TypeError", "value is not a function");
             }
@@ -67,7 +78,53 @@ namespace PJS {
             return JSValue.from_float (d);
         }
 
-        private static JSValue get_prop_val (JSContext ctx, JSValue obj_val, int atom) {
+        public static JSValue ta_get_elem (JSObject obj, int idx) {
+            if (idx < 0 || idx >= obj.ta_length || obj.ta_buffer == null) return JSValue.undefined ();
+            var buf_obj = (!) obj.ta_buffer;
+            if (buf_obj.buf_data == null) return JSValue.undefined ();
+            var b = (!) buf_obj.buf_data;
+            int bpe = (obj.ta_kind == 2) ? 8 : ((obj.ta_kind == 1) ? 4 : 1);
+            int off = obj.ta_offset + idx * bpe;
+            if (off < 0 || off + bpe > b.length) return JSValue.undefined ();
+            if (obj.ta_kind == 0) {
+                return JSValue.from_int ((int) b[off]);
+            }
+            if (obj.ta_kind == 1) {
+                uint32 u = ((uint32) b[off]) | ((uint32) b[off + 1] << 8) | ((uint32) b[off + 2] << 16) | ((uint32) b[off + 3] << 24);
+                return JSValue.from_int ((int32) u);
+            }
+            uint64 bits = 0;
+            for (int k = 0; k < 8; k++) {
+                bits |= ((uint64) b[off + k]) << (k * 8);
+            }
+            return JSValue.from_float (Math.bits_to_dbl (bits));
+        }
+
+        public static void ta_set_elem (JSObject obj, int idx, JSValue val) {
+            if (idx < 0 || idx >= obj.ta_length || obj.ta_buffer == null) return;
+            var buf_obj = (!) obj.ta_buffer;
+            if (buf_obj.buf_data == null) return;
+            var b = (!) buf_obj.buf_data;
+            int bpe = (obj.ta_kind == 2) ? 8 : ((obj.ta_kind == 1) ? 4 : 1);
+            int off = obj.ta_offset + idx * bpe;
+            if (off < 0 || off + bpe > b.length) return;
+            if (obj.ta_kind == 0) {
+                b[off] = (uint8) (val.to_int32 () & 0xFF);
+            } else if (obj.ta_kind == 1) {
+                uint32 u = (uint32) val.to_int32 ();
+                b[off] = (uint8) (u & 0xFF);
+                b[off + 1] = (uint8) ((u >> 8) & 0xFF);
+                b[off + 2] = (uint8) ((u >> 16) & 0xFF);
+                b[off + 3] = (uint8) ((u >> 24) & 0xFF);
+            } else {
+                uint64 bits = Math.dbl_bits (val.to_number ());
+                for (int k = 0; k < 8; k++) {
+                    b[off + k] = (uint8) ((bits >> (k * 8)) & 0xFF);
+                }
+            }
+        }
+
+        public static JSValue get_prop_val (JSContext ctx, JSValue obj_val, int atom) {
             if (obj_val.is_nullish ()) {
                 return ctx.throw_error ("TypeError", @"Cannot read property '$(ctx.atoms.get_name (atom))' of $(obj_val.to_js_string ())");
             }
@@ -84,30 +141,68 @@ namespace PJS {
                 return ctx.boolean_proto.get_property (ctx.atoms, atom);
             }
             if (obj_val.is_object ()) {
-                return ((!) obj_val.obj_val).get_property (ctx.atoms, atom);
+                var obj = (!) obj_val.obj_val;
+                if (obj.class_id == JSClassId.PROXY && obj.proxy_target != null && obj.proxy_handler != null) {
+                    var trap = ((!) obj.proxy_handler).get_property (ctx.atoms, ctx.atoms.intern ("get"));
+                    if (trap.is_object () && ((!) trap.obj_val).class_id == JSClassId.FUNCTION) {
+                        return call_value (ctx, trap, JSValue.from_object ((!) obj.proxy_handler), new JSValue[] {
+                            JSValue.from_object ((!) obj.proxy_target),
+                            JSValue.from_string (ctx.atoms.get_name (atom)),
+                            obj_val
+                        });
+                    }
+                    return ((!) obj.proxy_target).get_property (ctx.atoms, atom);
+                }
+                return obj.get_property (ctx.atoms, atom);
             }
             return JSValue.undefined ();
         }
 
-        private static JSValue set_prop_val (JSContext ctx, JSValue obj_val, int atom, JSValue val) {
+        public static JSValue set_prop_val (JSContext ctx, JSValue obj_val, int atom, JSValue val) {
             if (!obj_val.is_object ()) {
                 return ctx.throw_error ("TypeError", @"Cannot set property '$(ctx.atoms.get_name (atom))' on $(obj_val.to_js_string ())");
             }
-            ((!) obj_val.obj_val).set_own_property (atom, val);
+            var obj = (!) obj_val.obj_val;
+            if (obj.class_id == JSClassId.PROXY && obj.proxy_target != null && obj.proxy_handler != null) {
+                var trap = ((!) obj.proxy_handler).get_property (ctx.atoms, ctx.atoms.intern ("set"));
+                if (trap.is_object () && ((!) trap.obj_val).class_id == JSClassId.FUNCTION) {
+                    var res = call_value (ctx, trap, JSValue.from_object ((!) obj.proxy_handler), new JSValue[] {
+                        JSValue.from_object ((!) obj.proxy_target),
+                        JSValue.from_string (ctx.atoms.get_name (atom)),
+                        val,
+                        obj_val
+                    });
+                    if (res.is_exception ()) return res;
+                    return val;
+                }
+                ((!) obj.proxy_target).set_own_property (atom, val);
+                return val;
+            }
+            obj.set_own_property (atom, val);
             return val;
         }
 
-        private static JSValue get_elem_val (JSContext ctx, JSValue obj_val, JSValue key_val) {
+        public static JSValue get_elem_val (JSContext ctx, JSValue obj_val, JSValue key_val) {
             if (obj_val.is_nullish ()) {
                 return ctx.throw_error ("TypeError", @"Cannot read property '$(key_val.to_js_string ())' of $(obj_val.to_js_string ())");
             }
             if (obj_val.is_object ()) {
                 var obj = (!) obj_val.obj_val;
+                if (obj.class_id == JSClassId.PROXY) {
+                    return get_prop_val (ctx, obj_val, ctx.atoms.intern (key_val.to_js_string ()));
+                }
                 if (obj.class_id == JSClassId.ARRAY && key_val.is_number ()) {
                     double d = key_val.to_number ();
                     int idx = (int) d;
                     if ((double) idx == d && idx >= 0) {
                         return obj.get_element (idx);
+                    }
+                }
+                if (obj.class_id == JSClassId.TYPED_ARRAY && key_val.is_number ()) {
+                    double d = key_val.to_number ();
+                    int idx = (int) d;
+                    if ((double) idx == d && idx >= 0) {
+                        return ta_get_elem (obj, idx);
                     }
                 }
                 int atom = ctx.atoms.intern (key_val.to_js_string ());
@@ -122,16 +217,27 @@ namespace PJS {
             return JSValue.undefined ();
         }
 
-        private static JSValue set_elem_val (JSContext ctx, JSValue obj_val, JSValue key_val, JSValue val) {
+        public static JSValue set_elem_val (JSContext ctx, JSValue obj_val, JSValue key_val, JSValue val) {
             if (!obj_val.is_object ()) {
                 return ctx.throw_error ("TypeError", @"Cannot set property on $(obj_val.to_js_string ())");
             }
             var obj = (!) obj_val.obj_val;
+            if (obj.class_id == JSClassId.PROXY) {
+                return set_prop_val (ctx, obj_val, ctx.atoms.intern (key_val.to_js_string ()), val);
+            }
             if (obj.class_id == JSClassId.ARRAY && key_val.is_number ()) {
                 double d = key_val.to_number ();
                 int idx = (int) d;
                 if ((double) idx == d && idx >= 0) {
                     obj.set_element (idx, val);
+                    return val;
+                }
+            }
+            if (obj.class_id == JSClassId.TYPED_ARRAY && key_val.is_number ()) {
+                double d = key_val.to_number ();
+                int idx = (int) d;
+                if ((double) idx == d && idx >= 0) {
+                    ta_set_elem (obj, idx, val);
                     return val;
                 }
             }
@@ -627,8 +733,21 @@ namespace PJS {
                             var key_v = stack[--sp];
                             bool r = false;
                             if (obj_v.is_object ()) {
+                                var ro = (!) obj_v.obj_val;
+                                if (ro.class_id == JSClassId.PROXY && ro.proxy_target != null && ro.proxy_handler != null) {
+                                    var trap = ((!) ro.proxy_handler).get_property (ctx.atoms, ctx.atoms.intern ("has"));
+                                    if (trap.is_object () && ((!) trap.obj_val).class_id == JSClassId.FUNCTION) {
+                                        var tr = call_value (ctx, trap, JSValue.from_object ((!) ro.proxy_handler), new JSValue[] {
+                                            JSValue.from_object ((!) ro.proxy_target), key_v
+                                        });
+                                        if (tr.is_exception ()) return tr;
+                                        stack[sp++] = JSValue.from_bool (tr.to_boolean ());
+                                        break;
+                                    }
+                                    ro = (!) ro.proxy_target;
+                                }
                                 int atom = ctx.atoms.intern (key_v.to_js_string ());
-                                JSObject? cur = obj_v.obj_val;
+                                JSObject? cur = ro;
                                 while (cur != null) {
                                     if (((!) cur).get_own_slot (atom) != null) {
                                         r = true;

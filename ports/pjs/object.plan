@@ -13,7 +13,11 @@ namespace PJS {
         REGEXP = 4,
         MAP = 5,
         SET = 6,
-        PROMISE = 7
+        PROMISE = 7,
+        DATE = 8,
+        ARRAY_BUFFER = 9,
+        TYPED_ARRAY = 10,
+        PROXY = 11
     }
 
     public sealed class JSJobItem : Object {
@@ -91,6 +95,20 @@ namespace PJS {
         public GenericArray<JSObject>? promise_catches = null;
         public GenericArray<JSObject>? promise_targets = null;
 
+        // Date payload (for JSClassId.DATE)
+        public double date_ms = 0.0;
+
+        // ArrayBuffer & TypedArray payload (ta_kind: 0=Uint8, 1=Int32, 2=Float64)
+        public uint8[]? buf_data = null;
+        public int ta_kind = 0;
+        public int ta_offset = 0;
+        public int ta_length = 0;
+        public JSObject? ta_buffer = null;
+
+        // Proxy payload
+        public JSObject? proxy_target = null;
+        public JSObject? proxy_handler = null;
+
         public JSObject (JSClassId class_id = JSClassId.OBJECT, JSObject? proto = null) {
             this.class_id = class_id;
             this.proto = proto;
@@ -154,6 +172,19 @@ namespace PJS {
         public JSValue get_property (JSAtomTable atoms, int atom) {
             if (class_id == JSClassId.ARRAY && atom == atoms.atom_length) {
                 return JSValue.from_int (elem_count);
+            }
+            if (class_id == JSClassId.TYPED_ARRAY) {
+                if (atom == atoms.atom_length) return JSValue.from_int (ta_length);
+                if (atom == atoms.intern ("byteLength")) {
+                    int bpe = (ta_kind == 2) ? 8 : ((ta_kind == 1) ? 4 : 1);
+                    return JSValue.from_int (ta_length * bpe);
+                }
+                if (atom == atoms.intern ("buffer") && ta_buffer != null) {
+                    return JSValue.from_object ((!) ta_buffer);
+                }
+            }
+            if (class_id == JSClassId.ARRAY_BUFFER && atom == atoms.intern ("byteLength") && buf_data != null) {
+                return JSValue.from_int (((!) buf_data).length);
             }
             if ((class_id == JSClassId.MAP || class_id == JSClassId.SET) && atom == atoms.intern ("size")) {
                 return JSValue.from_int (map_count);
@@ -241,6 +272,11 @@ namespace PJS {
         public JSObject set_proto;
         public JSObject regexp_proto;
         public JSObject promise_proto;
+        public JSObject date_proto;
+        public JSObject ab_proto;
+        public JSObject u8_proto;
+        public JSObject i32_proto;
+        public JSObject f64_proto;
         public JSValue current_exception = JSValue.undefined ();
         public bool has_exception = false;
         private GenericArray<JSJobItem> job_queue;
@@ -258,6 +294,11 @@ namespace PJS {
             set_proto = new JSObject (JSClassId.OBJECT, object_proto);
             regexp_proto = new JSObject (JSClassId.OBJECT, object_proto);
             promise_proto = new JSObject (JSClassId.OBJECT, object_proto);
+            date_proto = new JSObject (JSClassId.OBJECT, object_proto);
+            ab_proto = new JSObject (JSClassId.OBJECT, object_proto);
+            u8_proto = new JSObject (JSClassId.OBJECT, object_proto);
+            i32_proto = new JSObject (JSClassId.OBJECT, object_proto);
+            f64_proto = new JSObject (JSClassId.OBJECT, object_proto);
             global_obj = new JSObject (JSClassId.OBJECT, object_proto);
             job_queue = new GenericArray<JSJobItem> ();
         }

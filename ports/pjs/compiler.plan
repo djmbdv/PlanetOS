@@ -1706,19 +1706,25 @@ namespace PJS {
                         fc.bc.emit_op (OpCode.MAKE_OBJECT);
                         while (cur.kind != TokKind.RBRACE && cur.kind != TokKind.EOF && !has_error) {
                             int atom = 0;
-                            if (cur.kind == TokKind.IDENT || cur.kind == TokKind.STRING) {
-                                atom = ctx.atoms.intern (cur.text);
-                                advance ();
-                            } else if (cur.kind == TokKind.NUMBER) {
-                                atom = ctx.atoms.intern (cur.text);
+                            string key_name = "";
+                            bool can_shorthand = (cur.kind == TokKind.IDENT);
+                            if (is_prop_name () || cur.kind == TokKind.STRING || cur.kind == TokKind.NUMBER) {
+                                key_name = cur.text;
+                                atom = ctx.atoms.intern (key_name);
                                 advance ();
                             } else {
                                 fail ("Expected object property key");
                                 return;
                             }
-                            expect (TokKind.COLON, "Expected ':'");
                             fc.bc.emit_op (OpCode.DUP);
-                            parse_assign ();
+                            if (cur.kind == TokKind.LPAREN) {
+                                compile_function_body (key_name, false, true);
+                            } else if (can_shorthand && (cur.kind == TokKind.COMMA || cur.kind == TokKind.RBRACE)) {
+                                emit_get_var (fc.resolve (atom));
+                            } else {
+                                expect (TokKind.COLON, "Expected ':'");
+                                parse_assign ();
+                            }
                             fc.bc.emit_op (OpCode.SET_PROP);
                             fc.bc.emit_i32 ((int32) atom);
                             fc.bc.emit_op (OpCode.POP);
