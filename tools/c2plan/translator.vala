@@ -1204,7 +1204,7 @@ namespace C2Plan {
                     for (int pi = 0; pi < mfn.params.length; pi++)
                         cur_locals.add (new LocalInfo (mfn.params[pi].name, mfn.params[pi].ctype, false));
                     scan_mutable_char_stmt ((CStmt) mfn.body);
-                    cur_locals = null;
+                    cur_locals = new GenericArray<LocalInfo> ();
                     cur_fn = null;
                 }
             }
@@ -1477,50 +1477,30 @@ namespace C2Plan {
             return plan_mode ? strip_plan_semis (sb.str) : sb.str;
         }
 
-        private static GenericArray<GLib.Regex>? semi_keep_res = null;
-
-        private static GenericArray<GLib.Regex> get_semi_keep_res () {
-            if (semi_keep_res != null)
-                return (!) semi_keep_res;
-            var res = new GenericArray<GLib.Regex> ();
-            string[] pats = {
-                "^\\s*//",
-                "^\\s*/\\*",
-                "^\\s*\\*",
-                "^\\s*for\\s*\\(",
-                "^\\s*while\\s*\\(",
-                "^\\s*if\\s*\\(",
-                "^\\s*else\\s*$",
-                "^\\s*else[\\s{]",
-                "^\\s*return\\s*;\\s*$"
-            };
-            for (int i = 0; i < pats.length; i++) {
-                try {
-                    res.add (new GLib.Regex (pats[i]));
-                } catch (GLib.RegexError e) {}
-            }
-            semi_keep_res = res;
-            return res;
+        private static bool kw_paren_prefix (string t, string kw) {
+            if (!t.has_prefix (kw))
+                return false;
+            int i = kw.length;
+            while (i < t.length && (t[i] == ' ' || t[i] == '\t'))
+                i++;
+            return i < t.length && t[i] == '(';
         }
 
         private static bool should_keep_semi (string line) {
-            var res = get_semi_keep_res ();
-            for (int i = 0; i < res.length; i++) {
-                if (res[i].match (line))
-                    return true;
-            }
+            string t = line.strip ();
+            if (t.has_prefix ("//") || t.has_prefix ("/*") || t.has_prefix ("*"))
+                return true;
+            if (kw_paren_prefix (t, "for") || kw_paren_prefix (t, "while") || kw_paren_prefix (t, "if"))
+                return true;
+            if (t == "else" || (t.has_prefix ("else") && t.length > 4 && (t[4] == ' ' || t[4] == '\t' || t[4] == '{')))
+                return true;
+            if (t.has_prefix ("return") && t.has_suffix (";") && t.substring (6, t.length - 7).strip () == "")
+                return true;
             return false;
         }
 
-        private static GLib.Regex? open_brace_re = null;
-
         private static bool line_starts_with_brace (string line) {
-            if (open_brace_re == null) {
-                try {
-                    open_brace_re = new GLib.Regex ("^\\s*\\{");
-                } catch (GLib.RegexError e) {}
-            }
-            return (open_brace_re != null) && ((!) open_brace_re).match (line);
+            return line.strip ().has_prefix ("{");
         }
 
         private static string strip_plan_semis (string src) {
@@ -2220,7 +2200,7 @@ namespace C2Plan {
                         if (mutable_char_fields.get_index (key) < 0)
                             mutable_char_fields.set_index (key, 1);
                     }
-                } catch {}
+                } catch (RefuseError err) {}
             } else if (e is ExprBinary && (((ExprBinary) e).op == "+" || ((ExprBinary) e).op == "-")) {
                 mark_mutable_char_expr (((ExprBinary) e).left);
             } else if (e is ExprCast) {

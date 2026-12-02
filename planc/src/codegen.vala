@@ -4255,7 +4255,6 @@ namespace Planc {
             if (vls >= 0) {
                 emitter.push_rax ();
                 emitter.load_local (vls);
-                emitter.load_rax_disp (8);
                 emitter.cmp_rax_rcx ();
                 emitter.pop_rax ();
                 emit_bounds_branch_at (BranchKind.JA, line, col);
@@ -14275,12 +14274,8 @@ namespace Planc {
 
                 var view_mark = locals.length;
                 var src_slot = next_var_slot++;
-                var hdr_slot = vs.target_is_array ? next_var_slot++ : -1;
-                var len_slot = vs.target_is_array ? hdr_slot + 1 : -1;
-                var ptr_slot = vs.target_is_array ? hdr_slot + 3 : next_var_slot++;
-                var hdr_addr_slot = vs.target_is_array ? hdr_slot + 4 : -1;
-                if (vs.target_is_array)
-                    next_var_slot += 4;
+                var len_slot = vs.target_is_array ? next_var_slot++ : -1;
+                var ptr_slot = next_var_slot++;
 
                 gen_expr (vs.source_expr);
                 emit_null_check_if_nullable_at (st, st_name, vs.line, vs.column);
@@ -14337,16 +14332,14 @@ namespace Planc {
                         emitter.div_rcx ();
                     }
                     emitter.store_local (len_slot);
-                    emitter.lea_rax_rbp_disp (struct_base_disp (hdr_slot, 3));
-                    emitter.store_local (hdr_addr_slot);
                     push_local (vs.var_name, ValaType.ARRAY, vs.target_type_name, ptr_slot, true);
                     int view_idx = lookup (vs.var_name);
                     if (view_mark >= 0 && view_mark < local_view_len_slots.length) {
-                        local_view_len_slots[view_mark] = hdr_addr_slot;
+                        local_view_len_slots[view_mark] = len_slot;
                         local_is_view[view_mark] = true;
                     }
                     if (view_idx >= 0) {
-                        local_view_len_slots[view_idx] = hdr_addr_slot;
+                        local_view_len_slots[view_idx] = len_slot;
                         local_is_view[view_idx] = true;
                     }
                 } else {
@@ -16630,7 +16623,6 @@ namespace Planc {
                     int vls = view_len_slot_of (m.target);
                     if (vls >= 0) {
                         emitter.load_local (vls);
-                        emitter.load_rax_disp (8);
                         return;
                     }
                     gen_expr (m.target);
@@ -19757,7 +19749,6 @@ namespace Planc {
                         emitter.test_rax_rax ();
                         emitter.branch (BranchKind.JS, l_ok);
                         emitter.load_local (vls);
-                        emitter.load_rax_disp (8);
                         emitter.cmp_rax_rcx ();
                         emitter.branch (BranchKind.JAE, l_ok);
                         emitter.mov_rcx_rax ();

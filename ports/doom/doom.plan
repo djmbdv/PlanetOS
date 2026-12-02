@@ -222,7 +222,7 @@ public sealed class __anon_union_20 : Object {
     public _c2v_del_actionf_p2_2cb60486? acp2;
     public __anon_union_20 () {}
     public __anon_union_20.at (uint8[] buf, int off = 0) {
-        data = (off <= 0) ? buf : c_bytes_add (buf, off);
+        data = (off <= 0) ? buf : (!) c_bytes_add (buf, off);
     }
     public __anon_union_20 copy_from (__anon_union_20 src) {
         c_u_copy (data, src.data);
@@ -2837,7 +2837,7 @@ public sealed class __anon_union_67 : Object {
     public line_s? line;
     public __anon_union_67 () {}
     public __anon_union_67.at (uint8[] buf, int off = 0) {
-        data = (off <= 0) ? buf : c_bytes_add (buf, off);
+        data = (off <= 0) ? buf : (!) c_bytes_add (buf, off);
     }
     public __anon_union_67 copy_from (__anon_union_67 src) {
         c_u_copy (data, src.data);
@@ -9963,7 +9963,7 @@ void G_BeginRecording () {
     for (i = 0; i < 4; i++) {
         demo_p[_off++] = (uint8) (playeringame[(int) (i)]);
     }
-    demo_p = c_bytes_add (demo_p, _off);
+    demo_p = (!) c_bytes_add (demo_p, _off);
 }
 
 public string defdemoname;
@@ -10103,7 +10103,7 @@ uint32 G_CheckDemoStatus () {
     if (demorecording != 0) 
     {
         demo_p[0] = (uint8) (0x80);
-        demo_p = c_bytes_add (demo_p, 1);
+        demo_p = (!) c_bytes_add (demo_p, 1);
         M_WriteFile (demoname, demobuffer, (int) ((0 - 0)));
         demobuffer = new uint8[0];
         demorecording = (uint32) 0;
@@ -13126,9 +13126,9 @@ uint8[] M_StrCaseStr (uint8[] haystack, uint8[] needle) {
     len = (haystack_len - needle_len);
     for (i = (uint32) 0; i <= len; ++i) 
     {
-        if (!(GLib.ascii_strncasecmp ((string) c_bytes_add (haystack, _off_haystack + (int) (i)), (string) needle, needle_len) != 0)) 
+        if (!(GLib.ascii_strncasecmp (GLib.Memory.c_str_to_string (haystack, (size_t) (_off_haystack + (int) (i))), (string) needle, needle_len) != 0)) 
         {
-            return c_bytes_add (haystack, _off_haystack + (int) (i));
+            return (!) c_bytes_add (haystack, _off_haystack + (int) (i));
         }
     }
     return new uint8[0];
