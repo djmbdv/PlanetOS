@@ -226,6 +226,33 @@ namespace PJS {
             return v;
         }
 
+        // ES7 §19.1.2.4 Object.defineProperty ( O, P, Attributes )
+        private static JSValue js_object_define_prop (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var target = arg_at (args, 0);
+            var key = arg_at (args, 1);
+            var desc = arg_at (args, 2);
+            if (!target.is_object () || !desc.is_object ()) {
+                return ctx.throw_error ("TypeError", "Object.defineProperty called on non-object");
+            }
+            var obj = (!) target.obj_val;
+            var dobj = (!) desc.obj_val;
+            int atom = ctx.atoms.intern (key.to_property_key ());
+            var gv = dobj.get_property (ctx.atoms, ctx.atoms.intern ("get"));
+            var sv = dobj.get_property (ctx.atoms, ctx.atoms.intern ("set"));
+            if (gv.is_object () || sv.is_object ()) {
+                obj.define_accessor (atom, gv.is_object () ? gv.obj_val : null, sv.is_object () ? sv.obj_val : null);
+                return target;
+            }
+            int flags = (int) JSPropFlags.DEFAULT;
+            var vv = dobj.get_property (ctx.atoms, ctx.atoms.intern ("value"));
+            var ev = dobj.get_property (ctx.atoms, ctx.atoms.intern ("enumerable"));
+            if (!ev.is_undefined () && !ev.to_boolean ()) flags &= ~((int) JSPropFlags.ENUMERABLE);
+            var wv = dobj.get_property (ctx.atoms, ctx.atoms.intern ("writable"));
+            if (!wv.is_undefined () && !wv.to_boolean ()) flags &= ~((int) JSPropFlags.WRITABLE);
+            obj.set_own_property (atom, vv, flags);
+            return target;
+        }
+
         // ES7 §19.1.3.2 Object.prototype.hasOwnProperty ( V )
         private static JSValue js_object_has_own (JSContext ctx, JSValue this_val, JSValue[] args) {
             if (!this_val.is_object ()) return JSValue.from_bool (false);
@@ -1186,6 +1213,7 @@ namespace PJS {
             def_fn (ctx, obj_ctor, "create", js_object_create);
             def_fn (ctx, obj_ctor, "getPrototypeOf", js_object_get_proto);
             def_fn (ctx, obj_ctor, "setPrototypeOf", js_object_set_proto);
+            def_fn (ctx, obj_ctor, "defineProperty", js_object_define_prop);
             ctx.global_obj.set_own_property (ctx.atoms.intern ("Object"), JSValue.from_object (obj_ctor));
 
             // Function.prototype
@@ -1380,6 +1408,31 @@ namespace PJS {
             // Generator.prototype (§25.3) & ES Module Loader (§15.2)
             def_fn (ctx, ctx.gen_proto, "next", js_gen_next);
             ctx.module_loader = js_load_module;
+
+            // Symbol (§19.4)
+            var sym_ctor = JSObject.new_native_func ("Symbol", (c, tv, a) => {
+                string desc = (a.length > 0 && !a[0].is_undefined ()) ? a[0].to_js_string () : "";
+                return JSValue.from_symbol (c.next_sym_id++, desc);
+            }, ctx.function_proto);
+            sym_ctor.set_own_property (ctx.atoms.intern ("iterator"), JSValue.from_symbol (ctx.sym_iterator_id, "Symbol.iterator"), 0);
+            def_fn (ctx, sym_ctor, "for", (c, tv, a) => {
+                string key = Builtins.arg_at (a, 0).to_js_string ();
+                if (c.sym_registry.contains (key)) {
+                    return JSValue.from_symbol (c.sym_registry.lookup (key), key);
+                }
+                int id = c.next_sym_id++;
+                c.sym_registry.insert (key, id);
+                return JSValue.from_symbol (id, key);
+            });
+            def_fn (ctx, sym_ctor, "keyFor", (c, tv, a) => {
+                var v = Builtins.arg_at (a, 0);
+                if (!v.is_symbol ()) return c.throw_error ("TypeError", "Symbol.keyFor requires a Symbol");
+                if (c.sym_registry.contains (v.str_val) && c.sym_registry.lookup (v.str_val) == v.int_val) {
+                    return JSValue.from_string (v.str_val);
+                }
+                return JSValue.undefined ();
+            });
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("Symbol"), JSValue.from_object (sym_ctor));
         }
 
         // ---- Map & Set (§23, backed by GLib.HashTable) ----

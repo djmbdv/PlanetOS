@@ -10,6 +10,7 @@ namespace PJS {
         EOF = 0,
         NUMBER,
         STRING,
+        REGEXP_LIT,
         TEMPLATE_HEAD,
         TEMPLATE_MID,
         TEMPLATE_TAIL,
@@ -120,6 +121,7 @@ namespace PJS {
     public sealed class Token : Object {
         public TokKind kind = TokKind.EOF;
         public string text = "";
+        public string flags = "";
         public double num_val = 0.0;
         public int line = 1;
         public int col = 1;
@@ -142,6 +144,7 @@ namespace PJS {
         public int pos = 0;
         public int line = 1;
         public int col = 1;
+        public bool can_regex = true;
         private HashTable<string, TokKind> keywords;
 
         public string error_msg = "";
@@ -277,6 +280,33 @@ namespace PJS {
         }
 
         public Token next_token () {
+            Token tok = next_token_raw ();
+            switch (tok.kind) {
+                case TokKind.IDENT:
+                case TokKind.NUMBER:
+                case TokKind.STRING:
+                case TokKind.REGEXP_LIT:
+                case TokKind.TEMPLATE_TAIL:
+                case TokKind.TEMPLATE_NO_SUB:
+                case TokKind.RPAREN:
+                case TokKind.RBRACKET:
+                case TokKind.RBRACE:
+                case TokKind.PLUSPLUS:
+                case TokKind.MINUSMINUS:
+                case TokKind.KW_THIS:
+                case TokKind.KW_TRUE:
+                case TokKind.KW_FALSE:
+                case TokKind.KW_NULL:
+                    can_regex = false;
+                    break;
+                default:
+                    can_regex = true;
+                    break;
+            }
+            return tok;
+        }
+
+        private Token next_token_raw () {
             bool nl = skip_ws_and_comments ();
             int tok_line = line;
             int tok_col = col;
@@ -317,6 +347,12 @@ namespace PJS {
             if (c == '`') {
                 advance ();
                 return scan_template_part (true, tok_line, tok_col, nl);
+            }
+
+            // RegExp Literals (ES7 §11.8.5)
+            if (c == '/' && can_regex && peek (1) != '=') {
+                advance ();
+                return scan_regex (tok_line, tok_col, nl);
             }
 
             // Punctuators (ES7 §11.7)
@@ -413,6 +449,42 @@ namespace PJS {
             }
 
             error_msg = @"Unexpected character at $(tok_line):$(tok_col)";
+            return new Token (TokKind.ERROR, tok_line, tok_col, nl);
+        }
+
+        private Token scan_regex (int tok_line, int tok_col, bool nl) {
+            var sb = new StringBuilder ();
+            bool in_class = false;
+            while (pos < len) {
+                uint8 c = peek ();
+                if (c == '\n' || c == '\r') break;
+                if (c == '/' && !in_class) {
+                    advance ();
+                    var fl = new StringBuilder ();
+                    while (pos < len && is_ident_part (peek ())) {
+                        fl.append_c ((char) peek ());
+                        advance ();
+                    }
+                    var tok = new Token (TokKind.REGEXP_LIT, tok_line, tok_col, nl);
+                    tok.text = sb.str;
+                    tok.flags = fl.str;
+                    return tok;
+                }
+                if (c == '\\') {
+                    advance ();
+                    sb.append_c ('\\');
+                    if (pos < len) {
+                        sb.append_c ((char) peek ());
+                        advance ();
+                    }
+                } else {
+                    if (c == '[') in_class = true;
+                    else if (c == ']') in_class = false;
+                    sb.append_c ((char) c);
+                    advance ();
+                }
+            }
+            error_msg = @"Unterminated RegExp literal at $(tok_line):$(tok_col)";
             return new Token (TokKind.ERROR, tok_line, tok_col, nl);
         }
 

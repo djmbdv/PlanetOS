@@ -180,6 +180,18 @@ namespace PJS {
             check_async ("async_await", "out = ''; async function f(x) { let a = await Promise.resolve(x); let b = await (a + 5); return b * 2; } f(10).then(v => { out = 'v:' + v; });", "out", "v:30");
             check_async ("async_await_try_catch", "err_out = ''; let g = async () => { try { await Promise.reject('boom'); } catch (e) { return 'caught:' + e; } }; g().then(v => { err_out = v; });", "err_out", "caught:boom");
 
+            // 22. Symbol & Symbol.iterator (§19.4, §7.4)
+            check ("symbol_and_iterator", "let s1 = Symbol('a'); let s2 = Symbol('a'); let g1 = Symbol.for('k'); let g2 = Symbol.for('k'); let obj = { [s1]: 42, [Symbol.iterator]: function*() { yield 1; yield 2; } }; let arr = [...obj]; (typeof s1) + ',' + (s1 === s2) + ',' + (g1 === g2) + ',' + Symbol.keyFor(g1) + ',' + obj[s1] + ',' + arr.join(':')", "symbol,false,true,k,42,1:2");
+
+            // 23. try/finally, delete, arguments
+            check ("try_finally_delete_args", "let log = []; try { log.push('t'); } finally { log.push('f'); } let o = { a: 1, b: 2 }; delete o.a; function sumArgs() { let s = 0; for (let i = 0; i < arguments.length; i++) s += arguments[i]; return s; } log.join('') + ',' + ('a' in o) + ',' + o.b + ',' + sumArgs(3, 4, 5)", "tf,false,2,12");
+
+            // 24. RegExp Literals (/pattern/flags) & Division disambiguation
+            check ("regexp_literals", "let r = /^hello-[0-9]+$/i; let d = 10 / 2; r.test('Hello-99') + ',' + r.test('nope') + ',' + d", "true,false,5");
+
+            // 25. Getters/Setters & Object.defineProperty
+            check ("getters_setters", "let o = { _v: 10, get v() { return this._v * 2; }, set v(x) { this._v = x + 1; } }; o.v = 20; let o2 = {}; Object.defineProperty(o2, 'p', { get: () => 77 }); o.v + ',' + o2.p", "42,77");
+
             print (@"PJS Regression Suite: $(passed) passed, $(failed) failed\n");
             if (failed == 0) {
                 print ("ALL TESTS PASSED\n");

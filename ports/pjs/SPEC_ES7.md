@@ -68,14 +68,13 @@ Every runtime helper, opcode, and built-in in `ports/pjs/` should carry an inlin
 - [x] `Array` (`isArray`, `push`, `pop`, `shift`, `unshift`, `slice`, `concat`, `join`, `reverse`, `indexOf`, `includes` §22.1.3.11, `forEach`, `map`, `filter`, `reduce`, `find`, `findIndex`, `some`, `every`)
 - [x] `String`, `Number`, `Math` (`GLib.Math`), `JSON` (`parse` & `stringify`), `parseInt`, `parseFloat`, `isNaN`, `isFinite`, `console.log`
 
-### Milestone 3 — Modern ES6/ES7 Features (§12.2.5, §14.2, §14.5, §21.2, §23, §25.4) — Mostly Done
-- [x] Arrow functions (`=>`), default/rest/spread parameters, array/object destructuring, template literals, object shorthand
+### Milestone 3 — Modern ES6/ES7 Features (§12.2.5, §14.2, §14.5, §21.2, §23, §25.4) — Done
+- [x] Arrow functions (`=>`), default/rest/spread parameters, array/object destructuring, template literals, object shorthand & computed keys
 - [x] `class` / `extends` / `super` / `static`
-- [x] `for-of` / `for-in` iteration
-- [x] `RegExp` backed by `GLib.Regex` (incl. capture groups `(...)`, `(?:...)`, alternation `|`)
+- [x] `Symbol` & iterable protocol (`Symbol.iterator`, `Symbol.for`, `Symbol.keyFor`, `for-of`, `[...iter]`)
+- [x] `RegExp` backed by `GLib.Regex` (incl. `/pattern/flags` literals, capture groups `(...)`, `(?:...)`, alternation `|`)
 - [x] `Map` & `Set` backed by `GLib.HashTable`
 - [x] `Promise` & microtask job queue (§8.4, §25.4) + `async` / `await` (ES2017)
-- [ ] `Symbol` primitive & well-known symbols (`Symbol.iterator`, `Symbol.toPrimitive`)
 
 ### Milestone 4 — Full Compatibility Extensions (§14.4, §15.2, §20.3, §22.2, §24.1, §26) — Core Done
 - [x] Generators (`function*` / `yield`, two-way `.next(val)`)
@@ -83,19 +82,17 @@ Every runtime helper, opcode, and built-in in `ports/pjs/` should carry an inlin
 - [x] `Date` backed by `GLib.DateTime` (`now`, UTC getters, `toISOString`)
 - [x] `ArrayBuffer` & `TypedArray` (`Uint8Array`, `Int32Array`, `Float64Array` using `GLib.Math.dbl_bits` / `bits_to_dbl`)
 - [x] `Proxy` & `Reflect` (`get`, `set`, `has`, `apply`, `ownKeys`, `construct`)
-- [x] CLI (`--test`, `-e`, `<file.js>`, `--repl` / `-i`) & QEMU regression suite (`46 passed, 0 failed` in `run_tests.sh`)
+- [x] `try / catch / finally`, `delete obj.prop`, `arguments`, getters/setters & `Object.defineProperty`
+- [x] CLI (`--test`, `-e`, `<file.js>`, `--repl` / `-i`) & QEMU regression suite (`50 passed, 0 failed` in `run_tests.sh`)
 
 ---
 
 ## 4. Remaining Gaps for Complete ES7 Compliance
 
 1. **Runtime & Syntax Edge Cases:**
-   - `Symbol` type and `Symbol.iterator` protocol dispatch
-   - `try { ... } finally { ... }` blocks and labeled `break`/`continue`
-   - `var` function-level hoisting, `let`/`const` TDZ runtime checks, and `arguments` object in non-arrow functions
-   - `Object.defineProperty`, getters/setters (`get`/`set`), and property descriptor flags enforcement
-   - RegExp literals (`/pattern/flags`) in `lexer.plan` (currently constructed via `new RegExp(pattern, flags)`)
-   - `delete obj.prop`, `eval()`, `Function()` constructor, `yield*`
+   - Labeled `break`/`continue`, `var` function-level hoisting, `let`/`const` TDZ runtime checks
+   - Full property descriptor enforcement (`writable`/`configurable` on assignment)
+   - `eval()`, `Function()` constructor, `yield*` delegation, `Generator.prototype.return` / `.throw`
 2. **Additional Built-in Methods & Host Timers:**
    - `Array.prototype.splice`, `sort`, `reduceRight`, `lastIndexOf`
    - `String.prototype.replace` with `RegExp` + `g` flag, `encodeURI*`/`decodeURI*`

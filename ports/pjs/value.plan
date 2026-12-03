@@ -13,7 +13,8 @@ namespace PJS {
         FLOAT = 4,
         STRING = 5,
         OBJECT = 6,
-        EXCEPTION = 7
+        EXCEPTION = 7,
+        SYMBOL = 8
     }
 
     public sealed class JSValue : Object {
@@ -83,6 +84,14 @@ namespace PJS {
             return v;
         }
 
+        public static JSValue from_symbol (int32 sym_id, string desc = "") {
+            var v = new JSValue ();
+            v.tag = JSTag.SYMBOL;
+            v.int_val = sym_id;
+            v.str_val = desc;
+            return v;
+        }
+
         public bool is_undefined () { return tag == JSTag.UNDEFINED; }
         public bool is_null () { return tag == JSTag.NULL; }
         public bool is_nullish () { return tag == JSTag.UNDEFINED || tag == JSTag.NULL; }
@@ -91,6 +100,14 @@ namespace PJS {
         public bool is_bool () { return tag == JSTag.BOOL; }
         public bool is_number () { return tag == JSTag.INT || tag == JSTag.FLOAT; }
         public bool is_string () { return tag == JSTag.STRING; }
+        public bool is_symbol () { return tag == JSTag.SYMBOL; }
+
+        public string to_property_key () {
+            if (tag == JSTag.SYMBOL) {
+                return @"@@sym:$(int_val)";
+            }
+            return to_js_string ();
+        }
 
         public bool to_boolean () {
             switch (tag) {
@@ -108,6 +125,8 @@ namespace PJS {
                     return str_val.length > 0;
                 case JSTag.OBJECT:
                     return obj_val != null;
+                case JSTag.SYMBOL:
+                    return true;
             }
             return false;
         }
@@ -240,6 +259,8 @@ namespace PJS {
                         return "function";
                     }
                     return "object";
+                case JSTag.SYMBOL:
+                    return "symbol";
                 case JSTag.EXCEPTION:
                     return "undefined";
             }
@@ -287,6 +308,8 @@ namespace PJS {
                     return x.str_val == y.str_val;
                 case JSTag.OBJECT:
                     return x.obj_val == y.obj_val;
+                case JSTag.SYMBOL:
+                    return x.int_val == y.int_val;
                 default:
                     return false;
             }
@@ -325,6 +348,8 @@ namespace PJS {
                     return x.str_val == y.str_val;
                 case JSTag.OBJECT:
                     return x.obj_val == y.obj_val;
+                case JSTag.SYMBOL:
+                    return x.int_val == y.int_val;
                 default:
                     return false;
             }
@@ -378,6 +403,8 @@ namespace PJS {
                     return str_val;
                 case JSTag.OBJECT:
                     return "[object Object]";
+                case JSTag.SYMBOL:
+                    return @"Symbol($(str_val))";
                 case JSTag.EXCEPTION:
                     return "<exception>";
             }

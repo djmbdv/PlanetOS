@@ -1258,7 +1258,11 @@ namespace PJS {
             int end_patch = emit_jump (OpCode.JUMP);
 
             patch_jump (catch_patch);
+            bool has_catch = false;
+            int fin_err_slot = -1;
+            int rethrow_patch = -1;
             if (match (TokKind.KW_CATCH)) {
+                has_catch = true;
                 fc.scope_depth++;
                 expect (TokKind.LPAREN, "Expected '('");
                 if (cur.kind != TokKind.IDENT) {
@@ -1274,10 +1278,43 @@ namespace PJS {
                 fc.bc.emit_op (OpCode.POP);
                 parse_block ();
                 fc.pop_scope ();
+                patch_jump (end_patch);
             } else {
+                // No catch: exception is on stack; save it for finally+rethrow if finally exists
+                fc.scope_depth++;
+                fin_err_slot = fc.declare_var (ctx.atoms.intern (@"__fe_$(fc.bc.code_len)"), false, false);
+                fc.bc.emit_op (OpCode.SET_LOCAL);
+                fc.bc.emit_u16 ((uint16) fin_err_slot);
                 fc.bc.emit_op (OpCode.POP);
+                rethrow_patch = emit_jump (OpCode.JUMP);
+                patch_jump (end_patch);
             }
-            patch_jump (end_patch);
+
+            if (match (TokKind.KW_FINALLY)) {
+                int f_pos = lex.pos; int f_line = lex.line; int f_col = lex.col;
+                Token f_cur = cur; Token f_next = next_tok;
+                parse_block ();
+                if (!has_catch && rethrow_patch >= 0) {
+                    int after_fin = emit_jump (OpCode.JUMP);
+                    patch_jump (rethrow_patch);
+                    int e_pos = lex.pos; int e_line = lex.line; int e_col = lex.col;
+                    Token e_cur = cur; Token e_next = next_tok;
+                    lex.pos = f_pos; lex.line = f_line; lex.col = f_col;
+                    cur = f_cur; next_tok = f_next;
+                    parse_block ();
+                    lex.pos = e_pos; lex.line = e_line; lex.col = e_col;
+                    cur = e_cur; next_tok = e_next;
+                    fc.bc.emit_op (OpCode.GET_LOCAL);
+                    fc.bc.emit_u16 ((uint16) fin_err_slot);
+                    fc.bc.emit_op (OpCode.THROW);
+                    patch_jump (after_fin);
+                }
+            } else if (!has_catch && rethrow_patch >= 0) {
+                patch_jump (rethrow_patch);
+            }
+            if (!has_catch) {
+                fc.pop_scope ();
+            }
         }
 
         // Expressions (ES7 §12)
@@ -1578,6 +1615,19 @@ namespace PJS {
                 fc.bc.emit_op (OpCode.YIELD);
                 return;
             }
+            if (match (TokKind.KW_DELETE)) {
+                parse_unary ();
+                int clen = fc.bc.code_len;
+                if (clen >= 5 && fc.bc.code[clen - 5] == (uint8) OpCode.GET_PROP) {
+                    fc.bc.code[clen - 5] = (uint8) OpCode.DELETE_PROP;
+                } else if (clen >= 1 && fc.bc.code[clen - 1] == (uint8) OpCode.GET_ELEM) {
+                    fc.bc.code[clen - 1] = (uint8) OpCode.DELETE_ELEM;
+                } else {
+                    fc.bc.emit_op (OpCode.POP);
+                    fc.bc.emit_op (OpCode.PUSH_TRUE);
+                }
+                return;
+            }
             if (match (TokKind.KW_VOID)) {
                 parse_unary ();
                 fc.bc.emit_op (OpCode.POP);
@@ -1782,6 +1832,21 @@ namespace PJS {
                         fc.bc.emit_u16 ((uint16) cidx);
                     }
                     break;
+                case TokKind.REGEXP_LIT:
+                    {
+                        int pidx = fc.bc.add_const (JSValue.from_string (cur.text));
+                        int fidx = fc.bc.add_const (JSValue.from_string (cur.flags));
+                        advance ();
+                        fc.bc.emit_op (OpCode.GET_GLOBAL);
+                        fc.bc.emit_i32 ((int32) ctx.atoms.intern ("RegExp"));
+                        fc.bc.emit_op (OpCode.PUSH_CONST);
+                        fc.bc.emit_u16 ((uint16) pidx);
+                        fc.bc.emit_op (OpCode.PUSH_CONST);
+                        fc.bc.emit_u16 ((uint16) fidx);
+                        fc.bc.emit_op (OpCode.CALL);
+                        fc.bc.emit_u16 (2);
+                    }
+                    break;
                 case TokKind.TEMPLATE_HEAD:
                     {
                         int head_idx = fc.bc.add_const (JSValue.from_string (cur.text));
@@ -1883,6 +1948,13 @@ namespace PJS {
                             string fname = "<async>";
                             if (cur.kind == TokKind.IDENT) { fname = cur.text; advance (); }
                             compile_function_body (fname, false, true, false, true);
+                        } else if (cur.text == "arguments" && fc.parent != null) {
+                            if (fc.bc.args_slot < 0) {
+                                fc.bc.args_slot = fc.declare_var (ctx.atoms.intern ("arguments"), false, false);
+                            }
+                            advance ();
+                            fc.bc.emit_op (OpCode.GET_LOCAL);
+                            fc.bc.emit_u16 ((uint16) fc.bc.args_slot);
                         } else if (cur.text == "undefined") {
                             advance ();
                             fc.bc.emit_op (OpCode.PUSH_UNDEF);
@@ -1940,6 +2012,35 @@ namespace PJS {
                         advance ();
                         fc.bc.emit_op (OpCode.MAKE_OBJECT);
                         while (cur.kind != TokKind.RBRACE && cur.kind != TokKind.EOF && !has_error) {
+                            if (match (TokKind.LBRACKET)) {
+                                fc.bc.emit_op (OpCode.DUP);
+                                parse_expression ();
+                                expect (TokKind.RBRACKET, "Expected ']'");
+                                if (cur.kind == TokKind.LPAREN) {
+                                    compile_function_body ("<computed>", false, true);
+                                } else {
+                                    expect (TokKind.COLON, "Expected ':'");
+                                    parse_assign ();
+                                }
+                                fc.bc.emit_op (OpCode.SET_ELEM);
+                                fc.bc.emit_op (OpCode.POP);
+                                if (!match (TokKind.COMMA)) break;
+                                continue;
+                            }
+                            if ((cur.kind == TokKind.IDENT && (cur.text == "get" || cur.text == "set")) && next_tok.kind != TokKind.COLON && next_tok.kind != TokKind.LPAREN && next_tok.kind != TokKind.COMMA && next_tok.kind != TokKind.RBRACE) {
+                                bool is_set = (cur.text == "set");
+                                advance ();
+                                if (!is_prop_name ()) { fail ("Expected accessor property name"); return; }
+                                string acc_name = cur.text;
+                                int acc_atom = ctx.atoms.intern (acc_name);
+                                advance ();
+                                compile_function_body (acc_name, false, true);
+                                fc.bc.emit_op (OpCode.DEFINE_ACCESSOR);
+                                fc.bc.emit_u8 (is_set ? 1 : 0);
+                                fc.bc.emit_i32 ((int32) acc_atom);
+                                if (!match (TokKind.COMMA)) break;
+                                continue;
+                            }
                             int atom = 0;
                             string key_name = "";
                             bool can_shorthand = (cur.kind == TokKind.IDENT);

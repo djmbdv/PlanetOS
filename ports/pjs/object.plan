@@ -178,6 +178,34 @@ namespace PJS {
             return props.lookup (atom);
         }
 
+        public JSPropertySlot? get_slot_in_chain (int atom) {
+            JSObject? cur = this;
+            while (cur != null) {
+                var cv = (!) cur;
+                var slot = cv.get_own_slot (atom);
+                if (slot != null) return slot;
+                cur = cv.proto;
+            }
+            return null;
+        }
+
+        public void define_accessor (int atom, JSObject? getter, JSObject? setter, int flags = (int) JSPropFlags.ENUMERABLE | (int) JSPropFlags.CONFIGURABLE | (int) JSPropFlags.GETSET) {
+            var existing = get_own_slot (atom);
+            if (existing != null) {
+                var s = (!) existing;
+                s.flags = flags | (int) JSPropFlags.GETSET;
+                if (getter != null) s.getter = getter;
+                if (setter != null) s.setter = setter;
+                return;
+            }
+            set_own_property (atom, JSValue.undefined (), flags | (int) JSPropFlags.GETSET);
+            var s = get_own_slot (atom);
+            if (s != null) {
+                ((!) s).getter = getter;
+                ((!) s).setter = setter;
+            }
+        }
+
         public void set_own_property (int atom, JSValue val, int flags = JSPropFlags.DEFAULT) {
             if (props.contains (atom)) {
                 var slot = props.lookup (atom);
@@ -197,6 +225,21 @@ namespace PJS {
             }
             prop_order[prop_count++] = atom;
             props.insert (atom, new JSPropertySlot (atom, val, flags));
+        }
+
+        public bool delete_own_property (int atom) {
+            if (!props.contains (atom)) return true;
+            props.remove (atom);
+            for (int i = 0; i < prop_count; i++) {
+                if (prop_order[i] == atom) {
+                    for (int j = i + 1; j < prop_count; j++) {
+                        prop_order[j - 1] = prop_order[j];
+                    }
+                    prop_count--;
+                    break;
+                }
+            }
+            return true;
         }
 
         public JSValue get_property (JSAtomTable atoms, int atom) {
@@ -311,6 +354,9 @@ namespace PJS {
         public HashTable<string, string> module_sources;
         public HashTable<string, JSObject?> module_cache;
         public JSNativeFunc? module_loader = null;
+        public int next_sym_id = 1;
+        public HashTable<string, int> sym_registry;
+        public int sym_iterator_id = 0;
         public JSValue current_exception = JSValue.undefined ();
         public bool has_exception = false;
         private GenericArray<JSJobItem> job_queue;
@@ -338,6 +384,8 @@ namespace PJS {
             job_queue = new GenericArray<JSJobItem> ();
             module_sources = new HashTable<string, string> (str_hash, str_equal);
             module_cache = new HashTable<string, JSObject?> (str_hash, str_equal);
+            sym_registry = new HashTable<string, int> (str_hash, str_equal);
+            sym_iterator_id = next_sym_id++;
         }
 
         public void enqueue_job (JSNativeFunc fn) {

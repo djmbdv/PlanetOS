@@ -166,6 +166,12 @@ namespace PJS {
                     }
                     return ((!) obj.proxy_target).get_property (ctx.atoms, atom);
                 }
+                var slot = obj.get_slot_in_chain (atom);
+                if (slot != null && (((!) slot).flags & (int) JSPropFlags.GETSET) != 0) {
+                    var g = ((!) slot).getter;
+                    if (g == null) return JSValue.undefined ();
+                    return call_value (ctx, JSValue.from_object ((!) g), obj_val, new JSValue[0]);
+                }
                 return obj.get_property (ctx.atoms, atom);
             }
             return JSValue.undefined ();
@@ -189,6 +195,15 @@ namespace PJS {
                     return val;
                 }
                 ((!) obj.proxy_target).set_own_property (atom, val);
+                return val;
+            }
+            var slot = obj.get_slot_in_chain (atom);
+            if (slot != null && (((!) slot).flags & (int) JSPropFlags.GETSET) != 0) {
+                var s = ((!) slot).setter;
+                if (s != null) {
+                    var r = call_value (ctx, JSValue.from_object ((!) s), obj_val, new JSValue[] { val });
+                    if (r.is_exception ()) return r;
+                }
                 return val;
             }
             obj.set_own_property (atom, val);
@@ -218,7 +233,7 @@ namespace PJS {
                         return ta_get_elem (obj, idx);
                     }
                 }
-                int atom = ctx.atoms.intern (key_val.to_js_string ());
+                int atom = ctx.atoms.intern (key_val.to_property_key ());
                 return obj.get_property (ctx.atoms, atom);
             }
             if (obj_val.is_string () && key_val.is_number ()) {
@@ -254,7 +269,7 @@ namespace PJS {
                     return val;
                 }
             }
-            int atom = ctx.atoms.intern (key_val.to_js_string ());
+            int atom = ctx.atoms.intern (key_val.to_property_key ());
             obj.set_own_property (atom, val);
             return val;
         }
@@ -296,6 +311,11 @@ namespace PJS {
             for (int i = 0; i < bc.local_count; i++) {
                 locals[i] = new JSVarRef (JSValue.undefined ());
             }
+            if (bc.args_slot >= 0 && bc.args_slot < bc.local_count) {
+                var aobj = JSObject.new_array (ctx.array_proto);
+                for (int i = 0; i < call_args.length; i++) aobj.set_element (i, call_args[i]);
+                locals[bc.args_slot] = new JSVarRef (JSValue.from_object (aobj));
+            }
             return new JSGeneratorState (bc, closure_refs, this_val, args, locals);
         }
 
@@ -312,6 +332,72 @@ namespace PJS {
             is_done = !yielded;
             if (!yielded) st.done = true;
             return res;
+        }
+
+        private static JSValue append_iterable (JSContext ctx, JSObject out_arr, JSValue v) {
+            if (v.is_object ()) {
+                var obj = (!) v.obj_val;
+                if (obj.class_id == JSClassId.ARRAY) {
+                    for (int i = 0; i < obj.elem_count; i++) out_arr.set_element (out_arr.elem_count, obj.get_element (i));
+                } else if (obj.class_id == JSClassId.SET && obj.map_raw_keys != null) {
+                    var rk = (!) obj.map_raw_keys;
+                    for (int i = 0; i < obj.map_count; i++) out_arr.set_element (out_arr.elem_count, rk[i]);
+                } else if (obj.class_id == JSClassId.MAP && obj.map_keys != null && obj.map_raw_keys != null && obj.map_table != null) {
+                    var keys = (!) obj.map_keys;
+                    var rk = (!) obj.map_raw_keys;
+                    var tbl = (!) obj.map_table;
+                    for (int i = 0; i < obj.map_count; i++) {
+                        var pair = JSObject.new_array (ctx.array_proto);
+                        pair.set_element (0, rk[i]);
+                        var mv = tbl.lookup (keys[i]);
+                        pair.set_element (1, (mv != null) ? (!) mv : JSValue.undefined ());
+                        out_arr.set_element (out_arr.elem_count, JSValue.from_object (pair));
+                    }
+                } else if (obj.class_id == JSClassId.GENERATOR) {
+                    while (true) {
+                        bool gdone = false;
+                        var gval = resume_generator (ctx, obj, JSValue.undefined (), out gdone);
+                        if (gval.is_exception ()) return gval;
+                        if (gdone) break;
+                        out_arr.set_element (out_arr.elem_count, gval);
+                    }
+                } else {
+                    int it_atom = ctx.atoms.intern (@"@@sym:$(ctx.sym_iterator_id)");
+                    var it_fn = obj.get_property (ctx.atoms, it_atom);
+                    if (it_fn.is_object () && ((!) it_fn.obj_val).class_id == JSClassId.FUNCTION) {
+                        var iter_v = call_value (ctx, it_fn, v, new JSValue[0]);
+                        if (iter_v.is_exception ()) return iter_v;
+                        if (iter_v.is_object ()) {
+                            var iter_obj = (!) iter_v.obj_val;
+                            if (iter_obj.class_id == JSClassId.GENERATOR) {
+                                while (true) {
+                                    bool gdone = false;
+                                    var gval = resume_generator (ctx, iter_obj, JSValue.undefined (), out gdone);
+                                    if (gval.is_exception ()) return gval;
+                                    if (gdone) break;
+                                    out_arr.set_element (out_arr.elem_count, gval);
+                                }
+                            } else {
+                                int next_atom = ctx.atoms.intern ("next");
+                                int val_atom = ctx.atoms.intern ("value");
+                                int done_atom = ctx.atoms.intern ("done");
+                                var next_fn = iter_obj.get_property (ctx.atoms, next_atom);
+                                while (next_fn.is_object ()) {
+                                    var step = call_value (ctx, next_fn, iter_v, new JSValue[0]);
+                                    if (step.is_exception ()) return step;
+                                    if (!step.is_object ()) break;
+                                    var so = (!) step.obj_val;
+                                    if (so.get_property (ctx.atoms, done_atom).to_boolean ()) break;
+                                    out_arr.set_element (out_arr.elem_count, so.get_property (ctx.atoms, val_atom));
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (v.is_string ()) {
+                for (int i = 0; i < v.str_val.length; i++) out_arr.set_element (out_arr.elem_count, JSValue.from_string (v.str_val.substring (i, 1)));
+            }
+            return JSValue.undefined ();
         }
 
         public static JSValue exec_bytecode (
@@ -1011,18 +1097,8 @@ namespace PJS {
                             var it = stack[--sp];
                             var arr_v = stack[sp - 1];
                             if (arr_v.is_object ()) {
-                                var ao = (!) arr_v.obj_val;
-                                if (it.is_object ()) {
-                                    var io = (!) it.obj_val;
-                                    if (io.class_id == JSClassId.ARRAY) {
-                                        for (int i = 0; i < io.elem_count; i++) ao.set_element (ao.elem_count, io.get_element (i));
-                                    } else if (io.class_id == JSClassId.SET && io.map_raw_keys != null) {
-                                        var rk = (!) io.map_raw_keys;
-                                        for (int i = 0; i < io.map_count; i++) ao.set_element (ao.elem_count, rk[i]);
-                                    }
-                                } else if (it.is_string ()) {
-                                    for (int i = 0; i < it.str_val.length; i++) ao.set_element (ao.elem_count, JSValue.from_string (it.str_val.substring (i, 1)));
-                                }
+                                var r = append_iterable (ctx, (!) arr_v.obj_val, it);
+                                if (r.is_exception ()) return r;
                             }
                         }
                         break;
@@ -1100,36 +1176,8 @@ namespace PJS {
                         {
                             var v = stack[--sp];
                             var out_arr = JSObject.new_array (ctx.array_proto);
-                            if (v.is_object ()) {
-                                var obj = (!) v.obj_val;
-                                if (obj.class_id == JSClassId.ARRAY) {
-                                    for (int i = 0; i < obj.elem_count; i++) out_arr.set_element (out_arr.elem_count, obj.get_element (i));
-                                } else if (obj.class_id == JSClassId.SET && obj.map_raw_keys != null) {
-                                    var rk = (!) obj.map_raw_keys;
-                                    for (int i = 0; i < obj.map_count; i++) out_arr.set_element (out_arr.elem_count, rk[i]);
-                                } else if (obj.class_id == JSClassId.MAP && obj.map_keys != null && obj.map_raw_keys != null && obj.map_table != null) {
-                                    var keys = (!) obj.map_keys;
-                                    var rk = (!) obj.map_raw_keys;
-                                    var tbl = (!) obj.map_table;
-                                    for (int i = 0; i < obj.map_count; i++) {
-                                        var pair = JSObject.new_array (ctx.array_proto);
-                                        pair.set_element (0, rk[i]);
-                                        var mv = tbl.lookup (keys[i]);
-                                        pair.set_element (1, (mv != null) ? (!) mv : JSValue.undefined ());
-                                        out_arr.set_element (out_arr.elem_count, JSValue.from_object (pair));
-                                    }
-                                } else if (obj.class_id == JSClassId.GENERATOR) {
-                                    while (true) {
-                                        bool gdone = false;
-                                        var gval = resume_generator (ctx, obj, JSValue.undefined (), out gdone);
-                                        if (gval.is_exception ()) return gval;
-                                        if (gdone) break;
-                                        out_arr.set_element (out_arr.elem_count, gval);
-                                    }
-                                }
-                            } else if (v.is_string ()) {
-                                for (int i = 0; i < v.str_val.length; i++) out_arr.set_element (out_arr.elem_count, JSValue.from_string (v.str_val.substring (i, 1)));
-                            }
+                            var r = append_iterable (ctx, out_arr, v);
+                            if (r.is_exception ()) return r;
                             stack[sp++] = JSValue.from_object (out_arr);
                         }
                         break;
@@ -1158,6 +1206,43 @@ namespace PJS {
                                 stack[sp++] = mod;
                             } else {
                                 return ctx.throw_error ("ReferenceError", @"Cannot load module '$(spec)'");
+                            }
+                        }
+                        break;
+                    case OpCode.DELETE_PROP:
+                        {
+                            int32 atom = bc.read_i32 (pc);
+                            pc += 4;
+                            var obj_v = stack[--sp];
+                            bool ok = true;
+                            if (obj_v.is_object ()) {
+                                ok = ((!) obj_v.obj_val).delete_own_property ((int) atom);
+                            }
+                            stack[sp++] = JSValue.from_bool (ok);
+                        }
+                        break;
+                    case OpCode.DELETE_ELEM:
+                        {
+                            var key_v = stack[--sp];
+                            var obj_v = stack[--sp];
+                            bool ok = true;
+                            if (obj_v.is_object ()) {
+                                int atom = ctx.atoms.intern (key_v.to_property_key ());
+                                ok = ((!) obj_v.obj_val).delete_own_property (atom);
+                            }
+                            stack[sp++] = JSValue.from_bool (ok);
+                        }
+                        break;
+                    case OpCode.DEFINE_ACCESSOR:
+                        {
+                            uint8 is_set = bc.code[pc++];
+                            int32 atom = bc.read_i32 (pc);
+                            pc += 4;
+                            var fn_v = stack[--sp];
+                            var obj_v = stack[sp - 1];
+                            if (obj_v.is_object () && fn_v.is_object ()) {
+                                var fn_o = fn_v.obj_val;
+                                ((!) obj_v.obj_val).define_accessor ((int) atom, (is_set == 0) ? fn_o : null, (is_set != 0) ? fn_o : null);
                             }
                         }
                         break;
