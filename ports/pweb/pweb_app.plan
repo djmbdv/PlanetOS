@@ -102,15 +102,11 @@ namespace PWebApp {
             url_entry.set_text (u);
             win.set_title (@"Loading $(u) - PWeb");
             is_loading = true;
-            load_phase = 0;
+            load_phase = 6;
             canvas.queue_draw ();
-            for (int f = 0; f < 4; f++) {
-                load_phase = (load_phase + 1) % 24;
-                canvas.queue_draw ();
-                MainContext.default_ ().iteration (false);
-            }
+            MainContext.default_ ().iteration (false);
             string? err = null;
-            string? html = WebView.fetch_raw_bg (u, out err);
+            string? html = WebView.fetch_raw_bg (u, out err, wv.session);
             is_loading = false;
             wv.scroll_y = 0.0;
             if (err != null || html == null) {

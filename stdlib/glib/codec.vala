@@ -481,8 +481,10 @@ namespace GLib {
                 if (data.length >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF) {
                     start = 3; // strip UTF-8 BOM
                 }
-                var sb = new StringBuilder ();
-                for (int i = start; i < data.length; i++) sb.append_c ((char) data[i]);
+                int len = data.length - start;
+                if (len <= 0) return "";
+                var sb = new StringBuilder.sized ((size_t) len + 1);
+                sb.append_bytes (data, start, len);
                 return sb.str;
             }
 

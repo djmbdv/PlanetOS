@@ -148,6 +148,14 @@ namespace GLib {
             used = used + n;
         }
 
+        public void append_bytes (uint8[] data, int offset, int len) {
+            if (offset < 0 || len <= 0 || offset + len > data.length)
+                return;
+            ensure (len);
+            Memory.copy (Sys.byte_arr_addr (buf) + used, Sys.byte_arr_addr (data) + offset, (size_t) len);
+            used = used + len;
+        }
+
         public void append_c (char c) {
             ensure (1);
             buf[used] = (uint8) c;

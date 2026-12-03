@@ -286,6 +286,21 @@ namespace Pango {
             int gid = 0;
             if (sft.lookup (cp, out gid) != 0)
                 return null;
+            if (gid == 0 && cp != 0) {
+                FontSlot? fb = (slot == pango_mono_slot) ? pango_sans_slot : pango_mono_slot;
+                if (fb != null && fb.font != null) {
+                    var fb_sft = new Sft ();
+                    fb_sft.font = fb.font;
+                    fb_sft.x_scale = (double) size_px;
+                    fb_sft.y_scale = (double) size_px;
+                    fb_sft.flags = SFT_DOWNWARD_Y;
+                    int fb_gid = 0;
+                    if (fb_sft.lookup (cp, out fb_gid) == 0 && fb_gid != 0) {
+                        sft = fb_sft;
+                        gid = fb_gid;
+                    }
+                }
+            }
             var gm = new SftGMetrics ();
             if (sft.gmetrics (gid, gm) != 0)
                 return null;

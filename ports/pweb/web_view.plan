@@ -25,6 +25,7 @@ namespace PWeb {
         public DomNode? document = null;
         public LayoutBox? layout_root = null;
         public PJS.Engine js;
+        private bool js_ready = false;
         public Soup.Session session;
         public double viewport_width = 800.0;
         public double viewport_height = 600.0;
@@ -33,10 +34,15 @@ namespace PWeb {
 
         public WebView () {
             session = new Soup.Session ();
+            click_listeners = new GenericArray<ClickBinding> ();
+        }
+
+        private void ensure_js () {
+            if (js_ready) return;
             js = new PJS.Engine (false);
             js.set_max_steps (1000000);
-            click_listeners = new GenericArray<ClickBinding> ();
             install_dom_bindings ();
+            js_ready = true;
         }
 
         private void install_dom_bindings () {
@@ -137,9 +143,7 @@ namespace PWeb {
             base_href = base_url;
             extra_css = "";
             click_listeners = new GenericArray<ClickBinding> ();
-            js = new PJS.Engine (false);
-            js.set_max_steps (1000000);
-            install_dom_bindings ();
+            js_ready = false;
 
             var doc = HtmlParser.parse (html);
             document = doc;
@@ -179,22 +183,25 @@ namespace PWeb {
                 extra_css = css_sb.str;
             }
 
-            // Execute inline and external <script> tags
+            // Execute inline and external <script> tags (initialize PJS lazily)
             var scripts = new GenericArray<DomNode> ();
             doc.collect_by_tag ("script", scripts);
-            for (int i = 0; i < scripts.length; i++) {
-                string? src_attr = scripts[i].get_attribute ("src");
-                if (src_attr != null && ((!) src_attr).length > 0 && base_href.has_prefix ("http")) {
-                    try {
-                        string script_url = resolve_url (base_href, (!) src_attr);
-                        var smsg = new Soup.Message ("GET", script_url);
-                        var sbody = session.send_and_read (smsg);
-                        js.eval (TextCodec.decode (sbody.get_data (), "utf-8"), script_url);
-                    } catch (IOError e) {}
-                } else {
-                    string code = scripts[i].inner_text ();
-                    if (code.strip ().length > 0) {
-                        js.eval (code, base_url);
+            if (scripts.length > 0) {
+                ensure_js ();
+                for (int i = 0; i < scripts.length; i++) {
+                    string? src_attr = scripts[i].get_attribute ("src");
+                    if (src_attr != null && ((!) src_attr).length > 0 && base_href.has_prefix ("http")) {
+                        try {
+                            string script_url = resolve_url (base_href, (!) src_attr);
+                            var smsg = new Soup.Message ("GET", script_url);
+                            var sbody = session.send_and_read (smsg);
+                            js.eval (TextCodec.decode (sbody.get_data (), "utf-8"), script_url);
+                        } catch (IOError e) {}
+                    } else {
+                        string code = scripts[i].inner_text ();
+                        if (code.strip ().length > 0) {
+                            js.eval (code, base_url);
+                        }
                     }
                 }
             }
@@ -216,10 +223,10 @@ namespace PWeb {
             return true;
         }
 
-        public static string? fetch_raw_bg (string url, out string? err) {
+        public static string? fetch_raw_bg (string url, out string? err, Soup.Session? sess = null) {
             err = null;
             try {
-                var bg_sess = new Soup.Session ();
+                var bg_sess = (sess != null) ? (!) sess : new Soup.Session ();
                 var msg = new Soup.Message ("GET", url);
                 var body = bg_sess.send_and_read (msg);
                 return TextCodec.decode (body.get_data (), "utf-8");

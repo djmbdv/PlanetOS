@@ -239,6 +239,33 @@ line2</pre>
             failed++;
         }
 
+        // Test 7: UTF-8 & HTML numeric/named entity decoding + rendering
+        var wv7 = new WebView ();
+        wv7.load_html ("""
+            <html><body>
+              <p id="u1">Hola &aacute;&#241; &#x2014; &copy; &iquest;Qu&eacute; tal?</p>
+              <p id="u2">Direct UTF-8: áéíóúñü • → ←</p>
+            </body></html>
+        """);
+        var surf7 = wv7.render_to_surface (800, 600);
+        var u1 = ((!) wv7.document).get_element_by_id ("u1");
+        var u2 = ((!) wv7.document).get_element_by_id ("u2");
+        string t1 = (u1 != null) ? ((!) u1).inner_text () : "";
+        string t2 = (u2 != null) ? ((!) u2).inner_text () : "";
+        if (u1 != null && u2 != null
+            && t1.index_of ("áñ") >= 0
+            && t1.index_of ("—") >= 0
+            && t1.index_of ("©") >= 0
+            && t1.index_of ("¿Qué") >= 0
+            && t2.index_of ("áéíóúñü") >= 0
+            && surf7.is_valid ()) {
+            print ("PASS [pweb_utf8_and_entities]\n");
+            passed++;
+        } else {
+            print ("FAIL [pweb_utf8_and_entities]\n");
+            failed++;
+        }
+
         print (@"PWeb Test Suite: $(passed) passed, $(failed) failed\n");
         if (failed == 0) {
             print ("ALL PWEB TESTS PASSED\n");
