@@ -160,16 +160,13 @@ namespace PWeb {
                 p = (rb < n) ? (rb + 1) : n;
 
                 var decls = parse_decls (body);
-                int s = 0;
-                for (int i = 0; i <= sel_list.length; i++) {
-                    if (i == sel_list.length || sel_list[i] == ',') {
-                        string one = sel_list.substring (s, i - s).strip ();
-                        if (one.length > 0) {
-                            var rule = new CssRule (one, order++);
-                            rule.decls = decls;
-                            rules.add (rule);
-                        }
-                        s = i + 1;
+                var sels = sel_list.split (",");
+                for (int i = 0; i < sels.length; i++) {
+                    string one = sels[i].strip ();
+                    if (one.length > 0) {
+                        var rule = new CssRule (one, order++);
+                        rule.decls = decls;
+                        rules.add (rule);
                     }
                 }
             }
@@ -178,19 +175,16 @@ namespace PWeb {
 
         public static GenericArray<CssDecl> parse_decls (string body) {
             var res = new GenericArray<CssDecl> ();
-            int s = 0;
-            for (int i = 0; i <= body.length; i++) {
-                if (i == body.length || body[i] == ';') {
-                    string item = body.substring (s, i - s).strip ();
-                    int col = item.index_of_char (':');
-                    if (col > 0) {
-                        string prop = DomNode.ascii_lower (item.substring (0, col).strip ());
-                        string val = item.substring (col + 1).strip ();
-                        if (prop.length > 0 && val.length > 0) {
-                            res.add (new CssDecl (prop, val));
-                        }
+            var items = body.split (";");
+            for (int i = 0; i < items.length; i++) {
+                string item = items[i].strip ();
+                int col = item.index_of_char (':');
+                if (col > 0) {
+                    string prop = DomNode.ascii_lower (item.substring (0, col).strip ());
+                    string val = item.substring (col + 1).strip ();
+                    if (prop.length > 0 && val.length > 0) {
+                        res.add (new CssDecl (prop, val));
                     }
-                    s = i + 1;
                 }
             }
             return res;

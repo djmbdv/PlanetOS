@@ -672,21 +672,14 @@ namespace PJS {
                 return JSValue.from_object (arr);
             }
             string sep = args[0].to_js_string ();
-            if (sep.length == 0) {
-                for (int i = 0; i < s.length; i++) {
-                    arr.set_element (i, JSValue.from_string (s.substring (i, 1)));
-                }
+            if (s.length == 0) {
+                if (sep.length > 0)
+                    arr.set_element (0, JSValue.from_string (""));
                 return JSValue.from_object (arr);
             }
-            int pos = 0;
-            while (pos <= s.length) {
-                int idx = s.index_of (sep, pos);
-                if (idx < 0) {
-                    arr.set_element (arr.elem_count, JSValue.from_string (s.substring (pos)));
-                    break;
-                }
-                arr.set_element (arr.elem_count, JSValue.from_string (s.substring (pos, idx - pos)));
-                pos = idx + sep.length;
+            var parts = s.split (sep);
+            for (int i = 0; i < parts.length; i++) {
+                arr.set_element (i, JSValue.from_string (parts[i]));
             }
             return JSValue.from_object (arr);
         }
