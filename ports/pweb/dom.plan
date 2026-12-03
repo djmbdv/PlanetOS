@@ -12,7 +12,7 @@ namespace PWeb {
         COMMENT = 3
     }
 
-    public class DomNode : Object {
+    public sealed class DomNode : Object {
         public NodeType node_type;
         public string tag_name = "";
         public string text_content = "";
@@ -64,12 +64,39 @@ namespace PWeb {
             }
         }
 
+        [NoAlloc]
+        public string? get_attr_exact (string lower_name) {
+            return attrs.lookup (lower_name);
+        }
+
         public string? get_attribute (string name) {
             return attrs.lookup (ascii_lower (name));
         }
 
-        public bool has_class (string cls) {
-            string? ca = get_attribute ("class");
+        [NoAlloc]
+        private static bool str_eq_slice (string a, string b, int b_start, int b_len) {
+            if (a.length != b_len) return false;
+            for (int i = 0; i < b_len; i++) {
+                if (a[i] != b[b_start + i]) return false;
+            }
+            return true;
+        }
+
+        [NoAlloc]
+        private static bool str_eq_ci_slice (string lower_a, string b, int b_start, int b_len) {
+            if (lower_a.length != b_len) return false;
+            for (int i = 0; i < b_len; i++) {
+                uint8 c = b[b_start + i];
+                if (c >= 'A' && c <= 'Z') c = (uint8) (c + 32);
+                if (lower_a[i] != c) return false;
+            }
+            return true;
+        }
+
+        [NoAlloc]
+        private bool has_class_slice (string cls_src, int cls_start, int cls_len) {
+            if (cls_len <= 0) return false;
+            string? ca = get_attr_exact ("class");
             if (ca == null) return false;
             string s = (!) ca;
             int p = 0;
@@ -77,9 +104,20 @@ namespace PWeb {
                 while (p < s.length && (s[p] == ' ' || s[p] == '\t' || s[p] == '\n')) p++;
                 int st = p;
                 while (p < s.length && s[p] != ' ' && s[p] != '\t' && s[p] != '\n') p++;
-                if (p > st && s.substring (st, p - st) == cls) return true;
+                if (p - st == cls_len) {
+                    bool eq = true;
+                    for (int k = 0; k < cls_len; k++) {
+                        if (s[st + k] != cls_src[cls_start + k]) { eq = false; break; }
+                    }
+                    if (eq) return true;
+                }
             }
             return false;
+        }
+
+        [NoAlloc]
+        public bool has_class (string cls) {
+            return has_class_slice (cls, 0, cls.length);
         }
 
         public string inner_text () {
@@ -167,27 +205,27 @@ namespace PWeb {
             }
         }
 
+        [NoAlloc]
         public bool matches_simple (string sel) {
             if (node_type != NodeType.ELEMENT) return false;
             if (sel == "*") return true;
-            if (sel.has_prefix ("#")) {
-                string? iv = get_attribute ("id");
-                return iv != null && ((!) iv) == sel.substring (1);
+            if (sel.length > 0 && sel[0] == '#') {
+                string? iv = get_attr_exact ("id");
+                return iv != null && str_eq_slice ((!) iv, sel, 1, sel.length - 1);
             }
-            if (sel.has_prefix (".")) {
-                return has_class (sel.substring (1));
+            if (sel.length > 0 && sel[0] == '.') {
+                return has_class_slice (sel, 1, sel.length - 1);
             }
             int dot = sel.index_of_char ('.');
             if (dot > 0) {
-                string t = sel.substring (0, dot);
-                string c = sel.substring (dot + 1);
-                return tag_name == ascii_lower (t) && has_class (c);
+                return str_eq_ci_slice (tag_name, sel, 0, dot)
+                    && has_class_slice (sel, dot + 1, sel.length - dot - 1);
             }
-            return tag_name == ascii_lower (sel);
+            return str_eq_ci_slice (tag_name, sel, 0, sel.length);
         }
     }
 
-    public class HtmlParser : Object {
+    public sealed class HtmlParser : Object {
         private static bool is_void_tag (string t) {
             return t == "area" || t == "base" || t == "br" || t == "col" || t == "embed"
                 || t == "hr" || t == "img" || t == "input" || t == "link" || t == "meta"

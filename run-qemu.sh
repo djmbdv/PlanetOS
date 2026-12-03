@@ -218,21 +218,24 @@ run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=cairo --import-l
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio "$ROOT/user/mercury.vala" -o "$OUT/mercury.elf"
 wait_wave
 
-# Wave 5: gtk + vk_demo
+# Wave 5: gtk + soup + vk_demo
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio --import-lib=cairo --import-lib=gdk --import-lib=gsk --import-lib=pango --import-lib=spirv --import-lib=venus --format=dlib --image-base="$BASE_gtk" "${GTK_SRCS[@]}" -o "$LIBDIR/gtk/gtk.dlib"
 mkdir -p "$LIBDIR/soup"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio --format=dlib --image-base="$BASE_soup" "${SOUP_SRCS[@]}" -o "$LIBDIR/soup/soup.dlib"
-mkdir -p "$LIBDIR/pjs"
-run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio --import-lib=soup --format=dlib --image-base="$BASE_pjs" "${PJS_SRCS[@]}" -o "$LIBDIR/pjs/pjs.dlib"
-mkdir -p "$LIBDIR/pweb"
-run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gee --import-lib=gio --import-lib=soup --import-lib=cairo --import-lib=pango --import-lib=gdk --import-lib=pjs --format=dlib --image-base="$BASE_pweb" "${PWEB_SRCS[@]}" -o "$LIBDIR/pweb/pweb.dlib"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=spirv --import-lib=venus --import-lib=cairo --import-lib=gdk --import-lib=gsk "$ROOT/user/vk_demo.vala" -o "$OUT/vk_demo.elf"
 wait_wave
 
-# Wave 6: gtk apps
+# Wave 6: pjs + gtk apps
+mkdir -p "$LIBDIR/pjs"
+run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio --import-lib=soup --format=dlib --image-base="$BASE_pjs" "${PJS_SRCS[@]}" -o "$LIBDIR/pjs/pjs.dlib"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe --import-lib=gio --import-lib=cairo --import-lib=gdk --import-lib=pango --import-lib=spirv --import-lib=venus --import-lib=gsk --import-lib=gtk "${COMPOSITOR_SRCS[@]}" -o "$OUT/compositor.elf"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gee --import-lib=gio --import-lib=spirv --import-lib=venus --import-lib=cairo --import-lib=gdk --import-lib=gsk --import-lib=pango --import-lib=gtk "$ROOT/user/pcm4.plan" -o "$OUT/pcm4.elf"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe --import-lib=gee --import-lib=gio --import-lib=spirv --import-lib=venus --import-lib=cairo --import-lib=gdk --import-lib=gsk --import-lib=pango --import-lib=gtk "$ROOT/user/saturn.plan" -o "$OUT/saturn.elf"
+wait_wave
+
+# Wave 7: pweb (depends on soup + pjs)
+mkdir -p "$LIBDIR/pweb"
+run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gee --import-lib=gio --import-lib=soup --import-lib=cairo --import-lib=pango --import-lib=gdk --import-lib=pjs --format=dlib --image-base="$BASE_pweb" "${PWEB_SRCS[@]}" -o "$LIBDIR/pweb/pweb.dlib"
 wait_wave
 }
 

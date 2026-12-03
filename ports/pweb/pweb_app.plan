@@ -65,7 +65,7 @@ namespace PWebApp {
         canvas.queue_draw ();
     }
 
-    private class BrowserState : Object {
+    private sealed class BrowserState : Object {
         public static BrowserState? active;
         public WebView wv;
         public Entry url_entry;

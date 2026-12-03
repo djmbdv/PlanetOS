@@ -6,7 +6,7 @@ using Gdk;
 
 namespace PWeb {
 
-    public class CssStyle : Object {
+    public sealed class CssStyle : Object {
         public string display = "inline";
         public RGBA color;
         public RGBA background_color;
@@ -64,7 +64,7 @@ namespace PWeb {
         }
     }
 
-    public class CssDecl : Object {
+    public sealed class CssDecl : Object {
         public string prop;
         public string val;
         public CssDecl (string p, string v) {
@@ -73,7 +73,7 @@ namespace PWeb {
         }
     }
 
-    public class CssRule : Object {
+    public sealed class CssRule : Object {
         public string selector;
         public int specificity = 0;
         public int order = 0;
@@ -90,7 +90,7 @@ namespace PWeb {
         }
     }
 
-    internal class CssRuleIndex : Object {
+    internal sealed class CssRuleIndex : Object {
         public HashMap<string, GenericArray<CssRule>> by_id;
         public HashMap<string, GenericArray<CssRule>> by_class;
         public HashMap<string, GenericArray<CssRule>> by_tag;
@@ -126,8 +126,9 @@ namespace PWeb {
         }
     }
 
-    public class CssEngine : Object {
+    public sealed class CssEngine : Object {
 
+        [NoAlloc]
         private static bool is_default_block (string tag) {
             return tag == "html" || tag == "body" || tag == "div" || tag == "p"
                 || tag == "h1" || tag == "h2" || tag == "h3" || tag == "h4" || tag == "h5" || tag == "h6"

@@ -6,8 +6,9 @@ using Pango;
 
 namespace PWeb {
 
-    public class Painter : Object {
+    public sealed class Painter : Object {
 
+        [NoAlloc]
         private static RGBA? find_viewport_bg (LayoutBox root) {
             if (root.style != null && ((!) root.style).has_bg)
                 return ((!) root.style).background_color;

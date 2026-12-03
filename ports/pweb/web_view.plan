@@ -8,7 +8,7 @@ using PJS;
 
 namespace PWeb {
 
-    private class ClickBinding : Object {
+    private sealed class ClickBinding : Object {
         public DomNode node;
         public JSValue handler;
         public ClickBinding (DomNode n, JSValue h) {
@@ -17,7 +17,7 @@ namespace PWeb {
         }
     }
 
-    public class WebView : Object {
+    public sealed class WebView : Object {
         public string current_url = "about:blank";
         public string base_href = "about:blank";
         public string title = "";

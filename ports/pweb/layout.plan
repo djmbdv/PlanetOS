@@ -5,7 +5,7 @@ using Pango;
 
 namespace PWeb {
 
-    public class LayoutBox : Object {
+    public sealed class LayoutBox : Object {
         public double x = 0.0;
         public double y = 0.0;
         public double width = 0.0;
@@ -23,7 +23,7 @@ namespace PWeb {
         }
     }
 
-    public class LayoutEngine : Object {
+    public sealed class LayoutEngine : Object {
 
         private static string collapse_ws (string raw) {
             var sb = new StringBuilder ();
