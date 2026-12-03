@@ -153,17 +153,17 @@ namespace PJS {
             return v;
         }
 
-        public bool is_undefined () { return tag == JSTag.UNDEFINED; }
-        public bool is_null () { return tag == JSTag.NULL; }
-        public bool is_nullish () { return tag == JSTag.UNDEFINED || tag == JSTag.NULL; }
-        public bool is_exception () { return tag == JSTag.EXCEPTION; }
-        public bool is_object () { return tag == JSTag.OBJECT && obj_val != null; }
-        public bool is_bool () { return tag == JSTag.BOOL; }
-        public bool is_number () { return tag == JSTag.INT || tag == JSTag.FLOAT; }
-        public bool is_string () { return tag == JSTag.STRING; }
-        public bool is_symbol () { return tag == JSTag.SYMBOL; }
-        public bool is_bigint () { return tag == JSTag.BIGINT && bigint_val != null; }
-        public bool is_tdz () { return tag == JSTag.TDZ; }
+        [NoAlloc] public bool is_undefined () { return tag == JSTag.UNDEFINED; }
+        [NoAlloc] public bool is_null () { return tag == JSTag.NULL; }
+        [NoAlloc] public bool is_nullish () { return tag == JSTag.UNDEFINED || tag == JSTag.NULL; }
+        [NoAlloc] public bool is_exception () { return tag == JSTag.EXCEPTION; }
+        [NoAlloc] public bool is_object () { return tag == JSTag.OBJECT && obj_val != null; }
+        [NoAlloc] public bool is_bool () { return tag == JSTag.BOOL; }
+        [NoAlloc] public bool is_number () { return tag == JSTag.INT || tag == JSTag.FLOAT; }
+        [NoAlloc] public bool is_string () { return tag == JSTag.STRING; }
+        [NoAlloc] public bool is_symbol () { return tag == JSTag.SYMBOL; }
+        [NoAlloc] public bool is_bigint () { return tag == JSTag.BIGINT && bigint_val != null; }
+        [NoAlloc] public bool is_tdz () { return tag == JSTag.TDZ; }
 
         public string to_property_key () {
             if (tag == JSTag.SYMBOL) {
@@ -228,6 +228,7 @@ namespace PJS {
             }
         }
 
+        [NoAlloc]
         private static double parse_js_float (string s) {
             int n = s.length;
             int i = 0;

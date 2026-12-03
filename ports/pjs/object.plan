@@ -189,10 +189,12 @@ namespace PJS {
             return obj;
         }
 
+        [NoAlloc]
         public JSPropertySlot? get_own_slot (int atom) {
             return props.lookup (atom);
         }
 
+        [NoAlloc]
         public JSPropertySlot? get_slot_in_chain (int atom) {
             JSObject? cur = this;
             while (cur != null) {

@@ -206,6 +206,7 @@ namespace PJS {
             return cmp >= 0;
         }
 
+        [NoAlloc]
         private static int ta_bpe (int kind) {
             if (kind == 2) return 8;
             if (kind == 1 || kind == 5 || kind == 6) return 4;
@@ -213,6 +214,7 @@ namespace PJS {
             return 1;
         }
 
+        [NoAlloc]
         private static uint32 f64_to_f32_bits (double d) {
             uint64 b = Math.dbl_bits (d);
             uint32 sign = (uint32) ((b >> 32) & 0x80000000UL);
@@ -237,6 +239,7 @@ namespace PJS {
             return r;
         }
 
+        [NoAlloc]
         private static double f32_bits_to_f64 (uint32 u) {
             uint64 sign = ((uint64) (u & 0x80000000U)) << 32;
             int exp = (int) ((u >> 23) & 0xFFU);

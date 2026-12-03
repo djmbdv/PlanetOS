@@ -7,7 +7,7 @@ using Soup;
 
 namespace PJS {
 
-    public class NodeExt : Object {
+    public sealed class NodeExt : Object {
 
         public static void install (JSContext ctx) {
             install_process (ctx);

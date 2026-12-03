@@ -4,7 +4,7 @@ using GLib;
 
 namespace PJS {
 
-    public class Engine : Object {
+    public sealed class Engine : Object {
         public JSContext ctx;
         public bool node_enabled = false;
 
