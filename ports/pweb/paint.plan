@@ -8,10 +8,31 @@ namespace PWeb {
 
     public class Painter : Object {
 
+        private static RGBA? find_viewport_bg (LayoutBox root) {
+            if (root.style != null && ((!) root.style).has_bg)
+                return ((!) root.style).background_color;
+            for (int i = 0; i < root.children.length; i++) {
+                var c = root.children[i];
+                if (c.node != null && (((!) c.node).tag_name == "body" || ((!) c.node).tag_name == "html")) {
+                    if (c.style != null && ((!) c.style).has_bg)
+                        return ((!) c.style).background_color;
+                }
+                var sub = find_viewport_bg (c);
+                if (sub != null) return sub;
+            }
+            return null;
+        }
+
         public static void paint (LayoutBox root, Cairo.Context cr, double width, double height,
                                   double scroll_y = 0.0, double offset_x = 0.0, double offset_y = 0.0) {
-            // White page background
-            cr.set_source_rgba (1.0, 1.0, 1.0, 1.0);
+            // Page background (from html/body background-color, or white default)
+            RGBA? vbg = find_viewport_bg (root);
+            if (vbg != null) {
+                var bg = (!) vbg;
+                cr.set_source_rgba (bg.red, bg.green, bg.blue, bg.alpha);
+            } else {
+                cr.set_source_rgba (1.0, 1.0, 1.0, 1.0);
+            }
             cr.rectangle (offset_x, offset_y, width, height);
             cr.fill ();
             var lay = new Pango.Layout (new PangoContext ());

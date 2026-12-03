@@ -266,6 +266,42 @@ line2</pre>
             failed++;
         }
 
+        // Test 8: CSS background-color (rgb, named), font shorthand, 2/4-value margin/padding, margin: 0 auto
+        var wv8 = new WebView ();
+        wv8.load_html ("""
+            <html>
+              <head>
+                <style>
+                  body { background-color: aliceblue; margin: 10px 20px; padding: 4px 8px 12px 16px; }
+                  #box8 { width: 200px; margin: 0 auto; padding: 12px 24px; background: rgb(255, 240, 200) no-repeat; font: italic bold 20px/1.5 monospace; }
+                </style>
+              </head>
+              <body>
+                <div id="box8">Styled box</div>
+              </body>
+            </html>
+        """);
+        var surf8 = wv8.render_to_surface (800, 600);
+        var b8 = ((!) wv8.document).get_element_by_id ("box8");
+        var body8 = wv8.document;
+        if (b8 != null && ((!) b8).computed_style != null && ((!) b8).layout_box != null) {
+            var st8 = (!) ((!) b8).computed_style;
+            var lb8 = (!) ((!) b8).layout_box;
+            if (st8.has_bg && st8.font_bold && st8.font_italic && st8.font_size == 20.0
+                && st8.font_family == "mono" && st8.line_height == 30.0
+                && st8.padding_top == 12.0 && st8.padding_right == 24.0
+                && lb8.x > 200.0 && surf8.is_valid ()) {
+                print ("PASS [pweb_css_bg_font_box_model]\n");
+                passed++;
+            } else {
+                print ("FAIL [pweb_css_bg_font_box_model]\n");
+                failed++;
+            }
+        } else {
+            print ("FAIL [pweb_css_bg_font_box_model]\n");
+            failed++;
+        }
+
         print (@"PWeb Test Suite: $(passed) passed, $(failed) failed\n");
         if (failed == 0) {
             print ("ALL PWEB TESTS PASSED\n");

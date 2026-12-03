@@ -54,6 +54,7 @@ namespace PWeb {
             lay.get_pixel_size (out pw, out ph);
             double w = (pw > 0) ? (double) pw : ((double) txt.length * st.font_size * 0.55);
             double h = (ph > 0) ? (double) ph : (st.font_size * 1.3);
+            if (st.line_height > h) h = st.line_height;
             return (w, h);
         }
 
@@ -91,10 +92,19 @@ namespace PWeb {
             var box = new LayoutBox (node, st);
             node.layout_box = box;
 
-            double bx = x + st.margin_left;
-            double by = y + st.margin_top;
             double inner_w = (st.width >= 0.0) ? st.width : (avail_w - st.margin_left - st.margin_right);
             if (inner_w < 0.0) inner_w = 0.0;
+            double ml = st.margin_left;
+            if (st.width >= 0.0 && (st.margin_left_auto || st.margin_right_auto)) {
+                double rem = avail_w - inner_w;
+                if (rem > 0.0) {
+                    if (st.margin_left_auto && st.margin_right_auto) ml = rem * 0.5;
+                    else if (st.margin_left_auto) ml = rem - st.margin_right;
+                    if (ml < 0.0) ml = 0.0;
+                }
+            }
+            double bx = x + ml;
+            double by = y + st.margin_top;
             double content_x = bx + st.border_width + st.padding_left;
             double cur_y = by + st.border_width + st.padding_top;
             double content_w = inner_w - 2.0 * st.border_width - st.padding_left - st.padding_right;
@@ -173,10 +183,19 @@ namespace PWeb {
             var box = new LayoutBox (node, st);
             node.layout_box = box;
 
-            double bx = x + st.margin_left;
-            double by = y + st.margin_top;
             double inner_w = (st.width >= 0.0) ? st.width : (avail_w - st.margin_left - st.margin_right);
             if (inner_w < 0.0) inner_w = 0.0;
+            double ml = st.margin_left;
+            if (st.width >= 0.0 && (st.margin_left_auto || st.margin_right_auto)) {
+                double rem = avail_w - inner_w;
+                if (rem > 0.0) {
+                    if (st.margin_left_auto && st.margin_right_auto) ml = rem * 0.5;
+                    else if (st.margin_left_auto) ml = rem - st.margin_right;
+                    if (ml < 0.0) ml = 0.0;
+                }
+            }
+            double bx = x + ml;
+            double by = y + st.margin_top;
 
             double content_x = bx + st.border_width + st.padding_left;
             double content_y = by + st.border_width + st.padding_top;

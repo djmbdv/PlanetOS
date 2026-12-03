@@ -41,6 +41,7 @@ namespace Planet.Kernel {
     private static int owner_table_base = 0;
     private static int owner_table_frames = 0;
     private static int owner_hi_frame = 0;
+    private static int arena_used_slots = 0;
     private static int alloc_track_full = 0;
     private const int GRANT_TASKS = 4;
 
@@ -470,6 +471,8 @@ namespace Planet.Kernel {
         int f = start_s;
         int ef = end_s + 1;
         while (f < ef) {
+            if (f >= owner_low_slots && mmio_read32 (owner_table_base + f * 4) == 0)
+                arena_used_slots = arena_used_slots + 1;
             mmio_write32 (owner_table_base + f * 4, (int) owner);
             f = f + 1;
         }
@@ -487,8 +490,11 @@ namespace Planet.Kernel {
         int f = owner_slot_of (addr);
         if (f < 0)
             return;
-        if (mmio_read32 (owner_table_base + f * 4) == owner_cr3)
+        if (mmio_read32 (owner_table_base + f * 4) == owner_cr3) {
             mmio_write32 (owner_table_base + f * 4, 0);
+            if (f >= owner_low_slots && arena_used_slots > 0)
+                arena_used_slots = arena_used_slots - 1;
+        }
     }
 
     private static int page_owner_of (int addr) {
@@ -711,6 +717,8 @@ namespace Planet.Kernel {
             int slot = owner_table_base + f * 4;
             if (mmio_read32 (slot) == ucr3) {
                 mmio_write32 (slot, 0);
+                if (f >= owner_low_slots && arena_used_slots > 0)
+                    arena_used_slots = arena_used_slots - 1;
                 int va = owner_addr_of (f);
                 if (va >= KernelLayout.USER_ARENA_BASE) {
                     uint64 pa = Vmm.virt_to_phys64 (ucr3, (uint64) va);
@@ -868,6 +876,12 @@ namespace Planet.Kernel {
                 int count = (a0 > 1) ? a0 : 1;
                 int ucr3_3 = Sched.current_cr3 ();
                 if (ucr3_3 != 0) {
+                    // Reserve 8 MiB physical RAM and 16 MiB VA arena so a single
+                    // runaway/OOM user process cannot starve the kernel or compositor.
+                    if (Pmm.free_frames () - count < 2048 || arena_used_slots + count > OWNER_ARENA_SLOTS - 4096) {
+                        print (@"sys:alloc_page_oom_guard n=$count free=$(Pmm.free_frames ()) arena=$arena_used_slots\n");
+                        return 0;
+                    }
                     int va3 = arena_alloc_va (count);
                     if (va3 == 0 || !Vmm.map_frames_va (ucr3_3, (uint64) va3, count)) {
                         print (@"sys:alloc_page_fail n=$count va=$va3\n");
@@ -2060,7 +2074,7 @@ namespace Planet.Kernel {
         int tid = Sched.current_tid ();
         if (cur_cr3 != 0)
             Fb.release_for_cr3 (cur_cr3);
-        Sched.set_stdio (0, 1);
+        Sched.set_stdio (-1, -1);
         string pf_info = "";
         if (vec == 14) {
             string p_str = ((err & 1) != 0) ? "prot" : "unmapped";

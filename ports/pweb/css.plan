@@ -18,10 +18,13 @@ namespace PWeb {
         public bool text_strikethrough = false;
         public string white_space = "normal";
         public string font_family = "sans";
+        public double line_height = 0.0;
         public double margin_top = 0.0;
         public double margin_right = 0.0;
         public double margin_bottom = 0.0;
         public double margin_left = 0.0;
+        public bool margin_left_auto = false;
+        public bool margin_right_auto = false;
         public double padding_top = 0.0;
         public double padding_right = 0.0;
         public double padding_bottom = 0.0;
@@ -54,6 +57,7 @@ namespace PWeb {
                 st.white_space = p.white_space;
                 st.text_align = p.text_align;
                 st.font_family = p.font_family;
+                st.line_height = p.line_height;
             }
             return st;
         }
@@ -192,11 +196,171 @@ namespace PWeb {
             return res;
         }
 
-        private static double parse_px (string v, double def = 0.0) {
-            string s = v.strip ();
-            if (s.has_suffix ("px")) s = s.substring (0, s.length - 2).strip ();
-            if (s.length == 0) return def;
+        private static double parse_px (string v, double def = 0.0, double em_base = 16.0) {
+            string s = DomNode.ascii_lower (v.strip ());
+            if (s.length == 0 || s == "auto") return def;
+            if (s.has_suffix ("px")) return double.parse (s.substring (0, s.length - 2).strip ());
+            if (s.has_suffix ("rem")) return double.parse (s.substring (0, s.length - 3).strip ()) * 16.0;
+            if (s.has_suffix ("em")) return double.parse (s.substring (0, s.length - 2).strip ()) * em_base;
+            if (s.has_suffix ("pt")) return double.parse (s.substring (0, s.length - 2).strip ()) * 1.3333;
+            if (s.has_suffix ("%")) return (double.parse (s.substring (0, s.length - 1).strip ()) / 100.0) * em_base;
             return double.parse (s);
+        }
+
+        private static string[] split_ws_tokens (string v) {
+            var arr = new GenericArray<string> ();
+            int i = 0;
+            int n = v.length;
+            while (i < n) {
+                while (i < n && (v[i] == ' ' || v[i] == '\t' || v[i] == '\n' || v[i] == '\r')) i++;
+                if (i >= n) break;
+                int start = i;
+                int paren = 0;
+                while (i < n) {
+                    uint8 c = v[i];
+                    if (c == '(') paren++;
+                    else if (c == ')' && paren > 0) paren--;
+                    else if (paren == 0 && (c == ' ' || c == '\t' || c == '\n' || c == '\r')) break;
+                    i++;
+                }
+                arr.add (v.substring (start, i - start));
+            }
+            var res = new string[arr.length];
+            for (int k = 0; k < arr.length; k++) res[k] = arr[k];
+            return res;
+        }
+
+        private static bool parse_css_color (string raw, out RGBA res) {
+            res = new RGBA ();
+            string s = DomNode.ascii_lower (raw.strip ());
+            if (s.length == 0 || s == "transparent" || s == "none") return false;
+            if (s[0] == '#') return res.parse (s);
+            if (s.has_prefix ("rgb(") || s.has_prefix ("rgba(")) {
+                int lp = s.index_of_char ('(');
+                int rp = s.last_index_of_char (')');
+                if (lp > 0 && rp > lp) {
+                    string inner = s.substring (lp + 1, rp - lp - 1);
+                    int c1 = inner.index_of_char (',');
+                    int c2 = (c1 >= 0) ? inner.index_of_char (',', c1 + 1) : -1;
+                    if (c1 > 0 && c2 > c1) {
+                        int c3 = inner.index_of_char (',', c2 + 1);
+                        double r = double.parse (inner.substring (0, c1).strip ());
+                        double g = double.parse (inner.substring (c1 + 1, c2 - c1 - 1).strip ());
+                        double b = (c3 > c2)
+                            ? double.parse (inner.substring (c2 + 1, c3 - c2 - 1).strip ())
+                            : double.parse (inner.substring (c2 + 1).strip ());
+                        double a = (c3 > c2) ? double.parse (inner.substring (c3 + 1).strip ()) : 1.0;
+                        res.red = (float) (r / 255.0);
+                        res.green = (float) (g / 255.0);
+                        res.blue = (float) (b / 255.0);
+                        res.alpha = (float) a;
+                        return true;
+                    }
+                }
+                return false;
+            }
+            string? hex = null;
+            if (s == "white") hex = "#ffffff";
+            else if (s == "black") hex = "#000000";
+            else if (s == "red") hex = "#ff0000";
+            else if (s == "green") hex = "#008000";
+            else if (s == "blue") hex = "#0000ff";
+            else if (s == "gray" || s == "grey") hex = "#808080";
+            else if (s == "lightgray" || s == "lightgrey") hex = "#d3d3d3";
+            else if (s == "darkgray" || s == "darkgrey") hex = "#a9a9a9";
+            else if (s == "silver") hex = "#c0c0c0";
+            else if (s == "navy") hex = "#000080";
+            else if (s == "teal") hex = "#008080";
+            else if (s == "orange") hex = "#ffa500";
+            else if (s == "yellow") hex = "#ffff00";
+            else if (s == "purple") hex = "#800080";
+            else if (s == "pink") hex = "#ffc0cb";
+            else if (s == "cyan" || s == "aqua") hex = "#00ffff";
+            else if (s == "magenta" || s == "fuchsia") hex = "#ff00ff";
+            else if (s == "brown") hex = "#a52a2a";
+            else if (s == "beige") hex = "#f5f5dc";
+            else if (s == "ivory") hex = "#fffff0";
+            else if (s == "whitesmoke") hex = "#f5f5f5";
+            else if (s == "aliceblue") hex = "#f0f8ff";
+            else if (s == "gold") hex = "#ffd700";
+            else if (s == "coral") hex = "#ff7f50";
+            else if (s == "tomato") hex = "#ff6347";
+            else if (s == "steelblue") hex = "#4682b4";
+            else if (s == "slategray" || s == "slategrey") hex = "#708090";
+            else if (s == "rebeccapurple") hex = "#663399";
+            else if (s == "darkblue") hex = "#00008b";
+            else if (s == "darkgreen") hex = "#006400";
+            else if (s == "darkred") hex = "#8b0000";
+            else if (s == "lightblue") hex = "#add8e6";
+            else if (s == "lightgreen") hex = "#90ee90";
+            if (hex != null) return res.parse ((!) hex);
+            return false;
+        }
+
+        private static void apply_font_size (CssStyle st, string v) {
+            string vl = DomNode.ascii_lower (v.strip ());
+            if (vl == "xx-small") st.font_size = 9.0;
+            else if (vl == "x-small") st.font_size = 10.0;
+            else if (vl == "small") st.font_size = 13.0;
+            else if (vl == "medium") st.font_size = 16.0;
+            else if (vl == "large") st.font_size = 18.0;
+            else if (vl == "x-large") st.font_size = 24.0;
+            else if (vl == "xx-large") st.font_size = 32.0;
+            else if (vl == "smaller") st.font_size = st.font_size * 0.85;
+            else if (vl == "larger") st.font_size = st.font_size * 1.2;
+            else {
+                double fs = parse_px (v, 16.0, st.font_size);
+                if (fs > 0.0) st.font_size = fs;
+            }
+        }
+
+        private static void apply_font_family (CssStyle st, string v) {
+            string vl = DomNode.ascii_lower (v);
+            if (vl.index_of ("mono") >= 0 || vl.index_of ("consolas") >= 0
+                || vl.index_of ("courier") >= 0 || vl.index_of ("code") >= 0) {
+                st.font_family = "mono";
+            } else {
+                st.font_family = "sans";
+            }
+        }
+
+        private static void apply_box_4 (string v, double em_base, out double top, out double right, out double bottom, out double left, out bool left_auto, out bool right_auto) {
+            var toks = split_ws_tokens (v);
+            left_auto = false;
+            right_auto = false;
+            if (toks.length == 0) {
+                top = 0.0; right = 0.0; bottom = 0.0; left = 0.0;
+                return;
+            }
+            if (toks.length == 1) {
+                string t0 = DomNode.ascii_lower (toks[0]);
+                double d0 = parse_px (t0, 0.0, em_base);
+                top = d0; right = d0; bottom = d0; left = d0;
+                if (t0 == "auto") { left_auto = true; right_auto = true; }
+            } else if (toks.length == 2) {
+                string t0 = DomNode.ascii_lower (toks[0]);
+                string t1 = DomNode.ascii_lower (toks[1]);
+                double d0 = parse_px (t0, 0.0, em_base);
+                double d1 = parse_px (t1, 0.0, em_base);
+                top = d0; bottom = d0; right = d1; left = d1;
+                if (t1 == "auto") { left_auto = true; right_auto = true; }
+            } else if (toks.length == 3) {
+                string t1 = DomNode.ascii_lower (toks[1]);
+                top = parse_px (toks[0], 0.0, em_base);
+                right = parse_px (t1, 0.0, em_base);
+                left = right;
+                bottom = parse_px (toks[2], 0.0, em_base);
+                if (t1 == "auto") { left_auto = true; right_auto = true; }
+            } else {
+                string t1 = DomNode.ascii_lower (toks[1]);
+                string t3 = DomNode.ascii_lower (toks[3]);
+                top = parse_px (toks[0], 0.0, em_base);
+                right = parse_px (t1, 0.0, em_base);
+                bottom = parse_px (toks[2], 0.0, em_base);
+                left = parse_px (t3, 0.0, em_base);
+                if (t1 == "auto") right_auto = true;
+                if (t3 == "auto") left_auto = true;
+            }
         }
 
         private static void apply_decl (CssStyle st, CssDecl d) {
@@ -206,30 +370,84 @@ namespace PWeb {
                 st.display = DomNode.ascii_lower (v);
             } else if (p == "color") {
                 var c = new RGBA ();
-                if (c.parse (v)) st.color = c;
-            } else if (p == "background-color" || p == "background") {
-                if (DomNode.ascii_lower (v) == "transparent" || DomNode.ascii_lower (v) == "none") {
+                if (parse_css_color (v, out c)) st.color = c;
+            } else if (p == "background-color") {
+                string vl = DomNode.ascii_lower (v.strip ());
+                if (vl == "transparent" || vl == "none") {
                     st.has_bg = false;
                 } else {
                     var c = new RGBA ();
-                    if (c.parse (v)) {
+                    if (parse_css_color (v, out c)) {
                         st.background_color = c;
-                        st.has_bg = true;
+                        st.has_bg = (c.alpha > 0.0f);
+                    }
+                }
+            } else if (p == "background") {
+                string vl = DomNode.ascii_lower (v.strip ());
+                if (vl == "transparent" || vl == "none") {
+                    st.has_bg = false;
+                } else {
+                    var toks = split_ws_tokens (v);
+                    for (int k = 0; k < toks.length; k++) {
+                        var c = new RGBA ();
+                        if (parse_css_color (toks[k], out c)) {
+                            st.background_color = c;
+                            st.has_bg = (c.alpha > 0.0f);
+                            break;
+                        }
                     }
                 }
             } else if (p == "font-size") {
-                double fs = parse_px (v, 16.0);
-                if (fs > 0.0) st.font_size = fs;
+                apply_font_size (st, v);
             } else if (p == "font-weight") {
-                string vl = DomNode.ascii_lower (v);
-                st.font_bold = (vl == "bold" || int.parse (vl) >= 600);
+                string vl = DomNode.ascii_lower (v.strip ());
+                st.font_bold = (vl == "bold" || vl == "bolder" || int.parse (vl) >= 600);
             } else if (p == "font-family") {
-                string vl = DomNode.ascii_lower (v);
-                if (vl.index_of ("mono") >= 0 || vl.index_of ("consolas") >= 0) st.font_family = "mono";
-                else st.font_family = "sans";
+                apply_font_family (st, v);
             } else if (p == "font-style") {
-                string vl = DomNode.ascii_lower (v);
+                string vl = DomNode.ascii_lower (v.strip ());
                 st.font_italic = (vl == "italic" || vl == "oblique");
+            } else if (p == "line-height") {
+                string vl = DomNode.ascii_lower (v.strip ());
+                if (vl != "normal" && vl.length > 0) {
+                    if (vl.has_suffix ("px") || vl.has_suffix ("em") || vl.has_suffix ("rem") || vl.has_suffix ("pt") || vl.has_suffix ("%")) {
+                        double lh = parse_px (vl, 0.0, st.font_size);
+                        if (lh > 0.0) st.line_height = lh;
+                    } else {
+                        double mult = double.parse (vl);
+                        if (mult > 0.0) st.line_height = st.font_size * mult;
+                    }
+                }
+            } else if (p == "font") {
+                var toks = split_ws_tokens (v);
+                var fam_sb = new StringBuilder ();
+                for (int k = 0; k < toks.length; k++) {
+                    string tk = DomNode.ascii_lower (toks[k]);
+                    if (tk == "italic" || tk == "oblique") {
+                        st.font_italic = true;
+                    } else if (tk == "bold" || tk == "bolder") {
+                        st.font_bold = true;
+                    } else if (tk == "normal" || tk == "lighter") {
+                        // ignore
+                    } else if (tk.index_of ("px") >= 0 || tk.index_of ("em") >= 0 || tk.index_of ("pt") >= 0 || tk.index_of ("/") >= 0) {
+                        int sl = tk.index_of_char ('/');
+                        if (sl > 0) {
+                            apply_font_size (st, tk.substring (0, sl));
+                            string rhs = tk.substring (sl + 1);
+                            double mult = double.parse (rhs);
+                            if (rhs.has_suffix ("px") || rhs.has_suffix ("em") || rhs.has_suffix ("pt"))
+                                st.line_height = parse_px (rhs, 0.0, st.font_size);
+                            else if (mult > 0.0)
+                                st.line_height = st.font_size * mult;
+                        } else {
+                            apply_font_size (st, tk);
+                        }
+                    } else {
+                        if (fam_sb.len > 0) fam_sb.append_c (' ');
+                        fam_sb.append (toks[k]);
+                    }
+                }
+                if (fam_sb.len > 0) apply_font_family (st, fam_sb.str);
             } else if (p == "text-decoration") {
                 string vl = DomNode.ascii_lower (v);
                 st.text_underline = (vl.index_of ("underline") >= 0);
@@ -238,29 +456,36 @@ namespace PWeb {
                 string vl = DomNode.ascii_lower (v);
                 st.white_space = (vl == "pre" || vl == "pre-wrap") ? "pre" : "normal";
             } else if (p == "margin") {
-                double m = parse_px (v, 0.0);
-                st.margin_top = m; st.margin_right = m; st.margin_bottom = m; st.margin_left = m;
-            } else if (p == "margin-top") { st.margin_top = parse_px (v, 0.0); }
-            else if (p == "margin-right") { st.margin_right = parse_px (v, 0.0); }
-            else if (p == "margin-bottom") { st.margin_bottom = parse_px (v, 0.0); }
-            else if (p == "margin-left") { st.margin_left = parse_px (v, 0.0); }
-            else if (p == "padding") {
-                double pd = parse_px (v, 0.0);
-                st.padding_top = pd; st.padding_right = pd; st.padding_bottom = pd; st.padding_left = pd;
-            } else if (p == "padding-top") { st.padding_top = parse_px (v, 0.0); }
-            else if (p == "padding-right") { st.padding_right = parse_px (v, 0.0); }
-            else if (p == "padding-bottom") { st.padding_bottom = parse_px (v, 0.0); }
-            else if (p == "padding-left") { st.padding_left = parse_px (v, 0.0); }
-            else if (p == "border-width") { st.border_width = parse_px (v, 0.0); }
-            else if (p == "border-radius") { st.border_radius = parse_px (v, 0.0); }
+                double mt; double mr; double mb; double ml; bool la; bool ra;
+                apply_box_4 (v, st.font_size, out mt, out mr, out mb, out ml, out la, out ra);
+                st.margin_top = mt; st.margin_right = mr; st.margin_bottom = mb; st.margin_left = ml;
+                st.margin_left_auto = la; st.margin_right_auto = ra;
+            } else if (p == "margin-top") { st.margin_top = parse_px (v, 0.0, st.font_size); }
+            else if (p == "margin-right") {
+                st.margin_right_auto = (DomNode.ascii_lower (v.strip ()) == "auto");
+                st.margin_right = parse_px (v, 0.0, st.font_size);
+            } else if (p == "margin-bottom") { st.margin_bottom = parse_px (v, 0.0, st.font_size); }
+            else if (p == "margin-left") {
+                st.margin_left_auto = (DomNode.ascii_lower (v.strip ()) == "auto");
+                st.margin_left = parse_px (v, 0.0, st.font_size);
+            } else if (p == "padding") {
+                double pt; double pr; double pb; double pl; bool la; bool ra;
+                apply_box_4 (v, st.font_size, out pt, out pr, out pb, out pl, out la, out ra);
+                st.padding_top = pt; st.padding_right = pr; st.padding_bottom = pb; st.padding_left = pl;
+            } else if (p == "padding-top") { st.padding_top = parse_px (v, 0.0, st.font_size); }
+            else if (p == "padding-right") { st.padding_right = parse_px (v, 0.0, st.font_size); }
+            else if (p == "padding-bottom") { st.padding_bottom = parse_px (v, 0.0, st.font_size); }
+            else if (p == "padding-left") { st.padding_left = parse_px (v, 0.0, st.font_size); }
+            else if (p == "border-width") { st.border_width = parse_px (v, 0.0, st.font_size); }
+            else if (p == "border-radius") { st.border_radius = parse_px (v, 0.0, st.font_size); }
             else if (p == "text-align") { st.text_align = DomNode.ascii_lower (v); }
             else if (p == "border-color") {
                 var bc = new RGBA ();
-                if (bc.parse (v)) st.border_color = bc;
+                if (parse_css_color (v, out bc)) st.border_color = bc;
             } else if (p == "width") {
-                st.width = parse_px (v, -1.0);
+                st.width = parse_px (v, -1.0, st.font_size);
             } else if (p == "height") {
-                st.height = parse_px (v, -1.0);
+                st.height = parse_px (v, -1.0, st.font_size);
             }
         }
 

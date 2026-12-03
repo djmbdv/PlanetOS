@@ -477,9 +477,16 @@ namespace Planet.Kernel {
                         break;
                     }
                 }
-                if (!shared)
+                if (!shared) {
+                    if (vmm_read_cr3 () != Vmm.kernel_cr3 ())
+                        vmm_write_cr3 (Vmm.kernel_cr3 ());
                     Fb.release_for_cr3 (ucr3);
+                    release_allocs (ucr3);
+                    Vmm.destroy_user_space (ucr3);
+                    mmio_write64 (tcb + 88, 0);
+                }
             }
+            VirtioGpu.release_task (cur);
             mmio_write64 (tcb + 24, code);
             release_fds (cur);
             for (int ot = 1; ot < MAX_TASKS; ot++) {
