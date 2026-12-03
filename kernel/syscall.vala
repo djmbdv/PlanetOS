@@ -42,6 +42,7 @@ namespace Planet.Kernel {
     private static int owner_table_frames = 0;
     private static int owner_hi_frame = 0;
     private static int arena_used_slots = 0;
+    private static int arena_hint_slot = 0;
     private static int alloc_track_full = 0;
     private const int GRANT_TASKS = 4;
 
@@ -437,20 +438,40 @@ namespace Planet.Kernel {
     private static int arena_alloc_va (int pages) {
         if (owner_table_base == 0 || pages <= 0 || pages > OWNER_ARENA_SLOTS)
             return 0;
-        int run = 0;
-        int s = owner_low_slots;
         int end = owner_table_frames;
+        int start = (arena_hint_slot >= owner_low_slots && arena_hint_slot < end)
+            ? arena_hint_slot : owner_low_slots;
+        int run = 0;
+        int s = start;
         while (s < end) {
             if (mmio_read32 (owner_table_base + s * 4) == 0) {
                 run = run + 1;
                 if (run == pages) {
                     int first = s - pages + 1;
+                    arena_hint_slot = s + 1;
                     return KernelLayout.USER_ARENA_BASE + ((first - owner_low_slots) << 12);
                 }
             } else {
                 run = 0;
             }
             s = s + 1;
+        }
+        if (start > owner_low_slots) {
+            run = 0;
+            s = owner_low_slots;
+            while (s < start) {
+                if (mmio_read32 (owner_table_base + s * 4) == 0) {
+                    run = run + 1;
+                    if (run == pages) {
+                        int first = s - pages + 1;
+                        arena_hint_slot = s + 1;
+                        return KernelLayout.USER_ARENA_BASE + ((first - owner_low_slots) << 12);
+                    }
+                } else {
+                    run = 0;
+                }
+                s = s + 1;
+            }
         }
         return 0;
     }

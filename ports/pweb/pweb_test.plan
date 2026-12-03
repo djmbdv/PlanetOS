@@ -325,6 +325,36 @@ line2</pre>
             failed++;
         }
 
+        // Test 10: CSS @charset/@media skipping and max-width + margin: 0 auto
+        var wv10 = new WebView ();
+        wv10.load_html ("""
+            <html>
+              <head>
+                <style>
+                  @charset "utf-8";
+                  @media (max-width: 600px) { #mw { color: red; } }
+                  #mw { max-width: 300px; margin: 0 auto; color: #123456; }
+                </style>
+              </head>
+              <body>
+                <div id="mw">Centered container</div>
+              </body>
+            </html>
+        """);
+        var surf10 = wv10.render_to_surface (800, 600);
+        var mw = ((!) wv10.document).get_element_by_id ("mw");
+        if (mw != null && ((!) mw).computed_style != null && ((!) mw).layout_box != null
+            && ((!) ((!) mw).computed_style).max_width == 300.0
+            && ((!) ((!) mw).layout_box).width == 300.0
+            && ((!) ((!) mw).layout_box).x > 200.0
+            && surf10.is_valid ()) {
+            print ("PASS [pweb_at_rules_and_max_width]\n");
+            passed++;
+        } else {
+            print ("FAIL [pweb_at_rules_and_max_width]\n");
+            failed++;
+        }
+
         print (@"PWeb Test Suite: $(passed) passed, $(failed) failed\n");
         if (failed == 0) {
             print ("ALL PWEB TESTS PASSED\n");

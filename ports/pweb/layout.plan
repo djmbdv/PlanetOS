@@ -93,9 +93,10 @@ namespace PWeb {
             node.layout_box = box;
 
             double inner_w = (st.width >= 0.0) ? st.width : (avail_w - st.margin_left - st.margin_right);
+            if (st.max_width >= 0.0 && inner_w > st.max_width) inner_w = st.max_width;
             if (inner_w < 0.0) inner_w = 0.0;
             double ml = st.margin_left;
-            if (st.width >= 0.0 && (st.margin_left_auto || st.margin_right_auto)) {
+            if ((st.width >= 0.0 || st.max_width >= 0.0) && (st.margin_left_auto || st.margin_right_auto)) {
                 double rem = avail_w - inner_w;
                 if (rem > 0.0) {
                     if (st.margin_left_auto && st.margin_right_auto) ml = rem * 0.5;
@@ -184,9 +185,10 @@ namespace PWeb {
             node.layout_box = box;
 
             double inner_w = (st.width >= 0.0) ? st.width : (avail_w - st.margin_left - st.margin_right);
+            if (st.max_width >= 0.0 && inner_w > st.max_width) inner_w = st.max_width;
             if (inner_w < 0.0) inner_w = 0.0;
             double ml = st.margin_left;
-            if (st.width >= 0.0 && (st.margin_left_auto || st.margin_right_auto)) {
+            if ((st.width >= 0.0 || st.max_width >= 0.0) && (st.margin_left_auto || st.margin_right_auto)) {
                 double rem = avail_w - inner_w;
                 if (rem > 0.0) {
                     if (st.margin_left_auto && st.margin_right_auto) ml = rem * 0.5;

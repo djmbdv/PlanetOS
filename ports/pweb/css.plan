@@ -34,6 +34,7 @@ namespace PWeb {
         public string text_align = "left";
         public RGBA border_color;
         public double width = -1.0;
+        public double max_width = -1.0;
         public double height = -1.0;
 
         public CssStyle () {
@@ -150,6 +151,26 @@ namespace PWeb {
                     int ec = css.index_of ("*/", p + 2);
                     p = (ec >= 0) ? (ec + 2) : n;
                     continue;
+                }
+                if (css[p] == '@') {
+                    int semi = css.index_of_char (';', p);
+                    int lba = css.index_of_char ('{', p);
+                    if (semi >= 0 && (lba < 0 || semi < lba)) {
+                        p = semi + 1;
+                        continue;
+                    }
+                    if (lba >= 0) {
+                        int depth = 1;
+                        int q = lba + 1;
+                        while (q < n && depth > 0) {
+                            if (css[q] == '{') depth++;
+                            else if (css[q] == '}') depth--;
+                            q++;
+                        }
+                        p = q;
+                        continue;
+                    }
+                    break;
                 }
                 int lb = css.index_of_char ('{', p);
                 if (lb < 0) break;
@@ -475,6 +496,8 @@ namespace PWeb {
                 if (parse_css_color (v, out bc)) st.border_color = bc;
             } else if (p == "width") {
                 st.width = parse_px (v, -1.0, st.font_size);
+            } else if (p == "max-width") {
+                st.max_width = parse_px (v, -1.0, st.font_size);
             } else if (p == "height") {
                 st.height = parse_px (v, -1.0, st.font_size);
             }
