@@ -1,0 +1,148 @@
+// PlanetOS WebKit Engine (pweb) — End-to-End Integration Test Suite
+
+using GLib;
+using Gio;
+using Soup;
+using Cairo;
+using Gdk;
+using PJS;
+using PWeb;
+
+namespace PWebTest {
+
+    public static int main (string[] args) {
+        int passed = 0;
+        int failed = 0;
+
+        // 1. HTML + CSS + <script> DOM mutation + Layout + Cairo Render + click_at()
+        var wv = new WebView ();
+        wv.load_html ("""
+            <!DOCTYPE html>
+            <html>
+              <head>
+                <title>PlanetOS Web</title>
+                <style>
+                  .box { background-color: #f0f0f0; padding: 10px; margin: 5px; }
+                  #msg { color: #0044aa; font-size: 20px; }
+                </style>
+              </head>
+              <body>
+                <h1>Welcome</h1>
+                <div class="box">
+                  <p id="msg">Initial</p>
+                  <button id="btn">Click</button>
+                </div>
+                <script>
+                  let m = document.getElementById('msg');
+                  m.textContent = 'Updated by JS';
+                  let b = document.getElementById('btn');
+                  b.addEventListener('click', () => {
+                    m.textContent = 'Clicked!';
+                  });
+                </script>
+              </body>
+            </html>
+        """, "about:test");
+
+        var msg_node = ((!) wv.document).get_element_by_id ("msg");
+        var btn_node = ((!) wv.document).get_element_by_id ("btn");
+        var surf = wv.render_to_surface (800, 600);
+        if (wv.title == "PlanetOS Web"
+            && msg_node != null && ((!) msg_node).inner_text () == "Updated by JS"
+            && ((!) msg_node).computed_style != null && ((!) ((!) msg_node).computed_style).font_size == 20.0
+            && ((!) msg_node).layout_box != null && ((!) ((!) msg_node).layout_box).height > 0.0
+            && surf.get_width () == 800) {
+            print ("PASS [pweb_html_css_js_layout_paint]\n");
+            passed++;
+        } else {
+            print ("FAIL [pweb_html_css_js_layout_paint]\n");
+            failed++;
+        }
+
+        // 2. Hit-test & DOM click event dispatch
+        if (btn_node != null && ((!) btn_node).layout_box != null) {
+            var bb = (!) ((!) btn_node).layout_box;
+            bool clicked = wv.click_at (bb.x + 2.0, bb.y + 2.0);
+            if (clicked && ((!) msg_node).inner_text () == "Clicked!") {
+                print ("PASS [pweb_hit_test_and_click_event]\n");
+                passed++;
+            } else {
+                print (@"FAIL [pweb_hit_test_and_click_event]: clicked=$(clicked) text='$( ((!) msg_node).inner_text () )'\n");
+                failed++;
+            }
+        } else {
+            print ("FAIL [pweb_hit_test_and_click_event]: no btn layout_box\n");
+            failed++;
+        }
+
+        // 3. End-to-end WebView.load_uri() over Soup.Session loopback HTTP server
+        try {
+            var lis = new SocketListener ();
+            uint16 port = lis.add_any_inet_port ();
+            var srv = new Thread ("pweb_srv", () => {
+                int tries = 0;
+                while (tries < 400) {
+                    tries++;
+                    SocketConnection? st = null;
+                    try {
+                        Object? o = null;
+                        st = lis.accept (out o);
+                    } catch (IOError e) { Sys.sleep_ms (5); continue; }
+                    if (st == null) { Sys.sleep_ms (5); continue; }
+                    try {
+                        var ins = ((!) st).get_input_stream ();
+                        var buf = new uint8[512];
+                        for (int rt = 0; rt < 50; rt++) {
+                            if (ins.read (buf) > 0) break;
+                            Sys.sleep_ms (2);
+                        }
+                        string page = "<html><title>HTTP Page</title><body><h1 id='h'>Hello</h1><script>document.getElementById('h').textContent='Loaded via Soup';</script></body></html>";
+                        string resp = @"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: $(page.length)\r\n\r\n$(page)";
+                        var rb = new uint8[resp.length];
+                        for (int i = 0; i < resp.length; i++) rb[i] = resp[i];
+                        int w = 0;
+                        var outs = ((!) st).get_output_stream ();
+                        outs.write_all (rb, out w);
+                        outs.flush ();
+                        Sys.sleep_ms (10);
+                        ((!) st).close ();
+                        break;
+                    } catch (IOError e) {}
+                }
+                return null;
+            });
+
+            var wv2 = new WebView ();
+            wv2.load_uri (@"http://127.0.0.1:$(port)/index.html");
+            srv.join ();
+            var hn = ((!) wv2.document).get_element_by_id ("h");
+            if (wv2.title == "HTTP Page" && hn != null && ((!) hn).inner_text () == "Loaded via Soup") {
+                print ("PASS [pweb_load_uri_soup_and_js]\n");
+                passed++;
+            } else {
+                print ("FAIL [pweb_load_uri_soup_and_js]\n");
+                failed++;
+            }
+        } catch (IOError e) {
+            print (@"FAIL [pweb_load_uri_soup_and_js]: $(e.message)\n");
+            failed++;
+        }
+
+        // 4. SVG rasterization check (Gdk.SvgRenderer)
+        var svg_surf = SvgRenderer.render_to_surface ("""<svg width="32" height="32" viewBox="0 0 32 32"><rect x="0" y="0" width="32" height="32" fill="#ff0000"/></svg>""");
+        if (svg_surf != null && ((!) svg_surf).get_width () == 32 && ((!) svg_surf).get_height () == 32) {
+            print ("PASS [pweb_svg_rasterizer]\n");
+            passed++;
+        } else {
+            print ("FAIL [pweb_svg_rasterizer]\n");
+            failed++;
+        }
+
+        print (@"PWeb Test Suite: $(passed) passed, $(failed) failed\n");
+        if (failed == 0) {
+            print ("ALL PWEB TESTS PASSED\n");
+            return 0;
+        }
+        return 1;
+    }
+}

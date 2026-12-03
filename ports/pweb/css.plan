@@ -1,0 +1,278 @@
+// PlanetOS WebKit Engine (pweb) — CSS Parser, Specificity & Cascade
+
+using GLib;
+using Gdk;
+
+namespace PWeb {
+
+    public class CssStyle : Object {
+        public string display = "inline";
+        public RGBA color;
+        public RGBA background_color;
+        public bool has_bg = false;
+        public double font_size = 16.0;
+        public bool font_bold = false;
+        public string font_family = "sans";
+        public double margin_top = 0.0;
+        public double margin_right = 0.0;
+        public double margin_bottom = 0.0;
+        public double margin_left = 0.0;
+        public double padding_top = 0.0;
+        public double padding_right = 0.0;
+        public double padding_bottom = 0.0;
+        public double padding_left = 0.0;
+        public double border_width = 0.0;
+        public RGBA border_color;
+        public double width = -1.0;
+        public double height = -1.0;
+
+        public CssStyle () {
+            color = new RGBA ();
+            color.parse ("#111111");
+            background_color = new RGBA ();
+            border_color = new RGBA ();
+            border_color.parse ("#cccccc");
+        }
+
+        public CssStyle inherit_from (CssStyle? parent) {
+            var st = new CssStyle ();
+            if (parent != null) {
+                var p = (!) parent;
+                st.color = p.color;
+                st.font_size = p.font_size;
+                st.font_bold = p.font_bold;
+                st.font_family = p.font_family;
+            }
+            return st;
+        }
+    }
+
+    public class CssDecl : Object {
+        public string prop;
+        public string val;
+        public CssDecl (string p, string v) {
+            this.prop = p;
+            this.val = v;
+        }
+    }
+
+    public class CssRule : Object {
+        public string selector;
+        public int specificity = 0;
+        public int order = 0;
+        public GenericArray<CssDecl> decls;
+
+        public CssRule (string sel, int order) {
+            this.selector = sel.strip ();
+            this.order = order;
+            this.decls = new GenericArray<CssDecl> ();
+            if (this.selector.has_prefix ("#")) this.specificity = 100;
+            else if (this.selector.has_prefix (".")) this.specificity = 10;
+            else if (this.selector.index_of_char ('.') > 0) this.specificity = 11;
+            else if (this.selector != "*") this.specificity = 1;
+        }
+    }
+
+    public class CssEngine : Object {
+
+        private static bool is_default_block (string tag) {
+            return tag == "html" || tag == "body" || tag == "div" || tag == "p"
+                || tag == "h1" || tag == "h2" || tag == "h3" || tag == "h4"
+                || tag == "ul" || tag == "ol" || tag == "li" || tag == "section"
+                || tag == "header" || tag == "footer" || tag == "main" || tag == "article"
+                || tag == "nav" || tag == "pre" || tag == "blockquote" || tag == "form";
+        }
+
+        public static GenericArray<CssRule> parse_stylesheet (string css) {
+            var rules = new GenericArray<CssRule> ();
+            int p = 0;
+            int n = css.length;
+            int order = 0;
+            while (p < n) {
+                while (p < n && (css[p] == ' ' || css[p] == '\t' || css[p] == '\n' || css[p] == '\r')) p++;
+                if (p >= n) break;
+                if (p + 1 < n && css[p] == '/' && css[p + 1] == '*') {
+                    int ec = css.index_of ("*/", p + 2);
+                    p = (ec >= 0) ? (ec + 2) : n;
+                    continue;
+                }
+                int lb = css.index_of_char ('{', p);
+                if (lb < 0) break;
+                string sel_list = css.substring (p, lb - p).strip ();
+                int rb = css.index_of_char ('}', lb + 1);
+                if (rb < 0) rb = n;
+                string body = css.substring (lb + 1, rb - (lb + 1));
+                p = (rb < n) ? (rb + 1) : n;
+
+                var decls = parse_decls (body);
+                int s = 0;
+                for (int i = 0; i <= sel_list.length; i++) {
+                    if (i == sel_list.length || sel_list[i] == ',') {
+                        string one = sel_list.substring (s, i - s).strip ();
+                        if (one.length > 0) {
+                            var rule = new CssRule (one, order++);
+                            rule.decls = decls;
+                            rules.add (rule);
+                        }
+                        s = i + 1;
+                    }
+                }
+            }
+            return rules;
+        }
+
+        public static GenericArray<CssDecl> parse_decls (string body) {
+            var res = new GenericArray<CssDecl> ();
+            int s = 0;
+            for (int i = 0; i <= body.length; i++) {
+                if (i == body.length || body[i] == ';') {
+                    string item = body.substring (s, i - s).strip ();
+                    int col = item.index_of_char (':');
+                    if (col > 0) {
+                        string prop = DomNode.ascii_lower (item.substring (0, col).strip ());
+                        string val = item.substring (col + 1).strip ();
+                        if (prop.length > 0 && val.length > 0) {
+                            res.add (new CssDecl (prop, val));
+                        }
+                    }
+                    s = i + 1;
+                }
+            }
+            return res;
+        }
+
+        private static double parse_px (string v, double def = 0.0) {
+            string s = v.strip ();
+            if (s.has_suffix ("px")) s = s.substring (0, s.length - 2).strip ();
+            if (s.length == 0) return def;
+            return double.parse (s);
+        }
+
+        private static void apply_decl (CssStyle st, CssDecl d) {
+            string p = d.prop;
+            string v = d.val;
+            if (p == "display") {
+                st.display = DomNode.ascii_lower (v);
+            } else if (p == "color") {
+                var c = new RGBA ();
+                if (c.parse (v)) st.color = c;
+            } else if (p == "background-color" || p == "background") {
+                if (DomNode.ascii_lower (v) == "transparent" || DomNode.ascii_lower (v) == "none") {
+                    st.has_bg = false;
+                } else {
+                    var c = new RGBA ();
+                    if (c.parse (v)) {
+                        st.background_color = c;
+                        st.has_bg = true;
+                    }
+                }
+            } else if (p == "font-size") {
+                double fs = parse_px (v, 16.0);
+                if (fs > 0.0) st.font_size = fs;
+            } else if (p == "font-weight") {
+                string vl = DomNode.ascii_lower (v);
+                st.font_bold = (vl == "bold" || int.parse (vl) >= 600);
+            } else if (p == "font-family") {
+                string vl = DomNode.ascii_lower (v);
+                if (vl.index_of ("mono") >= 0 || vl.index_of ("consolas") >= 0) st.font_family = "mono";
+                else st.font_family = "sans";
+            } else if (p == "margin") {
+                double m = parse_px (v, 0.0);
+                st.margin_top = m; st.margin_right = m; st.margin_bottom = m; st.margin_left = m;
+            } else if (p == "margin-top") { st.margin_top = parse_px (v, 0.0); }
+            else if (p == "margin-right") { st.margin_right = parse_px (v, 0.0); }
+            else if (p == "margin-bottom") { st.margin_bottom = parse_px (v, 0.0); }
+            else if (p == "margin-left") { st.margin_left = parse_px (v, 0.0); }
+            else if (p == "padding") {
+                double pd = parse_px (v, 0.0);
+                st.padding_top = pd; st.padding_right = pd; st.padding_bottom = pd; st.padding_left = pd;
+            } else if (p == "padding-top") { st.padding_top = parse_px (v, 0.0); }
+            else if (p == "padding-right") { st.padding_right = parse_px (v, 0.0); }
+            else if (p == "padding-bottom") { st.padding_bottom = parse_px (v, 0.0); }
+            else if (p == "padding-left") { st.padding_left = parse_px (v, 0.0); }
+            else if (p == "border-width") { st.border_width = parse_px (v, 0.0); }
+            else if (p == "border-color") {
+                var bc = new RGBA ();
+                if (bc.parse (v)) st.border_color = bc;
+            } else if (p == "width") {
+                st.width = parse_px (v, -1.0);
+            } else if (p == "height") {
+                st.height = parse_px (v, -1.0);
+            }
+        }
+
+        public static void compute_styles (DomNode root, string extra_css = "") {
+            var css_sb = new StringBuilder ();
+            var styles = new GenericArray<DomNode> ();
+            root.collect_by_tag ("style", styles);
+            for (int i = 0; i < styles.length; i++) {
+                css_sb.append (styles[i].inner_text ());
+                css_sb.append_c ('\n');
+            }
+            if (extra_css.length > 0) {
+                css_sb.append (extra_css);
+            }
+            var rules = parse_stylesheet (css_sb.str);
+            apply_recursive (root, null, rules);
+        }
+
+        private static void apply_recursive (DomNode node, CssStyle? parent_style, GenericArray<CssRule> rules) {
+            var st = new CssStyle ().inherit_from (parent_style);
+            if (node.node_type == NodeType.DOCUMENT) {
+                st.display = "block";
+            } else if (node.node_type == NodeType.ELEMENT) {
+                string t = node.tag_name;
+                if (t == "head" || t == "script" || t == "style" || t == "meta" || t == "link" || t == "title") {
+                    st.display = "none";
+                } else if (is_default_block (t)) {
+                    st.display = "block";
+                } else {
+                    st.display = "inline";
+                }
+                if (t == "h1") { st.font_size = 28.0; st.font_bold = true; st.margin_top = 12.0; st.margin_bottom = 10.0; }
+                else if (t == "h2") { st.font_size = 22.0; st.font_bold = true; st.margin_top = 10.0; st.margin_bottom = 8.0; }
+                else if (t == "h3") { st.font_size = 18.0; st.font_bold = true; st.margin_top = 8.0; st.margin_bottom = 6.0; }
+                else if (t == "p") { st.margin_top = 6.0; st.margin_bottom = 8.0; }
+                else if (t == "b" || t == "strong") { st.font_bold = true; }
+                else if (t == "code" || t == "pre") { st.font_family = "mono"; }
+                else if (t == "a") { st.color.parse ("#0066cc"); }
+
+                // Collect matching rules and sort by (specificity, order)
+                var matched = new GenericArray<CssRule> ();
+                for (int i = 0; i < rules.length; i++) {
+                    if (node.matches_simple (rules[i].selector)) {
+                        matched.add (rules[i]);
+                    }
+                }
+                for (int i = 1; i < matched.length; i++) {
+                    var cur = matched[i];
+                    int j = i - 1;
+                    while (j >= 0 && (matched[j].specificity > cur.specificity
+                           || (matched[j].specificity == cur.specificity && matched[j].order > cur.order))) {
+                        matched[j + 1] = matched[j];
+                        j--;
+                    }
+                    matched[j + 1] = cur;
+                }
+                for (int i = 0; i < matched.length; i++) {
+                    for (int k = 0; k < matched[i].decls.length; k++) {
+                        apply_decl (st, matched[i].decls[k]);
+                    }
+                }
+
+                // Inline style="..."
+                string? inl = node.get_attribute ("style");
+                if (inl != null && ((!) inl).length > 0) {
+                    var idecls = parse_decls ((!) inl);
+                    for (int k = 0; k < idecls.length; k++) {
+                        apply_decl (st, idecls[k]);
+                    }
+                }
+            }
+            node.computed_style = st;
+            for (int i = 0; i < node.children.length; i++) {
+                apply_recursive (node.children[i], st, rules);
+            }
+        }
+    }
+}

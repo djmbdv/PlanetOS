@@ -1,0 +1,310 @@
+// PlanetOS WebKit Engine (pweb) — HTML5 Tokenizer & DOM Tree
+
+using GLib;
+
+namespace PWeb {
+
+    public enum NodeType {
+        DOCUMENT = 0,
+        ELEMENT = 1,
+        TEXT = 2,
+        COMMENT = 3
+    }
+
+    public class DomNode : Object {
+        public NodeType node_type;
+        public string tag_name = "";
+        public string text_content = "";
+        public HashTable<string, string> attrs;
+        public GenericArray<DomNode> children;
+        public DomNode? parent = null;
+        public CssStyle? computed_style = null;
+        public LayoutBox? layout_box = null;
+
+        public DomNode (NodeType t, string tag = "") {
+            this.node_type = t;
+            this.tag_name = ascii_lower (tag);
+            this.attrs = new HashTable<string, string> (str_hash, str_equal);
+            this.children = new GenericArray<DomNode> ();
+        }
+
+        public static string ascii_lower (string s) {
+            var sb = new StringBuilder ();
+            for (int i = 0; i < s.length; i++) {
+                uint8 c = s[i];
+                if (c >= 'A' && c <= 'Z') c = (uint8) (c + 32);
+                sb.append_c ((char) c);
+            }
+            return sb.str;
+        }
+
+        public void append_child (DomNode child) {
+            child.parent = this;
+            children.add (child);
+        }
+
+        public void set_attribute (string name, string val) {
+            attrs.insert (ascii_lower (name), val);
+        }
+
+        public string? get_attribute (string name) {
+            string k = ascii_lower (name);
+            if (!attrs.contains (k)) return null;
+            return attrs.lookup (k);
+        }
+
+        public bool has_class (string cls) {
+            string? ca = get_attribute ("class");
+            if (ca == null) return false;
+            string s = (!) ca;
+            int p = 0;
+            while (p < s.length) {
+                while (p < s.length && (s[p] == ' ' || s[p] == '\t' || s[p] == '\n')) p++;
+                int st = p;
+                while (p < s.length && s[p] != ' ' && s[p] != '\t' && s[p] != '\n') p++;
+                if (p > st && s.substring (st, p - st) == cls) return true;
+            }
+            return false;
+        }
+
+        public string inner_text () {
+            if (node_type == NodeType.TEXT) return text_content;
+            if (node_type == NodeType.COMMENT) return "";
+            var sb = new StringBuilder ();
+            for (int i = 0; i < children.length; i++) {
+                sb.append (children[i].inner_text ());
+            }
+            return sb.str;
+        }
+
+        public void set_text_content (string txt) {
+            if (node_type == NodeType.TEXT) {
+                text_content = txt;
+                return;
+            }
+            children = new GenericArray<DomNode> ();
+            if (txt.length > 0) {
+                var tn = new DomNode (NodeType.TEXT);
+                tn.text_content = txt;
+                append_child (tn);
+            }
+        }
+
+        public DomNode? get_element_by_id (string id) {
+            if (node_type == NodeType.ELEMENT) {
+                string? iv = get_attribute ("id");
+                if (iv != null && ((!) iv) == id) return this;
+            }
+            for (int i = 0; i < children.length; i++) {
+                var r = children[i].get_element_by_id (id);
+                if (r != null) return r;
+            }
+            return null;
+        }
+
+        public void collect_by_tag (string tag, GenericArray<DomNode> out_list) {
+            string tl = ascii_lower (tag);
+            if (node_type == NodeType.ELEMENT && (tl == "*" || tag_name == tl)) {
+                out_list.add (this);
+            }
+            for (int i = 0; i < children.length; i++) {
+                children[i].collect_by_tag (tl, out_list);
+            }
+        }
+
+        public DomNode? query_selector (string sel) {
+            var all = query_selector_all (sel);
+            return (all.length > 0) ? all[0] : null;
+        }
+
+        public GenericArray<DomNode> query_selector_all (string sel) {
+            var res = new GenericArray<DomNode> ();
+            string s = sel.strip ();
+            if (s.length == 0) return res;
+            collect_matching (s, res);
+            return res;
+        }
+
+        private void collect_matching (string simple_sel, GenericArray<DomNode> out_list) {
+            if (node_type == NodeType.ELEMENT && matches_simple (simple_sel)) {
+                out_list.add (this);
+            }
+            for (int i = 0; i < children.length; i++) {
+                children[i].collect_matching (simple_sel, out_list);
+            }
+        }
+
+        public bool matches_simple (string sel) {
+            if (node_type != NodeType.ELEMENT) return false;
+            if (sel == "*") return true;
+            if (sel.has_prefix ("#")) {
+                string? iv = get_attribute ("id");
+                return iv != null && ((!) iv) == sel.substring (1);
+            }
+            if (sel.has_prefix (".")) {
+                return has_class (sel.substring (1));
+            }
+            int dot = sel.index_of_char ('.');
+            if (dot > 0) {
+                string t = sel.substring (0, dot);
+                string c = sel.substring (dot + 1);
+                return tag_name == ascii_lower (t) && has_class (c);
+            }
+            return tag_name == ascii_lower (sel);
+        }
+    }
+
+    public class HtmlParser : Object {
+        private static bool is_void_tag (string t) {
+            return t == "area" || t == "base" || t == "br" || t == "col" || t == "embed"
+                || t == "hr" || t == "img" || t == "input" || t == "link" || t == "meta"
+                || t == "param" || t == "source" || t == "track" || t == "wbr";
+        }
+
+        private static string decode_entities (string s) {
+            if (s.index_of_char ('&') < 0) return s;
+            string r = s.replace ("&amp;", "&");
+            r = r.replace ("&lt;", "<");
+            r = r.replace ("&gt;", ">");
+            r = r.replace ("&quot;", "\"");
+            r = r.replace ("&#39;", "'");
+            r = r.replace ("&nbsp;", " ");
+            return r;
+        }
+
+        public static DomNode parse (string html) {
+            var doc = new DomNode (NodeType.DOCUMENT, "#document");
+            var stack = new GenericArray<DomNode> ();
+            stack.add (doc);
+
+            int p = 0;
+            int n = html.length;
+            while (p < n) {
+                int lt = html.index_of_char ('<', p);
+                if (lt < 0) {
+                    string tail = decode_entities (html.substring (p));
+                    if (tail.length > 0) {
+                        var tn = new DomNode (NodeType.TEXT);
+                        tn.text_content = tail;
+                        stack[stack.length - 1].append_child (tn);
+                    }
+                    break;
+                }
+                if (lt > p) {
+                    string txt = decode_entities (html.substring (p, lt - p));
+                    if (txt.length > 0) {
+                        var tn = new DomNode (NodeType.TEXT);
+                        tn.text_content = txt;
+                        stack[stack.length - 1].append_child (tn);
+                    }
+                }
+                p = lt + 1;
+                if (p >= n) break;
+
+                // Comment or DOCTYPE
+                if (html.substring (p).has_prefix ("!--")) {
+                    int endc = html.index_of ("-->", p + 3);
+                    p = (endc >= 0) ? (endc + 3) : n;
+                    continue;
+                }
+                if (html[p] == '!') {
+                    int endd = html.index_of_char ('>', p);
+                    p = (endd >= 0) ? (endd + 1) : n;
+                    continue;
+                }
+
+                // Closing tag
+                if (html[p] == '/') {
+                    p++;
+                    int endt = html.index_of_char ('>', p);
+                    string cname = (endt >= 0) ? DomNode.ascii_lower (html.substring (p, endt - p).strip ()) : "";
+                    p = (endt >= 0) ? (endt + 1) : n;
+                    for (int i = stack.length - 1; i >= 1; i--) {
+                        if (stack[i].tag_name == cname) {
+                            while (stack.length > i) stack.remove_index (stack.length - 1);
+                            break;
+                        }
+                    }
+                    continue;
+                }
+
+                // Opening tag
+                int ts = p;
+                while (p < n && html[p] != '>' && html[p] != '/' && html[p] != ' ' && html[p] != '\t' && html[p] != '\n' && html[p] != '\r') p++;
+                string tname = DomNode.ascii_lower (html.substring (ts, p - ts));
+                if (tname.length == 0) {
+                    int gt0 = html.index_of_char ('>', p);
+                    p = (gt0 >= 0) ? (gt0 + 1) : n;
+                    continue;
+                }
+
+                var elem = new DomNode (NodeType.ELEMENT, tname);
+                bool self_close = false;
+                while (p < n) {
+                    while (p < n && (html[p] == ' ' || html[p] == '\t' || html[p] == '\n' || html[p] == '\r')) p++;
+                    if (p >= n) break;
+                    if (html[p] == '>') { p++; break; }
+                    if (html[p] == '/' && p + 1 < n && html[p + 1] == '>') {
+                        self_close = true;
+                        p += 2;
+                        break;
+                    }
+                    int as0 = p;
+                    while (p < n && html[p] != '=' && html[p] != '>' && html[p] != ' ' && html[p] != '\t' && html[p] != '\n' && html[p] != '/') p++;
+                    string aname = html.substring (as0, p - as0);
+                    string aval = "";
+                    while (p < n && (html[p] == ' ' || html[p] == '\t')) p++;
+                    if (p < n && html[p] == '=') {
+                        p++;
+                        while (p < n && (html[p] == ' ' || html[p] == '\t')) p++;
+                        if (p < n && (html[p] == '"' || html[p] == '\'')) {
+                            uint8 q = html[p++];
+                            int vs = p;
+                            while (p < n && html[p] != q) p++;
+                            aval = decode_entities (html.substring (vs, p - vs));
+                            if (p < n) p++;
+                        } else {
+                            int vs = p;
+                            while (p < n && html[p] != ' ' && html[p] != '\t' && html[p] != '\n' && html[p] != '>') p++;
+                            aval = decode_entities (html.substring (vs, p - vs));
+                        }
+                    }
+                    if (aname.length > 0) elem.set_attribute (aname, aval);
+                }
+
+                stack[stack.length - 1].append_child (elem);
+
+                // Raw text elements (<script> and <style>)
+                if (!self_close && (tname == "script" || tname == "style")) {
+                    string close_tok = @"</$(tname)>";
+                    int ce = find_close_ci (html, close_tok, p);
+                    string raw = (ce >= 0) ? html.substring (p, ce - p) : html.substring (p);
+                    if (raw.length > 0) {
+                        var tn = new DomNode (NodeType.TEXT);
+                        tn.text_content = raw;
+                        elem.append_child (tn);
+                    }
+                    p = (ce >= 0) ? (ce + close_tok.length) : n;
+                    continue;
+                }
+
+                if (!self_close && !is_void_tag (tname)) {
+                    stack.add (elem);
+                }
+            }
+            return doc;
+        }
+
+        private static int find_close_ci (string html, string close_tok, int from) {
+            int n = html.length;
+            int m = close_tok.length;
+            for (int i = from; i + m <= n; i++) {
+                if (html[i] == '<' && html[i + 1] == '/') {
+                    string sub = DomNode.ascii_lower (html.substring (i, m));
+                    if (sub == close_tok) return i;
+                }
+            }
+            return -1;
+        }
+    }
+}

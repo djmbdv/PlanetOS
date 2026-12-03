@@ -1,0 +1,239 @@
+// PlanetOS WebKit Engine (pweb) — WebView & PJS DOM Bridge
+
+using GLib;
+using Gio;
+using Soup;
+using Cairo;
+using PJS;
+
+namespace PWeb {
+
+    private class ClickBinding : Object {
+        public DomNode node;
+        public JSValue handler;
+        public ClickBinding (DomNode n, JSValue h) {
+            this.node = n;
+            this.handler = h;
+        }
+    }
+
+    public class WebView : Object {
+        public string current_url = "about:blank";
+        public string title = "";
+        public DomNode? document = null;
+        public LayoutBox? layout_root = null;
+        public PJS.Engine js;
+        public Soup.Session session;
+        public double viewport_width = 800.0;
+        public double viewport_height = 600.0;
+        public double scroll_y = 0.0;
+        private GenericArray<ClickBinding> click_listeners;
+
+        public WebView () {
+            session = new Soup.Session ();
+            js = new PJS.Engine (false);
+            js.set_max_steps (1000000);
+            click_listeners = new GenericArray<ClickBinding> ();
+            install_dom_bindings ();
+        }
+
+        private void install_dom_bindings () {
+            var ctx = js.ctx;
+            var doc_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+
+            Builtins.def_fn (ctx, doc_obj, "getElementById", (c, tv, a) => {
+                if (this.document == null) return JSValue.null_val ();
+                string id = Builtins.arg_at (a, 0).to_js_string ();
+                var found = ((!) this.document).get_element_by_id (id);
+                return (found != null) ? JSValue.from_object (this.wrap_element ((!) found)) : JSValue.null_val ();
+            });
+            Builtins.def_fn (ctx, doc_obj, "querySelector", (c, tv, a) => {
+                if (this.document == null) return JSValue.null_val ();
+                string sel = Builtins.arg_at (a, 0).to_js_string ();
+                var found = ((!) this.document).query_selector (sel);
+                return (found != null) ? JSValue.from_object (this.wrap_element ((!) found)) : JSValue.null_val ();
+            });
+            Builtins.def_fn (ctx, doc_obj, "createElement", (c, tv, a) => {
+                string tag = Builtins.arg_at (a, 0).to_js_string ();
+                var el = new DomNode (NodeType.ELEMENT, tag);
+                return JSValue.from_object (this.wrap_element (el));
+            });
+
+            var title_get = JSObject.new_native_func ("get title", (c, tv, a) => {
+                return JSValue.from_string (this.title);
+            }, ctx.function_proto);
+            var title_set = JSObject.new_native_func ("set title", (c, tv, a) => {
+                this.title = Builtins.arg_at (a, 0).to_js_string ();
+                return JSValue.undefined ();
+            }, ctx.function_proto);
+            doc_obj.define_accessor (ctx.atoms.intern ("title"), title_get, title_set);
+
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("document"), JSValue.from_object (doc_obj));
+
+            var win_obj = ctx.global_obj;
+            var loc_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            loc_obj.set_own_property (ctx.atoms.intern ("href"), JSValue.from_string (current_url));
+            win_obj.set_own_property (ctx.atoms.intern ("location"), JSValue.from_object (loc_obj));
+            win_obj.set_own_property (ctx.atoms.intern ("window"), JSValue.from_object (win_obj));
+        }
+
+        private JSObject wrap_element (DomNode node) {
+            var ctx = js.ctx;
+            var obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            obj.native_data = node;
+            obj.set_own_property (ctx.atoms.intern ("tagName"), JSValue.from_string (node.tag_name));
+
+            var tc_get = JSObject.new_native_func ("get textContent", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_string ("");
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                return JSValue.from_string (dn.inner_text ());
+            }, ctx.function_proto);
+            var tc_set = JSObject.new_native_func ("set textContent", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                dn.set_text_content (Builtins.arg_at (a, 0).to_js_string ());
+                return JSValue.undefined ();
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("textContent"), tc_get, tc_set);
+
+            Builtins.def_fn (ctx, obj, "getAttribute", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                string? v = dn.get_attribute (Builtins.arg_at (a, 0).to_js_string ());
+                return (v != null) ? JSValue.from_string ((!) v) : JSValue.null_val ();
+            });
+            Builtins.def_fn (ctx, obj, "setAttribute", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                dn.set_attribute (Builtins.arg_at (a, 0).to_js_string (), Builtins.arg_at (a, 1).to_js_string ());
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, obj, "appendChild", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var ch_v = Builtins.arg_at (a, 0);
+                if (!ch_v.is_object () || ((!) ch_v.obj_val).native_data == null) return ch_v;
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                var ch = (DomNode) ((!) ((!) ch_v.obj_val).native_data);
+                dn.append_child (ch);
+                return ch_v;
+            });
+            Builtins.def_fn (ctx, obj, "addEventListener", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                string ev = Builtins.arg_at (a, 0).to_js_string ();
+                var fn = Builtins.arg_at (a, 1);
+                if (ev == "click" && fn.is_object ()) {
+                    var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                    this.click_listeners.add (new ClickBinding (dn, fn));
+                }
+                return JSValue.undefined ();
+            });
+            return obj;
+        }
+
+        public void load_html (string html, string base_url = "about:blank") {
+            current_url = base_url;
+            click_listeners = new GenericArray<ClickBinding> ();
+            js = new PJS.Engine (false);
+            js.set_max_steps (1000000);
+            install_dom_bindings ();
+
+            var doc = HtmlParser.parse (html);
+            document = doc;
+
+            var titles = new GenericArray<DomNode> ();
+            doc.collect_by_tag ("title", titles);
+            title = (titles.length > 0) ? titles[0].inner_text ().strip () : "";
+
+            // Execute inline <script> tags
+            var scripts = new GenericArray<DomNode> ();
+            doc.collect_by_tag ("script", scripts);
+            for (int i = 0; i < scripts.length; i++) {
+                string? src_attr = scripts[i].get_attribute ("src");
+                if (src_attr != null && ((!) src_attr).length > 0 && base_url.has_prefix ("http")) {
+                    try {
+                        string script_url = resolve_url (base_url, (!) src_attr);
+                        var smsg = new Soup.Message ("GET", script_url);
+                        var sbody = session.send_and_read (smsg);
+                        js.eval (TextCodec.decode (sbody.get_data (), "utf-8"), script_url);
+                    } catch (IOError e) {}
+                } else {
+                    string code = scripts[i].inner_text ();
+                    if (code.strip ().length > 0) {
+                        js.eval (code, base_url);
+                    }
+                }
+            }
+
+            relayout ();
+        }
+
+        public void relayout () {
+            if (document == null) return;
+            CssEngine.compute_styles ((!) document);
+            layout_root = LayoutEngine.layout ((!) document, viewport_width);
+        }
+
+        public bool load_uri (string url) throws IOError {
+            var msg = new Soup.Message ("GET", url);
+            var body = session.send_and_read (msg);
+            string html = TextCodec.decode (body.get_data (), "utf-8");
+            load_html (html, url);
+            return true;
+        }
+
+        public ImageSurface render_to_surface (int width, int height) {
+            viewport_width = (double) width;
+            viewport_height = (double) height;
+            if (document != null) {
+                relayout ();
+            }
+            var surf = new ImageSurface (Format.ARGB32, width, height);
+            var cr = new Cairo.Context (surf);
+            if (layout_root != null) {
+                Painter.paint ((!) layout_root, cr, (double) width, (double) height, scroll_y);
+            }
+            return surf;
+        }
+
+        public bool click_at (double x, double y) {
+            if (layout_root == null) return false;
+            var hit = LayoutEngine.hit_test ((!) layout_root, x, y + scroll_y);
+            DomNode? cur = hit;
+            bool handled = false;
+            while (cur != null) {
+                var dn = (!) cur;
+                for (int i = 0; i < click_listeners.length; i++) {
+                    if (click_listeners[i].node == dn) {
+                        VM.call_value (js.ctx, click_listeners[i].handler, JSValue.from_object (wrap_element (dn)), new JSValue[0]);
+                        handled = true;
+                    }
+                }
+                if (dn.tag_name == "a") {
+                    string? href = dn.get_attribute ("href");
+                    if (href != null && ((!) href).length > 0 && ((!) href).has_prefix ("http")) {
+                        try {
+                            load_uri ((!) href);
+                            return true;
+                        } catch (IOError e) {}
+                    }
+                }
+                cur = dn.parent;
+            }
+            if (handled) {
+                js.step_jobs ();
+                relayout ();
+            }
+            return handled;
+        }
+
+        private static string resolve_url (string base_url, string rel) {
+            if (rel.has_prefix ("http://") || rel.has_prefix ("https://")) return rel;
+            int sc = base_url.index_of ("://");
+            if (sc < 0) return rel;
+            int sl = base_url.index_of_char ('/', sc + 3);
+            string origin = (sl >= 0) ? base_url.substring (0, sl) : base_url;
+            if (rel.has_prefix ("/")) return origin + rel;
+            return origin + "/" + rel;
+        }
+    }
+}

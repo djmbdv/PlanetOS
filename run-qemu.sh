@@ -89,6 +89,7 @@ GSK_SRCS=("$ROOT/stdlib/gsk/path.vala" "$ROOT/stdlib/gsk/types.vala" "$ROOT/stdl
 GTK_SRCS=("$ROOT/stdlib/gtk/style.plan" "$ROOT/stdlib/gtk/text.vala" "$ROOT/stdlib/gtk/widget.vala" "$ROOT/stdlib/gtk/widgets.vala" "$ROOT/stdlib/gtk/container.vala" "$ROOT/stdlib/gtk/scrolled.vala" "$ROOT/stdlib/gtk/listview.vala" "$ROOT/stdlib/gtk/image.vala" "$ROOT/stdlib/gtk/layout.plan" "$ROOT/stdlib/gtk/textview.plan" "$ROOT/stdlib/gtk/popup.plan" "$ROOT/stdlib/gtk/window.vala")
 SOUP_SRCS=("$ROOT/stdlib/soup/status.plan" "$ROOT/stdlib/soup/headers.plan" "$ROOT/stdlib/soup/http1.plan" "$ROOT/stdlib/soup/h2.plan" "$ROOT/stdlib/soup/session.plan")
 PJS_SRCS=("$ROOT/ports/pjs/value.plan" "$ROOT/ports/pjs/atom.plan" "$ROOT/ports/pjs/object.plan" "$ROOT/ports/pjs/lexer.plan" "$ROOT/ports/pjs/bytecode.plan" "$ROOT/ports/pjs/vm.plan" "$ROOT/ports/pjs/compiler.plan" "$ROOT/ports/pjs/builtins.plan" "$ROOT/ports/pjs/node_ext.plan" "$ROOT/ports/pjs/engine.plan")
+PWEB_SRCS=("$ROOT/ports/pweb/dom.plan" "$ROOT/ports/pweb/css.plan" "$ROOT/ports/pweb/layout.plan" "$ROOT/ports/pweb/paint.plan" "$ROOT/ports/pweb/web_view.plan")
 COMPOSITOR_SRCS=("$ROOT/tools/c2plan_rt.plan" "$ROOT/stdlib/gdk/stb_image.vala" "$ROOT/user/compositor/apps.plan" "$ROOT/user/compositor/win.plan" "$ROOT/user/compositor/wm.plan" "$ROOT/user/compositor/main.plan")
 
 LIBDIR="$OUT/library"
@@ -213,6 +214,8 @@ mkdir -p "$LIBDIR/soup"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio --format=dlib --image-base="$BASE_soup" "${SOUP_SRCS[@]}" -o "$LIBDIR/soup/soup.dlib"
 mkdir -p "$LIBDIR/pjs"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio --import-lib=soup --format=dlib --image-base="$BASE_pjs" "${PJS_SRCS[@]}" -o "$LIBDIR/pjs/pjs.dlib"
+mkdir -p "$LIBDIR/pweb"
+run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio --import-lib=soup --import-lib=cairo --import-lib=pango --import-lib=gdk --import-lib=pjs --format=dlib --image-base="$BASE_pweb" "${PWEB_SRCS[@]}" -o "$LIBDIR/pweb/pweb.dlib"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=spirv --import-lib=venus --import-lib=cairo --import-lib=gdk --import-lib=gsk "$ROOT/user/vk_demo.vala" -o "$OUT/vk_demo.elf"
 wait_wave
 
@@ -276,6 +279,7 @@ python3 "$ROOT/tools/mkdisk.py" "$OUT/disk.img" \
     --lib "$LIBDIR/unsafe/unsafe.dlib" --lib "$LIBDIR/unsafe/unsafe.hlib" \
     --lib "$LIBDIR/soup/soup.dlib" --lib "$LIBDIR/soup/soup.hlib" \
     --lib "$LIBDIR/pjs/pjs.dlib" --lib "$LIBDIR/pjs/pjs.hlib" \
+    --lib "$LIBDIR/pweb/pweb.dlib" --lib "$LIBDIR/pweb/pweb.hlib" \
     ${MK_ADD+"${MK_ADD[@]}"}
 
 # --headless forces the serial-only mode; --display forces a window. Without a
