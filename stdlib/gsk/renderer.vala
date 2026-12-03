@@ -78,8 +78,26 @@ namespace Gsk {
                 }
                 return;
             }
+            if (node is ColorNode) {
+                var col = (ColorNode) node;
+                if (cached_pipe_id > 0 && col.bounds != null) {
+                    int rgba = ((int) (col.a * 255.0) << 24)
+                             | ((int) (col.r * 255.0) << 16)
+                             | ((int) (col.g * 255.0) << 8)
+                             | (int) (col.b * 255.0);
+                    vk.draw_quad (cached_pipe_id,
+                                  (int) col.bounds.x, (int) col.bounds.y,
+                                  (int) col.bounds.w, (int) col.bounds.h,
+                                  rgba,
+                                  (int) col.bounds.x, (int) col.bounds.y,
+                                  (int) col.bounds.w, (int) col.bounds.h);
+                }
+                return;
+            }
             if (node is ClipNode) {
                 var cl = (ClipNode) node;
+                if (cl.clip_rect != null)
+                    vk.enc.encode_set_scissor (1, (int) cl.clip_rect.x, (int) cl.clip_rect.y, (int) cl.clip_rect.w, (int) cl.clip_rect.h);
                 if (cl.child != null)
                     encode_venus_shaders (cl.child);
                 return;

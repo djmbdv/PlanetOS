@@ -3048,13 +3048,19 @@ namespace Wm {
                 }
                 w.gtk_root.draw (cr);
             } else if (w.kind == Kind.EXT) {
-                // Slate Atmosphere (#182028)
-                cr.set_source_rgb (0.130, 0.130, 0.135);
-                cr.rectangle (cx, cy, cw, ch);
-                cr.fill ();
                 if (w.ext_shm_surf != null) {
+                    int s = (w.scale > 1) ? w.scale : 1;
+                    if (w.ext_shm_surf.width / s < cw || w.ext_shm_surf.height / s < ch) {
+                        cr.set_source_rgb (0.130, 0.130, 0.135);
+                        cr.rectangle (cx, cy, cw, ch);
+                        cr.fill ();
+                    }
                     cr.blit_surface_scaled (w.ext_shm_surf, cx, cy, cw, ch, w.scale);
                 } else {
+                    // Slate Atmosphere (#182028)
+                    cr.set_source_rgb (0.130, 0.130, 0.135);
+                    cr.rectangle (cx, cy, cw, ch);
+                    cr.fill ();
                     // Titanium Mist (#8B9BB0)
                     cr.set_source_rgb (0.600, 0.600, 0.615);
                     TextHelper.draw_mono (cr, "Starting GUI app...", cx + 16, cy + 20, 14.0);

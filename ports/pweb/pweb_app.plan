@@ -81,6 +81,12 @@ namespace PWebApp {
         win.set_title ("PlanetOS PWeb");
 
         var wv = new WebView ();
+        ImageSurface? page_cache = null;
+        int cache_w = 0;
+        int cache_h = 0;
+        bool cache_dirty = true;
+        double cache_scroll_y = -1.0;
+
         var vbox = new Box (Orientation.VERTICAL, 6);
         var toolbar = new Box (Orientation.HORIZONTAL, 6);
         var url_entry = new Entry (start_url);
@@ -92,20 +98,38 @@ namespace PWebApp {
         canvas.set_content_height (600);
 
         go_btn.clicked.connect ((sender) => {
+            cache_dirty = true;
             PWebApp.navigate (wv, url_entry, win, canvas, url_entry.get_text ());
         });
         url_entry.activate.connect ((sender) => {
+            cache_dirty = true;
             PWebApp.navigate (wv, url_entry, win, canvas, url_entry.get_text ());
         });
         home_btn.clicked.connect ((sender) => {
+            cache_dirty = true;
             PWebApp.navigate (wv, url_entry, win, canvas, "about:home");
         });
 
         canvas.set_draw_func ((area, cr, w, h) => {
-            wv.render_to_context (cr, area.get_origin_x (), area.get_origin_y (), w, h);
+            if (w <= 0 || h <= 0) return;
+            if (page_cache == null || cache_w != w || cache_h != h) {
+                if (page_cache != null) page_cache.destroy ();
+                page_cache = new ImageSurface (Format.ARGB32, w, h);
+                cache_w = w;
+                cache_h = h;
+                cache_dirty = true;
+            }
+            if (cache_dirty || cache_scroll_y != wv.scroll_y) {
+                var ccr = new Context ((!) page_cache);
+                wv.render_to_context (ccr, 0, 0, w, h);
+                cache_dirty = false;
+                cache_scroll_y = wv.scroll_y;
+            }
+            cr.blit_surface ((!) page_cache, area.get_origin_x (), area.get_origin_y (), w, h);
         });
         canvas.pressed.connect ((sender, rx, ry, btn) => {
             if (wv.click_at ((double) rx, (double) ry)) {
+                cache_dirty = true;
                 url_entry.set_text (wv.current_url);
                 if (wv.title.length > 0) win.set_title (@"$(wv.title) - PWeb");
                 canvas.queue_draw ();
@@ -114,6 +138,7 @@ namespace PWebApp {
         canvas.scrolled.connect ((sender, rx, ry, dx, dy) => {
             wv.scroll_y -= (double) dy * 32.0;
             if (wv.scroll_y < 0.0) wv.scroll_y = 0.0;
+            cache_dirty = true;
             canvas.queue_draw ();
         });
 

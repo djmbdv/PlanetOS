@@ -484,25 +484,9 @@ namespace Gsk {
             child.draw_cairo (tcr);
             int w = x1 - x0;
             int h = y1 - y0;
-            var rgba = new uint8[w * h * 4];
             int alpha_scale = (int) (opacity * 255.0 + 0.5);
             if (alpha_scale > 255) alpha_scale = 255;
-            for (int py = 0; py < h; py++) {
-                int row_addr = tmp.buf_addr + ((y0 + py) * x1 + x0) * 4;
-                for (int px = 0; px < w; px++) {
-                    int argb = Unsafe.peek32 (row_addr + px * 4);
-                    int a = (argb >> 24) & 0xFF;
-                    if (a == 0)
-                        continue;
-                    int sa = (a * alpha_scale + 127) / 255;
-                    int off = (py * w + px) * 4;
-                    rgba[off + 0] = (uint8) (argb & 0xFF);
-                    rgba[off + 1] = (uint8) ((argb >> 8) & 0xFF);
-                    rgba[off + 2] = (uint8) ((argb >> 16) & 0xFF);
-                    rgba[off + 3] = (uint8) sa;
-                }
-            }
-            cr.draw_rgba (rgba, w, h, x0, y0);
+            cr.blit_surface_alpha (tmp, x0, y0, x0, y0, w, h, alpha_scale);
             tmp.destroy ();
         }
     }

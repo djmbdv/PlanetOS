@@ -19,6 +19,36 @@ namespace Venus {
     ")]
     private extern void __v_poke32 (int addr, int val);
 
+    [AsmBody(@"
+        # __v_copy32(dst in rdi, src in rsi, count in rdx)
+        mov %rdx, %rcx
+        test %rcx, %rcx
+        jle _vc_done
+    _vc_avx:
+        cmp $8, %rcx
+        jb _vc_tail_vzu
+        .byte 0xc5, 0xfe, 0x6f, 0x06
+        .byte 0xc5, 0xfe, 0x7f, 0x07
+        add $32, %rsi
+        add $32, %rdi
+        sub $8, %rcx
+        jmp _vc_avx
+    _vc_tail_vzu:
+        .byte 0xc5, 0xf8, 0x77
+    _vc_loop:
+        test %rcx, %rcx
+        jz _vc_done
+        mov (%rsi), %eax
+        mov %eax, (%rdi)
+        add $4, %rsi
+        add $4, %rdi
+        dec %rcx
+        jnz _vc_loop
+    _vc_done:
+        ret
+    ")]
+    private extern void __v_copy32 (int dst, int src, int count);
+
     public const int CAPSET_VIRGL  = 1;
     public const int CAPSET_VIRGL2 = 2;
     public const int CAPSET_VENUS  = 4;
@@ -41,11 +71,18 @@ namespace Venus {
     public const int VK_CMD_CREATE_SHADER_MODULE       = 35;
     public const int VK_CMD_CREATE_GRAPHICS_PIPELINES  = 39;
     public const int VK_CMD_CREATE_COMPUTE_PIPELINES   = 40;
+    public const int VK_CMD_CREATE_IMAGE               = 29;
+    public const int VK_CMD_CREATE_IMAGE_VIEW          = 31;
+    public const int VK_CMD_CREATE_SAMPLER             = 43;
     public const int VK_CMD_BEGIN_COMMAND_BUFFER       = 49;
     public const int VK_CMD_END_COMMAND_BUFFER         = 50;
     public const int VK_CMD_QUEUE_SUBMIT               = 55;
     public const int VK_CMD_BIND_PIPELINE              = 83;
+    public const int VK_CMD_SET_SCISSOR                = 85;
+    public const int VK_CMD_PUSH_CONSTANTS             = 91;
     public const int VK_CMD_DRAW                       = 92;
+    public const int VK_CMD_COPY_BUFFER_TO_IMAGE       = 99;
+    public const int VK_FORMAT_B8G8R8A8_UNORM          = 44;
 
     public class GpuCaps : Object {
         public bool present { get; private set; }
@@ -83,6 +120,16 @@ namespace Venus {
             hw_blob = (mapped_addr != 0);
             if (!hw_blob)
                 local_buf = new uint8[size];
+        }
+
+        public bool upload_argb32 (int src_addr, int count_pixels, int byte_offset = 0) {
+            if (!hw_blob || mapped_addr == 0 || src_addr == 0 || count_pixels <= 0)
+                return false;
+            int bytes = count_pixels * 4;
+            if (byte_offset < 0 || byte_offset + bytes > size)
+                return false;
+            __v_copy32 (mapped_addr + byte_offset, src_addr, count_pixels);
+            return true;
         }
     }
 
@@ -179,6 +226,58 @@ namespace Venus {
             write_u64 (cmd_buf_id);
             encode_header (VK_CMD_QUEUE_SUBMIT, 0);
             write_u64 (cmd_buf_id);
+        }
+
+        public void encode_create_image (int dev_id, int img_id, int w, int h, int format = VK_FORMAT_B8G8R8A8_UNORM) {
+            encode_header (VK_CMD_CREATE_IMAGE, 0);
+            write_u64 (dev_id);
+            write_u64 (img_id);
+            write_u32 (format);
+            write_u32 (w);
+            write_u32 (h);
+        }
+
+        public void encode_create_image_view (int dev_id, int view_id, int img_id, int format = VK_FORMAT_B8G8R8A8_UNORM) {
+            encode_header (VK_CMD_CREATE_IMAGE_VIEW, 0);
+            write_u64 (dev_id);
+            write_u64 (view_id);
+            write_u64 (img_id);
+            write_u32 (format);
+        }
+
+        public void encode_create_sampler (int dev_id, int sampler_id) {
+            encode_header (VK_CMD_CREATE_SAMPLER, 0);
+            write_u64 (dev_id);
+            write_u64 (sampler_id);
+        }
+
+        public void encode_copy_buffer_to_image (int cmd_buf_id, int buf_res_id, int img_id, int w, int h) {
+            encode_header (VK_CMD_COPY_BUFFER_TO_IMAGE, 0);
+            write_u64 (cmd_buf_id);
+            write_u64 (buf_res_id);
+            write_u64 (img_id);
+            write_u32 (w);
+            write_u32 (h);
+        }
+
+        public void encode_set_scissor (int cmd_buf_id, int x, int y, int w, int h) {
+            encode_header (VK_CMD_SET_SCISSOR, 0);
+            write_u64 (cmd_buf_id);
+            write_u32 (x);
+            write_u32 (y);
+            write_u32 (w);
+            write_u32 (h);
+        }
+
+        public void encode_push_quad (int cmd_buf_id, int pipe_layout_id, int x, int y, int w, int h, int rgba) {
+            encode_header (VK_CMD_PUSH_CONSTANTS, 0);
+            write_u64 (cmd_buf_id);
+            write_u64 (pipe_layout_id);
+            write_u32 (x);
+            write_u32 (y);
+            write_u32 (w);
+            write_u32 (h);
+            write_u32 (rgba);
         }
 
         public static int f32_bits (double v) {
@@ -416,6 +515,32 @@ namespace Venus {
             return true;
         }
 
+        public int create_texture_2d (int w, int h, out int view_id, out int sampler_id) {
+            int img_id = next_handle++;
+            view_id = next_handle++;
+            sampler_id = next_handle++;
+            enc.encode_create_image (1, img_id, w, h);
+            enc.encode_create_image_view (1, view_id, img_id);
+            enc.encode_create_sampler (1, sampler_id);
+            return img_id;
+        }
+
+        public bool upload_surface (int img_id, int src_addr, int w, int h) {
+            if (!using_hw_venus || !ring.upload_argb32 (src_addr, w * h, 0))
+                return false;
+            enc.encode_copy_buffer_to_image (1, ring.res_id, img_id, w, h);
+            return true;
+        }
+
+        public bool draw_quad (int pipeline_id, int x, int y, int w, int h, int rgba, int clip_x, int clip_y, int clip_w, int clip_h) {
+            if (!using_hw_venus)
+                return false;
+            enc.encode_set_scissor (1, clip_x, clip_y, clip_w, clip_h);
+            enc.encode_push_quad (1, pipeline_id, x, y, w, h, rgba);
+            enc.encode_draw (1, pipeline_id, 6, 1);
+            return true;
+        }
+
         // Executes a real VirGL2 clear pass on a 3D render target, reads the
         // rendered BGRA pixels back from the host GPU, and optionally copies
         // them to dst_buf_addr.
@@ -437,9 +562,7 @@ namespace Venus {
             enc.encode_virgl_destroy_object (surf_id);
             bool ok = ctx.submit (enc) && Sys.gpu_3d_readback (ctx.ctx_id, res_id, width, height) == 0;
             if (ok && dst_buf_addr != 0) {
-                int nwords = width * height;
-                for (int i = 0; i < nwords; i++)
-                    __v_poke32 (dst_buf_addr + i * 4, __v_peek32 (pa + i * 4));
+                __v_copy32 (dst_buf_addr, pa, width * height);
             }
             Sys.gpu_resource_destroy (ctx.ctx_id, res_id, pa, bytes);
             return ok;

@@ -66,6 +66,275 @@ namespace Cairo {
     ")]
     private extern void __c_blit32 (int dst, int src, int count);
 
+    [AsmBody(@"
+        # __c_blend_fill32(addr in rdi, col_argb in esi, count in rdx)
+        # Alpha-blends 'count' pixels with constant col_argb = (a<<24)|(r<<16)|(g<<8)|b
+        mov %rdx, %rcx
+        test %rcx, %rcx
+        jle _bf_done
+        mov %esi, %eax
+        shr $24, %eax
+        test %eax, %eax
+        jz _bf_done
+        cmp $255, %eax
+        jb _bf_setup
+        call __c_fill32
+        ret
+    _bf_setup:
+        # xmm7 = 0
+        .byte 0x66, 0x0f, 0xef, 0xff
+        # xmm4 = [b, g, r, a, b, g, r, a] 16-bit
+        mov %esi, %eax
+        .byte 0x66, 0x0f, 0x6e, 0xe0
+        .byte 0x66, 0x0f, 0x70, 0xe4, 0x00
+        .byte 0x66, 0x0f, 0x60, 0xe7
+        # r8d = a, r9d = 255 - a
+        mov %esi, %r8d
+        shr $24, %r8d
+        mov $255, %r9d
+        sub %r8d, %r9d
+        # xmm3 = [a x 8]
+        mov %r8d, %eax
+        shl $16, %eax
+        or %r8d, %eax
+        .byte 0x66, 0x0f, 0x6e, 0xd8
+        .byte 0x66, 0x0f, 0x70, 0xdb, 0x00
+        # xmm4 = src * a + 128
+        .byte 0x66, 0x0f, 0xd5, 0xe3
+        mov $0x00800080, %eax
+        .byte 0x66, 0x0f, 0x6e, 0xd8
+        .byte 0x66, 0x0f, 0x70, 0xdb, 0x00
+        .byte 0x66, 0x0f, 0xfd, 0xe3
+        # xmm5 = [ia x 8]
+        mov %r9d, %eax
+        shl $16, %eax
+        or %r9d, %eax
+        .byte 0x66, 0x0f, 0x6e, 0xe8
+        .byte 0x66, 0x0f, 0x70, 0xed, 0x00
+        # xmm6 = [0xFF000000 x 4]
+        mov $0xFF000000, %eax
+        .byte 0x66, 0x0f, 0x6e, 0xf0
+        .byte 0x66, 0x0f, 0x70, 0xf6, 0x00
+    _bf_simd:
+        cmp $4, %rcx
+        jb _bf_tail
+        .byte 0xf3, 0x0f, 0x6f, 0x07
+        .byte 0x66, 0x0f, 0x6f, 0xc8
+        .byte 0x66, 0x0f, 0x60, 0xc7
+        .byte 0x66, 0x0f, 0x68, 0xcf
+        .byte 0x66, 0x0f, 0xd5, 0xc5
+        .byte 0x66, 0x0f, 0xd5, 0xcd
+        .byte 0x66, 0x0f, 0xfd, 0xc4
+        .byte 0x66, 0x0f, 0xfd, 0xcc
+        .byte 0x66, 0x0f, 0x6f, 0xd0
+        .byte 0x66, 0x0f, 0x71, 0xd2, 0x08
+        .byte 0x66, 0x0f, 0xfd, 0xc2
+        .byte 0x66, 0x0f, 0x71, 0xd0, 0x08
+        .byte 0x66, 0x0f, 0x6f, 0xd1
+        .byte 0x66, 0x0f, 0x71, 0xd2, 0x08
+        .byte 0x66, 0x0f, 0xfd, 0xca
+        .byte 0x66, 0x0f, 0x71, 0xd1, 0x08
+        .byte 0x66, 0x0f, 0x67, 0xc1
+        .byte 0x66, 0x0f, 0xeb, 0xc6
+        .byte 0xf3, 0x0f, 0x7f, 0x07
+        add $16, %rdi
+        sub $4, %rcx
+        jmp _bf_simd
+    _bf_tail:
+        test %rcx, %rcx
+        jz _bf_done
+        mov (%rdi), %r10d
+        # B
+        mov %esi, %eax
+        and $0xFF, %eax
+        imul %r8d, %eax
+        mov %r10d, %r11d
+        and $0xFF, %r11d
+        imul %r9d, %r11d
+        add %r11d, %eax
+        add $128, %eax
+        mov %eax, %r11d
+        shl $8, %r11d
+        add %r11d, %eax
+        shr $16, %eax
+        mov %eax, %edx
+        # G
+        mov %esi, %eax
+        shr $8, %eax
+        and $0xFF, %eax
+        imul %r8d, %eax
+        mov %r10d, %r11d
+        shr $8, %r11d
+        and $0xFF, %r11d
+        imul %r9d, %r11d
+        add %r11d, %eax
+        add $128, %eax
+        mov %eax, %r11d
+        shl $8, %r11d
+        add %r11d, %eax
+        shr $16, %eax
+        shl $8, %eax
+        or %eax, %edx
+        # R
+        mov %esi, %eax
+        shr $16, %eax
+        and $0xFF, %eax
+        imul %r8d, %eax
+        mov %r10d, %r11d
+        shr $16, %r11d
+        and $0xFF, %r11d
+        imul %r9d, %r11d
+        add %r11d, %eax
+        add $128, %eax
+        mov %eax, %r11d
+        shl $8, %r11d
+        add %r11d, %eax
+        shr $16, %eax
+        shl $16, %eax
+        or %eax, %edx
+        or $0xFF000000, %edx
+        mov %edx, (%rdi)
+        add $4, %rdi
+        dec %rcx
+        jmp _bf_tail
+    _bf_done:
+        ret
+    ")]
+    private extern void __c_blend_fill32 (int addr, int col_argb, int count);
+
+    [AsmBody(@"
+        # __c_blend_bgra_row(dst in rdi, src in rsi, count in rdx, alpha_scale in rcx)
+        # Blends 'count' BGRA pixels from src onto dst, scaling src alpha by alpha_scale (0..255).
+        test %rdx, %rdx
+        jle _bbr_done
+        push %rbx
+        push %r12
+        mov %rdx, %r12
+    _bbr_loop:
+        mov (%rsi), %r8d
+        mov %r8d, %r9d
+        shr $24, %r9d
+        test %r9d, %r9d
+        jz _bbr_next
+        cmp $255, %ecx
+        jae _bbr_alpha_ok
+        imul %ecx, %r9d
+        add $128, %r9d
+        mov %r9d, %eax
+        shl $8, %eax
+        add %eax, %r9d
+        shr $16, %r9d
+        test %r9d, %r9d
+        jz _bbr_next
+    _bbr_alpha_ok:
+        cmp $255, %r9d
+        jb _bbr_blend
+        or $0xFF000000, %r8d
+        mov %r8d, (%rdi)
+        jmp _bbr_next
+    _bbr_blend:
+        mov $255, %r10d
+        sub %r9d, %r10d
+        mov (%rdi), %r11d
+        # B
+        mov %r8d, %eax
+        and $0xFF, %eax
+        imul %r9d, %eax
+        mov %r11d, %ebx
+        and $0xFF, %ebx
+        imul %r10d, %ebx
+        add %ebx, %eax
+        add $128, %eax
+        mov %eax, %ebx
+        shl $8, %ebx
+        add %ebx, %eax
+        shr $16, %eax
+        mov %eax, %edx
+        # G
+        mov %r8d, %eax
+        shr $8, %eax
+        and $0xFF, %eax
+        imul %r9d, %eax
+        mov %r11d, %ebx
+        shr $8, %ebx
+        and $0xFF, %ebx
+        imul %r10d, %ebx
+        add %ebx, %eax
+        add $128, %eax
+        mov %eax, %ebx
+        shl $8, %ebx
+        add %ebx, %eax
+        shr $16, %eax
+        shl $8, %eax
+        or %eax, %edx
+        # R
+        mov %r8d, %eax
+        shr $16, %eax
+        and $0xFF, %eax
+        imul %r9d, %eax
+        mov %r11d, %ebx
+        shr $16, %ebx
+        and $0xFF, %ebx
+        imul %r10d, %ebx
+        add %ebx, %eax
+        add $128, %eax
+        mov %eax, %ebx
+        shl $8, %ebx
+        add %ebx, %eax
+        shr $16, %eax
+        shl $16, %eax
+        or %eax, %edx
+        or $0xFF000000, %edx
+        mov %edx, (%rdi)
+    _bbr_next:
+        add $4, %rsi
+        add $4, %rdi
+        dec %r12
+        jnz _bbr_loop
+        pop %r12
+        pop %rbx
+    _bbr_done:
+        ret
+    ")]
+    private extern void __c_blend_bgra_row (int dst, int src, int count, int alpha_scale);
+
+    [AsmBody(@"
+        # __c_downsample2x2(dst in rdi, src0 in rsi, src1 in rdx, count in rcx)
+        # Averages 2x2 pixel blocks using SSE2 pavgb (2 output pixels per iter).
+        test %rcx, %rcx
+        jle _ds_done
+    _ds_simd2:
+        cmp $2, %rcx
+        jb _ds_tail
+        .byte 0xf3, 0x0f, 0x6f, 0x06
+        .byte 0xf3, 0x0f, 0x6f, 0x0a
+        .byte 0x66, 0x0f, 0xe0, 0xc1
+        .byte 0x66, 0x0f, 0x6f, 0xd0
+        .byte 0x66, 0x0f, 0x73, 0xda, 0x04
+        .byte 0x66, 0x0f, 0xe0, 0xc2
+        .byte 0x66, 0x0f, 0x70, 0xc0, 0x88
+        .byte 0x66, 0x0f, 0xd6, 0x07
+        add $16, %rsi
+        add $16, %rdx
+        add $8, %rdi
+        sub $2, %rcx
+        jmp _ds_simd2
+    _ds_tail:
+        test %rcx, %rcx
+        jz _ds_done
+        .byte 0xf3, 0x0f, 0x7e, 0x06
+        .byte 0xf3, 0x0f, 0x7e, 0x0a
+        .byte 0x66, 0x0f, 0xe0, 0xc1
+        .byte 0x66, 0x0f, 0x6f, 0xd0
+        .byte 0x66, 0x0f, 0x73, 0xda, 0x04
+        .byte 0x66, 0x0f, 0xe0, 0xc2
+        .byte 0x66, 0x0f, 0x7e, 0xc0
+        mov %eax, (%rdi)
+    _ds_done:
+        ret
+    ")]
+    private extern void __c_downsample2x2 (int dst, int src0, int src1, int count);
+
         // Writes one 32-bit ARGB pixel at 'addr'
     [AsmBody(@"
         # __c_poke32(addr in rdi, val in esi)
@@ -598,42 +867,30 @@ namespace Cairo {
 
         // Blits a BGRA byte buffer (the layout the VirtIO-GPU cursor uses).
         public void draw_rgba (uint8[] pix, int w, int h, int dx, int dy) {
-            if (w <= 0 || h <= 0 || pix.length < w * h * 4)
+            if (w <= 0 || h <= 0 || pix.length < w * h * 4 || surf == null || surf.buf_addr == 0)
                 return;
-            for (int y = 0; y < h; y++) {
-                int ty = dy + y;
-                if (ty < 0 || ty >= surf.height)
-                    continue;
-                if (clip_on && (ty < clip_y0 || ty >= clip_y1))
-                    continue;
-                for (int x = 0; x < w; x++) {
-                    int tx = dx + x;
-                    if (tx < 0 || tx >= surf.width)
-                        continue;
-                    if (clip_on && (tx < clip_x0 || tx >= clip_x1))
-                        continue;
-                    int off = (y * w + x) * 4;
-                    int a = (int) pix[off + 3];
-                    if (a == 0)
-                        continue;
-                    int r = (int) pix[off + 2];
-                    int g = (int) pix[off + 1];
-                    int b = (int) pix[off + 0];
-                    int addr = surf.buf_addr + (ty * surf.width + tx) * 4;
-                    if (a >= 255) {
-                        __c_poke32 (addr, (255 << 24) | (r << 16) | (g << 8) | b);
-                        continue;
-                    }
-                    int dst = __c_peek32 (addr);
-                    int dr = (dst >> 16) & 0xFF;
-                    int dg = (dst >> 8) & 0xFF;
-                    int db = dst & 0xFF;
-                    int ia = 255 - a;
-                    int rr = ((r * a + dr * ia + 128) * 257) >> 16;
-                    int rg = ((g * a + dg * ia + 128) * 257) >> 16;
-                    int rb = ((b * a + db * ia + 128) * 257) >> 16;
-                    __c_poke32 (addr, (255 << 24) | (rr << 16) | (rg << 8) | rb);
-                }
+            int cx0 = clip_on ? clip_x0 : 0;
+            int cy0 = clip_on ? clip_y0 : 0;
+            int cx1 = clip_on ? clip_x1 : surf.width;
+            int cy1 = clip_on ? clip_y1 : surf.height;
+            if (cx0 < 0) cx0 = 0;
+            if (cy0 < 0) cy0 = 0;
+            if (cx1 > surf.width) cx1 = surf.width;
+            if (cy1 > surf.height) cy1 = surf.height;
+            int x0 = (dx > cx0) ? dx : cx0;
+            int y0 = (dy > cy0) ? dy : cy0;
+            int x1 = (dx + w < cx1) ? (dx + w) : cx1;
+            int y1 = (dy + h < cy1) ? (dy + h) : cy1;
+            int span = x1 - x0;
+            if (span <= 0 || y1 <= y0)
+                return;
+            int pix_base = __c_arr_data (pix);
+            for (int ty = y0; ty < y1; ty++) {
+                int sy = ty - dy;
+                int sx = x0 - dx;
+                int dst_row = surf.buf_addr + (ty * surf.width + x0) * 4;
+                int src_row = pix_base + (sy * w + sx) * 4;
+                __c_blend_bgra_row (dst_row, src_row, span, 255);
             }
         }
 
@@ -644,21 +901,18 @@ namespace Cairo {
             int y1 = clip_on ? clip_y1 : surf.height;
             if (x1 > surf.width) x1 = surf.width;
             if (y1 > surf.height) y1 = surf.height;
-            if (x1 <= x0 || y1 <= y0)
+            if (x1 <= x0 || y1 <= y0 || src_a <= 0)
                 return;
-            if (src_a == 255) {
-                int col = (255 << 24) | (src_r << 16) | (src_g << 8) | src_b;
-                int span = x1 - x0;
-                for (int y = y0; y < y1; y++) {
+            int col = (src_a << 24) | (src_r << 16) | (src_g << 8) | src_b;
+            int span = x1 - x0;
+            if (src_a >= 255) {
+                col = (255 << 24) | (src_r << 16) | (src_g << 8) | src_b;
+                for (int y = y0; y < y1; y++)
                     __c_fill32 (surf.buf_addr + (y * surf.width + x0) * 4, col, span);
-                }
                 return;
             }
-            for (int y = y0; y < y1; y++) {
-                for (int x = x0; x < x1; x++) {
-                    put_px (x, y);
-                }
-            }
+            for (int y = y0; y < y1; y++)
+                __c_blend_fill32 (surf.buf_addr + (y * surf.width + x0) * 4, col, span);
         }
 
         public void clip () {
@@ -846,11 +1100,11 @@ namespace Cairo {
                     for (int y = y0; y < y1; y++) {
                         __c_fill32 (surf.buf_addr + (y * surf.width + x0) * 4, col, span);
                     }
-                } else {
+                } else if (src_a > 0 && x1 > x0) {
+                    int col = (src_a << 24) | (src_r << 16) | (src_g << 8) | src_b;
+                    int span = x1 - x0;
                     for (int y = y0; y < y1; y++) {
-                        for (int x = x0; x < x1; x++) {
-                            put_px (x, y);
-                        }
+                        __c_blend_fill32 (surf.buf_addr + (y * surf.width + x0) * 4, col, span);
                     }
                 }
             } else if (path_kind == 2) {
@@ -1217,6 +1471,47 @@ namespace Cairo {
             }
         }
 
+        // Blits a region from src onto this context, scaling src alpha by alpha_scale (0..255).
+        public void blit_surface_alpha (ImageSurface src, int sx_off, int sy_off, int dx, int dy, int w, int h, int alpha_scale) {
+            if (surf == null || src == null || surf.buf_addr == 0 || src.buf_addr == 0 || w <= 0 || h <= 0 || alpha_scale <= 0)
+                return;
+            if (alpha_scale >= 255) {
+                // Fast path when opaque: delegate to clipped row copy if sx_off/sy_off == 0
+                if (sx_off == 0 && sy_off == 0) {
+                    blit_surface (src, dx, dy, w, h);
+                    return;
+                }
+            }
+            int x0 = dx;
+            int y0 = dy;
+            int x1 = dx + w;
+            int y1 = dy + h;
+            if (x0 < 0) x0 = 0;
+            if (y0 < 0) y0 = 0;
+            if (x1 > surf.width) x1 = surf.width;
+            if (y1 > surf.height) y1 = surf.height;
+            if (clip_on) {
+                if (x0 < clip_x0) x0 = clip_x0;
+                if (y0 < clip_y0) y0 = clip_y0;
+                if (x1 > clip_x1) x1 = clip_x1;
+                if (y1 > clip_y1) y1 = clip_y1;
+            }
+            int cw = x1 - x0;
+            int sx0 = sx_off + (x0 - dx);
+            if (cw <= 0 || y1 <= y0 || sx0 < 0 || sx0 >= src.width)
+                return;
+            if (sx0 + cw > src.width)
+                cw = src.width - sx0;
+            for (int ry = y0; ry < y1; ry++) {
+                int sy = sy_off + (ry - dy);
+                if (sy < 0 || sy >= src.height)
+                    continue;
+                int dst_row = surf.buf_addr + (ry * surf.width + x0) * 4;
+                int src_row = src.buf_addr + (sy * src.width + sx0) * 4;
+                __c_blend_bgra_row (dst_row, src_row, cw, alpha_scale);
+            }
+        }
+
         /**
          * Blits `src` into the rectangle at 1/scale, one destination pixel per
          * scale x scale source block. Used to composite a HiDPI client surface
@@ -1248,6 +1543,22 @@ namespace Cairo {
             }
             if (x1 <= x0 || y1 <= y0)
                 return;
+            if (scale == 2) {
+                int span = x1 - x0;
+                for (int ry = y0; ry < y1; ry++) {
+                    int sy = (ry - dy) * 2;
+                    if (sy < 0 || sy + 2 > src.height)
+                        continue;
+                    int sx = (x0 - dx) * 2;
+                    if (sx < 0 || sx + span * 2 > src.width)
+                        continue;
+                    int dst_row = surf.buf_addr + (ry * surf.width + x0) * 4;
+                    int src_row0 = src.buf_addr + (sy * src.width + sx) * 4;
+                    int src_row1 = src_row0 + src.width * 4;
+                    __c_downsample2x2 (dst_row, src_row0, src_row1, span);
+                }
+                return;
+            }
             int n = scale * scale;
             int half = n / 2;
             for (int ry = y0; ry < y1; ry++) {

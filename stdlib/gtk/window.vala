@@ -71,6 +71,12 @@ namespace Gtk {
         // Whether the paint in progress covers the whole surface. Partial
         // repaints copy the previous plane first (see Gdk.Window.begin_frame).
         private bool frame_full = true;
+        private bool prev_full = true;
+        private int[] prev_xs = new int[0];
+        private int[] prev_ys = new int[0];
+        private int[] prev_ws = new int[0];
+        private int[] prev_hs = new int[0];
+        private int prev_n = 0;
 
         public signal bool close_request ();
         // Emitted when the surface size changes, so an application can
@@ -410,6 +416,8 @@ namespace Gtk {
                 cr = gdk_win.create_cairo_context ();
             paint ();
             gdk_win.present ();
+            prev_full = true;
+            prev_n = 0;
             // A full repaint already covers anything a widget queued while it
             // changed, so drop that damage instead of repainting it again.
             gather_damage ();
@@ -435,13 +443,16 @@ namespace Gtk {
             clear_damage ();
             frame_full = false;
             // Flip before clipping: the rebuilt context must be the one the
-            // clips are applied to. Only the damage is carried over, so the
-            // untouched area keeps the last complete frame at memcpy-of-a-rect
-            // cost instead of a whole-surface copy.
+            // clips are applied to. Carry the previous frame's changes from
+            // the prior plane so the new plane stays complete outside xs/ys.
             if (gdk_win.begin_frame (frame_full))
                 cr = gdk_win.create_cairo_context ();
-            for (int i = 0; i < n; i++)
-                gdk_win.carry_rect (xs[i], ys[i], ws[i], hs[i]);
+            if (prev_full) {
+                gdk_win.carry_rect (0, 0, gdk_win.width, gdk_win.height);
+            } else {
+                for (int i = 0; i < prev_n; i++)
+                    gdk_win.carry_rect (prev_xs[i], prev_ys[i], prev_ws[i], prev_hs[i]);
+            }
             for (int i = 0; i < n; i++) {
                 cr.save ();
                 cr.rectangle ((double) xs[i], (double) ys[i], (double) ws[i], (double) hs[i]);
@@ -449,6 +460,12 @@ namespace Gtk {
                 paint ();
                 cr.restore ();
             }
+            prev_full = false;
+            prev_xs = xs;
+            prev_ys = ys;
+            prev_ws = ws;
+            prev_hs = hs;
+            prev_n = n;
             gdk_win.present_rects (xs, ys, ws, hs, n);
         }
 
@@ -463,12 +480,23 @@ namespace Gtk {
             frame_full = false;
             if (gdk_win.begin_frame (frame_full))
                 cr = gdk_win.create_cairo_context ();
-            gdk_win.carry_rect (dx, dy, dw, dh);
+            if (prev_full) {
+                gdk_win.carry_rect (0, 0, gdk_win.width, gdk_win.height);
+            } else {
+                for (int i = 0; i < prev_n; i++)
+                    gdk_win.carry_rect (prev_xs[i], prev_ys[i], prev_ws[i], prev_hs[i]);
+            }
             cr.save ();
             cr.rectangle ((double) dx, (double) dy, (double) dw, (double) dh);
             cr.clip ();
             paint ();
             cr.restore ();
+            prev_full = false;
+            prev_xs = new int[] { dx };
+            prev_ys = new int[] { dy };
+            prev_ws = new int[] { dw };
+            prev_hs = new int[] { dh };
+            prev_n = 1;
             gdk_win.present_rect (dx, dy, dw, dh);
         }
 
