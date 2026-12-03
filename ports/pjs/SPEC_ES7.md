@@ -83,11 +83,17 @@ Every runtime helper, opcode, and built-in in `ports/pjs/` should carry an inlin
 - [x] `ArrayBuffer`, `DataView`, & `TypedArray` (`Int8Array`, `Uint8Array`, `Uint16Array`, `Int32Array`, `Uint32Array`, `Float64Array` using `GLib.Math.dbl_bits` / `bits_to_dbl`)
 - [x] `Proxy` & `Reflect` (`get`, `set`, `has`, `apply`, `ownKeys`, `construct`)
 - [x] `try / catch / finally`, labeled `break`/`continue`, `delete obj.prop`, `arguments`, getters/setters & `Object.defineProperty` (`writable`/`configurable`)
-- [x] CLI (`--test`, `-e`, `<file.js>`, `--repl` / `-i`) & QEMU regression suite (`59 passed, 0 failed` in `run_tests.sh`)
+- [x] CLI (`--test`, `--test262`, `--test262-batch`, `-e`, `<file.js>`, `--repl` / `-i`) & QEMU suites (`64 passed` + `16 passed` in `run_tests.sh`)
+
+### Milestone 5 — ES8 Complete & Practical ES2020 (ES2017–ES2020) — Done
+- [x] **ES8 (ES2017):** `async` / `await`, `Object.values`, `Object.entries`, `Object.getOwnPropertyDescriptors`, `String.prototype.padStart` / `padEnd`, trailing commas in function parameters/calls
+- [x] **ES2018–ES2019:** `Promise.prototype.finally`, `Object.fromEntries`, `Array.prototype.flat` / `flatMap`, `String.prototype.trimStart` / `trimEnd`, optional `catch {}` binding, object spread `{ ...a }` & rest `{ a, ...rest }`
+- [x] **ES2020 (Practical):** Optional chaining `?.`, nullish coalescing `??`, `globalThis`, `Promise.allSettled`, `String.prototype.matchAll`, dynamic `import(spec)`
+- [ ] **Deferred to `stdlib` first:** `BigInt` (`123n`, arbitrary-precision integer arithmetic in `stdlib`)
 
 ---
 
-## 4. Remaining Gaps for Complete ES7 Compliance
+## 4. Remaining Gaps for Complete ES7–ES2020 Compliance
 
 1. **Runtime & Syntax Edge Cases:**
    - `var` function-level hoisting and `let`/`const` TDZ runtime errors

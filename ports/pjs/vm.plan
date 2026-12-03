@@ -1344,6 +1344,24 @@ namespace PJS {
                             }
                         }
                         break;
+                    case OpCode.OBJECT_SPREAD:
+                        {
+                            var src_v = stack[--sp];
+                            var dst_v = stack[sp - 1];
+                            if (dst_v.is_object () && src_v.is_object ()) {
+                                var dst = (!) dst_v.obj_val;
+                                var src = (!) src_v.obj_val;
+                                var atoms = src.own_enumerable_atoms ();
+                                for (int i = 0; i < atoms.length; i++) {
+                                    dst.set_own_property (atoms[i], src.get_property (ctx.atoms, atoms[i]));
+                                }
+                            }
+                        }
+                        break;
+                    case OpCode.IS_NULLISH:
+                        stack[sp] = JSValue.from_bool (stack[sp - 1].is_nullish ());
+                        sp++;
+                        break;
                 }
             }
             return (sp > 0) ? stack[sp - 1] : JSValue.undefined ();

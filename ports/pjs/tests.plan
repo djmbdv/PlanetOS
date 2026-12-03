@@ -216,6 +216,18 @@ namespace PJS {
             // 32. Sparse arrays, Array.toString, getOwnPropertyDescriptor
             check ("sparse_array_and_desc", "let sp = [1, , 3]; let d = Object.getOwnPropertyDescriptor({ a: 7 }, 'a'); sp.length + ',' + (sp[1] === undefined) + ',' + [1, 2].toString() + ',' + d.value + ',' + d.writable", "3,true,1,2,7,true");
 
+            // 33. ES8 (padStart/padEnd, getOwnPropertyDescriptors, trailing commas)
+            check ("es8_complete", "function f(a, b,) { return a + b; } let ds = Object.getOwnPropertyDescriptors({ x: 1 }); '5'.padStart(3, '0') + ',' + 'hi'.padEnd(4, '!') + ',' + f(3, 4,) + ',' + ds.x.value", "005,hi!!,7,1");
+
+            // 34. ES2018-2019 (Object.fromEntries, object spread/rest, flat/flatMap, trimStart/End, catch{})
+            check ("es2018_2019", "let o1 = Object.fromEntries([['a', 1], ['b', 2]]); let o2 = { ...o1, c: 3 }; let { a, ...rest } = o2; let fl = [1, [2, [3]]].flat(2); let fm = [1, 2].flatMap(x => [x, x * 10]); let ok = false; try { throw 'x'; } catch { ok = true; } rest.b + ',' + rest.c + '|' + fl.join(',') + '|' + fm.join(',') + '|' + '  hi  '.trimStart().trimEnd() + '|' + ok", "2,3|1,2,3|1,10,2,20|hi|true");
+
+            // 35. ES2020 (optional chaining ?., nullish coalescing ??, globalThis, matchAll)
+            check ("es2020_ops_and_builtins", "let u = { profile: { name: 'Ana' } }; let n = null; let c = (0 ?? 9) + ',' + (n ?? 9) + ',' + (u?.profile?.name) + ',' + (n?.profile?.name) + ',' + (globalThis.Math === Math); let ma = [...'a1b2'.matchAll(/[a-z]([0-9])/g)].map(m => m[1]).join(':'); c + '|' + ma", "0,9,Ana,undefined,true|1:2");
+
+            // 36. ES2018/2020 Promise.finally, Promise.allSettled, dynamic import()
+            check_async ("es2020_promise_finally_allsettled", "flog = ''; Promise.resolve(10).finally(() => { flog += 'fin;'; }).then(v => { flog += v; }); as_out = ''; Promise.allSettled([Promise.resolve(1), Promise.reject('no')]).then(r => { as_out = r[0].status + ':' + r[0].value + ',' + r[1].status + ':' + r[1].reason; });", "flog + '|' + as_out", "fin;10|fulfilled:1,rejected:no");
+
             print (@"PJS Regression Suite: $(passed) passed, $(failed) failed\n");
             if (failed == 0) {
                 print ("ALL TESTS PASSED\n");

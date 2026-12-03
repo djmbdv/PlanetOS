@@ -70,6 +70,8 @@ namespace PJS {
         COMMA,       // ,
         COLON,       // :
         QUESTION,    // ?
+        QUESTION_DOT,// ?. (ES2020)
+        QUESTION_QUESTION, // ?? (ES2020)
         ARROW,       // =>
 
         PLUS,        // +
@@ -374,7 +376,10 @@ namespace PJS {
                 case ';': return new Token (TokKind.SEMI, tok_line, tok_col, nl);
                 case ',': return new Token (TokKind.COMMA, tok_line, tok_col, nl);
                 case ':': return new Token (TokKind.COLON, tok_line, tok_col, nl);
-                case '?': return new Token (TokKind.QUESTION, tok_line, tok_col, nl);
+                case '?':
+                    if (peek () == '?') { advance (); return new Token (TokKind.QUESTION_QUESTION, tok_line, tok_col, nl); }
+                    if (peek () == '.' && !is_digit (peek (1))) { advance (); return new Token (TokKind.QUESTION_DOT, tok_line, tok_col, nl); }
+                    return new Token (TokKind.QUESTION, tok_line, tok_col, nl);
                 case '~': return new Token (TokKind.TILDE, tok_line, tok_col, nl);
                 case '.':
                     if (peek () == '.' && peek (1) == '.') {
