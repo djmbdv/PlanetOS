@@ -216,6 +216,19 @@ namespace PWeb {
             return true;
         }
 
+        public static string? fetch_raw_bg (string url, out string? err) {
+            err = null;
+            try {
+                var bg_sess = new Soup.Session ();
+                var msg = new Soup.Message ("GET", url);
+                var body = bg_sess.send_and_read (msg);
+                return TextCodec.decode (body.get_data (), "utf-8");
+            } catch (IOError e) {
+                err = e.message;
+                return null;
+            }
+        }
+
         public ImageSurface render_to_surface (int width, int height) {
             viewport_width = (double) width;
             viewport_height = (double) height;
@@ -241,7 +254,10 @@ namespace PWeb {
             }
         }
 
-        public bool click_at (double x, double y) {
+        public string? last_clicked_href = null;
+
+        public bool click_at (double x, double y, bool auto_navigate = true) {
+            last_clicked_href = null;
             if (layout_root == null) return false;
             var hit = LayoutEngine.hit_test ((!) layout_root, x, y + scroll_y);
             DomNode? cur = hit;
@@ -256,11 +272,30 @@ namespace PWeb {
                 }
                 if (dn.tag_name == "a") {
                     string? href = dn.get_attribute ("href");
-                    if (href != null && ((!) href).length > 0 && ((!) href).has_prefix ("http")) {
-                        try {
-                            load_uri ((!) href);
+                    if (href != null) {
+                        string h = ((!) href).strip ();
+                        if (h.has_prefix ("#")) {
+                            string target_id = h.substring (1);
+                            if (document != null && target_id.length > 0) {
+                                var target = ((!) document).get_element_by_id (target_id);
+                                if (target != null && ((!) target).layout_box != null) {
+                                    scroll_y = ((!) ((!) target).layout_box).y;
+                                    if (scroll_y < 0.0) scroll_y = 0.0;
+                                    return true;
+                                }
+                            }
+                        } else if (h.length > 0 && !h.has_prefix ("javascript:")) {
+                            string resolved = resolve_url (base_href, h);
+                            last_clicked_href = resolved;
+                            if (auto_navigate && (resolved.has_prefix ("http://") || resolved.has_prefix ("https://"))) {
+                                try {
+                                    scroll_y = 0.0;
+                                    load_uri (resolved);
+                                    return true;
+                                } catch (IOError e) {}
+                            }
                             return true;
-                        } catch (IOError e) {}
+                        }
                     }
                 }
                 cur = dn.parent;
@@ -272,14 +307,16 @@ namespace PWeb {
             return handled;
         }
 
-        private static string resolve_url (string base_url, string rel) {
+        public static string resolve_url (string base_url, string rel) {
             if (rel.has_prefix ("http://") || rel.has_prefix ("https://")) return rel;
             int sc = base_url.index_of ("://");
             if (sc < 0) return rel;
             int sl = base_url.index_of_char ('/', sc + 3);
             string origin = (sl >= 0) ? base_url.substring (0, sl) : base_url;
             if (rel.has_prefix ("/")) return origin + rel;
-            return origin + "/" + rel;
+            int last_sl = base_url.last_index_of_char ('/');
+            string dir = (last_sl > sc + 2) ? base_url.substring (0, last_sl + 1) : (origin + "/");
+            return dir + rel;
         }
     }
 }

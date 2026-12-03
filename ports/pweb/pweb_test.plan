@@ -147,7 +147,7 @@ namespace PWebTest {
                 <header><nav><a id="lnk" href="guide.html">Guide</a></nav></header>
                 <main>
                   <article>
-                    <hgroup><h1>Main</h1><h6>Sub</h6></hgroup>
+                    <hgroup><h1 id="h1t">Main</h1><h2 id="h2t">H2</h2><h3 id="h3t">H3</h3><h6 id="h6t">Sub</h6></hgroup>
                     <p>Text with <em>em</em>, <strong>strong</strong>, <mark id="mk">mark</mark>, <del id="dl">old</del>, <ins id="in">new</ins><wbr/>!</p>
                     <blockquote id="bq">Quote</blockquote>
                     <pre id="pr">line1
@@ -161,13 +161,26 @@ line2</pre>
               </body>
             </html>
         """, "https://example.org/");
+        var h1t = ((!) wv5.document).get_element_by_id ("h1t");
+        var h2t = ((!) wv5.document).get_element_by_id ("h2t");
+        var h3t = ((!) wv5.document).get_element_by_id ("h3t");
+        var h6t = ((!) wv5.document).get_element_by_id ("h6t");
+        var lnk = ((!) wv5.document).get_element_by_id ("lnk");
         var bq = ((!) wv5.document).get_element_by_id ("bq");
         var pr = ((!) wv5.document).get_element_by_id ("pr");
         var mk = ((!) wv5.document).get_element_by_id ("mk");
         var dl = ((!) wv5.document).get_element_by_id ("dl");
         var ins = ((!) wv5.document).get_element_by_id ("in");
         var surf5 = wv5.render_to_surface (640, 480);
+        bool links_ok = (lnk != null && ((!) lnk).layout_box != null
+            && wv5.click_at (((!) ((!) lnk).layout_box).x + 2.0, ((!) ((!) lnk).layout_box).y + 2.0, false)
+            && wv5.last_clicked_href == "https://example.org/docs/guide.html");
         if (wv5.base_href == "https://example.org/docs/"
+            && h1t != null && h2t != null && h3t != null && h6t != null
+            && ((!) ((!) h1t).computed_style).font_size > ((!) ((!) h2t).computed_style).font_size
+            && ((!) ((!) h2t).computed_style).font_size > ((!) ((!) h3t).computed_style).font_size
+            && ((!) ((!) h3t).computed_style).font_size > ((!) ((!) h6t).computed_style).font_size
+            && links_ok
             && bq != null && ((!) bq).computed_style != null && ((!) ((!) bq).computed_style).margin_left == 24.0
             && pr != null && ((!) pr).computed_style != null && ((!) ((!) pr).computed_style).white_space == "pre"
             && mk != null && ((!) mk).computed_style != null && ((!) ((!) mk).computed_style).has_bg
