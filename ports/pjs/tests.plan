@@ -205,6 +205,14 @@ namespace PJS {
             // 29. setTimeout & clearTimeout
             check_async ("set_timeout_clear", "tlog = []; let id1 = setTimeout(() => tlog.push('cancel'), 5); clearTimeout(id1); setTimeout(v => tlog.push(v), 1, 'second'); setTimeout(() => tlog.push('first'), 0);", "tlog.join(',')", "first,second");
 
+            // 30. Labeled break/continue & Descriptor Enforcement
+            check ("labeled_loops", "let out = 0; outer: for (let i = 0; i < 4; i++) { for (let j = 0; j < 4; j++) { if (j === 1) continue outer; if (i === 2) break outer; out++; } } out", "2");
+            check ("descriptor_writable_config", "let o = {}; Object.defineProperty(o, 'c', { value: 42, writable: false, configurable: false }); o.c = 99; let del = delete o.c; o.c + ',' + del", "42,false");
+
+            // 31. yield*, Generator.return/throw, Int8/Uint16/Uint32Array
+            check ("yield_star_gen_rt", "function* g1() { yield 1; yield 2; } function* g2() { yield* g1(); yield 3; } function* g3() { try { yield 10; } catch (e) { yield 'caught:' + e; } } let a = [...g2()]; let x = g1(); let r1 = x.return(77); let y = g3(); y.next(); let t1 = y.throw('err'); a.join(',') + '|' + r1.value + ':' + r1.done + '|' + t1.value", "1,2,3|77:true|caught:err");
+            check ("more_typed_arrays", "let i8 = new Int8Array([-5, 127]); let u16 = new Uint16Array([65535]); let u32 = new Uint32Array([4000000000]); i8[0] + ',' + u16[0] + ',' + u32[0]", "-5,65535,4000000000");
+
             print (@"PJS Regression Suite: $(passed) passed, $(failed) failed\n");
             if (failed == 0) {
                 print ("ALL TESTS PASSED\n");

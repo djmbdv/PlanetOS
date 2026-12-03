@@ -77,24 +77,22 @@ Every runtime helper, opcode, and built-in in `ports/pjs/` should carry an inlin
 - [x] `Promise`, microtask job queue (§8.4, §25.4), `setTimeout` / `clearTimeout`, and `async` / `await` (ES2017)
 
 ### Milestone 4 — Full Compatibility Extensions (§14.4, §15.2, §20.3, §22.2, §24.1, §26) — Core Done
-- [x] Generators (`function*` / `yield`, two-way `.next(val)`)
+- [x] Generators (`function*` / `yield`, `yield*`, `.next(val)`, `.return()`, `.throw()`)
 - [x] ES Modules (`import` / `export` / `export default`)
 - [x] `Date` backed by `GLib.DateTime` (`now`, UTC getters, `toISOString`)
-- [x] `ArrayBuffer`, `DataView`, & `TypedArray` (`Uint8Array`, `Int32Array`, `Float64Array` using `GLib.Math.dbl_bits` / `bits_to_dbl`)
+- [x] `ArrayBuffer`, `DataView`, & `TypedArray` (`Int8Array`, `Uint8Array`, `Uint16Array`, `Int32Array`, `Uint32Array`, `Float64Array` using `GLib.Math.dbl_bits` / `bits_to_dbl`)
 - [x] `Proxy` & `Reflect` (`get`, `set`, `has`, `apply`, `ownKeys`, `construct`)
-- [x] `try / catch / finally`, `delete obj.prop`, `arguments`, getters/setters & `Object.defineProperty`
-- [x] CLI (`--test`, `-e`, `<file.js>`, `--repl` / `-i`) & QEMU regression suite (`55 passed, 0 failed` in `run_tests.sh`)
+- [x] `try / catch / finally`, labeled `break`/`continue`, `delete obj.prop`, `arguments`, getters/setters & `Object.defineProperty` (`writable`/`configurable`)
+- [x] CLI (`--test`, `-e`, `<file.js>`, `--repl` / `-i`) & QEMU regression suite (`59 passed, 0 failed` in `run_tests.sh`)
 
 ---
 
 ## 4. Remaining Gaps for Complete ES7 Compliance
 
 1. **Runtime & Syntax Edge Cases:**
-   - Labeled `break`/`continue`, `var` function-level hoisting, `let`/`const` TDZ runtime checks
-   - Full property descriptor enforcement (`writable`/`configurable` on assignment)
-   - `yield*` delegation, `Generator.prototype.return` / `.throw`
+   - `var` function-level hoisting and `let`/`const` TDZ runtime errors
 2. **Additional Built-in Methods & Diagnostics:**
-   - Remaining TypedArray widths (`Int8`, `Uint16`, `Uint32`, `Float32`)
+   - `Float32Array`
    - `Date.parse()` and local-timezone getters
    - `setInterval` / `clearInterval`
    - `Error.stack` trace capture

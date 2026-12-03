@@ -27,32 +27,73 @@ namespace PJS {
 
         public JSValue () {}
 
+        private static JSValue? _undef;
+        private static JSValue? _null;
+        private static JSValue? _exc;
+        private static JSValue? _true;
+        private static JSValue? _false;
+        private static JSValue[]? _small_ints;
+
         public static JSValue undefined () {
-            var v = new JSValue ();
-            v.tag = JSTag.UNDEFINED;
-            return v;
+            if (_undef == null) {
+                var v = new JSValue ();
+                v.tag = JSTag.UNDEFINED;
+                _undef = v;
+            }
+            return (!) _undef;
         }
 
         public static JSValue null_val () {
-            var v = new JSValue ();
-            v.tag = JSTag.NULL;
-            return v;
+            if (_null == null) {
+                var v = new JSValue ();
+                v.tag = JSTag.NULL;
+                _null = v;
+            }
+            return (!) _null;
         }
 
         public static JSValue exception () {
-            var v = new JSValue ();
-            v.tag = JSTag.EXCEPTION;
-            return v;
+            if (_exc == null) {
+                var v = new JSValue ();
+                v.tag = JSTag.EXCEPTION;
+                _exc = v;
+            }
+            return (!) _exc;
         }
 
         public static JSValue from_bool (bool b) {
-            var v = new JSValue ();
-            v.tag = JSTag.BOOL;
-            v.bool_val = b;
-            return v;
+            if (b) {
+                if (_true == null) {
+                    var v = new JSValue ();
+                    v.tag = JSTag.BOOL;
+                    v.bool_val = true;
+                    _true = v;
+                }
+                return (!) _true;
+            }
+            if (_false == null) {
+                var v = new JSValue ();
+                v.tag = JSTag.BOOL;
+                v.bool_val = false;
+                _false = v;
+            }
+            return (!) _false;
         }
 
         public static JSValue from_int (int32 n) {
+            if (n >= -16 && n <= 255) {
+                if (_small_ints == null) {
+                    var arr = new JSValue[272];
+                    for (int i = 0; i < 272; i++) {
+                        var sv = new JSValue ();
+                        sv.tag = JSTag.INT;
+                        sv.int_val = (int32) (i - 16);
+                        arr[i] = sv;
+                    }
+                    _small_ints = arr;
+                }
+                return ((!) _small_ints)[n + 16];
+            }
             var v = new JSValue ();
             v.tag = JSTag.INT;
             v.int_val = n;

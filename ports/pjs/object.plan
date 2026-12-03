@@ -224,6 +224,7 @@ namespace PJS {
             if (props.contains (atom)) {
                 var slot = props.lookup (atom);
                 if (slot != null) {
+                    if ((((!) slot).flags & (int) JSPropFlags.WRITABLE) == 0) return;
                     ((!) slot).val = val;
                     return;
                 }
@@ -243,6 +244,8 @@ namespace PJS {
 
         public bool delete_own_property (int atom) {
             if (!props.contains (atom)) return true;
+            var slot = props.lookup (atom);
+            if (slot != null && ((((!) slot).flags & (int) JSPropFlags.CONFIGURABLE) == 0)) return false;
             props.remove (atom);
             for (int i = 0; i < prop_count; i++) {
                 if (prop_order[i] == atom) {
@@ -263,7 +266,7 @@ namespace PJS {
             if (class_id == JSClassId.TYPED_ARRAY) {
                 if (atom == atoms.atom_length) return JSValue.from_int (ta_length);
                 if (atom == atoms.intern ("byteLength")) {
-                    int bpe = (ta_kind == 2) ? 8 : ((ta_kind == 1) ? 4 : 1);
+                    int bpe = (ta_kind == 2) ? 8 : ((ta_kind == 1 || ta_kind == 5) ? 4 : ((ta_kind == 4) ? 2 : 1));
                     return JSValue.from_int (ta_length * bpe);
                 }
                 if (atom == atoms.intern ("buffer") && ta_buffer != null) {
@@ -273,7 +276,7 @@ namespace PJS {
             if (class_id == JSClassId.ARRAY_BUFFER && atom == atoms.intern ("byteLength") && buf_data != null) {
                 return JSValue.from_int (((!) buf_data).length);
             }
-            if ((class_id == JSClassId.MAP || class_id == JSClassId.SET) && atom == atoms.intern ("size")) {
+            if ((class_id == JSClassId.MAP || class_id == JSClassId.SET) && atom == atoms.atom_size) {
                 return JSValue.from_int (map_count);
             }
             JSObject? cur = this;

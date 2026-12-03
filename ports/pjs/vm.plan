@@ -91,19 +91,30 @@ namespace PJS {
             return JSValue.from_float (d);
         }
 
+        private static int ta_bpe (int kind) {
+            if (kind == 2) return 8;
+            if (kind == 1 || kind == 5) return 4;
+            if (kind == 4) return 2;
+            return 1;
+        }
+
         public static JSValue ta_get_elem (JSObject obj, int idx) {
             if (idx < 0 || idx >= obj.ta_length || obj.ta_buffer == null) return JSValue.undefined ();
             var buf_obj = (!) obj.ta_buffer;
             if (buf_obj.buf_data == null) return JSValue.undefined ();
             var b = (!) buf_obj.buf_data;
-            int bpe = (obj.ta_kind == 2) ? 8 : ((obj.ta_kind == 1) ? 4 : 1);
+            int bpe = ta_bpe (obj.ta_kind);
             int off = obj.ta_offset + idx * bpe;
             if (off < 0 || off + bpe > b.length) return JSValue.undefined ();
-            if (obj.ta_kind == 0) {
-                return JSValue.from_int ((int) b[off]);
+            if (obj.ta_kind == 0) return JSValue.from_int ((int) b[off]);
+            if (obj.ta_kind == 3) return JSValue.from_int ((int) ((int8) b[off]));
+            if (obj.ta_kind == 4) {
+                uint32 u16 = ((uint32) b[off]) | ((uint32) b[off + 1] << 8);
+                return JSValue.from_int ((int) u16);
             }
-            if (obj.ta_kind == 1) {
+            if (obj.ta_kind == 1 || obj.ta_kind == 5) {
                 uint32 u = ((uint32) b[off]) | ((uint32) b[off + 1] << 8) | ((uint32) b[off + 2] << 16) | ((uint32) b[off + 3] << 24);
+                if (obj.ta_kind == 5) return num_result ((double) u);
                 return JSValue.from_int ((int32) u);
             }
             uint64 bits = 0;
@@ -118,13 +129,17 @@ namespace PJS {
             var buf_obj = (!) obj.ta_buffer;
             if (buf_obj.buf_data == null) return;
             var b = (!) buf_obj.buf_data;
-            int bpe = (obj.ta_kind == 2) ? 8 : ((obj.ta_kind == 1) ? 4 : 1);
+            int bpe = ta_bpe (obj.ta_kind);
             int off = obj.ta_offset + idx * bpe;
             if (off < 0 || off + bpe > b.length) return;
-            if (obj.ta_kind == 0) {
+            if (obj.ta_kind == 0 || obj.ta_kind == 3) {
                 b[off] = (uint8) (val.to_int32 () & 0xFF);
-            } else if (obj.ta_kind == 1) {
-                uint32 u = (uint32) val.to_int32 ();
+            } else if (obj.ta_kind == 4) {
+                uint32 u16 = (uint32) val.to_int32 ();
+                b[off] = (uint8) (u16 & 0xFF);
+                b[off + 1] = (uint8) ((u16 >> 8) & 0xFF);
+            } else if (obj.ta_kind == 1 || obj.ta_kind == 5) {
+                uint32 u = (obj.ta_kind == 5) ? val.to_uint32 () : (uint32) val.to_int32 ();
                 b[off] = (uint8) (u & 0xFF);
                 b[off + 1] = (uint8) ((u >> 8) & 0xFF);
                 b[off + 2] = (uint8) ((u >> 16) & 0xFF);
@@ -319,16 +334,16 @@ namespace PJS {
             return new JSGeneratorState (bc, closure_refs, this_val, args, locals);
         }
 
-        public static JSValue resume_generator (JSContext ctx, JSObject gen_obj, JSValue send_val, out bool is_done) {
+        public static JSValue resume_generator (JSContext ctx, JSObject gen_obj, JSValue send_val, out bool is_done, bool is_throw = false) {
             is_done = true;
             if (gen_obj.gen_state == null) return JSValue.undefined ();
             var st = (!) gen_obj.gen_state;
             if (st.done) return JSValue.undefined ();
-            if (st.pc > 0) {
+            if (st.pc > 0 && !is_throw) {
                 st.stack[st.sp++] = send_val;
             }
             bool yielded = false;
-            var res = run_state (ctx, st, out yielded);
+            var res = run_state (ctx, st, out yielded, is_throw ? send_val : JSValue.undefined (), is_throw);
             is_done = !yielded;
             if (!yielded) st.done = true;
             return res;
@@ -378,17 +393,14 @@ namespace PJS {
                                     out_arr.set_element (out_arr.elem_count, gval);
                                 }
                             } else {
-                                int next_atom = ctx.atoms.intern ("next");
-                                int val_atom = ctx.atoms.intern ("value");
-                                int done_atom = ctx.atoms.intern ("done");
-                                var next_fn = iter_obj.get_property (ctx.atoms, next_atom);
+                                var next_fn = iter_obj.get_property (ctx.atoms, ctx.atoms.atom_next);
                                 while (next_fn.is_object ()) {
                                     var step = call_value (ctx, next_fn, iter_v, new JSValue[0]);
                                     if (step.is_exception ()) return step;
                                     if (!step.is_object ()) break;
                                     var so = (!) step.obj_val;
-                                    if (so.get_property (ctx.atoms, done_atom).to_boolean ()) break;
-                                    out_arr.set_element (out_arr.elem_count, so.get_property (ctx.atoms, val_atom));
+                                    if (so.get_property (ctx.atoms, ctx.atoms.atom_done).to_boolean ()) break;
+                                    out_arr.set_element (out_arr.elem_count, so.get_property (ctx.atoms, ctx.atoms.atom_value));
                                 }
                             }
                         }
@@ -730,7 +742,14 @@ namespace PJS {
                         {
                             var b = stack[--sp];
                             var a = stack[--sp];
-                            if (a.is_string () || b.is_string ()) {
+                            if (a.tag == JSTag.INT && b.tag == JSTag.INT) {
+                                int64 sum = (int64) a.int_val + (int64) b.int_val;
+                                if (sum >= -2147483648 && sum <= 2147483647) {
+                                    stack[sp++] = JSValue.from_int ((int32) sum);
+                                } else {
+                                    stack[sp++] = JSValue.from_float ((double) sum);
+                                }
+                            } else if (a.is_string () || b.is_string ()) {
                                 stack[sp++] = JSValue.from_string (a.to_js_string () + b.to_js_string ());
                             } else {
                                 stack[sp++] = num_result (a.to_number () + b.to_number ());
@@ -741,14 +760,32 @@ namespace PJS {
                         {
                             var b = stack[--sp];
                             var a = stack[--sp];
-                            stack[sp++] = num_result (a.to_number () - b.to_number ());
+                            if (a.tag == JSTag.INT && b.tag == JSTag.INT) {
+                                int64 diff = (int64) a.int_val - (int64) b.int_val;
+                                if (diff >= -2147483648 && diff <= 2147483647) {
+                                    stack[sp++] = JSValue.from_int ((int32) diff);
+                                } else {
+                                    stack[sp++] = JSValue.from_float ((double) diff);
+                                }
+                            } else {
+                                stack[sp++] = num_result (a.to_number () - b.to_number ());
+                            }
                         }
                         break;
                     case OpCode.MUL:
                         {
                             var b = stack[--sp];
                             var a = stack[--sp];
-                            stack[sp++] = num_result (a.to_number () * b.to_number ());
+                            if (a.tag == JSTag.INT && b.tag == JSTag.INT) {
+                                int64 prod = (int64) a.int_val * (int64) b.int_val;
+                                if (prod >= -2147483648 && prod <= 2147483647 && prod != 0) {
+                                    stack[sp++] = JSValue.from_int ((int32) prod);
+                                } else {
+                                    stack[sp++] = num_result ((double) prod);
+                                }
+                            } else {
+                                stack[sp++] = num_result (a.to_number () * b.to_number ());
+                            }
                         }
                         break;
                     case OpCode.DIV:
@@ -865,7 +902,12 @@ namespace PJS {
                             var b = stack[--sp];
                             var a = stack[--sp];
                             bool r = false;
-                            if (a.is_string () && b.is_string ()) {
+                            if (a.tag == JSTag.INT && b.tag == JSTag.INT) {
+                                if (op == OpCode.LT) r = a.int_val < b.int_val;
+                                else if (op == OpCode.LTE) r = a.int_val <= b.int_val;
+                                else if (op == OpCode.GT) r = a.int_val > b.int_val;
+                                else r = a.int_val >= b.int_val;
+                            } else if (a.is_string () && b.is_string ()) {
                                 int cmp = compare_strings (a.str_val, b.str_val);
                                 if (op == OpCode.LT) r = cmp < 0;
                                 else if (op == OpCode.LTE) r = cmp <= 0;

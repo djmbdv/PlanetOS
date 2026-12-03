@@ -21,6 +21,10 @@ namespace PJS {
         public int atom_name = 0;
         public int atom_message = 0;
         public int atom_stack = 0;
+        public int atom_size = 0;
+        public int atom_next = 0;
+        public int atom_value = 0;
+        public int atom_done = 0;
 
         public JSAtomTable () {
             map = new HashTable<string, int> (str_hash, str_equal);
@@ -39,6 +43,10 @@ namespace PJS {
             atom_name = intern ("name");
             atom_message = intern ("message");
             atom_stack = intern ("stack");
+            atom_size = intern ("size");
+            atom_next = intern ("next");
+            atom_value = intern ("value");
+            atom_done = intern ("done");
         }
 
         public int intern (string s) {

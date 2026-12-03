@@ -249,6 +249,8 @@ namespace PJS {
             if (!ev.is_undefined () && !ev.to_boolean ()) flags &= ~((int) JSPropFlags.ENUMERABLE);
             var wv = dobj.get_property (ctx.atoms, ctx.atoms.intern ("writable"));
             if (!wv.is_undefined () && !wv.to_boolean ()) flags &= ~((int) JSPropFlags.WRITABLE);
+            var cv = dobj.get_property (ctx.atoms, ctx.atoms.intern ("configurable"));
+            if (!cv.is_undefined () && !cv.to_boolean ()) flags &= ~((int) JSPropFlags.CONFIGURABLE);
             obj.set_own_property (atom, vv, flags);
             return target;
         }
@@ -1545,6 +1547,9 @@ namespace PJS {
             install_typed_array (ctx, "Uint8Array", 0, ctx.u8_proto);
             install_typed_array (ctx, "Int32Array", 1, ctx.i32_proto);
             install_typed_array (ctx, "Float64Array", 2, ctx.f64_proto);
+            install_typed_array (ctx, "Int8Array", 3, new JSObject (JSClassId.OBJECT, ctx.object_proto));
+            install_typed_array (ctx, "Uint16Array", 4, new JSObject (JSClassId.OBJECT, ctx.object_proto));
+            install_typed_array (ctx, "Uint32Array", 5, new JSObject (JSClassId.OBJECT, ctx.object_proto));
 
             // Reflect & Proxy (§26)
             var refl_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
@@ -1561,6 +1566,8 @@ namespace PJS {
 
             // Generator.prototype (§25.3) & ES Module Loader (§15.2)
             def_fn (ctx, ctx.gen_proto, "next", js_gen_next);
+            def_fn (ctx, ctx.gen_proto, "return", js_gen_return);
+            def_fn (ctx, ctx.gen_proto, "throw", js_gen_throw);
             ctx.module_loader = js_load_module;
 
             // Function constructor (§19.2.1)
@@ -2253,7 +2260,7 @@ namespace PJS {
         }
 
         private static void install_typed_array (JSContext ctx, string name, int kind, JSObject proto) {
-            int bpe = (kind == 2) ? 8 : ((kind == 1) ? 4 : 1);
+            int bpe = (kind == 2) ? 8 : ((kind == 1 || kind == 5) ? 4 : ((kind == 4) ? 2 : 1));
             proto.set_own_property (ctx.atoms.intern ("BYTES_PER_ELEMENT"), JSValue.from_int (bpe), 0);
             def_fn (ctx, proto, "subarray", (c, tv, a) => {
                 if (!tv.is_object () || ((!) tv.obj_val).class_id != JSClassId.TYPED_ARRAY) return JSValue.undefined ();
@@ -2387,8 +2394,33 @@ namespace PJS {
             var val = VM.resume_generator (ctx, (!) this_val.obj_val, arg_at (args, 0), out done);
             if (val.is_exception ()) return val;
             var res = new JSObject (JSClassId.OBJECT, ctx.object_proto);
-            res.set_own_property (ctx.atoms.intern ("value"), val);
-            res.set_own_property (ctx.atoms.intern ("done"), JSValue.from_bool (done));
+            res.set_own_property (ctx.atoms.atom_value, val);
+            res.set_own_property (ctx.atoms.atom_done, JSValue.from_bool (done));
+            return JSValue.from_object (res);
+        }
+
+        private static JSValue js_gen_return (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.GENERATOR) {
+                return ctx.throw_error ("TypeError", "Generator.prototype.return called on non-Generator");
+            }
+            var go = (!) this_val.obj_val;
+            if (go.gen_state != null) ((!) go.gen_state).done = true;
+            var res = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            res.set_own_property (ctx.atoms.atom_value, arg_at (args, 0));
+            res.set_own_property (ctx.atoms.atom_done, JSValue.from_bool (true));
+            return JSValue.from_object (res);
+        }
+
+        private static JSValue js_gen_throw (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.GENERATOR) {
+                return ctx.throw_error ("TypeError", "Generator.prototype.throw called on non-Generator");
+            }
+            bool done = false;
+            var val = VM.resume_generator (ctx, (!) this_val.obj_val, arg_at (args, 0), out done, true);
+            if (val.is_exception ()) return val;
+            var res = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            res.set_own_property (ctx.atoms.atom_value, val);
+            res.set_own_property (ctx.atoms.atom_done, JSValue.from_bool (done));
             return JSValue.from_object (res);
         }
 

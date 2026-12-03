@@ -27,8 +27,12 @@ namespace PJS {
         public int[] cont_patches;
         public int cont_count = 0;
         public int continue_pc = -1;
+        public string label = "";
+        public LoopCtx? parent = null;
 
-        public LoopCtx () {
+        public LoopCtx (string label = "", LoopCtx? parent = null) {
+            this.label = label;
+            this.parent = parent;
             break_patches = new int[16];
             cont_patches = new int[16];
         }
@@ -148,6 +152,7 @@ namespace PJS {
         private Token next_tok;
         private FuncCompiler fc;
         private JSObject? module_exports = null;
+        private string pending_label = "";
         public string error_msg = "";
         public bool has_error = false;
 
@@ -279,6 +284,14 @@ namespace PJS {
 
         private bool parse_statement (bool keep_expr_val = false) {
             if (has_error) return false;
+            if (cur.kind == TokKind.IDENT && next_tok.kind == TokKind.COLON) {
+                pending_label = cur.text;
+                advance (); // label
+                advance (); // ':'
+                bool r = parse_statement (keep_expr_val);
+                pending_label = "";
+                return r;
+            }
             if (cur.kind == TokKind.IDENT && cur.text == "async" && next_tok.kind == TokKind.KW_FUNCTION) {
                 advance ();
                 parse_function_decl (true);
@@ -324,22 +337,38 @@ namespace PJS {
                     parse_switch ();
                     return false;
                 case TokKind.KW_BREAK:
-                    advance ();
-                    if (fc.current_loop == null) {
-                        fail ("Illegal break statement");
-                    } else {
-                        ((!) fc.current_loop).add_break (emit_jump (OpCode.JUMP));
+                    {
+                        advance ();
+                        string lbl = "";
+                        if (cur.kind == TokKind.IDENT && !cur.had_newline_before) {
+                            lbl = cur.text;
+                            advance ();
+                        }
+                        LoopCtx? target = find_loop (lbl);
+                        if (target == null) {
+                            fail ("Illegal break statement");
+                        } else {
+                            ((!) target).add_break (emit_jump (OpCode.JUMP));
+                        }
+                        consume_semi ();
                     }
-                    consume_semi ();
                     return false;
                 case TokKind.KW_CONTINUE:
-                    advance ();
-                    if (fc.current_loop == null) {
-                        fail ("Illegal continue statement");
-                    } else {
-                        ((!) fc.current_loop).add_cont (emit_jump (OpCode.JUMP));
+                    {
+                        advance ();
+                        string lbl = "";
+                        if (cur.kind == TokKind.IDENT && !cur.had_newline_before) {
+                            lbl = cur.text;
+                            advance ();
+                        }
+                        LoopCtx? target = find_loop (lbl);
+                        if (target == null) {
+                            fail ("Illegal continue statement");
+                        } else {
+                            ((!) target).add_cont (emit_jump (OpCode.JUMP));
+                        }
+                        consume_semi ();
                     }
-                    consume_semi ();
                     return false;
                 case TokKind.KW_RETURN:
                     advance ();
@@ -914,6 +943,24 @@ namespace PJS {
             }
         }
 
+        private LoopCtx? find_loop (string lbl) {
+            if (lbl.length == 0) return fc.current_loop;
+            LoopCtx? cur_l = fc.current_loop;
+            while (cur_l != null) {
+                if (((!) cur_l).label == lbl) return cur_l;
+                cur_l = ((!) cur_l).parent;
+            }
+            return null;
+        }
+
+        private LoopCtx push_loop_ctx () {
+            string lbl = pending_label;
+            pending_label = "";
+            var lc = new LoopCtx (lbl, fc.current_loop);
+            fc.current_loop = lc;
+            return lc;
+        }
+
         private void patch_loop (LoopCtx lc, int cont_target, int break_target) {
             for (int i = 0; i < lc.cont_count; i++) {
                 patch_jump (lc.cont_patches[i], cont_target);
@@ -926,8 +973,7 @@ namespace PJS {
         private void parse_while () {
             advance (); // 'while'
             var saved_loop = fc.current_loop;
-            var lc = new LoopCtx ();
-            fc.current_loop = lc;
+            var lc = push_loop_ctx ();
 
             int start_pc = fc.bc.code_len;
             expect (TokKind.LPAREN, "Expected '('");
@@ -947,8 +993,7 @@ namespace PJS {
         private void parse_do_while () {
             advance (); // 'do'
             var saved_loop = fc.current_loop;
-            var lc = new LoopCtx ();
-            fc.current_loop = lc;
+            var lc = push_loop_ctx ();
 
             int start_pc = fc.bc.code_len;
             parse_statement (false);
@@ -1087,8 +1132,7 @@ namespace PJS {
             }
 
             var saved_loop = fc.current_loop;
-            var lc = new LoopCtx ();
-            fc.current_loop = lc;
+            var lc = push_loop_ctx ();
 
             // Condition
             int cond_pc = fc.bc.code_len;
@@ -1137,8 +1181,7 @@ namespace PJS {
             fc.bc.emit_op (OpCode.POP);
 
             var saved_loop = fc.current_loop;
-            var lc = new LoopCtx ();
-            fc.current_loop = lc;
+            var lc = push_loop_ctx ();
 
             int prev_test_fail = -1;
             int prev_body_fallthrough = -1;
@@ -1364,8 +1407,51 @@ namespace PJS {
                 lex.pos = s_pos; lex.line = s_line; lex.col = s_col;
                 cur = s_cur; next_tok = s_next;
             }
-            // Yield expression (ES7 §14.4)
+            // Yield / yield* expression (ES7 §14.4)
             if (match (TokKind.KW_YIELD)) {
+                if (match (TokKind.STAR)) {
+                    parse_assign ();
+                    fc.bc.emit_op (OpCode.ITER_VALUES);
+                    int yarr = fc.declare_var (ctx.atoms.intern (@"__ya_$(fc.bc.code_len)"), false, false);
+                    fc.bc.emit_op (OpCode.SET_LOCAL);
+                    fc.bc.emit_u16 ((uint16) yarr);
+                    fc.bc.emit_op (OpCode.POP);
+                    int yidx = fc.declare_var (ctx.atoms.intern (@"__yi_$(fc.bc.code_len)"), false, false);
+                    fc.bc.emit_op (OpCode.PUSH_INT);
+                    fc.bc.emit_i32 (0);
+                    fc.bc.emit_op (OpCode.SET_LOCAL);
+                    fc.bc.emit_u16 ((uint16) yidx);
+                    fc.bc.emit_op (OpCode.POP);
+                    int cond_pc = fc.bc.code_len;
+                    fc.bc.emit_op (OpCode.GET_LOCAL);
+                    fc.bc.emit_u16 ((uint16) yidx);
+                    fc.bc.emit_op (OpCode.GET_LOCAL);
+                    fc.bc.emit_u16 ((uint16) yarr);
+                    fc.bc.emit_op (OpCode.GET_PROP);
+                    fc.bc.emit_i32 ((int32) ctx.atoms.atom_length);
+                    fc.bc.emit_op (OpCode.LT);
+                    int j_end = emit_jump (OpCode.JUMP_IF_FALSE);
+                    fc.bc.emit_op (OpCode.GET_LOCAL);
+                    fc.bc.emit_u16 ((uint16) yarr);
+                    fc.bc.emit_op (OpCode.GET_LOCAL);
+                    fc.bc.emit_u16 ((uint16) yidx);
+                    fc.bc.emit_op (OpCode.GET_ELEM);
+                    fc.bc.emit_op (OpCode.YIELD);
+                    fc.bc.emit_op (OpCode.POP);
+                    fc.bc.emit_op (OpCode.GET_LOCAL);
+                    fc.bc.emit_u16 ((uint16) yidx);
+                    fc.bc.emit_op (OpCode.PUSH_INT);
+                    fc.bc.emit_i32 (1);
+                    fc.bc.emit_op (OpCode.ADD);
+                    fc.bc.emit_op (OpCode.SET_LOCAL);
+                    fc.bc.emit_u16 ((uint16) yidx);
+                    fc.bc.emit_op (OpCode.POP);
+                    int j_loop = emit_jump (OpCode.JUMP);
+                    patch_jump (j_loop, cond_pc);
+                    patch_jump (j_end);
+                    fc.bc.emit_op (OpCode.PUSH_UNDEF);
+                    return;
+                }
                 if (cur.kind == TokKind.SEMI || cur.kind == TokKind.RBRACE || cur.kind == TokKind.EOF || cur.had_newline_before) {
                     fc.bc.emit_op (OpCode.PUSH_UNDEF);
                 } else {
