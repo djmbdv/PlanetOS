@@ -1157,17 +1157,31 @@ namespace Cairo {
                                 }
                             }
                         }
-                    } else {
+                    } else if (src_a > 0) {
+                        int col = (src_a << 24) | (src_r << 16) | (src_g << 8) | src_b;
+                        int mx0 = px + r;
+                        int mx1 = px + pw - r;
+                        if (mx0 < x0) mx0 = x0;
+                        if (mx1 > x1) mx1 = x1;
                         for (int y = y0; y < y1; y++) {
                             int dy = 0;
                             if (y < py + r) dy = (py + r) - y;
                             else if (y >= py + ph - r) dy = y - (py + ph - r - 1);
-                            for (int x = x0; x < x1; x++) {
-                                int dx = 0;
-                                if (x < px + r) dx = (px + r) - x;
-                                else if (x >= px + pw - r) dx = x - (px + pw - r - 1);
-                                if (dx == 0 || dy == 0 || (dx * dx + dy * dy <= r2))
-                                    put_px (x, y);
+                            if (dy == 0) {
+                                __c_blend_fill32 (surf.buf_addr + (y * surf.width + x0) * 4, col, x1 - x0);
+                            } else {
+                                if (mx1 > mx0)
+                                    __c_blend_fill32 (surf.buf_addr + (y * surf.width + mx0) * 4, col, mx1 - mx0);
+                                for (int x = x0; x < mx0; x++) {
+                                    int dx = (px + r) - x;
+                                    if (dx * dx + dy * dy <= r2)
+                                        put_px (x, y);
+                                }
+                                for (int x = mx1; x < x1; x++) {
+                                    int dx = x - (px + pw - r - 1);
+                                    if (dx * dx + dy * dy <= r2)
+                                        put_px (x, y);
+                                }
                             }
                         }
                     }

@@ -171,6 +171,12 @@ namespace Schrift {
         public int units_per_em = 0;
         public int loca_format = 0;
         public int num_long_hmtx = 0;
+        public int tbl_hhea = -1;
+        public int tbl_cmap = -1;
+        public int tbl_hmtx = -1;
+        public int tbl_loca = -1;
+        public int tbl_glyf = -1;
+        public int tbl_kern = -1;
 
         public static SftFont? load_mem (uint8[] data, int len = -1) {
             int n = (len >= 0 && len <= data.length) ? len : data.length;
@@ -264,6 +270,12 @@ namespace Schrift {
             if (hhea < 0 || !is_safe_offset (hhea, 36))
                 return false;
             num_long_hmtx = getu16 (hhea + 34);
+            tbl_hhea = hhea;
+            tbl_cmap = gettable ("cmap");
+            tbl_hmtx = gettable ("hmtx");
+            tbl_loca = gettable ("loca");
+            tbl_glyf = gettable ("glyf");
+            tbl_kern = gettable ("kern");
             return true;
         }
     }
@@ -307,7 +319,7 @@ namespace Schrift {
             if (font == null)
                 return -1;
             var f = (SftFont) font;
-            int hhea = f.gettable ("hhea");
+            int hhea = f.tbl_hhea;
             if (hhea < 0 || !f.is_safe_offset (hhea, 36))
                 return -1;
             double factor = y_scale / (double) f.units_per_em;
@@ -409,7 +421,7 @@ namespace Schrift {
             if (font == null)
                 return -1;
             var f = (SftFont) font;
-            int cmap = f.gettable ("cmap");
+            int cmap = f.tbl_cmap;
             if (cmap < 0 || !f.is_safe_offset (cmap, 4))
                 return -1;
             int num_entries = f.getu16 (cmap + 2);
@@ -448,7 +460,7 @@ namespace Schrift {
         }
 
         private static (int, int) hor_metrics! (SftFont f, int glyph) {
-            int hmtx = f.gettable ("hmtx");
+            int hmtx = f.tbl_hmtx;
             if (hmtx < 0)
                 throws -1;
             if (glyph < f.num_long_hmtx) {
@@ -472,8 +484,8 @@ namespace Schrift {
         }
 
         private static int outline_offset! (SftFont f, int glyph) {
-            int loca = f.gettable ("loca");
-            int glyf = f.gettable ("glyf");
+            int loca = f.tbl_loca;
+            int glyf = f.tbl_glyf;
             if (loca < 0 || glyf < 0)
                 throws -1;
             int cur_off = 0;
@@ -553,7 +565,7 @@ namespace Schrift {
             if (font == null)
                 return -1;
             var f = (SftFont) font;
-            int offset = f.gettable ("kern");
+            int offset = f.tbl_kern;
             if (offset < 0)
                 return 0;
             if (!f.is_safe_offset (offset, 4))

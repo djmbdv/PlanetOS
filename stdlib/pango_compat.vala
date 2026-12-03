@@ -117,8 +117,8 @@ namespace Pango {
     }
 
     public class FontSlot : Object {
-        public const int CACHE_CAP = 1024;
-        public const int HTAB_SIZE = 2048;
+        public const int CACHE_CAP = 4096;
+        public const int HTAB_SIZE = 8192;
         public SftFont? font = null;
         public GenericArray<GlyphEntry>? cache = null;
         public int16[]? htab = null;
@@ -589,27 +589,36 @@ namespace Pango {
             return 7 * scale ();
         }
 
+        private bool dirty = true;
+
+        private void ensure_reflow () {
+            if (dirty) {
+                dirty = false;
+                reflow ();
+            }
+        }
+
         public int spacing_px () { return spacing; }
-        public int line_count () { return nlines; }
+        public int line_count () { ensure_reflow (); return nlines; }
         public string text_body () { return text; }
         public string current_text () { return text; }
         public int current_width () { return wrap_width; }
-        public int line_start_of (int i) { return (i >= 0 && i < nlines) ? starts[i] : 0; }
-        public int line_length_of (int i) { return (i >= 0 && i < nlines) ? lens[i] : 0; }
-        public int line_chars_of (int i) { return (i >= 0 && i < nlines) ? fitting[i] : 0; }
-        public int line_bytes_of (int i) { return (i >= 0 && i < nlines) ? fitting_bytes[i] : 0; }
-        public int line_width_of (int i) { return (i >= 0 && i < nlines) ? line_w[i] : 0; }
-        public bool line_truncated (int i) { return (i >= 0 && i < nlines) ? (trunc[i] != 0) : false; }
+        public int line_start_of (int i) { ensure_reflow (); return (i >= 0 && i < nlines) ? starts[i] : 0; }
+        public int line_length_of (int i) { ensure_reflow (); return (i >= 0 && i < nlines) ? lens[i] : 0; }
+        public int line_chars_of (int i) { ensure_reflow (); return (i >= 0 && i < nlines) ? fitting[i] : 0; }
+        public int line_bytes_of (int i) { ensure_reflow (); return (i >= 0 && i < nlines) ? fitting_bytes[i] : 0; }
+        public int line_width_of (int i) { ensure_reflow (); return (i >= 0 && i < nlines) ? line_w[i] : 0; }
+        public bool line_truncated (int i) { ensure_reflow (); return (i >= 0 && i < nlines) ? (trunc[i] != 0) : false; }
         public Alignment alignment_mode () { return alignment; }
         public EllipsizeMode ellipsize_mode () { return ellipsize; }
         public FontDescription font () { return desc; }
 
         public void set_text (string t) {
             string nt = (t != null) ? t : "";
-            if (nt == text && nlines > 0)
+            if (nt == text && !dirty && nlines > 0)
                 return;
             text = nt;
-            reflow ();
+            dirty = true;
         }
 
         public void set_font_description (FontDescription d) {
@@ -618,21 +627,21 @@ namespace Pango {
             if (desc.equals (d))
                 return;
             desc = d.copy ();
-            reflow ();
+            dirty = true;
         }
 
         public void set_width (int px) {
             if (wrap_width == px)
                 return;
             wrap_width = px;
-            reflow ();
+            dirty = true;
         }
 
         public void set_ellipsize (EllipsizeMode mode) {
             if (ellipsize == mode)
                 return;
             ellipsize = mode;
-            reflow ();
+            dirty = true;
         }
 
         public void set_alignment (Alignment a) {
@@ -644,10 +653,12 @@ namespace Pango {
         }
 
         public int pixel_width () {
+            ensure_reflow ();
             return max_line_w;
         }
 
         public int pixel_height () {
+            ensure_reflow ();
             if (nlines <= 0)
                 return 0;
             return nlines * line_height () + (nlines - 1) * spacing;
