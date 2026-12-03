@@ -1875,6 +1875,7 @@ namespace Wm {
         // this entry point so both observe exactly the same protocol.
         public void poll_ext () {
             poll_ext_surfaces ();
+            upload_ext_textures ();
             reap_shared_surfaces ();
             reap_retired ();
         }
@@ -2499,10 +2500,46 @@ namespace Wm {
         // paints, the Spv.Module with the fragment pipeline, and the per-frame
         // window geometry/damage the scene is rebuilt from.
         public bool select_backend (int id) {
-            if (id != BACKEND_CAIRO)
-                return false;
-            backend_id = id;
-            return true;
+            if (id == BACKEND_CAIRO) {
+                backend_id = id;
+                return true;
+            }
+            if (id == BACKEND_VULKAN && gsk_renderer is VulkanRenderer) {
+                var vr = (VulkanRenderer) gsk_renderer;
+                if (vr.vk != null && vr.vk.using_hw_venus) {
+                    backend_id = id;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public void upload_ext_textures () {
+            if (backend_id != BACKEND_VULKAN || !(gsk_renderer is VulkanRenderer))
+                return;
+            var vr = (VulkanRenderer) gsk_renderer;
+            if (vr.vk == null || !vr.vk.using_hw_venus)
+                return;
+            for (int i = 0; i < wins.length; i++) {
+                var w = wins[i];
+                if (!w.alive || w.kind != Kind.EXT || w.ext_shm_surf == null)
+                    continue;
+                var s = (!) w.ext_shm_surf;
+                if (w.vk_img_id <= 0 || w.vk_tex_w != s.width || w.vk_tex_h != s.height) {
+                    int vid = 0;
+                    int sid = 0;
+                    w.vk_img_id = vr.vk.create_texture_2d (s.width, s.height, out vid, out sid);
+                    w.vk_view_id = vid;
+                    w.vk_sampler_id = sid;
+                    w.vk_tex_w = s.width;
+                    w.vk_tex_h = s.height;
+                    w.vk_uploaded_seq = -1;
+                }
+                if (w.vk_img_id > 0 && w.vk_uploaded_seq != w.ext_seq) {
+                    if (vr.vk.upload_surface (w.vk_img_id, s.buf_addr, s.width, s.height))
+                        w.vk_uploaded_seq = w.ext_seq;
+                }
+            }
         }
 
         public bool load_shader (string path) {

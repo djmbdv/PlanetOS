@@ -34,6 +34,34 @@ namespace Gsk {
         }
     }
 
+    public class TextureNode : RenderNode {
+        public Rect bounds;
+        public ImageSurface? surface;
+        public double opacity;
+        public int vk_img_id = 0;
+        public int vk_view_id = 0;
+        public int vk_sampler_id = 0;
+
+        public TextureNode (Rect rect, ImageSurface? surf, double alpha = 1.0) {
+            bounds = rect;
+            surface = surf;
+            opacity = (alpha < 0.0) ? 0.0 : ((alpha > 1.0) ? 1.0 : alpha);
+        }
+
+        public override void draw_cairo (Context cr) {
+            if (bounds == null || bounds.is_empty () || surface == null || !surface.is_valid () || opacity <= 0.0)
+                return;
+            int w = (int) bounds.w;
+            int h = (int) bounds.h;
+            if (opacity >= 1.0) {
+                cr.blit_surface ((!) surface, (int) bounds.x, (int) bounds.y, w, h);
+            } else {
+                int a8 = (int) (opacity * 255.0 + 0.5);
+                cr.blit_surface_alpha ((!) surface, 0, 0, (int) bounds.x, (int) bounds.y, w, h, a8);
+            }
+        }
+    }
+
     public class RoundedRectNode : RenderNode {
         public RoundedRect rect;
         public double r;

@@ -78,6 +78,7 @@ namespace Venus {
     public const int VK_CMD_END_COMMAND_BUFFER         = 50;
     public const int VK_CMD_QUEUE_SUBMIT               = 55;
     public const int VK_CMD_BIND_PIPELINE              = 83;
+    public const int VK_CMD_BIND_DESCRIPTOR_SETS       = 84;
     public const int VK_CMD_SET_SCISSOR                = 85;
     public const int VK_CMD_PUSH_CONSTANTS             = 91;
     public const int VK_CMD_DRAW                       = 92;
@@ -278,6 +279,15 @@ namespace Venus {
             write_u32 (w);
             write_u32 (h);
             write_u32 (rgba);
+        }
+
+        public void encode_bind_descriptor_set (int cmd_buf_id, int pipe_layout_id, int view_id, int sampler_id) {
+            encode_header (VK_CMD_BIND_DESCRIPTOR_SETS, 0);
+            write_u64 (cmd_buf_id);
+            write_u32 (0); // VK_PIPELINE_BIND_POINT_GRAPHICS
+            write_u64 (pipe_layout_id);
+            write_u64 (view_id);
+            write_u64 (sampler_id);
         }
 
         public static int f32_bits (double v) {
@@ -536,6 +546,17 @@ namespace Venus {
             if (!using_hw_venus)
                 return false;
             enc.encode_set_scissor (1, clip_x, clip_y, clip_w, clip_h);
+            enc.encode_push_quad (1, pipeline_id, x, y, w, h, rgba);
+            enc.encode_draw (1, pipeline_id, 6, 1);
+            return true;
+        }
+
+        public bool draw_textured_quad (int pipeline_id, int view_id, int sampler_id, int x, int y, int w, int h, int alpha_u8) {
+            if (!using_hw_venus)
+                return false;
+            int rgba = (alpha_u8 << 24) | 0xFFFFFF;
+            enc.encode_set_scissor (1, x, y, w, h);
+            enc.encode_bind_descriptor_set (1, pipeline_id, view_id, sampler_id);
             enc.encode_push_quad (1, pipeline_id, x, y, w, h, rgba);
             enc.encode_draw (1, pipeline_id, 6, 1);
             return true;

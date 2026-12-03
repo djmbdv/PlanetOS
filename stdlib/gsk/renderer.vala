@@ -78,6 +78,25 @@ namespace Gsk {
                 }
                 return;
             }
+            if (node is TextureNode) {
+                var tn = (TextureNode) node;
+                if (cached_pipe_id > 0 && tn.bounds != null && tn.surface != null && tn.surface.is_valid ()) {
+                    if (tn.vk_img_id <= 0) {
+                        int vid = 0;
+                        int sid = 0;
+                        tn.vk_img_id = vk.create_texture_2d (tn.surface.width, tn.surface.height, out vid, out sid);
+                        tn.vk_view_id = vid;
+                        tn.vk_sampler_id = sid;
+                    }
+                    if (tn.vk_img_id > 0 && vk.upload_surface (tn.vk_img_id, tn.surface.buf_addr, tn.surface.width, tn.surface.height)) {
+                        int a8 = (int) (tn.opacity * 255.0 + 0.5);
+                        vk.draw_textured_quad (cached_pipe_id, tn.vk_view_id, tn.vk_sampler_id,
+                                               (int) tn.bounds.x, (int) tn.bounds.y,
+                                               (int) tn.bounds.w, (int) tn.bounds.h, a8);
+                    }
+                }
+                return;
+            }
             if (node is ColorNode) {
                 var col = (ColorNode) node;
                 if (cached_pipe_id > 0 && col.bounds != null) {

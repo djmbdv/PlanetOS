@@ -121,6 +121,7 @@ run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/user/banner.vala" -o "
 run_job "$PLANC" $OPT --target=planetos --nostdlib --image-base=0x1C00000 "$ROOT/stdlib/planet_math_kernels.vala" "$ROOT/user/mathlib.plan" -o "$OUT/mathlib.dlib"
 run_job "$PLANC" --target=spirv "$ROOT/user/frag_planet.vala" -o "$OUT/frag.spv"
 run_job "$PLANC" --target=spirv "$ROOT/user/frag_pattern.vala" -o "$OUT/frag_pattern.spv"
+run_job "$PLANC" --target=spirv "$ROOT/user/quad_tex.vala" -o "$OUT/quad_tex.spv"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/user/pluto.vala" -o "$OUT/pluto.elf"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/user/jsmn_demo.vala" "$ROOT/tools/c2plan_rt.plan" -o "$OUT/jsmn_demo.elf"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/planc/src/buffer.vala" "$ROOT/planc/src/host_planetos.vala" \
@@ -280,6 +281,7 @@ python3 "$ROOT/tools/mkdisk.py" "$OUT/disk.img" \
     --lib "$LIBDIR/soup/soup.dlib" --lib "$LIBDIR/soup/soup.hlib" \
     --lib "$LIBDIR/pjs/pjs.dlib" --lib "$LIBDIR/pjs/pjs.hlib" \
     --lib "$LIBDIR/pweb/pweb.dlib" --lib "$LIBDIR/pweb/pweb.hlib" \
+    --add "quad_tex.spv=$OUT/quad_tex.spv" \
     ${MK_ADD+"${MK_ADD[@]}"}
 
 # --headless forces the serial-only mode; --display forces a window. Without a

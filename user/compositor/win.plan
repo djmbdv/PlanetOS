@@ -90,6 +90,13 @@ namespace Wm {
         public int ext_last_dh = 0;
         public int ext_seq = 0;
         public int ext_tid = -1;
+        // GPU texture cache handles for Venus/Vulkan compositing.
+        public int vk_img_id = 0;
+        public int vk_view_id = 0;
+        public int vk_sampler_id = 0;
+        public int vk_uploaded_seq = 0;
+        public int vk_tex_w = 0;
+        public int vk_tex_h = 0;
         // Surfaces this window was given after the first one (a maximize, a
         // restore or a negotiated resize), exposed for the tests.
         public int ext_confs = 0;
