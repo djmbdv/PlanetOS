@@ -17,6 +17,7 @@ if pid == 0:
 
 buf = b""
 sent_cmd = False
+sent_t262 = False
 sent_exit = False
 cmd_time = 0.0
 start = time.time()
@@ -38,11 +39,16 @@ while time.time() - start < 60:
             os.write(fd, b"pjs.elf --test\n")
             sent_cmd = True
             cmd_time = time.time()
-        elif sent_cmd and not sent_exit and (b"PJS Regression Suite:" in buf or time.time() - cmd_time > 10):
+        elif sent_cmd and not sent_t262 and b"PJS Regression Suite:" in buf:
+            time.sleep(0.3)
+            os.write(fd, b"pjs.elf --test262\n")
+            sent_t262 = True
+            cmd_time = time.time()
+        elif sent_t262 and not sent_exit and (b"Test262 ES7 Conformance Suite:" in buf or time.time() - cmd_time > 10):
             time.sleep(0.5)
             os.write(fd, b"exit\n")
             sent_exit = True
-    elif sent_cmd and not sent_exit and time.time() - cmd_time > 10:
+    elif sent_cmd and not sent_exit and time.time() - cmd_time > 15:
         os.write(fd, b"exit\n")
         sent_exit = True
 
@@ -50,7 +56,7 @@ os.close(fd)
 _, status = os.waitpid(pid, 0)
 
 text = buf.decode("utf-8", errors="replace")
-if "ALL TESTS PASSED" not in text:
-    sys.stderr.write("\nERROR: PJS regression suite did not report ALL TESTS PASSED.\n")
+if "ALL TESTS PASSED" not in text or "ALL TEST262 PASSED" not in text:
+    sys.stderr.write("\nERROR: PJS regression or test262 suite did not pass.\n")
     sys.exit(1)
 PY

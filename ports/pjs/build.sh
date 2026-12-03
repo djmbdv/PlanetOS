@@ -19,6 +19,7 @@ OUT="${PLANETOS_OUT:-/tmp/planetos-qemu}"
     "$PORT/compiler.plan" \
     "$PORT/builtins.plan" \
     "$PORT/tests.plan" \
+    "$PORT/test262.plan" \
     "$PORT/main.plan" \
     -o "$OUT/pjs.elf" "$@"
 

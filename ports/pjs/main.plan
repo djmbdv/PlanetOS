@@ -21,6 +21,9 @@ namespace PJS {
         if (args.length >= 2 && args[1] == "--test") {
             return TestSuite.run_all ();
         }
+        if (args.length >= 2 && args[1] == "--test262") {
+            return Test262Suite.run_all ();
+        }
 
         var ctx = new JSContext ();
         Builtins.install (ctx);

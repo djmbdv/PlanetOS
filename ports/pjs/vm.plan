@@ -807,7 +807,19 @@ namespace PJS {
                         {
                             var b = stack[--sp];
                             var a = stack[--sp];
-                            stack[sp++] = num_result (Math.pow (a.to_number (), b.to_number ()));
+                            if (b.tag == JSTag.INT && b.int_val >= 0 && b.int_val <= 64) {
+                                double base_d = a.to_number ();
+                                double acc = 1.0;
+                                int e = b.int_val;
+                                while (e > 0) {
+                                    if ((e & 1) != 0) acc *= base_d;
+                                    base_d *= base_d;
+                                    e >>= 1;
+                                }
+                                stack[sp++] = num_result (acc);
+                            } else {
+                                stack[sp++] = num_result (Math.pow (a.to_number (), b.to_number ()));
+                            }
                         }
                         break;
                     case OpCode.NEG:

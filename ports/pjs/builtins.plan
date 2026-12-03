@@ -448,7 +448,21 @@ namespace PJS {
             return JSValue.from_double (Math.sqrt (arg_at (args, 0).to_number ()));
         }
         private static JSValue js_math_pow (JSContext ctx, JSValue this_val, JSValue[] args) {
-            return JSValue.from_double (Math.pow (arg_at (args, 0).to_number (), arg_at (args, 1).to_number ()));
+            double x = arg_at (args, 0).to_number ();
+            double y = arg_at (args, 1).to_number ();
+            int iy = (int) y;
+            if ((double) iy == y && iy >= 0 && iy <= 64) {
+                double acc = 1.0;
+                double bx = x;
+                int e = iy;
+                while (e > 0) {
+                    if ((e & 1) != 0) acc *= bx;
+                    bx *= bx;
+                    e >>= 1;
+                }
+                return JSValue.from_double (acc);
+            }
+            return JSValue.from_double (Math.pow (x, y));
         }
         private static JSValue js_math_sin (JSContext ctx, JSValue this_val, JSValue[] args) {
             return JSValue.from_double (Math.sin (arg_at (args, 0).to_number ()));
@@ -1366,6 +1380,7 @@ namespace PJS {
             def_fn (ctx, obj_ctor, "getPrototypeOf", js_object_get_proto);
             def_fn (ctx, obj_ctor, "setPrototypeOf", js_object_set_proto);
             def_fn (ctx, obj_ctor, "defineProperty", js_object_define_prop);
+            def_fn (ctx, obj_ctor, "is", (c, tv, a) => JSValue.from_bool (JSValue.same_value (Builtins.arg_at (a, 0), Builtins.arg_at (a, 1), false)));
             ctx.global_obj.set_own_property (ctx.atoms.intern ("Object"), JSValue.from_object (obj_ctor));
 
             // Function.prototype

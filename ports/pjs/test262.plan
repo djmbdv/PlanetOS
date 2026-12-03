@@ -1,0 +1,315 @@
+// PlanetOS JS Engine (PJS) - TC39 Test262 Harness & ES7 Conformance Suite
+// Models official tc39/test262 sta.js + assert.js + $DONE async protocol.
+
+using GLib;
+
+namespace PJS {
+
+    public sealed class Test262Suite : Object {
+
+        private static int passed = 0;
+        private static int failed = 0;
+
+        private const string HARNESS_JS = """
+            function Test262Error(message) {
+                this.name = 'Test262Error';
+                this.message = message || '';
+            }
+            Test262Error.prototype = Object.create(Error.prototype);
+            Test262Error.prototype.toString = function() {
+                return 'Test262Error: ' + this.message;
+            };
+
+            function $DONOTEVALUATE() {
+                throw new Test262Error('Test262: This statement should not be evaluated.');
+            }
+
+            function assert(mustBeTrue, message) {
+                if (mustBeTrue === true) return;
+                throw new Test262Error(message || ('Expected true but got ' + String(mustBeTrue)));
+            }
+
+            assert.sameValue = function(actual, expected, message) {
+                if (Object.is(actual, expected)) return;
+                throw new Test262Error((message ? message + ': ' : '') + 'Expected SameValue(' + String(actual) + ', ' + String(expected) + ')');
+            };
+
+            assert.notSameValue = function(actual, unexpected, message) {
+                if (!Object.is(actual, unexpected)) return;
+                throw new Test262Error((message ? message + ': ' : '') + 'Expected not SameValue(' + String(actual) + ', ' + String(unexpected) + ')');
+            };
+
+            assert.throws = function(expectedErrorConstructor, func, message) {
+                if (typeof func !== 'function') {
+                    throw new Test262Error('assert.throws requires a function');
+                }
+                let threw = false;
+                let caught = undefined;
+                try {
+                    func();
+                } catch (e) {
+                    threw = true;
+                    caught = e;
+                }
+                if (!threw) {
+                    throw new Test262Error((message ? message + ': ' : '') + 'Expected error to be thrown');
+                }
+                if (expectedErrorConstructor && expectedErrorConstructor.name && caught && caught.name) {
+                    if (caught.name !== expectedErrorConstructor.name) {
+                        throw new Test262Error((message ? message + ': ' : '') + 'Expected ' + expectedErrorConstructor.name + ' but got ' + caught.name);
+                    }
+                }
+            };
+
+            assert.compareArray = function(actual, expected, message) {
+                if (!Array.isArray(actual) || !Array.isArray(expected)) {
+                    throw new Test262Error('assert.compareArray requires Arrays');
+                }
+                if (actual.length !== expected.length) {
+                    throw new Test262Error((message ? message + ': ' : '') + 'Array length mismatch: ' + actual.length + ' vs ' + expected.length);
+                }
+                for (let i = 0; i < actual.length; i++) {
+                    if (!Object.is(actual[i], expected[i])) {
+                        throw new Test262Error((message ? message + ': ' : '') + 'Element ' + i + ' mismatch');
+                    }
+                }
+            };
+        """;
+
+        private static bool run_source (JSContext ctx, string src) {
+            var comp = new Compiler (ctx, src);
+            var bc = comp.compile_program ();
+            if (bc == null) return false;
+            var res = VM.exec_bytecode (ctx, (!) bc, null, JSValue.from_object (ctx.global_obj), new JSValue[0]);
+            return !res.is_exception ();
+        }
+
+        private static string format_exc (JSContext ctx) {
+            var ex = ctx.current_exception;
+            if (ex.is_object ()) {
+                var eo = (!) ex.obj_val;
+                var en = eo.get_property (ctx.atoms, ctx.atoms.atom_name);
+                var em = eo.get_property (ctx.atoms, ctx.atoms.atom_message);
+                if (!en.is_undefined () || !em.is_undefined ()) {
+                    return @"$(en.to_js_string ()): $(em.to_js_string ())";
+                }
+            }
+            return ex.to_js_string ();
+        }
+
+        private static void t262 (string id, string code, string? expected_negative = null, bool is_async = false) {
+            var ctx = new JSContext ();
+            Builtins.install (ctx);
+            if (!run_source (ctx, HARNESS_JS)) {
+                print (@"FAIL [$(id)]: harness error\n");
+                failed++;
+                return;
+            }
+
+            if (is_async) {
+                run_source (ctx, "__t262_done = false; __t262_err = null; function $DONE(e) { __t262_done = true; if (e) __t262_err = e; }");
+            }
+
+            var comp = new Compiler (ctx, code);
+            var bc = comp.compile_program ();
+            if (bc == null) {
+                if (expected_negative == "SyntaxError") {
+                    print (@"PASS [$(id)] (negative SyntaxError)\n");
+                    passed++;
+                } else {
+                    print (@"FAIL [$(id)]: unexpected compile error: $(comp.error_msg)\n");
+                    failed++;
+                }
+                return;
+            }
+
+            var res = VM.exec_bytecode (ctx, (!) bc, null, JSValue.from_object (ctx.global_obj), new JSValue[0]);
+            if (res.is_exception ()) {
+                string ex_str = format_exc (ctx);
+                if (expected_negative != null && ex_str.has_prefix ((!) expected_negative)) {
+                    print (@"PASS [$(id)] (negative $((!) expected_negative))\n");
+                    passed++;
+                } else {
+                    print (@"FAIL [$(id)]: uncaught $(ex_str)\n");
+                    failed++;
+                }
+                return;
+            }
+
+            if (expected_negative != null) {
+                print (@"FAIL [$(id)]: expected negative $((!) expected_negative) but succeeded\n");
+                failed++;
+                return;
+            }
+
+            ctx.drain_jobs ();
+
+            if (is_async) {
+                var done_v = ctx.global_obj.get_property (ctx.atoms, ctx.atoms.intern ("__t262_done"));
+                var err_v = ctx.global_obj.get_property (ctx.atoms, ctx.atoms.intern ("__t262_err"));
+                if (!done_v.to_boolean ()) {
+                    print ("FAIL [" + id + "]: $DONE was not called\n");
+                    failed++;
+                    return;
+                }
+                if (!err_v.is_nullish ()) {
+                    print ("FAIL [" + id + "]: $DONE called with " + err_v.to_js_string () + "\n");
+                    failed++;
+                    return;
+                }
+            }
+
+            print (@"PASS [$(id)]\n");
+            passed++;
+        }
+
+        public static int run_all () {
+            passed = 0;
+            failed = 0;
+
+            // ---- ES7 §12.6 Exponentiation Operator (test262: language/expressions/exponentiation) ----
+            t262 ("language/expressions/exponentiation/exp-operator-precedence", """
+                assert.sameValue(2 ** 3 ** 2, 512);
+                assert.sameValue((-2) ** 2, 4);
+                assert.sameValue(-(2 ** 2), -4);
+                assert.sameValue(4 ** 0.5, 2);
+                assert.sameValue(2 ** 0, 1);
+            """);
+            t262 ("language/expressions/exponentiation/exp-assignment", """
+                let a = 2;
+                a **= 5;
+                assert.sameValue(a, 32);
+            """);
+
+            // ---- ES7 §22.1.3.11 Array.prototype.includes (test262: built-ins/Array/prototype/includes) ----
+            t262 ("built-ins/Array/prototype/includes/samevaluezero-nan", """
+                assert.sameValue([1, NaN, 3].includes(NaN), true);
+                assert.sameValue([1, 2, 3].includes(2, 1), true);
+                assert.sameValue([1, 2, 3].includes(2, 2), false);
+                assert.sameValue([1, 2, 3].includes(2, -2), true);
+                assert.sameValue([1, 2, 3].includes(2, -1), false);
+                assert.sameValue([1, 2, 3].includes(4), false);
+            """);
+
+            // ---- ES7 §19.1.2.10 Object.is (test262: built-ins/Object/is) ----
+            t262 ("built-ins/Object/is/same-value", """
+                assert.sameValue(Object.is(NaN, NaN), true);
+                assert.sameValue(Object.is(0, -0), false);
+                assert.sameValue(Object.is(-0, -0), true);
+                assert.sameValue(Object.is(null, undefined), false);
+                assert.sameValue(Object.is('foo', 'foo'), true);
+            """);
+
+            // ---- ES7 §7.2 Abstract/Strict Equality (test262: language/expressions/equals, strict-equals) ----
+            t262 ("language/expressions/equals/coercion-edge-cases", """
+                assert.sameValue(null == undefined, true);
+                assert.sameValue(undefined == null, true);
+                assert.sameValue(null == 0, false);
+                assert.sameValue(undefined == 0, false);
+                assert.sameValue(true == 1, true);
+                assert.sameValue(false == 0, true);
+                assert.sameValue('42' == 42, true);
+                assert.notSameValue(NaN, NaN === NaN);
+            """);
+
+            // ---- ES7 §14.5 Class & Inheritance (test262: language/statements/class) ----
+            t262 ("language/statements/class/inheritance-super-calls", """
+                class Base {
+                    constructor(v) { this.v = v; }
+                    getVal() { return this.v; }
+                    static id() { return 'Base'; }
+                }
+                class Sub extends Base {
+                    constructor(v) { super(v * 2); }
+                    getVal() { return super.getVal() + 1; }
+                }
+                let s = new Sub(10);
+                assert.sameValue(s.getVal(), 21);
+                assert.sameValue(s instanceof Base, true);
+                assert.sameValue(s instanceof Sub, true);
+                assert.sameValue(Sub.id(), 'Base');
+            """);
+
+            // ---- ES7 §14.4 Generators (test262: language/expressions/generators) ----
+            t262 ("language/expressions/generators/yield-and-return", """
+                function* gen() {
+                    let a = yield 1;
+                    let b = yield a + 2;
+                    return b * 3;
+                }
+                let g = gen();
+                let r1 = g.next();
+                assert.sameValue(r1.value, 1);
+                assert.sameValue(r1.done, false);
+                let r2 = g.next(10);
+                assert.sameValue(r2.value, 12);
+                assert.sameValue(r2.done, false);
+                let r3 = g.next(5);
+                assert.sameValue(r3.value, 15);
+                assert.sameValue(r3.done, true);
+            """);
+
+            // ---- ES7 §19.4 Symbol (test262: built-ins/Symbol) ----
+            t262 ("built-ins/Symbol/uniqueness-and-registry", """
+                let a = Symbol('desc');
+                let b = Symbol('desc');
+                assert.notSameValue(a, b);
+                assert.sameValue(typeof a, 'symbol');
+                let ga = Symbol.for('shared');
+                let gb = Symbol.for('shared');
+                assert.sameValue(ga, gb);
+                assert.sameValue(Symbol.keyFor(ga), 'shared');
+                assert.sameValue(Symbol.keyFor(a), undefined);
+            """);
+
+            // ---- ES7 §23 Map & Set (test262: built-ins/Map, built-ins/Set) ----
+            t262 ("built-ins/Map/nan-key-samevaluezero", """
+                let m = new Map();
+                m.set(NaN, 'nan-val');
+                m.set(-0, 'zero-val');
+                assert.sameValue(m.get(NaN), 'nan-val');
+                assert.sameValue(m.get(+0), 'zero-val');
+                assert.sameValue(m.size, 2);
+            """);
+
+            // ---- ES7 §25.4 Promise + $DONE async test (test262: built-ins/Promise) ----
+            t262 ("built-ins/Promise/all-and-chaining", """
+                Promise.all([
+                    Promise.resolve(1),
+                    new Promise(res => res(2)),
+                    3
+                ]).then(vals => {
+                    assert.compareArray(vals, [1, 2, 3]);
+                    $DONE();
+                }).catch($DONE);
+            """, null, true);
+
+            // ---- ES7 §26 Proxy & Reflect (test262: built-ins/Proxy) ----
+            t262 ("built-ins/Proxy/get-set-has-traps", """
+                let target = { x: 1 };
+                let p = new Proxy(target, {
+                    get(t, k) { return k === 'y' ? 99 : Reflect.get(t, k); },
+                    set(t, k, v) { return Reflect.set(t, k, v * 10); },
+                    has(t, k) { return k === 'z' || Reflect.has(t, k); }
+                });
+                p.x = 4;
+                assert.sameValue(target.x, 40);
+                assert.sameValue(p.y, 99);
+                assert.sameValue('z' in p, true);
+            """);
+
+            // ---- Negative Tests (test262: negative phase: parse / runtime) ----
+            t262 ("language/statements/try/catch-invalid-syntax", "try { } catch () { }", "SyntaxError");
+            t262 ("built-ins/Promise/non-callable-resolver", "new Promise(123);", "TypeError");
+            t262 ("built-ins/JSON/parse-invalid-syntax", "JSON.parse('{invalid}');", "SyntaxError");
+            t262 ("language/expressions/property-access/null-base", "null.foo;", "TypeError");
+
+            print (@"Test262 ES7 Conformance Suite: $(passed) passed, $(failed) failed\n");
+            if (failed == 0) {
+                print ("ALL TEST262 PASSED\n");
+                return 0;
+            }
+            return 1;
+        }
+    }
+}
