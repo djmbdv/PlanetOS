@@ -316,6 +316,18 @@ namespace PJS {
             t262 ("built-ins/JSON/parse-invalid-syntax", "JSON.parse('{invalid}');", "SyntaxError");
             t262 ("language/expressions/property-access/null-base", "null.foo;", "TypeError");
 
+            // ---- ES2020 BigInt (test262: built-ins/BigInt & language/expressions) ----
+            t262 ("built-ins/BigInt/arithmetic-and-comparison", """
+                assert.sameValue(typeof 0n, 'bigint');
+                assert.sameValue(0n == 0, true);
+                assert.sameValue(0n === 0, false);
+                assert.sameValue((2n ** 64n).toString(16), '10000000000000000');
+                assert.sameValue(BigInt.asIntN(4, 15n), -1n);
+                assert.sameValue(BigInt.asUintN(4, -1n), 15n);
+            """);
+            t262 ("language/expressions/addition/bigint-number-mix", "1n + 1;", "TypeError");
+            t262 ("built-ins/BigInt/new-throws", "new BigInt(1);", "TypeError");
+
             print (@"Test262 ES7 Conformance Suite: $(passed) passed, $(failed) failed\n");
             if (failed == 0) {
                 print ("ALL TEST262 PASSED\n");

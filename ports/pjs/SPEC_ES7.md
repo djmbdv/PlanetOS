@@ -89,7 +89,7 @@ Every runtime helper, opcode, and built-in in `ports/pjs/` should carry an inlin
 - [x] **ES8 (ES2017):** `async` / `await`, `Object.values`, `Object.entries`, `Object.getOwnPropertyDescriptors`, `String.prototype.padStart` / `padEnd`, trailing commas in function parameters/calls
 - [x] **ES2018–ES2019:** `Promise.prototype.finally`, `Object.fromEntries`, `Array.prototype.flat` / `flatMap`, `String.prototype.trimStart` / `trimEnd`, optional `catch {}` binding, object spread `{ ...a }` & rest `{ a, ...rest }`
 - [x] **ES2020 (Practical):** Optional chaining `?.`, nullish coalescing `??`, `globalThis`, `Promise.allSettled`, `String.prototype.matchAll`, dynamic `import(spec)`
-- [ ] **Deferred to `stdlib` first:** `BigInt` (`123n`, arbitrary-precision integer arithmetic in `stdlib`)
+- [x] **`BigInt` (`stdlib/glib/bigint.plan` + PJS):** `GLib.BigInt` arbitrary-precision signed integer in `stdlib`, `123n`/`0x`/`0b`/`0o` literals, `BigInt()`, `BigInt.asIntN`/`asUintN`, `BigInt.prototype.toString(radix)`, full arithmetic/bitwise/comparison ops, `TypeError` on Number mixing
 
 ---
 

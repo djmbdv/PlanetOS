@@ -228,6 +228,10 @@ namespace PJS {
             // 36. ES2018/2020 Promise.finally, Promise.allSettled, dynamic import()
             check_async ("es2020_promise_finally_allsettled", "flog = ''; Promise.resolve(10).finally(() => { flog += 'fin;'; }).then(v => { flog += v; }); as_out = ''; Promise.allSettled([Promise.resolve(1), Promise.reject('no')]).then(r => { as_out = r[0].status + ':' + r[0].value + ',' + r[1].status + ':' + r[1].reason; });", "flog + '|' + as_out", "fin;10|fulfilled:1,rejected:no");
 
+            // 37. ES2020 BigInt (literals, arithmetic, bitwise, comparisons, TypeError on mixing)
+            check ("es2020_bigint_arith", "let a = 123456789012345678901234567890n; let b = 987654321098765432109876543210n; let s = a + b; let m = 10000000000000000000n * 20000000000000000000n; let p = 2n ** 100n; s.toString() + '|' + m.toString() + '|' + p.toString() + '|' + (-17n / 5n).toString() + '|' + (-17n % 5n).toString()", "1111111110111111111011111111100|200000000000000000000000000000000000000|1267650600228229401496703205376|-3|-2");
+            check ("es2020_bigint_ops_and_api", "let h = 0xffn; let x = BigInt('42'); let mixed = false; try { 1n + 2; } catch (e) { mixed = e.name === 'TypeError'; } (typeof 1n) + ',' + (10n == 10) + ',' + (10n === 10) + ',' + (10n < 20) + ',' + (h.toString(16)) + ',' + x + ',' + ((5n & 3n) | 8n) + ',' + (~5n) + ',' + (1n << 10n) + ',' + BigInt.asIntN(8, 255n) + ',' + BigInt.asUintN(8, -1n) + ',' + mixed", "bigint,true,false,true,ff,42,9,-6,1024,-1,255,true");
+
             print (@"PJS Regression Suite: $(passed) passed, $(failed) failed\n");
             if (failed == 0) {
                 print ("ALL TESTS PASSED\n");

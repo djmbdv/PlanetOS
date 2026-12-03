@@ -14,7 +14,8 @@ namespace PJS {
         STRING = 5,
         OBJECT = 6,
         EXCEPTION = 7,
-        SYMBOL = 8
+        SYMBOL = 8,
+        BIGINT = 9
     }
 
     public sealed class JSValue : Object {
@@ -24,6 +25,7 @@ namespace PJS {
         public bool bool_val = false;
         public string str_val = "";
         public JSObject? obj_val = null;
+        public BigInt? bigint_val = null;
 
         public JSValue () {}
 
@@ -133,6 +135,13 @@ namespace PJS {
             return v;
         }
 
+        public static JSValue from_bigint (BigInt b) {
+            var v = new JSValue ();
+            v.tag = JSTag.BIGINT;
+            v.bigint_val = b;
+            return v;
+        }
+
         public bool is_undefined () { return tag == JSTag.UNDEFINED; }
         public bool is_null () { return tag == JSTag.NULL; }
         public bool is_nullish () { return tag == JSTag.UNDEFINED || tag == JSTag.NULL; }
@@ -142,6 +151,7 @@ namespace PJS {
         public bool is_number () { return tag == JSTag.INT || tag == JSTag.FLOAT; }
         public bool is_string () { return tag == JSTag.STRING; }
         public bool is_symbol () { return tag == JSTag.SYMBOL; }
+        public bool is_bigint () { return tag == JSTag.BIGINT && bigint_val != null; }
 
         public string to_property_key () {
             if (tag == JSTag.SYMBOL) {
@@ -168,6 +178,8 @@ namespace PJS {
                     return obj_val != null;
                 case JSTag.SYMBOL:
                     return true;
+                case JSTag.BIGINT:
+                    return bigint_val != null && !((!) bigint_val).is_zero ();
             }
             return false;
         }
@@ -302,6 +314,8 @@ namespace PJS {
                     return "object";
                 case JSTag.SYMBOL:
                     return "symbol";
+                case JSTag.BIGINT:
+                    return "bigint";
                 case JSTag.EXCEPTION:
                     return "undefined";
             }
@@ -351,6 +365,8 @@ namespace PJS {
                     return x.obj_val == y.obj_val;
                 case JSTag.SYMBOL:
                     return x.int_val == y.int_val;
+                case JSTag.BIGINT:
+                    return x.bigint_val != null && y.bigint_val != null && ((!) x.bigint_val).equals ((!) y.bigint_val);
                 default:
                     return false;
             }
@@ -391,6 +407,8 @@ namespace PJS {
                     return x.obj_val == y.obj_val;
                 case JSTag.SYMBOL:
                     return x.int_val == y.int_val;
+                case JSTag.BIGINT:
+                    return x.bigint_val != null && y.bigint_val != null && ((!) x.bigint_val).equals ((!) y.bigint_val);
                 default:
                     return false;
             }
@@ -404,6 +422,27 @@ namespace PJS {
             if ((x.is_null () && y.is_undefined ()) || (x.is_undefined () && y.is_null ())) {
                 return true;
             }
+            if (x.is_bigint () && y.is_number ()) {
+                double d = y.to_number ();
+                if (Math.isnan (d) || Math.isinf (d) || Math.floor (d) != d) return false;
+                if (d >= -9223372036854775808.0 && d < 9223372036854775808.0) {
+                    return ((!) x.bigint_val).equals (BigInt.from_int64 ((int64) d));
+                }
+                return false;
+            }
+            if (x.is_number () && y.is_bigint ()) {
+                return abstract_equals (y, x);
+            }
+            if (x.is_bigint () && y.is_string ()) {
+                string s = y.str_val.strip ();
+                if (s.length == 0) return ((!) x.bigint_val).is_zero ();
+                var pb = BigInt.parse (s);
+                if (pb == null) return false;
+                return ((!) x.bigint_val).equals ((!) pb);
+            }
+            if (x.is_string () && y.is_bigint ()) {
+                return abstract_equals (y, x);
+            }
             if (x.is_number () && y.is_string ()) {
                 return x.to_number () == y.to_number ();
             }
@@ -416,10 +455,10 @@ namespace PJS {
             if (y.tag == JSTag.BOOL) {
                 return abstract_equals (x, JSValue.from_float (y.to_number ()));
             }
-            if ((x.is_string () || x.is_number ()) && y.is_object ()) {
+            if ((x.is_string () || x.is_number () || x.is_bigint ()) && y.is_object ()) {
                 return abstract_equals (x, JSValue.from_string (y.to_js_string ()));
             }
-            if (x.is_object () && (y.is_string () || y.is_number ())) {
+            if (x.is_object () && (y.is_string () || y.is_number () || y.is_bigint ())) {
                 return abstract_equals (JSValue.from_string (x.to_js_string ()), y);
             }
             return false;
@@ -446,6 +485,8 @@ namespace PJS {
                     return "[object Object]";
                 case JSTag.SYMBOL:
                     return @"Symbol($(str_val))";
+                case JSTag.BIGINT:
+                    return bigint_val != null ? ((!) bigint_val).to_string () : "0";
                 case JSTag.EXCEPTION:
                     return "<exception>";
             }

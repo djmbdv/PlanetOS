@@ -1,0 +1,440 @@
+// Pure-Vala GLib.BigInt arbitrary-precision signed integer (base 2^30 limbs)
+// Reusable across PlanetOS userland and PJS (ES2020 BigInt).
+
+using Planet;
+
+namespace GLib {
+
+    public sealed class BigInt : Object {
+        private const uint32 LIMB_BASE = 1073741824U; // 2^30
+        private const uint32 LIMB_MASK = 1073741823U; // 2^30 - 1
+        private const int LIMB_BITS = 30;
+
+        public int sign = 0; // -1, 0, +1
+        public uint32[] limbs;
+        public int len = 0;
+
+        private BigInt (int sign, uint32[] limbs, int len) {
+            this.sign = sign;
+            this.limbs = limbs;
+            this.len = len;
+            normalize ();
+        }
+
+        private void normalize () {
+            while (len > 0 && limbs[len - 1] == 0U) {
+                len--;
+            }
+            if (len == 0) sign = 0;
+        }
+
+        public static BigInt zero () {
+            return new BigInt (0, new uint32[0], 0);
+        }
+
+        public static BigInt from_int64 (int64 v) {
+            if (v == 0) return zero ();
+            int s = (v < 0) ? -1 : 1;
+            uint64 uv = (v < 0) ? ((uint64) (-(v + 1)) + 1UL) : (uint64) v;
+            var arr = new uint32[3];
+            int n = 0;
+            while (uv > 0UL) {
+                arr[n++] = (uint32) (uv & (uint64) LIMB_MASK);
+                uv >>= LIMB_BITS;
+            }
+            return new BigInt (s, arr, n);
+        }
+
+        public static BigInt from_uint64 (uint64 uv) {
+            if (uv == 0UL) return zero ();
+            var arr = new uint32[3];
+            int n = 0;
+            while (uv > 0UL) {
+                arr[n++] = (uint32) (uv & (uint64) LIMB_MASK);
+                uv >>= LIMB_BITS;
+            }
+            return new BigInt (1, arr, n);
+        }
+
+        public static BigInt? parse (string s, int radix = 0) {
+            string t = s.strip ();
+            if (t.length == 0) {
+                return (radix == 0) ? zero () : null;
+            }
+            int pos = 0;
+            int neg = 1;
+            if (t[pos] == '-') { neg = -1; pos++; }
+            else if (t[pos] == '+') { pos++; }
+            if (pos >= t.length) return null;
+
+            int base_r = radix;
+            if (base_r == 0) {
+                base_r = 10;
+                if (pos + 1 < t.length && t[pos] == '0') {
+                    char p1 = t[pos + 1];
+                    if (p1 == 'x' || p1 == 'X') { base_r = 16; pos += 2; }
+                    else if (p1 == 'b' || p1 == 'B') { base_r = 2; pos += 2; }
+                    else if (p1 == 'o' || p1 == 'O') { base_r = 8; pos += 2; }
+                }
+            }
+            if (pos >= t.length || base_r < 2 || base_r > 36) return null;
+
+            BigInt acc = zero ();
+            BigInt br = from_int64 ((int64) base_r);
+            for (int i = pos; i < t.length; i++) {
+                char c = t[i];
+                if (c == '_') continue;
+                int d = -1;
+                if (c >= '0' && c <= '9') d = c - '0';
+                else if (c >= 'a' && c <= 'z') d = (c - 'a') + 10;
+                else if (c >= 'A' && c <= 'Z') d = (c - 'A') + 10;
+                if (d < 0 || d >= base_r) return null;
+                acc = acc.mul (br).add (from_int64 ((int64) d));
+            }
+            if (acc.sign == 0) return acc;
+            return new BigInt (neg, acc.limbs, acc.len);
+        }
+
+        public bool is_zero () { return sign == 0; }
+        public bool is_negative () { return sign < 0; }
+
+        public BigInt abs () {
+            if (sign >= 0) return this;
+            return new BigInt (1, limbs, len);
+        }
+
+        public BigInt negate () {
+            if (sign == 0) return this;
+            return new BigInt (-sign, limbs, len);
+        }
+
+        private static int cmp_abs (BigInt a, BigInt b) {
+            if (a.len != b.len) return (a.len < b.len) ? -1 : 1;
+            for (int i = a.len - 1; i >= 0; i--) {
+                if (a.limbs[i] != b.limbs[i]) return (a.limbs[i] < b.limbs[i]) ? -1 : 1;
+            }
+            return 0;
+        }
+
+        public int cmp (BigInt b) {
+            if (sign != b.sign) return (sign < b.sign) ? -1 : 1;
+            if (sign == 0) return 0;
+            int c = cmp_abs (this, b);
+            return (sign > 0) ? c : -c;
+        }
+
+        public bool equals (BigInt b) {
+            return cmp (b) == 0;
+        }
+
+        private static BigInt add_abs (BigInt a, BigInt b, int sgn) {
+            int n = (a.len > b.len) ? a.len : b.len;
+            var res = new uint32[n + 1];
+            uint64 carry = 0UL;
+            for (int i = 0; i < n; i++) {
+                uint64 av = (i < a.len) ? (uint64) a.limbs[i] : 0UL;
+                uint64 bv = (i < b.len) ? (uint64) b.limbs[i] : 0UL;
+                uint64 sum = av + bv + carry;
+                res[i] = (uint32) (sum & (uint64) LIMB_MASK);
+                carry = sum >> LIMB_BITS;
+            }
+            int rlen = n;
+            if (carry > 0UL) res[rlen++] = (uint32) carry;
+            return new BigInt (sgn, res, rlen);
+        }
+
+        // Assumes |a| >= |b|
+        private static BigInt sub_abs (BigInt a, BigInt b, int sgn) {
+            var res = new uint32[a.len];
+            int64 borrow = 0;
+            for (int i = 0; i < a.len; i++) {
+                int64 av = (int64) a.limbs[i];
+                int64 bv = (i < b.len) ? (int64) b.limbs[i] : 0;
+                int64 diff = av - bv - borrow;
+                if (diff < 0) {
+                    diff += (int64) LIMB_BASE;
+                    borrow = 1;
+                } else {
+                    borrow = 0;
+                }
+                res[i] = (uint32) diff;
+            }
+            return new BigInt (sgn, res, a.len);
+        }
+
+        public BigInt add (BigInt b) {
+            if (sign == 0) return b;
+            if (b.sign == 0) return this;
+            if (sign == b.sign) return add_abs (this, b, sign);
+            int c = cmp_abs (this, b);
+            if (c == 0) return zero ();
+            return (c > 0) ? sub_abs (this, b, sign) : sub_abs (b, this, b.sign);
+        }
+
+        public BigInt sub (BigInt b) {
+            return add (b.negate ());
+        }
+
+        public BigInt mul (BigInt b) {
+            if (sign == 0 || b.sign == 0) return zero ();
+            int rlen = len + b.len;
+            var res = new uint32[rlen];
+            for (int i = 0; i < len; i++) {
+                uint64 carry = 0UL;
+                uint64 av = (uint64) limbs[i];
+                for (int j = 0; j < b.len; j++) {
+                    uint64 prod = av * (uint64) b.limbs[j] + (uint64) res[i + j] + carry;
+                    res[i + j] = (uint32) (prod & (uint64) LIMB_MASK);
+                    carry = prod >> LIMB_BITS;
+                }
+                if (carry > 0UL) res[i + b.len] += (uint32) carry;
+            }
+            return new BigInt (sign * b.sign, res, rlen);
+        }
+
+        private static void divmod_abs (BigInt a, BigInt b, out BigInt q_out, out BigInt r_out) {
+            int c = cmp_abs (a, b);
+            if (c < 0) {
+                q_out = zero ();
+                r_out = a.abs ();
+                return;
+            }
+            if (c == 0) {
+                q_out = from_int64 (1);
+                r_out = zero ();
+                return;
+            }
+            // Fast single-limb divisor
+            if (b.len == 1) {
+                uint64 d = (uint64) b.limbs[0];
+                var q_limbs = new uint32[a.len];
+                uint64 rem = 0UL;
+                for (int i = a.len - 1; i >= 0; i--) {
+                    uint64 cur = (rem << LIMB_BITS) | (uint64) a.limbs[i];
+                    q_limbs[i] = (uint32) (cur / d);
+                    rem = cur % d;
+                }
+                q_out = new BigInt (1, q_limbs, a.len);
+                r_out = (rem == 0UL) ? zero () : from_uint64 (rem);
+                return;
+            }
+            // Binary long division over bits of a
+            int total_bits = a.len * LIMB_BITS;
+            var q_arr = new uint32[a.len];
+            BigInt rem_bi = zero ();
+            BigInt b_abs = b.abs ();
+            for (int bit = total_bits - 1; bit >= 0; bit--) {
+                rem_bi = rem_bi.shl_abs (1);
+                int limb_i = bit / LIMB_BITS;
+                int bit_i = bit % LIMB_BITS;
+                if (((a.limbs[limb_i] >> bit_i) & 1U) != 0U) {
+                    if (rem_bi.sign == 0) {
+                        rem_bi = from_int64 (1);
+                    } else {
+                        rem_bi.limbs[0] |= 1U;
+                    }
+                }
+                if (cmp_abs (rem_bi, b_abs) >= 0) {
+                    rem_bi = sub_abs (rem_bi, b_abs, 1);
+                    q_arr[limb_i] |= (1U << bit_i);
+                }
+            }
+            q_out = new BigInt (1, q_arr, a.len);
+            r_out = rem_bi;
+        }
+
+        public BigInt? div (BigInt b) {
+            if (b.sign == 0) return null;
+            if (sign == 0) return zero ();
+            BigInt q;
+            BigInt r;
+            divmod_abs (this, b, out q, out r);
+            if (q.sign == 0) return q;
+            return new BigInt (sign * b.sign, q.limbs, q.len);
+        }
+
+        public BigInt? mod (BigInt b) {
+            if (b.sign == 0) return null;
+            if (sign == 0) return zero ();
+            BigInt q;
+            BigInt r;
+            divmod_abs (this, b, out q, out r);
+            if (r.sign == 0) return r;
+            return new BigInt (sign, r.limbs, r.len);
+        }
+
+        public BigInt? pow (int64 exp) {
+            if (exp < 0) return null;
+            BigInt res = from_int64 (1);
+            BigInt b = this;
+            int64 e = exp;
+            while (e > 0) {
+                if ((e & 1) != 0) res = res.mul (b);
+                e >>= 1;
+                if (e > 0) b = b.mul (b);
+            }
+            return res;
+        }
+
+        private BigInt shl_abs (int bits) {
+            if (sign == 0 || bits <= 0) return this;
+            int word_shift = bits / LIMB_BITS;
+            int bit_shift = bits % LIMB_BITS;
+            var res = new uint32[len + word_shift + 1];
+            uint32 carry = 0U;
+            for (int i = 0; i < len; i++) {
+                uint64 val = ((uint64) limbs[i]) << bit_shift;
+                res[i + word_shift] = (uint32) ((val & (uint64) LIMB_MASK) | (uint64) carry);
+                carry = (uint32) (val >> LIMB_BITS);
+            }
+            int rlen = len + word_shift;
+            if (carry > 0U) res[rlen++] = carry;
+            return new BigInt (sign, res, rlen);
+        }
+
+        public BigInt shl (int64 bits) {
+            if (bits == 0 || sign == 0) return this;
+            if (bits < 0) return shr (-bits);
+            return shl_abs ((int) bits);
+        }
+
+        public BigInt shr (int64 bits) {
+            if (bits == 0 || sign == 0) return this;
+            if (bits < 0) return shl (-bits);
+            int b = (int) bits;
+            int word_shift = b / LIMB_BITS;
+            int bit_shift = b % LIMB_BITS;
+            if (word_shift >= len) {
+                return (sign < 0) ? from_int64 (-1) : zero ();
+            }
+            int rlen = len - word_shift;
+            var res = new uint32[rlen];
+            for (int i = 0; i < rlen; i++) {
+                uint32 cur = limbs[i + word_shift] >> bit_shift;
+                if (bit_shift > 0 && i + word_shift + 1 < len) {
+                    cur |= (limbs[i + word_shift + 1] << (LIMB_BITS - bit_shift)) & LIMB_MASK;
+                }
+                res[i] = cur;
+            }
+            var q = new BigInt (sign, res, rlen);
+            if (sign < 0) {
+                // Arithmetic right shift rounds toward -Infinity
+                bool lost = false;
+                for (int i = 0; i < word_shift; i++) {
+                    if (limbs[i] != 0U) { lost = true; break; }
+                }
+                if (!lost && bit_shift > 0 && (limbs[word_shift] & ((1U << bit_shift) - 1U)) != 0U) {
+                    lost = true;
+                }
+                if (lost) q = q.sub (from_int64 (1));
+            }
+            return q;
+        }
+
+        public BigInt bit_not () {
+            return add (from_int64 (1)).negate ();
+        }
+
+        private uint32 tc_limb (int i, out bool borrow_in_done, bool prev_non_zero) {
+            uint32 raw = (i < len) ? limbs[i] : 0U;
+            if (sign >= 0) {
+                borrow_in_done = prev_non_zero;
+                return raw;
+            }
+            if (prev_non_zero) {
+                borrow_in_done = true;
+                return (~raw) & LIMB_MASK;
+            }
+            if (raw == 0U) {
+                borrow_in_done = false;
+                return 0U;
+            }
+            borrow_in_done = true;
+            return ((uint32) (LIMB_BASE - raw)) & LIMB_MASK;
+        }
+
+        private BigInt bit_op (BigInt b, int mode) { // 0=AND, 1=OR, 2=XOR
+            int n = (len > b.len) ? len : b.len;
+            var res = new uint32[n + 1];
+            bool a_nz = false;
+            bool b_nz = false;
+            for (int i = 0; i < n; i++) {
+                uint32 al = tc_limb (i, out a_nz, a_nz);
+                uint32 bl = b.tc_limb (i, out b_nz, b_nz);
+                if (mode == 0) res[i] = al & bl;
+                else if (mode == 1) res[i] = al | bl;
+                else res[i] = al ^ bl;
+            }
+            bool a_neg = (sign < 0);
+            bool b_neg = (b.sign < 0);
+            bool res_neg = (mode == 0) ? (a_neg && b_neg) : ((mode == 1) ? (a_neg || b_neg) : (a_neg != b_neg));
+            if (!res_neg) {
+                return new BigInt (1, res, n);
+            }
+            // Convert negative two's complement back to sign-magnitude
+            var mag = new uint32[n + 1];
+            bool nz = false;
+            for (int i = 0; i < n; i++) {
+                uint32 v = res[i];
+                if (nz) {
+                    mag[i] = (~v) & LIMB_MASK;
+                } else if (v == 0U) {
+                    mag[i] = 0U;
+                } else {
+                    mag[i] = ((uint32) (LIMB_BASE - v)) & LIMB_MASK;
+                    nz = true;
+                }
+            }
+            int rlen = n;
+            if (!nz) mag[rlen++] = 1U;
+            return new BigInt (-1, mag, rlen);
+        }
+
+        public BigInt bit_and (BigInt b) { return bit_op (b, 0); }
+        public BigInt bit_or (BigInt b) { return bit_op (b, 1); }
+        public BigInt bit_xor (BigInt b) { return bit_op (b, 2); }
+
+        public int64 to_int64 () {
+            if (sign == 0) return 0;
+            uint64 uv = 0UL;
+            int top = (len > 3) ? 3 : len;
+            for (int i = top - 1; i >= 0; i--) {
+                uv = (uv << LIMB_BITS) | (uint64) limbs[i];
+            }
+            return (sign < 0) ? -((int64) uv) : (int64) uv;
+        }
+
+        public double to_double () {
+            if (sign == 0) return 0.0;
+            double acc = 0.0;
+            double base_d = (double) LIMB_BASE;
+            for (int i = len - 1; i >= 0; i--) {
+                acc = acc * base_d + (double) limbs[i];
+            }
+            return (sign < 0) ? -acc : acc;
+        }
+
+        public string to_string (int radix = 10) {
+            if (sign == 0) return "0";
+            if (radix < 2 || radix > 36) return "0";
+            string digits = "0123456789abcdefghijklmnopqrstuvwxyz";
+            var chars = new GenericArray<uint8> ();
+            BigInt cur = abs ();
+            BigInt br = from_int64 ((int64) radix);
+            while (cur.sign != 0) {
+                BigInt q;
+                BigInt r;
+                divmod_abs (cur, br, out q, out r);
+                int d = (r.sign == 0) ? 0 : (int) r.limbs[0];
+                chars.add ((uint8) digits[d]);
+                cur = q;
+            }
+            var sb = new StringBuilder ();
+            if (sign < 0) sb.append_c ('-');
+            for (int i = chars.length - 1; i >= 0; i--) {
+                sb.append_c ((char) chars[i]);
+            }
+            return sb.str;
+        }
+    }
+}

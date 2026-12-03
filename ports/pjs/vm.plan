@@ -126,6 +126,75 @@ namespace PJS {
             return JSValue.from_float (d);
         }
 
+        private static JSValue bigint_binop (JSContext ctx, OpCode op, JSValue a, JSValue b) {
+            if (!(a.is_bigint () && b.is_bigint ())) {
+                return ctx.throw_error ("TypeError", "Cannot mix BigInt and other types, use explicit conversions");
+            }
+            var ba = (!) a.bigint_val;
+            var bb = (!) b.bigint_val;
+            switch (op) {
+                case OpCode.ADD:
+                    return JSValue.from_bigint (ba.add (bb));
+                case OpCode.SUB:
+                    return JSValue.from_bigint (ba.sub (bb));
+                case OpCode.MUL:
+                    return JSValue.from_bigint (ba.mul (bb));
+                case OpCode.DIV:
+                    if (bb.is_zero ()) return ctx.throw_error ("RangeError", "Division by zero");
+                    return JSValue.from_bigint ((!) ba.div (bb));
+                case OpCode.MOD:
+                    if (bb.is_zero ()) return ctx.throw_error ("RangeError", "Division by zero");
+                    return JSValue.from_bigint ((!) ba.mod (bb));
+                case OpCode.POW:
+                    if (bb.is_negative ()) return ctx.throw_error ("RangeError", "Exponent must be positive");
+                    var pres = ba.pow (bb.to_int64 ());
+                    if (pres == null) return ctx.throw_error ("RangeError", "Exponent out of range");
+                    return JSValue.from_bigint ((!) pres);
+                case OpCode.BIT_AND:
+                    return JSValue.from_bigint (ba.bit_and (bb));
+                case OpCode.BIT_OR:
+                    return JSValue.from_bigint (ba.bit_or (bb));
+                case OpCode.BIT_XOR:
+                    return JSValue.from_bigint (ba.bit_xor (bb));
+                case OpCode.SHL:
+                    return JSValue.from_bigint (ba.shl (bb.to_int64 ()));
+                case OpCode.SHR:
+                    return JSValue.from_bigint (ba.shr (bb.to_int64 ()));
+                case OpCode.USHR:
+                    return ctx.throw_error ("TypeError", "BigInts have no unsigned right shift, use >> instead");
+                default:
+                    return ctx.throw_error ("TypeError", "Unsupported BigInt operation");
+            }
+        }
+
+        private static bool bigint_relop (OpCode op, BigInt ba, double db, bool swapped) {
+            if (Math.isnan (db)) return false;
+            int cmp = 0;
+            if (Math.isinf (db)) {
+                cmp = (db > 0.0) ? -1 : 1;
+            } else {
+                double fl = Math.floor (db);
+                if (fl >= -9223372036854775808.0 && fl < 9223372036854775808.0) {
+                    int fcmp = ba.cmp (BigInt.from_int64 ((int64) fl));
+                    if (fl == db) {
+                        cmp = fcmp;
+                    } else {
+                        cmp = (fcmp <= 0) ? -1 : 1;
+                    }
+                } else {
+                    double da = ba.to_double ();
+                    if (da < db) cmp = -1;
+                    else if (da > db) cmp = 1;
+                    else cmp = 0;
+                }
+            }
+            if (swapped) cmp = -cmp;
+            if (op == OpCode.LT) return cmp < 0;
+            if (op == OpCode.LTE) return cmp <= 0;
+            if (op == OpCode.GT) return cmp > 0;
+            return cmp >= 0;
+        }
+
         private static int ta_bpe (int kind) {
             if (kind == 2) return 8;
             if (kind == 1 || kind == 5) return 4;
@@ -202,6 +271,9 @@ namespace PJS {
             }
             if (obj_val.is_bool ()) {
                 return ctx.boolean_proto.get_property (ctx.atoms, atom);
+            }
+            if (obj_val.is_bigint ()) {
+                return ctx.bigint_proto.get_property (ctx.atoms, atom);
             }
             if (obj_val.is_object ()) {
                 var obj = (!) obj_val.obj_val;
@@ -795,6 +867,20 @@ namespace PJS {
                                 }
                             } else if (a.is_string () || b.is_string ()) {
                                 stack[sp++] = JSValue.from_string (a.to_js_string () + b.to_js_string ());
+                            } else if (a.is_bigint () || b.is_bigint ()) {
+                                var res = bigint_binop (ctx, op, a, b);
+                                if (res.is_exception ()) {
+                                    if (catch_sp > 0) {
+                                        var ce = catches[--catch_sp];
+                                        sp = ce.sp;
+                                        stack[sp++] = ctx.current_exception;
+                                        ctx.has_exception = false;
+                                        pc = ce.catch_pc;
+                                        break;
+                                    }
+                                    return res;
+                                }
+                                stack[sp++] = res;
                             } else {
                                 stack[sp++] = num_result (a.to_number () + b.to_number ());
                             }
@@ -811,6 +897,20 @@ namespace PJS {
                                 } else {
                                     stack[sp++] = JSValue.from_float ((double) diff);
                                 }
+                            } else if (a.is_bigint () || b.is_bigint ()) {
+                                var res = bigint_binop (ctx, op, a, b);
+                                if (res.is_exception ()) {
+                                    if (catch_sp > 0) {
+                                        var ce = catches[--catch_sp];
+                                        sp = ce.sp;
+                                        stack[sp++] = ctx.current_exception;
+                                        ctx.has_exception = false;
+                                        pc = ce.catch_pc;
+                                        break;
+                                    }
+                                    return res;
+                                }
+                                stack[sp++] = res;
                             } else {
                                 stack[sp++] = num_result (a.to_number () - b.to_number ());
                             }
@@ -827,6 +927,20 @@ namespace PJS {
                                 } else {
                                     stack[sp++] = num_result ((double) prod);
                                 }
+                            } else if (a.is_bigint () || b.is_bigint ()) {
+                                var res = bigint_binop (ctx, op, a, b);
+                                if (res.is_exception ()) {
+                                    if (catch_sp > 0) {
+                                        var ce = catches[--catch_sp];
+                                        sp = ce.sp;
+                                        stack[sp++] = ctx.current_exception;
+                                        ctx.has_exception = false;
+                                        pc = ce.catch_pc;
+                                        break;
+                                    }
+                                    return res;
+                                }
+                                stack[sp++] = res;
                             } else {
                                 stack[sp++] = num_result (a.to_number () * b.to_number ());
                             }
@@ -836,14 +950,46 @@ namespace PJS {
                         {
                             var b = stack[--sp];
                             var a = stack[--sp];
-                            stack[sp++] = num_result (a.to_number () / b.to_number ());
+                            if (a.is_bigint () || b.is_bigint ()) {
+                                var res = bigint_binop (ctx, op, a, b);
+                                if (res.is_exception ()) {
+                                    if (catch_sp > 0) {
+                                        var ce = catches[--catch_sp];
+                                        sp = ce.sp;
+                                        stack[sp++] = ctx.current_exception;
+                                        ctx.has_exception = false;
+                                        pc = ce.catch_pc;
+                                        break;
+                                    }
+                                    return res;
+                                }
+                                stack[sp++] = res;
+                            } else {
+                                stack[sp++] = num_result (a.to_number () / b.to_number ());
+                            }
                         }
                         break;
                     case OpCode.MOD:
                         {
                             var b = stack[--sp];
                             var a = stack[--sp];
-                            stack[sp++] = num_result (Math.fmod (a.to_number (), b.to_number ()));
+                            if (a.is_bigint () || b.is_bigint ()) {
+                                var res = bigint_binop (ctx, op, a, b);
+                                if (res.is_exception ()) {
+                                    if (catch_sp > 0) {
+                                        var ce = catches[--catch_sp];
+                                        sp = ce.sp;
+                                        stack[sp++] = ctx.current_exception;
+                                        ctx.has_exception = false;
+                                        pc = ce.catch_pc;
+                                        break;
+                                    }
+                                    return res;
+                                }
+                                stack[sp++] = res;
+                            } else {
+                                stack[sp++] = num_result (Math.fmod (a.to_number (), b.to_number ()));
+                            }
                         }
                         break;
                     // ES7 §12.6 Exponentiation Operator (**)
@@ -851,7 +997,21 @@ namespace PJS {
                         {
                             var b = stack[--sp];
                             var a = stack[--sp];
-                            if (b.tag == JSTag.INT && b.int_val >= 0 && b.int_val <= 64) {
+                            if (a.is_bigint () || b.is_bigint ()) {
+                                var res = bigint_binop (ctx, op, a, b);
+                                if (res.is_exception ()) {
+                                    if (catch_sp > 0) {
+                                        var ce = catches[--catch_sp];
+                                        sp = ce.sp;
+                                        stack[sp++] = ctx.current_exception;
+                                        ctx.has_exception = false;
+                                        pc = ce.catch_pc;
+                                        break;
+                                    }
+                                    return res;
+                                }
+                                stack[sp++] = res;
+                            } else if (b.tag == JSTag.INT && b.int_val >= 0 && b.int_val <= 64) {
                                 double base_d = a.to_number ();
                                 double acc = 1.0;
                                 int e = b.int_val;
@@ -867,58 +1027,74 @@ namespace PJS {
                         }
                         break;
                     case OpCode.NEG:
-                        stack[sp - 1] = num_result (-stack[sp - 1].to_number ());
+                        if (stack[sp - 1].is_bigint ()) {
+                            stack[sp - 1] = JSValue.from_bigint (((!) stack[sp - 1].bigint_val).negate ());
+                        } else {
+                            stack[sp - 1] = num_result (-stack[sp - 1].to_number ());
+                        }
                         break;
                     case OpCode.PLUS:
+                        if (stack[sp - 1].is_bigint ()) {
+                            var res = ctx.throw_error ("TypeError", "Cannot convert a BigInt value to a number");
+                            if (catch_sp > 0) {
+                                var ce = catches[--catch_sp];
+                                sp = ce.sp;
+                                stack[sp++] = ctx.current_exception;
+                                ctx.has_exception = false;
+                                pc = ce.catch_pc;
+                                break;
+                            }
+                            return res;
+                        }
                         stack[sp - 1] = num_result (stack[sp - 1].to_number ());
                         break;
                     case OpCode.NOT:
                         stack[sp - 1] = JSValue.from_bool (!stack[sp - 1].to_boolean ());
                         break;
                     case OpCode.BIT_NOT:
-                        stack[sp - 1] = JSValue.from_int (~stack[sp - 1].to_int32 ());
+                        if (stack[sp - 1].is_bigint ()) {
+                            stack[sp - 1] = JSValue.from_bigint (((!) stack[sp - 1].bigint_val).bit_not ());
+                        } else {
+                            stack[sp - 1] = JSValue.from_int (~stack[sp - 1].to_int32 ());
+                        }
                         break;
                     case OpCode.BIT_AND:
-                        {
-                            var b = stack[--sp];
-                            var a = stack[--sp];
-                            stack[sp++] = JSValue.from_int (a.to_int32 () & b.to_int32 ());
-                        }
-                        break;
                     case OpCode.BIT_OR:
-                        {
-                            var b = stack[--sp];
-                            var a = stack[--sp];
-                            stack[sp++] = JSValue.from_int (a.to_int32 () | b.to_int32 ());
-                        }
-                        break;
                     case OpCode.BIT_XOR:
-                        {
-                            var b = stack[--sp];
-                            var a = stack[--sp];
-                            stack[sp++] = JSValue.from_int (a.to_int32 () ^ b.to_int32 ());
-                        }
-                        break;
                     case OpCode.SHL:
-                        {
-                            var b = stack[--sp];
-                            var a = stack[--sp];
-                            stack[sp++] = JSValue.from_int (a.to_int32 () << (int) (b.to_uint32 () & 0x1f));
-                        }
-                        break;
                     case OpCode.SHR:
-                        {
-                            var b = stack[--sp];
-                            var a = stack[--sp];
-                            stack[sp++] = JSValue.from_int (a.to_int32 () >> (int) (b.to_uint32 () & 0x1f));
-                        }
-                        break;
                     case OpCode.USHR:
                         {
                             var b = stack[--sp];
                             var a = stack[--sp];
-                            uint32 res = a.to_uint32 () >> (int) (b.to_uint32 () & 0x1f);
-                            stack[sp++] = num_result ((double) res);
+                            if (a.is_bigint () || b.is_bigint ()) {
+                                var res = bigint_binop (ctx, op, a, b);
+                                if (res.is_exception ()) {
+                                    if (catch_sp > 0) {
+                                        var ce = catches[--catch_sp];
+                                        sp = ce.sp;
+                                        stack[sp++] = ctx.current_exception;
+                                        ctx.has_exception = false;
+                                        pc = ce.catch_pc;
+                                        break;
+                                    }
+                                    return res;
+                                }
+                                stack[sp++] = res;
+                            } else if (op == OpCode.BIT_AND) {
+                                stack[sp++] = JSValue.from_int (a.to_int32 () & b.to_int32 ());
+                            } else if (op == OpCode.BIT_OR) {
+                                stack[sp++] = JSValue.from_int (a.to_int32 () | b.to_int32 ());
+                            } else if (op == OpCode.BIT_XOR) {
+                                stack[sp++] = JSValue.from_int (a.to_int32 () ^ b.to_int32 ());
+                            } else if (op == OpCode.SHL) {
+                                stack[sp++] = JSValue.from_int (a.to_int32 () << (int) (b.to_uint32 () & 0x1f));
+                            } else if (op == OpCode.SHR) {
+                                stack[sp++] = JSValue.from_int (a.to_int32 () >> (int) (b.to_uint32 () & 0x1f));
+                            } else {
+                                uint32 res = a.to_uint32 () >> (int) (b.to_uint32 () & 0x1f);
+                                stack[sp++] = num_result ((double) res);
+                            }
                         }
                         break;
 
@@ -963,6 +1139,16 @@ namespace PJS {
                                 else if (op == OpCode.LTE) r = a.int_val <= b.int_val;
                                 else if (op == OpCode.GT) r = a.int_val > b.int_val;
                                 else r = a.int_val >= b.int_val;
+                            } else if (a.is_bigint () && b.is_bigint ()) {
+                                int cmp = ((!) a.bigint_val).cmp ((!) b.bigint_val);
+                                if (op == OpCode.LT) r = cmp < 0;
+                                else if (op == OpCode.LTE) r = cmp <= 0;
+                                else if (op == OpCode.GT) r = cmp > 0;
+                                else r = cmp >= 0;
+                            } else if (a.is_bigint () && b.is_number ()) {
+                                r = bigint_relop (op, (!) a.bigint_val, b.to_number (), false);
+                            } else if (a.is_number () && b.is_bigint ()) {
+                                r = bigint_relop (op, (!) b.bigint_val, a.to_number (), true);
                             } else if (a.is_string () && b.is_string ()) {
                                 int cmp = compare_strings (a.str_val, b.str_val);
                                 if (op == OpCode.LT) r = cmp < 0;

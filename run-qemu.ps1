@@ -340,6 +340,7 @@ if (-not $NoBuild) {
         (Join-Path $StdDir 'glib\uri.plan'),
         (Join-Path $StdDir 'glib\bookmark.vala'),
         (Join-Path $StdDir 'glib\arena.plan'),
+        (Join-Path $StdDir 'glib\bigint.plan'),
         (Join-Path $StdDir 'glib\simd.plan'),
         (Join-Path $StdDir 'glib\str_rt.plan'),
         (Join-Path $StdDir 'glib\float_rt.plan')

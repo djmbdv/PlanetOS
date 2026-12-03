@@ -9,6 +9,7 @@ namespace PJS {
     public enum TokKind {
         EOF = 0,
         NUMBER,
+        BIGINT_LIT,
         STRING,
         REGEXP_LIT,
         TEMPLATE_HEAD,
@@ -286,6 +287,7 @@ namespace PJS {
             switch (tok.kind) {
                 case TokKind.IDENT:
                 case TokKind.NUMBER:
+                case TokKind.BIGINT_LIT:
                 case TokKind.STRING:
                 case TokKind.REGEXP_LIT:
                 case TokKind.TEMPLATE_TAIL:
@@ -547,17 +549,30 @@ namespace PJS {
                 }
             }
             int start = pos;
+            bool is_int = true;
             while (is_digit (peek ())) advance ();
             if (peek () == '.') {
+                is_int = false;
                 advance ();
                 while (is_digit (peek ())) advance ();
             }
             if (peek () == 'e' || peek () == 'E') {
+                is_int = false;
                 advance ();
                 if (peek () == '+' || peek () == '-') advance ();
                 while (is_digit (peek ())) advance ();
             }
             string num_str = src.substring (start, pos - start);
+            if (peek () == 'n') {
+                if (!is_int || num_str.length == 0) {
+                    error_msg = @"Invalid BigInt literal at $(tok_line):$(tok_col)";
+                    return new Token (TokKind.ERROR, tok_line, tok_col, nl);
+                }
+                advance ();
+                var btok = new Token (TokKind.BIGINT_LIT, tok_line, tok_col, nl);
+                btok.text = num_str;
+                return btok;
+            }
             var tok = new Token (TokKind.NUMBER, tok_line, tok_col, nl);
             tok.text = num_str;
             tok.num_val = JSValue.from_string (num_str).to_number ();
@@ -565,6 +580,7 @@ namespace PJS {
         }
 
         private Token scan_radix_int (int radix, int tok_line, int tok_col, bool nl) {
+            int start = pos;
             advance (); // '0'
             advance (); // 'x'/'b'/'o'
             double val = 0.0;
@@ -579,6 +595,13 @@ namespace PJS {
             if (digits == 0) {
                 error_msg = @"Invalid numeric literal at $(tok_line):$(tok_col)";
                 return new Token (TokKind.ERROR, tok_line, tok_col, nl);
+            }
+            if (peek () == 'n') {
+                string raw = src.substring (start, pos - start);
+                advance ();
+                var btok = new Token (TokKind.BIGINT_LIT, tok_line, tok_col, nl);
+                btok.text = raw;
+                return btok;
             }
             var tok = new Token (TokKind.NUMBER, tok_line, tok_col, nl);
             tok.num_val = val;

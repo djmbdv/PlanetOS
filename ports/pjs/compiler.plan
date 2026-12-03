@@ -1978,6 +1978,19 @@ namespace PJS {
                         }
                     }
                     break;
+                case TokKind.BIGINT_LIT:
+                    {
+                        var bi = BigInt.parse (cur.text);
+                        advance ();
+                        if (bi == null) {
+                            fail ("Invalid BigInt literal");
+                            return;
+                        }
+                        int cidx = fc.bc.add_const (JSValue.from_bigint ((!) bi));
+                        fc.bc.emit_op (OpCode.PUSH_CONST);
+                        fc.bc.emit_u16 ((uint16) cidx);
+                    }
+                    break;
                 case TokKind.STRING:
                 case TokKind.TEMPLATE_NO_SUB:
                     {

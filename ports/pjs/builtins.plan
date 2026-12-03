@@ -1460,6 +1460,16 @@ namespace PJS {
             num_ctor.set_own_property (ctx.atoms.intern ("MIN_SAFE_INTEGER"), JSValue.from_double (-9007199254740991.0), 0);
             ctx.global_obj.set_own_property (ctx.atoms.intern ("Number"), JSValue.from_object (num_ctor));
 
+            // BigInt (ES2020 §20.2)
+            def_fn (ctx, ctx.bigint_proto, "toString", js_bigint_to_string);
+            def_fn (ctx, ctx.bigint_proto, "valueOf", js_bigint_value_of);
+            var bigint_ctor = JSObject.new_native_func ("BigInt", js_bigint_ctor, ctx.function_proto);
+            bigint_ctor.is_constructor = false;
+            bigint_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (ctx.bigint_proto), 0);
+            def_fn (ctx, bigint_ctor, "asIntN", js_bigint_as_int_n);
+            def_fn (ctx, bigint_ctor, "asUintN", js_bigint_as_uint_n);
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("BigInt"), JSValue.from_object (bigint_ctor));
+
             // Math (§20.2)
             var math_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
             math_obj.set_own_property (ctx.atoms.intern ("PI"), JSValue.from_double (Math.PI), 0);
@@ -2966,6 +2976,93 @@ namespace PJS {
                 js_promise_then (ctx, item, new JSValue[] { JSValue.from_object (on_ok), JSValue.from_object (on_err) });
             }
             return JSValue.from_object (out_p);
+        }
+
+        private static JSValue js_bigint_ctor (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var v = arg_at (args, 0);
+            if (v.is_bigint ()) return v;
+            if (v.is_bool ()) {
+                return JSValue.from_bigint (BigInt.from_int64 (v.bool_val ? 1 : 0));
+            }
+            if (v.is_number ()) {
+                double d = v.to_number ();
+                if (Math.isnan (d) || Math.isinf (d) || Math.floor (d) != d) {
+                    return ctx.throw_error ("RangeError", "Cannot convert non-integer Number to BigInt");
+                }
+                if (d >= -9223372036854775808.0 && d < 9223372036854775808.0) {
+                    return JSValue.from_bigint (BigInt.from_int64 ((int64) d));
+                }
+                return ctx.throw_error ("RangeError", "Number out of BigInt conversion range");
+            }
+            if (v.is_string ()) {
+                string s = v.str_val.strip ();
+                if (s.length == 0) return JSValue.from_bigint (BigInt.zero ());
+                var bi = BigInt.parse (s);
+                if (bi == null) {
+                    return ctx.throw_error ("SyntaxError", @"Cannot convert $(v.str_val) to a BigInt");
+                }
+                return JSValue.from_bigint ((!) bi);
+            }
+            return ctx.throw_error ("TypeError", "Cannot convert value to a BigInt");
+        }
+
+        private static JSValue js_bigint_to_string (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_bigint ()) {
+                return ctx.throw_error ("TypeError", "BigInt.prototype.toString requires that 'this' be a BigInt");
+            }
+            int radix = 10;
+            if (args.length > 0 && !args[0].is_undefined ()) {
+                radix = args[0].to_int32 ();
+                if (radix < 2 || radix > 36) {
+                    return ctx.throw_error ("RangeError", "toString() radix argument must be between 2 and 36");
+                }
+            }
+            return JSValue.from_string (((!) this_val.bigint_val).to_string (radix));
+        }
+
+        private static JSValue js_bigint_value_of (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_bigint ()) {
+                return ctx.throw_error ("TypeError", "BigInt.prototype.valueOf requires that 'this' be a BigInt");
+            }
+            return this_val;
+        }
+
+        private static JSValue js_bigint_as_uint_n (JSContext ctx, JSValue this_val, JSValue[] args) {
+            double dbits = arg_at (args, 0).to_number ();
+            if (Math.isnan (dbits) || dbits < 0.0 || Math.isinf (dbits)) {
+                if (Math.isnan (dbits)) dbits = 0.0;
+                else return ctx.throw_error ("RangeError", "Invalid bits for BigInt.asUintN");
+            }
+            int64 bits = (int64) dbits;
+            var bv = arg_at (args, 1);
+            if (!bv.is_bigint ()) {
+                return ctx.throw_error ("TypeError", "Cannot convert value to a BigInt");
+            }
+            if (bits == 0) return JSValue.from_bigint (BigInt.zero ());
+            var mask = BigInt.from_int64 (1).shl (bits).sub (BigInt.from_int64 (1));
+            return JSValue.from_bigint (((!) bv.bigint_val).bit_and (mask));
+        }
+
+        private static JSValue js_bigint_as_int_n (JSContext ctx, JSValue this_val, JSValue[] args) {
+            double dbits = arg_at (args, 0).to_number ();
+            if (Math.isnan (dbits) || dbits < 0.0 || Math.isinf (dbits)) {
+                if (Math.isnan (dbits)) dbits = 0.0;
+                else return ctx.throw_error ("RangeError", "Invalid bits for BigInt.asIntN");
+            }
+            int64 bits = (int64) dbits;
+            var bv = arg_at (args, 1);
+            if (!bv.is_bigint ()) {
+                return ctx.throw_error ("TypeError", "Cannot convert value to a BigInt");
+            }
+            if (bits == 0) return JSValue.from_bigint (BigInt.zero ());
+            var mod_pow = BigInt.from_int64 (1).shl (bits);
+            var mask = mod_pow.sub (BigInt.from_int64 (1));
+            var u = ((!) bv.bigint_val).bit_and (mask);
+            var half = BigInt.from_int64 (1).shl (bits - 1);
+            if (u.cmp (half) >= 0) {
+                return JSValue.from_bigint (u.sub (mod_pow));
+            }
+            return JSValue.from_bigint (u);
         }
     }
 }

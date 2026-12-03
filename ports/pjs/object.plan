@@ -370,6 +370,7 @@ namespace PJS {
         public JSObject f64_proto;
         public JSObject gen_proto;
         public JSObject dv_proto;
+        public JSObject bigint_proto;
         public HashTable<string, string> module_sources;
         public HashTable<string, JSObject?> module_cache;
         public JSNativeFunc? module_loader = null;
@@ -403,6 +404,7 @@ namespace PJS {
             f64_proto = new JSObject (JSClassId.OBJECT, object_proto);
             gen_proto = new JSObject (JSClassId.OBJECT, object_proto);
             dv_proto = new JSObject (JSClassId.OBJECT, object_proto);
+            bigint_proto = new JSObject (JSClassId.OBJECT, object_proto);
             global_obj = new JSObject (JSClassId.OBJECT, object_proto);
             job_queue = new GenericArray<JSJobItem> ();
             timers = new GenericArray<JSTimerItem> ();
