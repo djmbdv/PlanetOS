@@ -93,7 +93,9 @@ namespace PJS {
         DELETE_ELEM,    // pops key, pops obj, pushes bool
         DEFINE_ACCESSOR,// u8 is_setter, i32 atom, pops fn, peeks obj
         OBJECT_SPREAD,  // pops src, peeks dst_obj, copies own enumerable props
-        IS_NULLISH      // peeks top of stack, pushes bool (is undefined or null)
+        IS_NULLISH,     // peeks top of stack, pushes bool (is undefined or null)
+        INIT_TDZ,       // u16 idx (marks local as TDZ uninitialized)
+        INIT_LOCAL      // u16 idx (initializes local without TDZ check)
     }
 
     public sealed class JSClosureVarDef : Object {

@@ -327,6 +327,7 @@ namespace PJS {
             """);
             t262 ("language/expressions/addition/bigint-number-mix", "1n + 1;", "TypeError");
             t262 ("built-ins/BigInt/new-throws", "new BigInt(1);", "TypeError");
+            t262 ("language/statements/let/tdz-read-before-init", "let x = y; let y = 1;", "ReferenceError");
 
             print (@"Test262 ES7 Conformance Suite: $(passed) passed, $(failed) failed\n");
             if (failed == 0) {

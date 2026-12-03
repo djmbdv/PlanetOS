@@ -89,9 +89,17 @@ namespace PJS {
                     async_step (ctx, st, out_p, JSValue.undefined (), false, true);
                     return JSValue.from_object (out_p);
                 }
-                return exec_bytecode (ctx, jf, fn_obj.var_refs, this_val, args);
+                return exec_bytecode_traced (ctx, jf, fn_obj.var_refs, this_val, args);
             }
             return JSValue.undefined ();
+        }
+
+        private static JSValue exec_bytecode_traced (JSContext ctx, JSFunctionBytecode jf, JSVarRef[]? upvals, JSValue this_val, JSValue[] args) {
+            string fname = (jf.func_name.length > 0) ? jf.func_name : "<anonymous>";
+            ctx.call_stack.add (fname);
+            var r = exec_bytecode (ctx, jf, upvals, this_val, args);
+            ctx.call_stack.remove_index (ctx.call_stack.length - 1);
+            return r;
         }
 
         // ES7 §7.3.13 Construct
@@ -197,9 +205,53 @@ namespace PJS {
 
         private static int ta_bpe (int kind) {
             if (kind == 2) return 8;
-            if (kind == 1 || kind == 5) return 4;
+            if (kind == 1 || kind == 5 || kind == 6) return 4;
             if (kind == 4) return 2;
             return 1;
+        }
+
+        private static uint32 f64_to_f32_bits (double d) {
+            uint64 b = Math.dbl_bits (d);
+            uint32 sign = (uint32) ((b >> 32) & 0x80000000UL);
+            int exp = (int) ((b >> 52) & 0x7FFUL);
+            uint64 mant = b & 0x000FFFFFFFFFFFFFUL;
+            if (exp == 0x7FF) {
+                return sign | 0x7F800000U | (mant != 0 ? 0x00400000U : 0U);
+            }
+            int exp32 = exp - 1023 + 127;
+            if (exp32 >= 255) return sign | 0x7F800000U;
+            if (exp32 <= 0) {
+                if (exp32 < -23 || exp == 0) return sign;
+                uint64 full = mant | 0x0010000000000000UL;
+                int shift = 29 + (1 - exp32);
+                return sign | (uint32) (full >> shift);
+            }
+            uint32 m32 = (uint32) (mant >> 29);
+            uint32 r = sign | ((uint32) exp32 << 23) | m32;
+            if (((mant >> 28) & 1UL) != 0 && ((mant & 0x0FFFFFFFUL) != 0 || (m32 & 1U) != 0)) {
+                r++;
+            }
+            return r;
+        }
+
+        private static double f32_bits_to_f64 (uint32 u) {
+            uint64 sign = ((uint64) (u & 0x80000000U)) << 32;
+            int exp = (int) ((u >> 23) & 0xFFU);
+            uint32 mant = u & 0x7FFFFFU;
+            if (exp == 0xFF) {
+                return Math.bits_to_dbl (sign | 0x7FF0000000000000UL | (mant != 0 ? 0x0008000000000000UL : 0UL));
+            }
+            if (exp == 0) {
+                if (mant == 0) return Math.bits_to_dbl (sign);
+                while ((mant & 0x800000U) == 0) {
+                    mant <<= 1;
+                    exp--;
+                }
+                mant &= 0x7FFFFFU;
+                exp++;
+            }
+            uint64 exp64 = (uint64) (exp - 127 + 1023);
+            return Math.bits_to_dbl (sign | (exp64 << 52) | ((uint64) mant << 29));
         }
 
         public static JSValue ta_get_elem (JSObject obj, int idx) {
@@ -216,8 +268,9 @@ namespace PJS {
                 uint32 u16 = ((uint32) b[off]) | ((uint32) b[off + 1] << 8);
                 return JSValue.from_int ((int) u16);
             }
-            if (obj.ta_kind == 1 || obj.ta_kind == 5) {
+            if (obj.ta_kind == 1 || obj.ta_kind == 5 || obj.ta_kind == 6) {
                 uint32 u = ((uint32) b[off]) | ((uint32) b[off + 1] << 8) | ((uint32) b[off + 2] << 16) | ((uint32) b[off + 3] << 24);
+                if (obj.ta_kind == 6) return num_result (f32_bits_to_f64 (u));
                 if (obj.ta_kind == 5) return num_result ((double) u);
                 return JSValue.from_int ((int32) u);
             }
@@ -242,8 +295,8 @@ namespace PJS {
                 uint32 u16 = (uint32) val.to_int32 ();
                 b[off] = (uint8) (u16 & 0xFF);
                 b[off + 1] = (uint8) ((u16 >> 8) & 0xFF);
-            } else if (obj.ta_kind == 1 || obj.ta_kind == 5) {
-                uint32 u = (obj.ta_kind == 5) ? val.to_uint32 () : (uint32) val.to_int32 ();
+            } else if (obj.ta_kind == 1 || obj.ta_kind == 5 || obj.ta_kind == 6) {
+                uint32 u = (obj.ta_kind == 6) ? f64_to_f32_bits (val.to_number ()) : ((obj.ta_kind == 5) ? val.to_uint32 () : (uint32) val.to_int32 ());
                 b[off] = (uint8) (u & 0xFF);
                 b[off + 1] = (uint8) ((u >> 8) & 0xFF);
                 b[off + 2] = (uint8) ((u >> 16) & 0xFF);
@@ -649,10 +702,36 @@ namespace PJS {
                         }
                         break;
 
+                    case OpCode.INIT_TDZ:
+                        {
+                            uint16 idx = bc.read_u16 (pc);
+                            pc += 2;
+                            locals[idx].val = JSValue.tdz ();
+                        }
+                        break;
+                    case OpCode.INIT_LOCAL:
+                        {
+                            uint16 idx = bc.read_u16 (pc);
+                            pc += 2;
+                            locals[idx].val = stack[sp - 1];
+                        }
+                        break;
                     case OpCode.GET_LOCAL:
                         {
                             uint16 idx = bc.read_u16 (pc);
                             pc += 2;
+                            if (locals[idx].val.is_tdz ()) {
+                                var res = ctx.throw_error ("ReferenceError", "Cannot access variable before initialization");
+                                if (catch_sp > 0) {
+                                    var ce = catches[--catch_sp];
+                                    sp = ce.sp;
+                                    stack[sp++] = ctx.current_exception;
+                                    ctx.has_exception = false;
+                                    pc = ce.catch_pc;
+                                    break;
+                                }
+                                return res;
+                            }
                             stack[sp++] = locals[idx].val;
                         }
                         break;
@@ -660,6 +739,18 @@ namespace PJS {
                         {
                             uint16 idx = bc.read_u16 (pc);
                             pc += 2;
+                            if (locals[idx].val.is_tdz ()) {
+                                var res = ctx.throw_error ("ReferenceError", "Cannot access variable before initialization");
+                                if (catch_sp > 0) {
+                                    var ce = catches[--catch_sp];
+                                    sp = ce.sp;
+                                    stack[sp++] = ctx.current_exception;
+                                    ctx.has_exception = false;
+                                    pc = ce.catch_pc;
+                                    break;
+                                }
+                                return res;
+                            }
                             locals[idx].val = stack[sp - 1];
                         }
                         break;
@@ -682,6 +773,18 @@ namespace PJS {
                             uint16 idx = bc.read_u16 (pc);
                             pc += 2;
                             if (closure_refs != null && idx < ((!) closure_refs).length) {
+                                if (((!) closure_refs)[idx].val.is_tdz ()) {
+                                    var res = ctx.throw_error ("ReferenceError", "Cannot access variable before initialization");
+                                    if (catch_sp > 0) {
+                                        var ce = catches[--catch_sp];
+                                        sp = ce.sp;
+                                        stack[sp++] = ctx.current_exception;
+                                        ctx.has_exception = false;
+                                        pc = ce.catch_pc;
+                                        break;
+                                    }
+                                    return res;
+                                }
                                 stack[sp++] = ((!) closure_refs)[idx].val;
                             } else {
                                 stack[sp++] = JSValue.undefined ();
@@ -693,6 +796,18 @@ namespace PJS {
                             uint16 idx = bc.read_u16 (pc);
                             pc += 2;
                             if (closure_refs != null && idx < ((!) closure_refs).length) {
+                                if (((!) closure_refs)[idx].val.is_tdz ()) {
+                                    var res = ctx.throw_error ("ReferenceError", "Cannot access variable before initialization");
+                                    if (catch_sp > 0) {
+                                        var ce = catches[--catch_sp];
+                                        sp = ce.sp;
+                                        stack[sp++] = ctx.current_exception;
+                                        ctx.has_exception = false;
+                                        pc = ce.catch_pc;
+                                        break;
+                                    }
+                                    return res;
+                                }
                                 ((!) closure_refs)[idx].val = stack[sp - 1];
                             }
                         }

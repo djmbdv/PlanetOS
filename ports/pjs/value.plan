@@ -15,7 +15,8 @@ namespace PJS {
         OBJECT = 6,
         EXCEPTION = 7,
         SYMBOL = 8,
-        BIGINT = 9
+        BIGINT = 9,
+        TDZ = 10
     }
 
     public sealed class JSValue : Object {
@@ -32,6 +33,7 @@ namespace PJS {
         private static JSValue? _undef;
         private static JSValue? _null;
         private static JSValue? _exc;
+        private static JSValue? _tdz;
         private static JSValue? _true;
         private static JSValue? _false;
         private static JSValue[]? _small_ints;
@@ -61,6 +63,15 @@ namespace PJS {
                 _exc = v;
             }
             return (!) _exc;
+        }
+
+        public static JSValue tdz () {
+            if (_tdz == null) {
+                var v = new JSValue ();
+                v.tag = JSTag.TDZ;
+                _tdz = v;
+            }
+            return (!) _tdz;
         }
 
         public static JSValue from_bool (bool b) {
@@ -152,6 +163,7 @@ namespace PJS {
         public bool is_string () { return tag == JSTag.STRING; }
         public bool is_symbol () { return tag == JSTag.SYMBOL; }
         public bool is_bigint () { return tag == JSTag.BIGINT && bigint_val != null; }
+        public bool is_tdz () { return tag == JSTag.TDZ; }
 
         public string to_property_key () {
             if (tag == JSTag.SYMBOL) {
@@ -165,6 +177,7 @@ namespace PJS {
                 case JSTag.UNDEFINED:
                 case JSTag.NULL:
                 case JSTag.EXCEPTION:
+                case JSTag.TDZ:
                     return false;
                 case JSTag.BOOL:
                     return bool_val;
@@ -317,6 +330,7 @@ namespace PJS {
                 case JSTag.BIGINT:
                     return "bigint";
                 case JSTag.EXCEPTION:
+                case JSTag.TDZ:
                     return "undefined";
             }
             return "undefined";
@@ -488,6 +502,7 @@ namespace PJS {
                 case JSTag.BIGINT:
                     return bigint_val != null ? ((!) bigint_val).to_string () : "0";
                 case JSTag.EXCEPTION:
+                case JSTag.TDZ:
                     return "<exception>";
             }
             return "";

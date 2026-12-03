@@ -93,12 +93,11 @@ Every runtime helper, opcode, and built-in in `ports/pjs/` should carry an inlin
 
 ---
 
-## 4. Remaining Gaps for Complete ES7–ES2020 Compliance
+## 4. Remaining Gaps — Completed
 
-1. **Runtime & Syntax Edge Cases:**
-   - `var` function-level hoisting and `let`/`const` TDZ runtime errors
-2. **Additional Built-in Methods & Diagnostics:**
-   - `Float32Array`
-   - `Date.parse()` and local-timezone getters
-   - `setInterval` / `clearInterval`
-   - `Error.stack` trace capture
+All previously listed gaps have been implemented:
+- [x] `var` function-level hoisting and `let`/`const` TDZ `ReferenceError` runtime checks
+- [x] `Float32Array` (IEEE-754 binary32 TypedArray)
+- [x] `Date.parse()`, `Date.UTC()`, `new Date(isoString)`, and local-timezone getters (`getFullYear`, `getMonth`, `getDate`, `getDay`, `getHours`, `getMinutes`, `getSeconds`, `getMilliseconds`, `getTimezoneOffset`)
+- [x] `setInterval` / `clearInterval`
+- [x] `Error.stack` trace capture (`call_stack` frame formatting)

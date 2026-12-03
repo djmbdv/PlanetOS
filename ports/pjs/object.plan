@@ -57,12 +57,14 @@ namespace PJS {
     public sealed class JSTimerItem : Object {
         public int id;
         public int64 fire_us;
+        public int64 interval_us = 0;
         public JSObject fn;
         public JSValue[] args;
         public bool cancelled = false;
-        public JSTimerItem (int id, int64 fire_us, JSObject fn, JSValue[] args) {
+        public JSTimerItem (int id, int64 fire_us, JSObject fn, JSValue[] args, int64 interval_us = 0) {
             this.id = id;
             this.fire_us = fire_us;
+            this.interval_us = interval_us;
             this.fn = fn;
             this.args = args;
         }
@@ -381,6 +383,7 @@ namespace PJS {
         public bool has_exception = false;
         private GenericArray<JSJobItem> job_queue;
         public GenericArray<JSTimerItem> timers;
+        public GenericArray<string> call_stack;
         public int next_timer_id = 1;
         public JSNativeFunc? timer_runner = null;
 
@@ -408,6 +411,7 @@ namespace PJS {
             global_obj = new JSObject (JSClassId.OBJECT, object_proto);
             job_queue = new GenericArray<JSJobItem> ();
             timers = new GenericArray<JSTimerItem> ();
+            call_stack = new GenericArray<string> ();
             module_sources = new HashTable<string, string> (str_hash, str_equal);
             module_cache = new HashTable<string, JSObject?> (str_hash, str_equal);
             sym_registry = new HashTable<string, int> (str_hash, str_equal);
@@ -445,17 +449,32 @@ namespace PJS {
                     int64 target = now + wait_us;
                     while (get_real_time () < target) {}
                 }
-                if (timer_runner != null) {
+                if (t.interval_us > 0 && !t.cancelled) {
+                    t.fire_us = get_real_time () + t.interval_us;
+                    timers.add (t);
+                }
+                if (timer_runner != null && !t.cancelled) {
                     var tr = (!) timer_runner;
                     tr (this, JSValue.from_object (t.fn), t.args);
                 }
             }
         }
 
+        public string format_stack (string header) {
+            var sb = new StringBuilder ();
+            sb.append (header);
+            for (int i = call_stack.length - 1; i >= 0; i--) {
+                sb.append ("\n    at ");
+                sb.append (call_stack[i]);
+            }
+            return sb.str;
+        }
+
         public JSValue throw_error (string kind, string msg) {
             var err = new JSObject (JSClassId.ERROR, error_proto);
             err.set_own_property (atoms.atom_name, JSValue.from_string (kind));
             err.set_own_property (atoms.atom_message, JSValue.from_string (msg));
+            err.set_own_property (atoms.intern ("stack"), JSValue.from_string (format_stack (@"$(kind): $(msg)")));
             current_exception = JSValue.from_object (err);
             has_exception = true;
             return JSValue.exception ();
