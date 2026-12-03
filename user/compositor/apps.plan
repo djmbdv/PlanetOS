@@ -102,6 +102,20 @@ namespace Wm {
         return v;
     }
 
+    private static uint16 read_u16_le (uint8[] b, int off) {
+        return (uint16) (((uint32) b[off]) | ((uint32) b[off + 1] << 8));
+    }
+
+    private static bool is_gui_dlib_hash (uint64 dh) {
+        return dh == fnv1a_64_str ("gtk.dlib")
+            || dh == fnv1a_64_str ("gdk.dlib")
+            || dh == fnv1a_64_str ("cairo.dlib")
+            || dh == fnv1a_64_str ("gsk.dlib")
+            || dh == fnv1a_64_str ("pango.dlib")
+            || dh == fnv1a_64_str ("venus.dlib")
+            || dh == fnv1a_64_str ("pweb.dlib");
+    }
+
     private static bool plan_binary_uses_gui (string path) {
         int fd = Sys.open (path);
         if (fd < 0) return false;
@@ -124,7 +138,30 @@ namespace Wm {
         }
         Sys.close (fd);
         if (got < 64) return false;
-        // Magic "PLAN" (0x4E414C50) and kind == 0 (executable)
+
+        // 1. ELF64 PlanetOS executable (\x7fELF): imports are in PT_PLAN_IMPORTS (0x70000001)
+        if (buf[0] == 0x7f && buf[1] == 'E' && buf[2] == 'L' && buf[3] == 'F') {
+            int phoff = (int) read_u64_le (buf, 32);
+            int phentsize = (int) read_u16_le (buf, 54);
+            int phnum = (int) read_u16_le (buf, 56);
+            if (phoff <= 0 || phentsize < 56 || phoff + phnum * phentsize > got) return false;
+            for (int i = 0; i < phnum; i++) {
+                int ph = phoff + i * phentsize;
+                uint32 ptype = read_u32_le (buf, ph);
+                if (ptype != 0x70000001U) continue;
+                int imp_off = (int) read_u64_le (buf, ph + 8);
+                int imp_sz = (int) read_u64_le (buf, ph + 32);
+                if (imp_off > 0 && imp_sz >= 24 && imp_off + imp_sz <= got) {
+                    int imp_count = imp_sz / 24;
+                    for (int k = 0; k < imp_count; k++) {
+                        if (is_gui_dlib_hash (read_u64_le (buf, imp_off + k * 24))) return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        // 2. PLAN v1 executable ("PLAN", kind == 0)
         if (buf[0] != 'P' || buf[1] != 'L' || buf[2] != 'A' || buf[3] != 'N') return false;
         if (buf[6] != 0 || buf[7] != 0) return false;
 
@@ -143,20 +180,8 @@ namespace Wm {
         }
         pos += ht_buckets * 16;
 
-        uint64 h_gtk = fnv1a_64_str ("gtk.dlib");
-        uint64 h_gdk = fnv1a_64_str ("gdk.dlib");
-        uint64 h_cairo = fnv1a_64_str ("cairo.dlib");
-        uint64 h_gsk = fnv1a_64_str ("gsk.dlib");
-        uint64 h_pango = fnv1a_64_str ("pango.dlib");
-        uint64 h_venus = fnv1a_64_str ("venus.dlib");
-        uint64 h_pweb = fnv1a_64_str ("pweb.dlib");
-
         for (int k = 0; k < imp_count && pos + 24 <= got; k++) {
-            uint64 dh = read_u64_le (buf, pos);
-            if (dh == h_gtk || dh == h_gdk || dh == h_cairo || dh == h_gsk
-                || dh == h_pango || dh == h_venus || dh == h_pweb) {
-                return true;
-            }
+            if (is_gui_dlib_hash (read_u64_le (buf, pos))) return true;
             pos += 24;
         }
         return false;
