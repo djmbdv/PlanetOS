@@ -58,7 +58,7 @@ namespace PJS {
             }
             var fn_obj = (!) callee.obj_val;
             if (fn_obj.class_id == JSClassId.PROXY && fn_obj.proxy_target != null && fn_obj.proxy_handler != null) {
-                var trap = ((!) fn_obj.proxy_handler).get_property (ctx.atoms, ctx.atoms.intern ("apply"));
+                var trap = ((!) fn_obj.proxy_handler).get_property (ctx.atoms, ctx.atoms.atom_apply);
                 if (trap.is_object () && ((!) trap.obj_val).class_id == JSClassId.FUNCTION) {
                     var arg_arr = JSObject.new_array (ctx.array_proto);
                     for (int i = 0; i < args.length; i++) arg_arr.set_element (i, args[i]);
@@ -95,6 +95,9 @@ namespace PJS {
         }
 
         private static JSValue exec_bytecode_traced (JSContext ctx, JSFunctionBytecode jf, JSVarRef[]? upvals, JSValue this_val, JSValue[] args) {
+            if (ctx.call_stack.length >= ctx.max_call_depth) {
+                return ctx.throw_error ("RangeError", "Maximum call stack size exceeded");
+            }
             string fname = (jf.func_name.length > 0) ? jf.func_name : "<anonymous>";
             ctx.call_stack.add (fname);
             var r = exec_bytecode (ctx, jf, upvals, this_val, args);
@@ -633,17 +636,20 @@ namespace PJS {
             var stack = st.stack;
             int sp = st.sp;
             int pc = st.pc;
-            var catches = new CatchEntry[16];
+            CatchEntry[]? catches = null;
             int catch_sp = st.catch_sp;
-            for (int i = 0; i < catch_sp; i++) {
-                catches[i] = new CatchEntry (st.catch_pcs[i], st.catch_sps[i]);
+            if (catch_sp > 0) {
+                catches = new CatchEntry[16];
+                for (int i = 0; i < catch_sp; i++) {
+                    ((!) catches)[i] = new CatchEntry (st.catch_pcs[i], st.catch_sps[i]);
+                }
             }
 
             if (is_throw) {
                 ctx.current_exception = (throw_val != null) ? (!) throw_val : JSValue.undefined ();
                 ctx.has_exception = true;
-                if (catch_sp > 0) {
-                    var ce = catches[--catch_sp];
+                if (catch_sp > 0 && catches != null) {
+                    var ce = ((!) catches)[--catch_sp];
                     sp = ce.sp;
                     stack[sp++] = ctx.current_exception;
                     ctx.has_exception = false;
@@ -654,6 +660,9 @@ namespace PJS {
             }
 
             while (pc < bc.code_len) {
+                if (ctx.max_steps > 0 && ++ctx.steps_executed > ctx.max_steps) {
+                    return ctx.throw_error ("RangeError", "Execution step limit exceeded");
+                }
                 OpCode op = (OpCode) bc.code[pc++];
                 switch (op) {
                     case OpCode.NOP:
@@ -723,7 +732,7 @@ namespace PJS {
                             if (locals[idx].val.is_tdz ()) {
                                 var res = ctx.throw_error ("ReferenceError", "Cannot access variable before initialization");
                                 if (catch_sp > 0) {
-                                    var ce = catches[--catch_sp];
+                                    var ce = ((!) catches)[--catch_sp];
                                     sp = ce.sp;
                                     stack[sp++] = ctx.current_exception;
                                     ctx.has_exception = false;
@@ -742,7 +751,7 @@ namespace PJS {
                             if (locals[idx].val.is_tdz ()) {
                                 var res = ctx.throw_error ("ReferenceError", "Cannot access variable before initialization");
                                 if (catch_sp > 0) {
-                                    var ce = catches[--catch_sp];
+                                    var ce = ((!) catches)[--catch_sp];
                                     sp = ce.sp;
                                     stack[sp++] = ctx.current_exception;
                                     ctx.has_exception = false;
@@ -776,7 +785,7 @@ namespace PJS {
                                 if (((!) closure_refs)[idx].val.is_tdz ()) {
                                     var res = ctx.throw_error ("ReferenceError", "Cannot access variable before initialization");
                                     if (catch_sp > 0) {
-                                        var ce = catches[--catch_sp];
+                                        var ce = ((!) catches)[--catch_sp];
                                         sp = ce.sp;
                                         stack[sp++] = ctx.current_exception;
                                         ctx.has_exception = false;
@@ -799,7 +808,7 @@ namespace PJS {
                                 if (((!) closure_refs)[idx].val.is_tdz ()) {
                                     var res = ctx.throw_error ("ReferenceError", "Cannot access variable before initialization");
                                     if (catch_sp > 0) {
-                                        var ce = catches[--catch_sp];
+                                        var ce = ((!) catches)[--catch_sp];
                                         sp = ce.sp;
                                         stack[sp++] = ctx.current_exception;
                                         ctx.has_exception = false;
@@ -820,7 +829,7 @@ namespace PJS {
                             if (slot == null) {
                                 ctx.throw_error ("ReferenceError", @"$(ctx.atoms.get_name (atom)) is not defined");
                                 if (catch_sp > 0) {
-                                    var ce = catches[--catch_sp];
+                                    var ce = ((!) catches)[--catch_sp];
                                     sp = ce.sp;
                                     stack[sp++] = ctx.current_exception;
                                     ctx.has_exception = false;
@@ -893,7 +902,7 @@ namespace PJS {
                             var res = get_prop_val (ctx, obj_v, atom);
                             if (res.is_exception ()) {
                                 if (catch_sp > 0) {
-                                    var ce = catches[--catch_sp];
+                                    var ce = ((!) catches)[--catch_sp];
                                     sp = ce.sp;
                                     stack[sp++] = ctx.current_exception;
                                     ctx.has_exception = false;
@@ -914,7 +923,7 @@ namespace PJS {
                             var res = set_prop_val (ctx, obj_v, atom, val);
                             if (res.is_exception ()) {
                                 if (catch_sp > 0) {
-                                    var ce = catches[--catch_sp];
+                                    var ce = ((!) catches)[--catch_sp];
                                     sp = ce.sp;
                                     stack[sp++] = ctx.current_exception;
                                     ctx.has_exception = false;
@@ -934,7 +943,7 @@ namespace PJS {
                             var res = get_elem_val (ctx, obj_v, key_v);
                             if (res.is_exception ()) {
                                 if (catch_sp > 0) {
-                                    var ce = catches[--catch_sp];
+                                    var ce = ((!) catches)[--catch_sp];
                                     sp = ce.sp;
                                     stack[sp++] = ctx.current_exception;
                                     ctx.has_exception = false;
@@ -954,7 +963,7 @@ namespace PJS {
                             var res = set_elem_val (ctx, obj_v, key_v, val);
                             if (res.is_exception ()) {
                                 if (catch_sp > 0) {
-                                    var ce = catches[--catch_sp];
+                                    var ce = ((!) catches)[--catch_sp];
                                     sp = ce.sp;
                                     stack[sp++] = ctx.current_exception;
                                     ctx.has_exception = false;
@@ -986,7 +995,7 @@ namespace PJS {
                                 var res = bigint_binop (ctx, op, a, b);
                                 if (res.is_exception ()) {
                                     if (catch_sp > 0) {
-                                        var ce = catches[--catch_sp];
+                                        var ce = ((!) catches)[--catch_sp];
                                         sp = ce.sp;
                                         stack[sp++] = ctx.current_exception;
                                         ctx.has_exception = false;
@@ -1016,7 +1025,7 @@ namespace PJS {
                                 var res = bigint_binop (ctx, op, a, b);
                                 if (res.is_exception ()) {
                                     if (catch_sp > 0) {
-                                        var ce = catches[--catch_sp];
+                                        var ce = ((!) catches)[--catch_sp];
                                         sp = ce.sp;
                                         stack[sp++] = ctx.current_exception;
                                         ctx.has_exception = false;
@@ -1046,7 +1055,7 @@ namespace PJS {
                                 var res = bigint_binop (ctx, op, a, b);
                                 if (res.is_exception ()) {
                                     if (catch_sp > 0) {
-                                        var ce = catches[--catch_sp];
+                                        var ce = ((!) catches)[--catch_sp];
                                         sp = ce.sp;
                                         stack[sp++] = ctx.current_exception;
                                         ctx.has_exception = false;
@@ -1069,7 +1078,7 @@ namespace PJS {
                                 var res = bigint_binop (ctx, op, a, b);
                                 if (res.is_exception ()) {
                                     if (catch_sp > 0) {
-                                        var ce = catches[--catch_sp];
+                                        var ce = ((!) catches)[--catch_sp];
                                         sp = ce.sp;
                                         stack[sp++] = ctx.current_exception;
                                         ctx.has_exception = false;
@@ -1092,7 +1101,7 @@ namespace PJS {
                                 var res = bigint_binop (ctx, op, a, b);
                                 if (res.is_exception ()) {
                                     if (catch_sp > 0) {
-                                        var ce = catches[--catch_sp];
+                                        var ce = ((!) catches)[--catch_sp];
                                         sp = ce.sp;
                                         stack[sp++] = ctx.current_exception;
                                         ctx.has_exception = false;
@@ -1116,7 +1125,7 @@ namespace PJS {
                                 var res = bigint_binop (ctx, op, a, b);
                                 if (res.is_exception ()) {
                                     if (catch_sp > 0) {
-                                        var ce = catches[--catch_sp];
+                                        var ce = ((!) catches)[--catch_sp];
                                         sp = ce.sp;
                                         stack[sp++] = ctx.current_exception;
                                         ctx.has_exception = false;
@@ -1152,7 +1161,7 @@ namespace PJS {
                         if (stack[sp - 1].is_bigint ()) {
                             var res = ctx.throw_error ("TypeError", "Cannot convert a BigInt value to a number");
                             if (catch_sp > 0) {
-                                var ce = catches[--catch_sp];
+                                var ce = ((!) catches)[--catch_sp];
                                 sp = ce.sp;
                                 stack[sp++] = ctx.current_exception;
                                 ctx.has_exception = false;
@@ -1186,7 +1195,7 @@ namespace PJS {
                                 var res = bigint_binop (ctx, op, a, b);
                                 if (res.is_exception ()) {
                                     if (catch_sp > 0) {
-                                        var ce = catches[--catch_sp];
+                                        var ce = ((!) catches)[--catch_sp];
                                         sp = ce.sp;
                                         stack[sp++] = ctx.current_exception;
                                         ctx.has_exception = false;
@@ -1388,7 +1397,7 @@ namespace PJS {
                             var res = call_value (ctx, callee, JSValue.undefined (), argv);
                             if (res.is_exception ()) {
                                 if (catch_sp > 0) {
-                                    var ce = catches[--catch_sp];
+                                    var ce = ((!) catches)[--catch_sp];
                                     sp = ce.sp;
                                     stack[sp++] = ctx.current_exception;
                                     ctx.has_exception = false;
@@ -1414,7 +1423,7 @@ namespace PJS {
                             var res = call_value (ctx, callee, recv, argv);
                             if (res.is_exception ()) {
                                 if (catch_sp > 0) {
-                                    var ce = catches[--catch_sp];
+                                    var ce = ((!) catches)[--catch_sp];
                                     sp = ce.sp;
                                     stack[sp++] = ctx.current_exception;
                                     ctx.has_exception = false;
@@ -1439,7 +1448,7 @@ namespace PJS {
                             var res = construct_value (ctx, callee, argv);
                             if (res.is_exception ()) {
                                 if (catch_sp > 0) {
-                                    var ce = catches[--catch_sp];
+                                    var ce = ((!) catches)[--catch_sp];
                                     sp = ce.sp;
                                     stack[sp++] = ctx.current_exception;
                                     ctx.has_exception = false;
@@ -1460,7 +1469,7 @@ namespace PJS {
                             ctx.current_exception = stack[--sp];
                             ctx.has_exception = true;
                             if (catch_sp > 0) {
-                                var ce = catches[--catch_sp];
+                                var ce = ((!) catches)[--catch_sp];
                                 sp = ce.sp;
                                 stack[sp++] = ctx.current_exception;
                                 ctx.has_exception = false;
@@ -1473,7 +1482,8 @@ namespace PJS {
                         {
                             int32 off = bc.read_i32 (pc);
                             pc += 4;
-                            catches[catch_sp++] = new CatchEntry (pc + (int) off, sp);
+                            if (catches == null) catches = new CatchEntry[16];
+                            ((!) catches)[catch_sp++] = new CatchEntry (pc + (int) off, sp);
                         }
                         break;
                     case OpCode.POP_CATCH:
@@ -1528,7 +1538,7 @@ namespace PJS {
                             var res = call_value (ctx, callee, JSValue.undefined (), argv);
                             if (res.is_exception ()) {
                                 if (catch_sp > 0) {
-                                    var ce = catches[--catch_sp];
+                                    var ce = ((!) catches)[--catch_sp];
                                     sp = ce.sp;
                                     stack[sp++] = ctx.current_exception;
                                     ctx.has_exception = false;
@@ -1556,7 +1566,7 @@ namespace PJS {
                             var res = call_value (ctx, callee, recv, argv);
                             if (res.is_exception ()) {
                                 if (catch_sp > 0) {
-                                    var ce = catches[--catch_sp];
+                                    var ce = ((!) catches)[--catch_sp];
                                     sp = ce.sp;
                                     stack[sp++] = ctx.current_exception;
                                     ctx.has_exception = false;
@@ -1599,8 +1609,8 @@ namespace PJS {
                             st.pc = pc;
                             st.catch_sp = catch_sp;
                             for (int i = 0; i < catch_sp; i++) {
-                                st.catch_pcs[i] = catches[i].catch_pc;
-                                st.catch_sps[i] = catches[i].sp;
+                                st.catch_pcs[i] = ((!) catches)[i].catch_pc;
+                                st.catch_sps[i] = ((!) catches)[i].sp;
                             }
                             yielded = true;
                             return yval;

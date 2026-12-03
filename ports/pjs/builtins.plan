@@ -225,7 +225,19 @@ namespace PJS {
             var v = arg_at (args, 0);
             var p = arg_at (args, 1);
             if (!v.is_object ()) return ctx.throw_error ("TypeError", "Object.setPrototypeOf called on non-object");
-            ((!) v.obj_val).proto = p.is_object () ? p.obj_val : null;
+            var obj = (!) v.obj_val;
+            if (p.is_object ()) {
+                JSObject? cur = p.obj_val;
+                while (cur != null) {
+                    if (cur == obj) return ctx.throw_error ("TypeError", "Cyclic __proto__ value");
+                    cur = ((!) cur).proto;
+                }
+                obj.proto = p.obj_val;
+            } else if (p.is_null ()) {
+                obj.proto = null;
+            } else {
+                return ctx.throw_error ("TypeError", "Object prototype may only be an Object or null");
+            }
             return v;
         }
 
@@ -739,9 +751,19 @@ namespace PJS {
         private static JSValue js_str_repeat (JSContext ctx, JSValue this_val, JSValue[] args) {
             string s = this_val.to_js_string ();
             int count = arg_at (args, 0).to_int32 ();
-            if (count < 0) return ctx.throw_error ("RangeError", "Invalid count value");
+            if (count < 0 || count > 16777216) return ctx.throw_error ("RangeError", "Invalid count value");
+            if (count == 0 || s.length == 0) return JSValue.from_string ("");
+            if ((int64) s.length * (int64) count > 33554432) {
+                return ctx.throw_error ("RangeError", "Invalid string length");
+            }
+            string chunk = s;
             var sb = new StringBuilder ();
-            for (int i = 0; i < count; i++) sb.append (s);
+            int rem = count;
+            while (rem > 0) {
+                if ((rem & 1) != 0) sb.append (chunk);
+                rem >>= 1;
+                if (rem > 0) chunk = chunk + chunk;
+            }
             return JSValue.from_string (sb.str);
         }
 
@@ -751,7 +773,7 @@ namespace PJS {
             var arr = JSObject.new_array (ctx.array_proto);
             if (args.length == 1 && args[0].is_number ()) {
                 int len = args[0].to_int32 ();
-                if (len < 0) return ctx.throw_error ("RangeError", "Invalid array length");
+                if (len < 0 || len > 4194304) return ctx.throw_error ("RangeError", "Invalid array length");
                 for (int i = 0; i < len; i++) arr.set_element (i, JSValue.undefined ());
                 return JSValue.from_object (arr);
             }
@@ -1269,13 +1291,32 @@ namespace PJS {
         }
 
         private static JSValue json_parse_str (JSContext ctx, string s, ref int pos) {
-            pos++; // skip '"'
+            int start = pos + 1;
+            int p = start;
+            int n = s.length;
+            // jsmn-style fast linear scan: zero StringBuilder allocs when unescaped
+            while (p < n) {
+                char c = s[p];
+                if (c == '"') {
+                    pos = p + 1;
+                    return JSValue.from_string (s.substring (start, p - start));
+                }
+                if (c == '\\') break;
+                if ((int) c < 0x20) {
+                    return ctx.throw_error ("SyntaxError", "Unescaped control character in JSON string");
+                }
+                p++;
+            }
+            if (p >= n) return ctx.throw_error ("SyntaxError", "Unterminated string in JSON");
             var sb = new StringBuilder ();
-            while (pos < s.length) {
+            if (p > start) sb.append (s.substring (start, p - start));
+            pos = p;
+            while (pos < n) {
                 char c = s[pos++];
                 if (c == '"') return JSValue.from_string (sb.str);
+                if ((int) c < 0x20) return ctx.throw_error ("SyntaxError", "Unescaped control character in JSON string");
                 if (c == '\\') {
-                    if (pos >= s.length) break;
+                    if (pos >= n) break;
                     char esc = s[pos++];
                     if (esc == '"') sb.append_c ('"');
                     else if (esc == '\\') sb.append_c ('\\');
@@ -1293,72 +1334,131 @@ namespace PJS {
             return ctx.throw_error ("SyntaxError", "Unterminated string in JSON");
         }
 
-        private static JSValue json_parse_val (JSContext ctx, string s, ref int pos) {
+        private const int MAX_JSON_DEPTH = 512;
+
+        // Iterative jsmn-inspired JSON parser with strict ECMA-404 validation and bounded depth.
+        private static JSValue json_parse_val (JSContext ctx, string s, ref int pos, int depth = 0) {
+            if (depth > MAX_JSON_DEPTH) {
+                return ctx.throw_error ("RangeError", "Maximum JSON nesting depth exceeded");
+            }
             json_skip_ws (s, ref pos);
             if (pos >= s.length) return ctx.throw_error ("SyntaxError", "Unexpected end of JSON input");
             char c = s[pos];
             if (c == '"') return json_parse_str (ctx, s, ref pos);
-            if (c == '{') {
+            if (c == '{' || c == '[') {
+                // Iterative container stack (eliminates native call-stack recursion)
+                var containers = new JSObject[MAX_JSON_DEPTH + 1];
+                var is_arr = new bool[MAX_JSON_DEPTH + 1];
+                var keys = new string[MAX_JSON_DEPTH + 1];
+                // state: 0=expect first item or close, 1=expect ',' or close, 2=expect key (obj) or val (arr)
+                var state = new int[MAX_JSON_DEPTH + 1];
+                int sp = 0;
+                bool root_arr = (c == '[');
+                containers[0] = root_arr ? JSObject.new_array (ctx.array_proto) : new JSObject (JSClassId.OBJECT, ctx.object_proto);
+                is_arr[0] = root_arr;
+                state[0] = 0;
                 pos++;
-                var obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
-                json_skip_ws (s, ref pos);
-                if (pos < s.length && s[pos] == '}') { pos++; return JSValue.from_object (obj); }
-                while (pos < s.length) {
+                while (sp >= 0) {
                     json_skip_ws (s, ref pos);
-                    if (pos >= s.length || s[pos] != '"') return ctx.throw_error ("SyntaxError", "Expected string key in JSON object");
-                    var kv = json_parse_str (ctx, s, ref pos);
-                    if (kv.is_exception ()) return kv;
-                    json_skip_ws (s, ref pos);
-                    if (pos >= s.length || s[pos] != ':') return ctx.throw_error ("SyntaxError", "Expected ':' in JSON object");
-                    pos++;
-                    var vv = json_parse_val (ctx, s, ref pos);
-                    if (vv.is_exception ()) return vv;
-                    obj.set_own_property (ctx.atoms.intern (kv.str_val), vv);
-                    json_skip_ws (s, ref pos);
-                    if (pos < s.length && s[pos] == ',') { pos++; continue; }
-                    if (pos < s.length && s[pos] == '}') { pos++; return JSValue.from_object (obj); }
-                    return ctx.throw_error ("SyntaxError", "Expected ',' or '}' in JSON object");
+                    if (pos >= s.length) {
+                        return ctx.throw_error ("SyntaxError", is_arr[sp] ? "Unterminated JSON array" : "Unterminated JSON object");
+                    }
+                    char ch = s[pos];
+                    if (state[sp] == 0 || state[sp] == 1) {
+                        char close_ch = is_arr[sp] ? ']' : '}';
+                        if (ch == close_ch) {
+                            pos++;
+                            var finished = JSValue.from_object (containers[sp]);
+                            sp--;
+                            if (sp < 0) return finished;
+                            if (is_arr[sp]) {
+                                containers[sp].set_element (containers[sp].elem_count, finished);
+                            } else {
+                                containers[sp].set_own_property (ctx.atoms.intern (keys[sp]), finished);
+                            }
+                            state[sp] = 1;
+                            continue;
+                        }
+                        if (state[sp] == 1) {
+                            if (ch != ',') {
+                                return ctx.throw_error ("SyntaxError", is_arr[sp] ? "Expected ',' or ']' in JSON array" : "Expected ',' or '}' in JSON object");
+                            }
+                            pos++;
+                            json_skip_ws (s, ref pos);
+                            if (pos >= s.length) return ctx.throw_error ("SyntaxError", "Unexpected end of JSON input");
+                            ch = s[pos];
+                        }
+                    }
+                    if (!is_arr[sp]) {
+                        if (ch != '"') return ctx.throw_error ("SyntaxError", "Expected string key in JSON object");
+                        var kv = json_parse_str (ctx, s, ref pos);
+                        if (kv.is_exception ()) return kv;
+                        keys[sp] = kv.str_val;
+                        json_skip_ws (s, ref pos);
+                        if (pos >= s.length || s[pos] != ':') return ctx.throw_error ("SyntaxError", "Expected ':' in JSON object");
+                        pos++;
+                        json_skip_ws (s, ref pos);
+                        if (pos >= s.length) return ctx.throw_error ("SyntaxError", "Unexpected end of JSON input");
+                        ch = s[pos];
+                    }
+                    if (ch == '{' || ch == '[') {
+                        if (sp + 1 >= MAX_JSON_DEPTH) {
+                            return ctx.throw_error ("RangeError", "Maximum JSON nesting depth exceeded");
+                        }
+                        sp++;
+                        bool na = (ch == '[');
+                        containers[sp] = na ? JSObject.new_array (ctx.array_proto) : new JSObject (JSClassId.OBJECT, ctx.object_proto);
+                        is_arr[sp] = na;
+                        state[sp] = 0;
+                        pos++;
+                        continue;
+                    }
+                    var val = json_parse_primitive_strict (ctx, s, ref pos);
+                    if (val.is_exception ()) return val;
+                    if (is_arr[sp]) {
+                        containers[sp].set_element (containers[sp].elem_count, val);
+                    } else {
+                        containers[sp].set_own_property (ctx.atoms.intern (keys[sp]), val);
+                    }
+                    state[sp] = 1;
                 }
-                return ctx.throw_error ("SyntaxError", "Unterminated JSON object");
+                return ctx.throw_error ("SyntaxError", "Unexpected end of JSON input");
             }
-            if (c == '[') {
-                pos++;
-                var arr = JSObject.new_array (ctx.array_proto);
-                json_skip_ws (s, ref pos);
-                if (pos < s.length && s[pos] == ']') { pos++; return JSValue.from_object (arr); }
-                while (pos < s.length) {
-                    var el = json_parse_val (ctx, s, ref pos);
-                    if (el.is_exception ()) return el;
-                    arr.set_element (arr.elem_count, el);
-                    json_skip_ws (s, ref pos);
-                    if (pos < s.length && s[pos] == ',') { pos++; continue; }
-                    if (pos < s.length && s[pos] == ']') { pos++; return JSValue.from_object (arr); }
-                    return ctx.throw_error ("SyntaxError", "Expected ',' or ']' in JSON array");
-                }
-                return ctx.throw_error ("SyntaxError", "Unterminated JSON array");
-            }
+            return json_parse_primitive_strict (ctx, s, ref pos);
+        }
+
+        private static JSValue json_parse_primitive_strict (JSContext ctx, string s, ref int pos) {
+            char c = s[pos];
+            if (c == '"') return json_parse_str (ctx, s, ref pos);
             if (pos + 4 <= s.length && s.substring (pos, 4) == "true") { pos += 4; return JSValue.from_bool (true); }
             if (pos + 5 <= s.length && s.substring (pos, 5) == "false") { pos += 5; return JSValue.from_bool (false); }
             if (pos + 4 <= s.length && s.substring (pos, 4) == "null") { pos += 4; return JSValue.null_val (); }
             if (c == '-' || (c >= '0' && c <= '9')) {
                 int start = pos;
                 if (s[pos] == '-') pos++;
-                while (pos < s.length && s[pos] >= '0' && s[pos] <= '9') pos++;
+                if (pos >= s.length || s[pos] < '0' || s[pos] > '9') return ctx.throw_error ("SyntaxError", "Invalid number in JSON");
+                if (s[pos] == '0') {
+                    pos++;
+                } else {
+                    while (pos < s.length && s[pos] >= '0' && s[pos] <= '9') pos++;
+                }
                 bool is_float = false;
                 if (pos < s.length && s[pos] == '.') {
                     is_float = true;
                     pos++;
+                    if (pos >= s.length || s[pos] < '0' || s[pos] > '9') return ctx.throw_error ("SyntaxError", "Invalid fraction in JSON number");
                     while (pos < s.length && s[pos] >= '0' && s[pos] <= '9') pos++;
                 }
                 if (pos < s.length && (s[pos] == 'e' || s[pos] == 'E')) {
                     is_float = true;
                     pos++;
                     if (pos < s.length && (s[pos] == '+' || s[pos] == '-')) pos++;
+                    if (pos >= s.length || s[pos] < '0' || s[pos] > '9') return ctx.throw_error ("SyntaxError", "Invalid exponent in JSON number");
                     while (pos < s.length && s[pos] >= '0' && s[pos] <= '9') pos++;
                 }
                 string num_s = s.substring (start, pos - start);
                 double d = double.parse (num_s);
-                if (!is_float && d >= -2147483648.0 && d <= 2147483647.0) {
+                if (!is_float && d >= -2147483648.0 && d <= 2147483647.0 && !(num_s == "-0")) {
                     return JSValue.from_int ((int) d);
                 }
                 return JSValue.from_double (d);
@@ -2594,7 +2694,7 @@ namespace PJS {
 
         private static JSValue js_ab_ctor (JSContext ctx, JSValue this_val, JSValue[] args) {
             int len = (args.length > 0) ? args[0].to_int32 () : 0;
-            if (len < 0) return ctx.throw_error ("RangeError", "Invalid ArrayBuffer length");
+            if (len < 0 || len > 67108864) return ctx.throw_error ("RangeError", "Invalid ArrayBuffer length");
             var ab = new JSObject (JSClassId.ARRAY_BUFFER, ctx.ab_proto);
             ab.buf_data = new uint8[len];
             return JSValue.from_object (ab);
@@ -2621,7 +2721,7 @@ namespace PJS {
             var out_ab = new JSObject (JSClassId.ARRAY_BUFFER, ctx.ab_proto);
             out_ab.buf_data = new uint8[new_len];
             var dst = (!) out_ab.buf_data;
-            for (int i = 0; i < new_len; i++) dst[i] = src[start + i];
+            if (new_len > 0) Memory.copy_bytes (dst, 0, src, (size_t) start, (size_t) new_len);
             return JSValue.from_object (out_ab);
         }
 
@@ -2656,7 +2756,13 @@ namespace PJS {
                     if (src.class_id == JSClassId.ARRAY) {
                         for (int i = 0; i < src.elem_count; i++) VM.ta_set_elem (dst, off + i, src.get_element (i));
                     } else if (src.class_id == JSClassId.TYPED_ARRAY) {
-                        for (int i = 0; i < src.ta_length; i++) VM.ta_set_elem (dst, off + i, VM.ta_get_elem (src, i));
+                        if (src.ta_kind == dst.ta_kind && src.ta_buffer != null && dst.ta_buffer != null && off >= 0 && off + src.ta_length <= dst.ta_length) {
+                            Memory.copy_bytes (((!) dst.ta_buffer).buf_data, (size_t) (dst.ta_offset + off * bpe),
+                                               ((!) src.ta_buffer).buf_data, (size_t) src.ta_offset,
+                                               (size_t) (src.ta_length * bpe));
+                        } else {
+                            for (int i = 0; i < src.ta_length; i++) VM.ta_set_elem (dst, off + i, VM.ta_get_elem (src, i));
+                        }
                     }
                 }
                 return JSValue.undefined ();
@@ -2667,9 +2773,16 @@ namespace PJS {
                 if (a.length > 0 && a[0].is_object ()) {
                     var arg0 = (!) a[0].obj_val;
                     if (arg0.class_id == JSClassId.ARRAY_BUFFER) {
+                        int buf_len = (arg0.buf_data != null) ? ((!) arg0.buf_data).length : 0;
                         int byte_off = (a.length > 1) ? a[1].to_int32 () : 0;
-                        int avail = ((!) arg0.buf_data).length - byte_off;
+                        if (byte_off < 0 || byte_off > buf_len || (byte_off % bpe) != 0) {
+                            return c.throw_error ("RangeError", "Invalid TypedArray byteOffset");
+                        }
+                        int avail = buf_len - byte_off;
                         int count = (a.length > 2) ? a[2].to_int32 () : (avail / bpe);
+                        if (count < 0 || (int64) count * (int64) bpe > (int64) avail) {
+                            return c.throw_error ("RangeError", "Invalid TypedArray length");
+                        }
                         ta.ta_buffer = arg0;
                         ta.ta_offset = byte_off;
                         ta.ta_length = count;
@@ -2687,7 +2800,7 @@ namespace PJS {
                     }
                 }
                 int count = (a.length > 0) ? a[0].to_int32 () : 0;
-                if (count < 0) return c.throw_error ("RangeError", "Invalid TypedArray length");
+                if (count < 0 || (int64) count * (int64) bpe > 67108864) return c.throw_error ("RangeError", "Invalid TypedArray length");
                 var ab = new JSObject (JSClassId.ARRAY_BUFFER, c.ab_proto);
                 ab.buf_data = new uint8[count * bpe];
                 ta.ta_buffer = ab;

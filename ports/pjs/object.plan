@@ -190,9 +190,6 @@ namespace PJS {
         }
 
         public JSPropertySlot? get_own_slot (int atom) {
-            if (!props.contains (atom)) {
-                return null;
-            }
             return props.lookup (atom);
         }
 
@@ -269,15 +266,15 @@ namespace PJS {
             }
             if (class_id == JSClassId.TYPED_ARRAY) {
                 if (atom == atoms.atom_length) return JSValue.from_int (ta_length);
-                if (atom == atoms.intern ("byteLength")) {
+                if (atom == atoms.atom_byteLength) {
                     int bpe = (ta_kind == 2) ? 8 : ((ta_kind == 1 || ta_kind == 5) ? 4 : ((ta_kind == 4) ? 2 : 1));
                     return JSValue.from_int (ta_length * bpe);
                 }
-                if (atom == atoms.intern ("buffer") && ta_buffer != null) {
+                if (atom == atoms.atom_buffer && ta_buffer != null) {
                     return JSValue.from_object ((!) ta_buffer);
                 }
             }
-            if (class_id == JSClassId.ARRAY_BUFFER && atom == atoms.intern ("byteLength") && buf_data != null) {
+            if (class_id == JSClassId.ARRAY_BUFFER && atom == atoms.atom_byteLength && buf_data != null) {
                 return JSValue.from_int (((!) buf_data).length);
             }
             if ((class_id == JSClassId.MAP || class_id == JSClassId.SET) && atom == atoms.atom_size) {
@@ -384,6 +381,7 @@ namespace PJS {
         public string[] argv;
         public int64 max_steps = 0;
         public int64 steps_executed = 0;
+        public int max_call_depth = 256;
         public JSNativeFunc? module_loader = null;
         public int next_sym_id = 1;
         public HashTable<string, int> sym_registry;
