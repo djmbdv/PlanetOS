@@ -8,6 +8,7 @@ namespace Soup {
     public class Session : Object {
         public string user_agent = "PlanetOS-Soup/1.0";
         public int max_redirects = 10;
+        public TlsCertificateFlags tls_validation_flags = TlsCertificateFlags.NONE;
         public CookieJar cookie_jar;
 
         public Session () {
@@ -86,8 +87,15 @@ namespace Soup {
                 step_msg.request_body = msg.request_body;
 
                 var client = new SocketClient ();
+                client.protocol = SocketProtocol.TCP;
                 client.tls = is_https;
-                var stream = client.connect_to_host (host, (uint16) port, cancellable);
+                client.tls_validation_flags = tls_validation_flags;
+                IOStream? stream = null;
+                if (is_https) {
+                    stream = client.connect_to_host_tls (@"$(host):$(port)", (uint16) port, cancellable);
+                } else {
+                    stream = client.connect_to_host (host, (uint16) port, cancellable);
+                }
                 if (stream == null) throw new IOError.FAILED (@"Failed to connect to $(host):$(port)");
 
                 HttpProtocol proto = (msg.http_version == HttpVersion.HTTP_2_0)
