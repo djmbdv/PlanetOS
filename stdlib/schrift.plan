@@ -85,6 +85,12 @@ namespace Schrift {
             lend = new int32[64]
         }
 
+        public void reset () {
+            num_points = 0
+            num_curves = 0
+            num_lines = 0
+        }
+
         public bool grow_points () {
             if (cap_points >= 32768)
                 return false
@@ -177,6 +183,9 @@ namespace Schrift {
         public int tbl_loca = -1
         public int tbl_glyf = -1
         public int tbl_kern = -1
+        public int cmap12_off = -1
+        public int cmap46_off = -1
+        public int cmap46_fmt = 0
 
         public static SftFont? load_mem (uint8[] data, int len = -1) {
             int n = (len >= 0 && len <= data.length) ? len : data.length
@@ -276,6 +285,39 @@ namespace Schrift {
             tbl_loca = gettable ("loca")
             tbl_glyf = gettable ("glyf")
             tbl_kern = gettable ("kern")
+            if (tbl_cmap >= 0 && is_safe_offset (tbl_cmap, 4)) {
+                int num_entries = getu16 (tbl_cmap + 2)
+                if (is_safe_offset (tbl_cmap, 4 + num_entries * 8)) {
+                    for (int idx = 0; idx < num_entries; idx++) {
+                        int entry = tbl_cmap + 4 + idx * 8
+                        int pid = getu16 (entry)
+                        int eid = getu16 (entry + 2)
+                        if ((pid == 0 && eid == 4) || (pid == 3 && eid == 10)) {
+                            int table = tbl_cmap + getu32 (entry + 4)
+                            if (is_safe_offset (table, 8) && getu16 (table) == 12) {
+                                cmap12_off = table
+                                break
+                            }
+                        }
+                    }
+                    for (int idx = 0; idx < num_entries; idx++) {
+                        int entry = tbl_cmap + 4 + idx * 8
+                        int pid = getu16 (entry)
+                        int eid = getu16 (entry + 2)
+                        if ((pid == 0 && eid == 3) || (pid == 3 && eid == 1)) {
+                            int table = tbl_cmap + getu32 (entry + 4)
+                            if (is_safe_offset (table, 6)) {
+                                int fmt = getu16 (table)
+                                if (fmt == 4 || fmt == 6) {
+                                    cmap46_off = table + 6
+                                    cmap46_fmt = fmt
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             return true
         }
     }
@@ -287,6 +329,9 @@ namespace Schrift {
         public double x_offset = 0.0
         public double y_offset = 0.0
         public int flags = 0
+        private SftOutline? scratch_outl = null
+        private float[]? scratch_area = null
+        private float[]? scratch_cover = null
 
         private static int fast_floor (double x) {
             int i = (int) x
@@ -421,41 +466,12 @@ namespace Schrift {
             if (font == null)
                 return -1
             var f = (SftFont) font
-            int cmap = f.tbl_cmap
-            if (cmap < 0 || !f.is_safe_offset (cmap, 4))
-                return -1
-            int num_entries = f.getu16 (cmap + 2)
-            if (!f.is_safe_offset (cmap, 4 + num_entries * 8))
-                return -1
-
-            for (int idx = 0; idx < num_entries; idx++) {
-                int entry = cmap + 4 + idx * 8
-                int pid = f.getu16 (entry)
-                int eid = f.getu16 (entry + 2)
-                if ((pid == 0 && eid == 4) || (pid == 3 && eid == 10)) {
-                    int table = cmap + f.getu32 (entry + 4)
-                    if (!f.is_safe_offset (table, 8))
-                        return -1
-                    if (f.getu16 (table) == 12)
-                        return cmap_fmt12 (f, table, codepoint, out glyph)
-                }
-            }
-
-            for (int idx = 0; idx < num_entries; idx++) {
-                int entry = cmap + 4 + idx * 8
-                int pid = f.getu16 (entry)
-                int eid = f.getu16 (entry + 2)
-                if ((pid == 0 && eid == 3) || (pid == 3 && eid == 1)) {
-                    int table = cmap + f.getu32 (entry + 4)
-                    if (!f.is_safe_offset (table, 6))
-                        return -1
-                    int fmt = f.getu16 (table)
-                    if (fmt == 4)
-                        return cmap_fmt4 (f, table + 6, codepoint, out glyph)
-                    if (fmt == 6)
-                        return cmap_fmt6 (f, table + 6, codepoint, out glyph)
-                }
-            }
+            if (f.cmap12_off >= 0)
+                return cmap_fmt12 (f, f.cmap12_off, codepoint, out glyph)
+            if (f.cmap46_fmt == 4)
+                return cmap_fmt4 (f, f.cmap46_off, codepoint, out glyph)
+            if (f.cmap46_fmt == 6)
+                return cmap_fmt6 (f, f.cmap46_off, codepoint, out glyph)
             return -1
         }
 
@@ -1012,7 +1028,10 @@ namespace Schrift {
             double t3 = ((flags & SFT_DOWNWARD_Y) != 0) ? (-y_scale / (double) f.units_per_em) : (y_scale / (double) f.units_per_em)
             double t5 = ((flags & SFT_DOWNWARD_Y) != 0) ? ((double) by1 - y_offset) : (y_offset - (double) by0)
 
-            var outl = new SftOutline ()
+            if (scratch_outl == null)
+                scratch_outl = new SftOutline ()
+            var outl = (!) scratch_outl
+            outl.reset ()
             if (!decode_outline (f, outline, 0, outl))
                 return -1
 
@@ -1035,8 +1054,20 @@ namespace Schrift {
             }
 
             int num_px = image.width * image.height
-            var area = new float[num_px]
-            var cover = new float[num_px]
+            if (scratch_area == null || ((!) scratch_area).length < num_px) {
+                int cap = (num_px < 256) ? 256 : num_px
+                scratch_area = new float[cap]
+                scratch_cover = new float[cap]
+            } else {
+                var sa = (!) scratch_area
+                var sc = (!) scratch_cover
+                for (int i = 0; i < num_px; i++) {
+                    sa[i] = 0.0f
+                    sc[i] = 0.0f
+                }
+            }
+            var area = (!) scratch_area
+            var cover = (!) scratch_cover
             for (int i = 0; i < outl.num_lines; i++) {
                 int b = outl.lbeg[i]
                 int e = outl.lend[i]
