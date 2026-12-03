@@ -639,11 +639,59 @@ namespace PJS {
 
         private static JSValue js_str_replace (JSContext ctx, JSValue this_val, JSValue[] args) {
             string s = this_val.to_js_string ();
-            string search = arg_at (args, 0).to_js_string ();
-            string repl = arg_at (args, 1).to_js_string ();
+            var search_v = arg_at (args, 0);
+            var repl_v = arg_at (args, 1);
+            bool is_fn = (repl_v.is_object () && ((!) repl_v.obj_val).class_id == JSClassId.FUNCTION);
+            if (search_v.is_object () && ((!) search_v.obj_val).class_id == JSClassId.REGEXP) {
+                var re_obj = (!) search_v.obj_val;
+                var re = (!) re_obj.regex_val;
+                bool is_global = (re_obj.regex_flags.index_of_char ('g') >= 0);
+                MatchInfo? mi = null;
+                if (!re.match (s, out mi) || mi == null) return JSValue.from_string (s);
+                var info = (!) mi;
+                var sb = new StringBuilder ();
+                int last_end = 0;
+                while (true) {
+                    int spos = 0;
+                    int epos = 0;
+                    if (!info.fetch_pos (0, out spos, out epos)) break;
+                    if (spos > last_end) sb.append (s.substring (last_end, spos - last_end));
+                    if (is_fn) {
+                        int cnt = info.get_match_count ();
+                        var argv = new JSValue[cnt + 2];
+                        for (int k = 0; k < cnt; k++) {
+                            string? cap = info.fetch (k);
+                            argv[k] = (cap != null) ? JSValue.from_string ((!) cap) : JSValue.undefined ();
+                        }
+                        argv[cnt] = JSValue.from_int (spos);
+                        argv[cnt + 1] = JSValue.from_string (s);
+                        var r = VM.call_value (ctx, repl_v, JSValue.undefined (), argv);
+                        if (r.is_exception ()) return r;
+                        sb.append (r.to_js_string ());
+                    } else {
+                        sb.append (repl_v.to_js_string ());
+                    }
+                    last_end = epos;
+                    if (!is_global) break;
+                    if (!info.next ()) break;
+                }
+                if (last_end < s.length) sb.append (s.substring (last_end));
+                return JSValue.from_string (sb.str);
+            }
+            string search = search_v.to_js_string ();
             int idx = s.index_of (search);
             if (idx < 0) return JSValue.from_string (s);
-            return JSValue.from_string (s.substring (0, idx) + repl + s.substring (idx + search.length));
+            string repl_s;
+            if (is_fn) {
+                var r = VM.call_value (ctx, repl_v, JSValue.undefined (), new JSValue[] {
+                    JSValue.from_string (search), JSValue.from_int (idx), JSValue.from_string (s)
+                });
+                if (r.is_exception ()) return r;
+                repl_s = r.to_js_string ();
+            } else {
+                repl_s = repl_v.to_js_string ();
+            }
+            return JSValue.from_string (s.substring (0, idx) + repl_s + s.substring (idx + search.length));
         }
 
         private static JSValue js_str_repeat (JSContext ctx, JSValue this_val, JSValue[] args) {
@@ -985,6 +1033,100 @@ namespace PJS {
             return JSValue.from_bool (true);
         }
 
+        // ES7 §22.1.3.26 Array.prototype.splice ( start, deleteCount, ...items )
+        private static JSValue js_arr_splice (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var obj = require_array (ctx, this_val);
+            if (obj == null) return JSValue.exception ();
+            var arr = (!) obj;
+            int len = arr.elem_count;
+            int start = (args.length > 0) ? args[0].to_int32 () : 0;
+            if (start < 0) start = (len + start < 0) ? 0 : len + start;
+            if (start > len) start = len;
+            int del_cnt = (args.length > 1) ? args[1].to_int32 () : (len - start);
+            if (del_cnt < 0) del_cnt = 0;
+            if (del_cnt > len - start) del_cnt = len - start;
+            var removed = JSObject.new_array (ctx.array_proto);
+            for (int i = 0; i < del_cnt; i++) removed.set_element (i, arr.get_element (start + i));
+            int ins_cnt = (args.length > 2) ? (args.length - 2) : 0;
+            int tail_len = len - (start + del_cnt);
+            if (ins_cnt < del_cnt) {
+                for (int i = 0; i < tail_len; i++) arr.set_element (start + ins_cnt + i, arr.get_element (start + del_cnt + i));
+                arr.elem_count = len - del_cnt + ins_cnt;
+            } else if (ins_cnt > del_cnt) {
+                for (int i = tail_len - 1; i >= 0; i--) arr.set_element (start + ins_cnt + i, arr.get_element (start + del_cnt + i));
+            }
+            for (int i = 0; i < ins_cnt; i++) arr.set_element (start + i, args[2 + i]);
+            return JSValue.from_object (removed);
+        }
+
+        // ES7 §22.1.3.25 Array.prototype.sort ( comparefn )
+        private static JSValue js_arr_sort (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var obj = require_array (ctx, this_val);
+            if (obj == null) return JSValue.exception ();
+            var arr = (!) obj;
+            var cmp = arg_at (args, 0);
+            bool has_cmp = (cmp.is_object () && ((!) cmp.obj_val).class_id == JSClassId.FUNCTION);
+            int n = arr.elem_count;
+            for (int i = 1; i < n; i++) {
+                var key = arr.get_element (i);
+                int j = i - 1;
+                while (j >= 0) {
+                    var cur = arr.get_element (j);
+                    double diff = 0.0;
+                    if (has_cmp) {
+                        var cr = VM.call_value (ctx, cmp, JSValue.undefined (), new JSValue[] { cur, key });
+                        if (cr.is_exception ()) return cr;
+                        diff = cr.to_number ();
+                    } else {
+                        string sa = cur.to_js_string ();
+                        string sb = key.to_js_string ();
+                        diff = (double) VM.compare_strings (sa, sb);
+                    }
+                    if (diff <= 0.0) break;
+                    arr.set_element (j + 1, cur);
+                    j--;
+                }
+                arr.set_element (j + 1, key);
+            }
+            return this_val;
+        }
+
+        private static JSValue js_arr_last_index_of (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var obj = require_array (ctx, this_val);
+            if (obj == null) return JSValue.exception ();
+            var arr = (!) obj;
+            var search = arg_at (args, 0);
+            int start = (args.length > 1 && !args[1].is_undefined ()) ? args[1].to_int32 () : (arr.elem_count - 1);
+            if (start < 0) start = arr.elem_count + start;
+            if (start >= arr.elem_count) start = arr.elem_count - 1;
+            for (int i = start; i >= 0; i--) {
+                if (JSValue.strict_equals (arr.get_element (i), search)) return JSValue.from_int (i);
+            }
+            return JSValue.from_int (-1);
+        }
+
+        private static JSValue js_arr_reduce_right (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var obj = require_array (ctx, this_val);
+            if (obj == null) return JSValue.exception ();
+            var arr = (!) obj;
+            var cb = arg_at (args, 0);
+            int len = arr.elem_count;
+            int start = len - 1;
+            JSValue acc;
+            if (args.length > 1) {
+                acc = args[1];
+            } else {
+                if (len == 0) return ctx.throw_error ("TypeError", "Reduce of empty array with no initial value");
+                acc = arr.get_element (start--);
+            }
+            for (int i = start; i >= 0; i--) {
+                var argv = new JSValue[] { acc, arr.get_element (i), JSValue.from_int (i), this_val };
+                acc = VM.call_value (ctx, cb, JSValue.undefined (), argv);
+                if (acc.is_exception ()) return acc;
+            }
+            return acc;
+        }
+
         // ---- JSON (§24.3) ----
 
         private static void json_escape_str (StringBuilder sb, string s) {
@@ -1190,6 +1332,14 @@ namespace PJS {
             def_fn (ctx, ctx.global_obj, "isNaN", js_is_nan);
             def_fn (ctx, ctx.global_obj, "parseInt", js_parse_int);
             def_fn (ctx, ctx.global_obj, "parseFloat", js_parse_float);
+            def_fn (ctx, ctx.global_obj, "eval", js_eval);
+            def_fn (ctx, ctx.global_obj, "encodeURIComponent", js_encode_uri_comp);
+            def_fn (ctx, ctx.global_obj, "decodeURIComponent", js_decode_uri_comp);
+            def_fn (ctx, ctx.global_obj, "encodeURI", js_encode_uri_comp);
+            def_fn (ctx, ctx.global_obj, "decodeURI", js_decode_uri_comp);
+            def_fn (ctx, ctx.global_obj, "setTimeout", js_set_timeout);
+            def_fn (ctx, ctx.global_obj, "clearTimeout", js_clear_timeout);
+            ctx.timer_runner = (c, tv, a) => VM.call_value (c, tv, JSValue.undefined (), a);
 
             // console
             var console_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
@@ -1298,14 +1448,18 @@ namespace PJS {
             def_fn (ctx, ctx.array_proto, "unshift", js_arr_unshift);
             def_fn (ctx, ctx.array_proto, "join", js_arr_join);
             def_fn (ctx, ctx.array_proto, "slice", js_arr_slice);
+            def_fn (ctx, ctx.array_proto, "splice", js_arr_splice);
+            def_fn (ctx, ctx.array_proto, "sort", js_arr_sort);
             def_fn (ctx, ctx.array_proto, "concat", js_arr_concat);
             def_fn (ctx, ctx.array_proto, "reverse", js_arr_reverse);
             def_fn (ctx, ctx.array_proto, "indexOf", js_arr_index_of);
+            def_fn (ctx, ctx.array_proto, "lastIndexOf", js_arr_last_index_of);
             def_fn (ctx, ctx.array_proto, "includes", js_arr_includes);
             def_fn (ctx, ctx.array_proto, "forEach", js_arr_for_each);
             def_fn (ctx, ctx.array_proto, "map", js_arr_map);
             def_fn (ctx, ctx.array_proto, "filter", js_arr_filter);
             def_fn (ctx, ctx.array_proto, "reduce", js_arr_reduce);
+            def_fn (ctx, ctx.array_proto, "reduceRight", js_arr_reduce_right);
             def_fn (ctx, ctx.array_proto, "find", js_arr_find);
             def_fn (ctx, ctx.array_proto, "findIndex", js_arr_find_index);
             def_fn (ctx, ctx.array_proto, "some", js_arr_some);
@@ -1408,6 +1562,31 @@ namespace PJS {
             // Generator.prototype (§25.3) & ES Module Loader (§15.2)
             def_fn (ctx, ctx.gen_proto, "next", js_gen_next);
             ctx.module_loader = js_load_module;
+
+            // Function constructor (§19.2.1)
+            var fn_ctor = JSObject.new_native_func ("Function", js_function_ctor, ctx.function_proto);
+            fn_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (ctx.function_proto), 0);
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("Function"), JSValue.from_object (fn_ctor));
+
+            // WeakMap & WeakSet (§23.3-§23.4)
+            var wmap_ctor = JSObject.new_native_func ("WeakMap", js_map_ctor, ctx.function_proto);
+            wmap_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (ctx.map_proto), 0);
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("WeakMap"), JSValue.from_object (wmap_ctor));
+
+            var wset_ctor = JSObject.new_native_func ("WeakSet", js_set_ctor, ctx.function_proto);
+            wset_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (ctx.set_proto), 0);
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("WeakSet"), JSValue.from_object (wset_ctor));
+
+            // DataView (§24.2)
+            def_fn (ctx, ctx.dv_proto, "getUint8", js_dv_get_u8);
+            def_fn (ctx, ctx.dv_proto, "setUint8", js_dv_set_u8);
+            def_fn (ctx, ctx.dv_proto, "getInt32", js_dv_get_i32);
+            def_fn (ctx, ctx.dv_proto, "setInt32", js_dv_set_i32);
+            def_fn (ctx, ctx.dv_proto, "getFloat64", js_dv_get_f64);
+            def_fn (ctx, ctx.dv_proto, "setFloat64", js_dv_set_f64);
+            var dv_ctor = JSObject.new_native_func ("DataView", js_dv_ctor, ctx.function_proto);
+            dv_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (ctx.dv_proto), 0);
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("DataView"), JSValue.from_object (dv_ctor));
 
             // Symbol (§19.4)
             var sym_ctor = JSObject.new_native_func ("Symbol", (c, tv, a) => {
@@ -2234,6 +2413,209 @@ namespace PJS {
             var r = VM.exec_bytecode (ctx, (!) bc, null, JSValue.from_object (ctx.global_obj), new JSValue[0]);
             if (r.is_exception ()) return r;
             return JSValue.from_object (exports_obj);
+        }
+
+        // ---- eval, Function, URI, DataView, setTimeout ----
+
+        private static JSValue js_eval (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var v = arg_at (args, 0);
+            if (!v.is_string ()) return v;
+            var comp = new Compiler (ctx, v.str_val);
+            var bc = comp.compile_program ();
+            if (bc == null) return JSValue.exception ();
+            return VM.exec_bytecode (ctx, (!) bc, null, JSValue.from_object (ctx.global_obj), new JSValue[0]);
+        }
+
+        private static JSValue js_function_ctor (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var plist = new StringBuilder ();
+            string body = "";
+            if (args.length > 0) {
+                for (int i = 0; i < args.length - 1; i++) {
+                    if (i > 0) plist.append_c (',');
+                    plist.append (args[i].to_js_string ());
+                }
+                body = args[args.length - 1].to_js_string ();
+            }
+            string src = @"(function($(plist.str)) { $(body) })";
+            var comp = new Compiler (ctx, src);
+            var bc = comp.compile_program ();
+            if (bc == null) return JSValue.exception ();
+            return VM.exec_bytecode (ctx, (!) bc, null, JSValue.from_object (ctx.global_obj), new JSValue[0]);
+        }
+
+        private static bool is_uri_unreserved (uint8 c) {
+            return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+                || c == '-' || c == '_' || c == '.' || c == '!' || c == '~' || c == '*' || c == '\'' || c == '(' || c == ')';
+        }
+
+        private static JSValue js_encode_uri_comp (JSContext ctx, JSValue this_val, JSValue[] args) {
+            string s = arg_at (args, 0).to_js_string ();
+            string hex = "0123456789ABCDEF";
+            var sb = new StringBuilder ();
+            for (int i = 0; i < s.length; i++) {
+                uint8 c = (uint8) s[i];
+                if (is_uri_unreserved (c)) {
+                    sb.append_c ((char) c);
+                } else {
+                    sb.append_c ('%');
+                    sb.append_c (hex[(c >> 4) & 0xF]);
+                    sb.append_c (hex[c & 0xF]);
+                }
+            }
+            return JSValue.from_string (sb.str);
+        }
+
+        private static int hex_val (uint8 c) {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+            return -1;
+        }
+
+        private static JSValue js_decode_uri_comp (JSContext ctx, JSValue this_val, JSValue[] args) {
+            string s = arg_at (args, 0).to_js_string ();
+            var sb = new StringBuilder ();
+            int i = 0;
+            while (i < s.length) {
+                if (s[i] == '%' && i + 2 < s.length) {
+                    int h1 = hex_val ((uint8) s[i + 1]);
+                    int h2 = hex_val ((uint8) s[i + 2]);
+                    if (h1 >= 0 && h2 >= 0) {
+                        sb.append_c ((char) ((h1 << 4) | h2));
+                        i += 3;
+                        continue;
+                    }
+                }
+                sb.append_c (s[i]);
+                i++;
+            }
+            return JSValue.from_string (sb.str);
+        }
+
+        private static JSValue js_dv_ctor (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var buf_v = arg_at (args, 0);
+            if (!buf_v.is_object () || ((!) buf_v.obj_val).class_id != JSClassId.ARRAY_BUFFER) {
+                return ctx.throw_error ("TypeError", "First argument to DataView must be an ArrayBuffer");
+            }
+            var ab = (!) buf_v.obj_val;
+            int total = ((!) ab.buf_data).length;
+            int off = (args.length > 1) ? args[1].to_int32 () : 0;
+            int len = (args.length > 2) ? args[2].to_int32 () : (total - off);
+            var dv = new JSObject (JSClassId.OBJECT, ctx.dv_proto);
+            dv.ta_buffer = ab;
+            dv.ta_offset = off;
+            dv.ta_length = len;
+            dv.set_own_property (ctx.atoms.intern ("byteLength"), JSValue.from_int (len), 0);
+            dv.set_own_property (ctx.atoms.intern ("buffer"), buf_v, 0);
+            return JSValue.from_object (dv);
+        }
+
+        private static uint8[]? dv_bytes (JSValue tv, int off, int sz, out int abs_off) {
+            abs_off = 0;
+            if (!tv.is_object ()) return null;
+            var dv = (!) tv.obj_val;
+            if (dv.ta_buffer == null) return null;
+            var ab = (!) dv.ta_buffer;
+            if (ab.buf_data == null) return null;
+            abs_off = dv.ta_offset + off;
+            var b = (!) ab.buf_data;
+            if (abs_off < 0 || abs_off + sz > b.length) return null;
+            return b;
+        }
+
+        private static JSValue js_dv_get_u8 (JSContext ctx, JSValue this_val, JSValue[] args) {
+            int off = 0;
+            var b = dv_bytes (this_val, arg_at (args, 0).to_int32 (), 1, out off);
+            if (b == null) return ctx.throw_error ("RangeError", "Offset out of bounds");
+            return JSValue.from_int ((int) ((!) b)[off]);
+        }
+
+        private static JSValue js_dv_set_u8 (JSContext ctx, JSValue this_val, JSValue[] args) {
+            int off = 0;
+            var b = dv_bytes (this_val, arg_at (args, 0).to_int32 (), 1, out off);
+            if (b == null) return ctx.throw_error ("RangeError", "Offset out of bounds");
+            ((!) b)[off] = (uint8) (arg_at (args, 1).to_int32 () & 0xFF);
+            return JSValue.undefined ();
+        }
+
+        private static JSValue js_dv_get_i32 (JSContext ctx, JSValue this_val, JSValue[] args) {
+            int off = 0;
+            var b = dv_bytes (this_val, arg_at (args, 0).to_int32 (), 4, out off);
+            if (b == null) return ctx.throw_error ("RangeError", "Offset out of bounds");
+            bool le = arg_at (args, 1).to_boolean ();
+            var arr = (!) b;
+            uint32 u = le
+                ? (((uint32) arr[off]) | ((uint32) arr[off + 1] << 8) | ((uint32) arr[off + 2] << 16) | ((uint32) arr[off + 3] << 24))
+                : (((uint32) arr[off] << 24) | ((uint32) arr[off + 1] << 16) | ((uint32) arr[off + 2] << 8) | ((uint32) arr[off + 3]));
+            return JSValue.from_int ((int32) u);
+        }
+
+        private static JSValue js_dv_set_i32 (JSContext ctx, JSValue this_val, JSValue[] args) {
+            int off = 0;
+            var b = dv_bytes (this_val, arg_at (args, 0).to_int32 (), 4, out off);
+            if (b == null) return ctx.throw_error ("RangeError", "Offset out of bounds");
+            uint32 u = (uint32) arg_at (args, 1).to_int32 ();
+            bool le = arg_at (args, 2).to_boolean ();
+            var arr = (!) b;
+            if (le) {
+                arr[off] = (uint8) (u & 0xFF); arr[off + 1] = (uint8) ((u >> 8) & 0xFF);
+                arr[off + 2] = (uint8) ((u >> 16) & 0xFF); arr[off + 3] = (uint8) ((u >> 24) & 0xFF);
+            } else {
+                arr[off] = (uint8) ((u >> 24) & 0xFF); arr[off + 1] = (uint8) ((u >> 16) & 0xFF);
+                arr[off + 2] = (uint8) ((u >> 8) & 0xFF); arr[off + 3] = (uint8) (u & 0xFF);
+            }
+            return JSValue.undefined ();
+        }
+
+        private static JSValue js_dv_get_f64 (JSContext ctx, JSValue this_val, JSValue[] args) {
+            int off = 0;
+            var b = dv_bytes (this_val, arg_at (args, 0).to_int32 (), 8, out off);
+            if (b == null) return ctx.throw_error ("RangeError", "Offset out of bounds");
+            bool le = arg_at (args, 1).to_boolean ();
+            var arr = (!) b;
+            uint64 bits = 0;
+            for (int k = 0; k < 8; k++) {
+                uint64 byte_v = (uint64) arr[off + (le ? k : (7 - k))];
+                bits |= byte_v << (k * 8);
+            }
+            return JSValue.from_float (Math.bits_to_dbl (bits));
+        }
+
+        private static JSValue js_dv_set_f64 (JSContext ctx, JSValue this_val, JSValue[] args) {
+            int off = 0;
+            var b = dv_bytes (this_val, arg_at (args, 0).to_int32 (), 8, out off);
+            if (b == null) return ctx.throw_error ("RangeError", "Offset out of bounds");
+            uint64 bits = Math.dbl_bits (arg_at (args, 1).to_number ());
+            bool le = arg_at (args, 2).to_boolean ();
+            var arr = (!) b;
+            for (int k = 0; k < 8; k++) {
+                arr[off + (le ? k : (7 - k))] = (uint8) ((bits >> (k * 8)) & 0xFF);
+            }
+            return JSValue.undefined ();
+        }
+
+        private static JSValue js_set_timeout (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var fn_v = arg_at (args, 0);
+            if (!fn_v.is_object () || ((!) fn_v.obj_val).class_id != JSClassId.FUNCTION) {
+                return ctx.throw_error ("TypeError", "setTimeout callback must be a function");
+            }
+            int ms = (args.length > 1) ? args[1].to_int32 () : 0;
+            if (ms < 0) ms = 0;
+            int n = (args.length > 2) ? (args.length - 2) : 0;
+            var fwd = new JSValue[n];
+            for (int i = 0; i < n; i++) fwd[i] = args[2 + i];
+            int id = ctx.next_timer_id++;
+            int64 fire_us = get_real_time () + ((int64) ms) * 1000;
+            ctx.timers.add (new JSTimerItem (id, fire_us, (!) fn_v.obj_val, fwd));
+            return JSValue.from_int (id);
+        }
+
+        private static JSValue js_clear_timeout (JSContext ctx, JSValue this_val, JSValue[] args) {
+            int id = arg_at (args, 0).to_int32 ();
+            for (int i = 0; i < ctx.timers.length; i++) {
+                if (ctx.timers[i].id == id) ctx.timers[i].cancelled = true;
+            }
+            return JSValue.undefined ();
         }
     }
 }

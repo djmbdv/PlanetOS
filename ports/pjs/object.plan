@@ -54,6 +54,20 @@ namespace PJS {
         }
     }
 
+    public sealed class JSTimerItem : Object {
+        public int id;
+        public int64 fire_us;
+        public JSObject fn;
+        public JSValue[] args;
+        public bool cancelled = false;
+        public JSTimerItem (int id, int64 fire_us, JSObject fn, JSValue[] args) {
+            this.id = id;
+            this.fire_us = fire_us;
+            this.fn = fn;
+            this.args = args;
+        }
+    }
+
     public enum JSPropFlags {
         NONE = 0,
         WRITABLE = 1 << 0,
@@ -351,6 +365,7 @@ namespace PJS {
         public JSObject i32_proto;
         public JSObject f64_proto;
         public JSObject gen_proto;
+        public JSObject dv_proto;
         public HashTable<string, string> module_sources;
         public HashTable<string, JSObject?> module_cache;
         public JSNativeFunc? module_loader = null;
@@ -360,6 +375,9 @@ namespace PJS {
         public JSValue current_exception = JSValue.undefined ();
         public bool has_exception = false;
         private GenericArray<JSJobItem> job_queue;
+        public GenericArray<JSTimerItem> timers;
+        public int next_timer_id = 1;
+        public JSNativeFunc? timer_runner = null;
 
         public JSContext () {
             atoms = new JSAtomTable ();
@@ -380,8 +398,10 @@ namespace PJS {
             i32_proto = new JSObject (JSClassId.OBJECT, object_proto);
             f64_proto = new JSObject (JSClassId.OBJECT, object_proto);
             gen_proto = new JSObject (JSClassId.OBJECT, object_proto);
+            dv_proto = new JSObject (JSClassId.OBJECT, object_proto);
             global_obj = new JSObject (JSClassId.OBJECT, object_proto);
             job_queue = new GenericArray<JSJobItem> ();
+            timers = new GenericArray<JSTimerItem> ();
             module_sources = new HashTable<string, string> (str_hash, str_equal);
             module_cache = new HashTable<string, JSObject?> (str_hash, str_equal);
             sym_registry = new HashTable<string, int> (str_hash, str_equal);
@@ -393,13 +413,37 @@ namespace PJS {
         }
 
         public void drain_jobs () {
-            int idx = 0;
             var empty = new JSValue[0];
-            while (idx < job_queue.length) {
-                var item = job_queue[idx++];
-                item.fn (this, JSValue.undefined (), empty);
+            while (true) {
+                int idx = 0;
+                while (idx < job_queue.length) {
+                    var item = job_queue[idx++];
+                    item.fn (this, JSValue.undefined (), empty);
+                }
+                job_queue = new GenericArray<JSJobItem> ();
+
+                // Find earliest active timer
+                int best = -1;
+                for (int i = 0; i < timers.length; i++) {
+                    if (!timers[i].cancelled) {
+                        if (best < 0 || timers[i].fire_us < timers[best].fire_us) best = i;
+                    }
+                }
+                if (best < 0) break;
+                var t = timers[best];
+                timers.remove_index (best);
+                int64 now = get_real_time ();
+                if (t.fire_us > now) {
+                    int64 wait_us = t.fire_us - now;
+                    if (wait_us > 50000) wait_us = 50000;
+                    int64 target = now + wait_us;
+                    while (get_real_time () < target) {}
+                }
+                if (timer_runner != null) {
+                    var tr = (!) timer_runner;
+                    tr (this, JSValue.from_object (t.fn), t.args);
+                }
             }
-            job_queue = new GenericArray<JSJobItem> ();
         }
 
         public JSValue throw_error (string kind, string msg) {

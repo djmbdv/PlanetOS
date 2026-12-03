@@ -62,28 +62,28 @@ Every runtime helper, opcode, and built-in in `ports/pjs/` should carry an inlin
 - [x] §8 Stack VM (`vm.plan`): `JSGeneratorState` / `run_state`, opcodes, `this` binding, exception unwinding
 
 ### Milestone 2 — Objects, Prototypes & Core Built-ins (§9, §18–§22.1, §24.3) — Done
-- [x] `Object` (`keys`, `values`, `entries`, `assign`, `create`, `getPrototypeOf`, `setPrototypeOf`, `hasOwnProperty`, `toString`)
-- [x] `Function.prototype` (`call`, `apply`, `bind`)
+- [x] `Object` (`keys`, `values`, `entries`, `assign`, `create`, `defineProperty`, `getPrototypeOf`, `setPrototypeOf`, `hasOwnProperty`, `toString`)
+- [x] `Function` (`Function(...)` constructor, `call`, `apply`, `bind`)
 - [x] `Error`, `TypeError`, `RangeError`, `SyntaxError`, `ReferenceError`
-- [x] `Array` (`isArray`, `push`, `pop`, `shift`, `unshift`, `slice`, `concat`, `join`, `reverse`, `indexOf`, `includes` §22.1.3.11, `forEach`, `map`, `filter`, `reduce`, `find`, `findIndex`, `some`, `every`)
-- [x] `String`, `Number`, `Math` (`GLib.Math`), `JSON` (`parse` & `stringify`), `parseInt`, `parseFloat`, `isNaN`, `isFinite`, `console.log`
+- [x] `Array` (`isArray`, `push`, `pop`, `shift`, `unshift`, `slice`, `splice`, `sort`, `concat`, `join`, `reverse`, `indexOf`, `lastIndexOf`, `includes` §22.1.3.11, `forEach`, `map`, `filter`, `reduce`, `reduceRight`, `find`, `findIndex`, `some`, `every`)
+- [x] `String` (incl. `replace` with `RegExp` + `g` flag & callback), `Number`, `Math` (`GLib.Math`), `JSON` (`parse` & `stringify`), `eval`, `encodeURI*`/`decodeURI*`, `parseInt`, `parseFloat`, `isNaN`, `isFinite`, `console.log`
 
 ### Milestone 3 — Modern ES6/ES7 Features (§12.2.5, §14.2, §14.5, §21.2, §23, §25.4) — Done
 - [x] Arrow functions (`=>`), default/rest/spread parameters, array/object destructuring, template literals, object shorthand & computed keys
 - [x] `class` / `extends` / `super` / `static`
 - [x] `Symbol` & iterable protocol (`Symbol.iterator`, `Symbol.for`, `Symbol.keyFor`, `for-of`, `[...iter]`)
 - [x] `RegExp` backed by `GLib.Regex` (incl. `/pattern/flags` literals, capture groups `(...)`, `(?:...)`, alternation `|`)
-- [x] `Map` & `Set` backed by `GLib.HashTable`
-- [x] `Promise` & microtask job queue (§8.4, §25.4) + `async` / `await` (ES2017)
+- [x] `Map`, `Set`, `WeakMap`, `WeakSet` backed by `GLib.HashTable`
+- [x] `Promise`, microtask job queue (§8.4, §25.4), `setTimeout` / `clearTimeout`, and `async` / `await` (ES2017)
 
 ### Milestone 4 — Full Compatibility Extensions (§14.4, §15.2, §20.3, §22.2, §24.1, §26) — Core Done
 - [x] Generators (`function*` / `yield`, two-way `.next(val)`)
 - [x] ES Modules (`import` / `export` / `export default`)
 - [x] `Date` backed by `GLib.DateTime` (`now`, UTC getters, `toISOString`)
-- [x] `ArrayBuffer` & `TypedArray` (`Uint8Array`, `Int32Array`, `Float64Array` using `GLib.Math.dbl_bits` / `bits_to_dbl`)
+- [x] `ArrayBuffer`, `DataView`, & `TypedArray` (`Uint8Array`, `Int32Array`, `Float64Array` using `GLib.Math.dbl_bits` / `bits_to_dbl`)
 - [x] `Proxy` & `Reflect` (`get`, `set`, `has`, `apply`, `ownKeys`, `construct`)
 - [x] `try / catch / finally`, `delete obj.prop`, `arguments`, getters/setters & `Object.defineProperty`
-- [x] CLI (`--test`, `-e`, `<file.js>`, `--repl` / `-i`) & QEMU regression suite (`50 passed, 0 failed` in `run_tests.sh`)
+- [x] CLI (`--test`, `-e`, `<file.js>`, `--repl` / `-i`) & QEMU regression suite (`55 passed, 0 failed` in `run_tests.sh`)
 
 ---
 
@@ -92,11 +92,9 @@ Every runtime helper, opcode, and built-in in `ports/pjs/` should carry an inlin
 1. **Runtime & Syntax Edge Cases:**
    - Labeled `break`/`continue`, `var` function-level hoisting, `let`/`const` TDZ runtime checks
    - Full property descriptor enforcement (`writable`/`configurable` on assignment)
-   - `eval()`, `Function()` constructor, `yield*` delegation, `Generator.prototype.return` / `.throw`
-2. **Additional Built-in Methods & Host Timers:**
-   - `Array.prototype.splice`, `sort`, `reduceRight`, `lastIndexOf`
-   - `String.prototype.replace` with `RegExp` + `g` flag, `encodeURI*`/`decodeURI*`
-   - `WeakMap`, `WeakSet`, `DataView`, and remaining TypedArray widths (`Int8`, `Uint16`, `Uint32`, `Float32`)
+   - `yield*` delegation, `Generator.prototype.return` / `.throw`
+2. **Additional Built-in Methods & Diagnostics:**
+   - Remaining TypedArray widths (`Int8`, `Uint16`, `Uint32`, `Float32`)
    - `Date.parse()` and local-timezone getters
-   - `setTimeout` / `setInterval` backed by `GLib.MainLoop` / `GLib.Timeout`
+   - `setInterval` / `clearInterval`
    - `Error.stack` trace capture

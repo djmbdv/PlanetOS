@@ -192,6 +192,19 @@ namespace PJS {
             // 25. Getters/Setters & Object.defineProperty
             check ("getters_setters", "let o = { _v: 10, get v() { return this._v * 2; }, set v(x) { this._v = x + 1; } }; o.v = 20; let o2 = {}; Object.defineProperty(o2, 'p', { get: () => 77 }); o.v + ',' + o2.p", "42,77");
 
+            // 26. Array splice/sort/reduceRight/lastIndexOf & RegExp replace(g)
+            check ("array_splice_sort", "let a = [10, 2, 30, 2]; let rem = a.splice(1, 2, 99); let s = [3, 1, 10, 2].sort((x, y) => x - y); [1, 2, 3, 2].lastIndexOf(2) + '|' + [1, 2, 3].reduceRight((acc, x) => acc + x, '') + '|' + rem.join(',') + '|' + a.join(',') + '|' + s.join(',')", "3|321|2,30|10,99,2|1,2,3,10");
+            check ("string_replace_regex_g", "'a1b22c3'.replace(/[0-9]+/g, m => '[' + m + ']') + '|' + 'foo-bar'.replace(/foo/, 'baz')", "a[1]b[22]c[3]|baz-bar");
+
+            // 27. eval, Function, URI encoding
+            check ("eval_function_uri", "let e = eval('6 * 7'); let fn = new Function('a', 'b', 'return a + b;'); let u = encodeURIComponent('a b&c'); e + ',' + fn(3, 4) + ',' + u + ',' + decodeURIComponent(u)", "42,7,a%20b%26c,a b&c");
+
+            // 28. WeakMap, WeakSet, DataView
+            check ("weak_and_dataview", "let k = {}; let wm = new WeakMap(); wm.set(k, 123); let ws = new WeakSet([k]); let ab = new ArrayBuffer(16); let dv = new DataView(ab); dv.setInt32(0, 0x12345678, false); dv.setFloat64(8, 3.5, true); wm.get(k) + ',' + ws.has(k) + ',' + dv.getUint8(0) + ',' + dv.getInt32(0, false) + ',' + dv.getFloat64(8, true)", "123,true,18,305419896,3.5");
+
+            // 29. setTimeout & clearTimeout
+            check_async ("set_timeout_clear", "tlog = []; let id1 = setTimeout(() => tlog.push('cancel'), 5); clearTimeout(id1); setTimeout(v => tlog.push(v), 1, 'second'); setTimeout(() => tlog.push('first'), 0);", "tlog.join(',')", "first,second");
+
             print (@"PJS Regression Suite: $(passed) passed, $(failed) failed\n");
             if (failed == 0) {
                 print ("ALL TESTS PASSED\n");

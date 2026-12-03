@@ -274,7 +274,7 @@ namespace PJS {
             return val;
         }
 
-        private static int compare_strings (string a, string b) {
+        public static int compare_strings (string a, string b) {
             int na = a.length;
             int nb = b.length;
             int n = (na < nb) ? na : nb;
