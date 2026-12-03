@@ -366,8 +366,8 @@ if (-not $NoBuild) {
         (Join-Path $StdDir 'gio\subprocess.vala')
     )
     $CairoSrcs = @(
-        (Join-Path $StdDir 'cairo\surface.vala'),
-        (Join-Path $StdDir 'cairo\context.vala')
+        (Join-Path $StdDir 'cairo\surface.plan'),
+        (Join-Path $StdDir 'cairo\context.plan')
     )
     $GdkSrcs = @(
         (Join-Path $StdDir 'gdk\rgba.vala'),
@@ -424,7 +424,7 @@ if (-not $NoBuild) {
     Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--format=dlib', "--image-base=$($DlibBases['gio'])") + $GioSrcs + @('-o', (Lib-Dlib 'gio')))
     Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--format=dlib', "--image-base=$($DlibBases['cairo'])") + $CairoSrcs + @('-o', (Lib-Dlib 'cairo')))
     Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--import-lib=cairo', '--format=dlib', "--image-base=$($DlibBases['gdk'])") + $GdkSrcs + @('-o', (Lib-Dlib 'gdk')))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=cairo', '--format=dlib', "--image-base=$($DlibBases['pango'])", (Join-Path $StdDir 'schrift.vala'), (Join-Path $StdDir 'pango_compat.vala'), '-o', (Lib-Dlib 'pango'))
+    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=cairo', '--format=dlib', "--image-base=$($DlibBases['pango'])", (Join-Path $StdDir 'schrift.plan'), (Join-Path $StdDir 'pango_compat.plan'), '-o', (Lib-Dlib 'pango'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--format=dlib', "--image-base=$($DlibBases['spirv'])", (Join-Path $StdDir 'spirv_compat.plan'), '-o', (Lib-Dlib 'spirv'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--format=dlib', "--image-base=$($DlibBases['venus'])", (Join-Path $StdDir 'venus_compat.plan'), '-o', (Lib-Dlib 'venus'))
     Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=spirv', '--import-lib=venus', '--format=dlib', "--image-base=$($DlibBases['gsk'])") + $GskSrcs + @('-o', (Lib-Dlib 'gsk')))
