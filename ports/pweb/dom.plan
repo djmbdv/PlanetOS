@@ -17,7 +17,7 @@ namespace PWeb {
         public string text_content = "";
         public HashTable<string, string> attrs;
         public GenericArray<DomNode> children;
-        public DomNode? parent = null;
+        public weak DomNode? parent = null;
         public CssStyle? computed_style = null;
         public LayoutBox? layout_box = null;
 
@@ -29,6 +29,15 @@ namespace PWeb {
         }
 
         public static string ascii_lower (string s) {
+            bool has_upper = false;
+            for (int i = 0; i < s.length; i++) {
+                uint8 c = s[i];
+                if (c >= 'A' && c <= 'Z') {
+                    has_upper = true;
+                    break;
+                }
+            }
+            if (!has_upper) return s;
             var sb = new StringBuilder ();
             for (int i = 0; i < s.length; i++) {
                 uint8 c = s[i];
@@ -48,9 +57,7 @@ namespace PWeb {
         }
 
         public string? get_attribute (string name) {
-            string k = ascii_lower (name);
-            if (!attrs.contains (k)) return null;
-            return attrs.lookup (k);
+            return attrs.lookup (ascii_lower (name));
         }
 
         public bool has_class (string cls) {

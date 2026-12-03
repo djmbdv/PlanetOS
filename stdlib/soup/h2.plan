@@ -404,7 +404,11 @@ namespace Soup {
         }
 
         public void receive_data (uint8[] data) throws IOError {
-            in_buf.append_bytes (data);
+            receive_slice (data, data.length);
+        }
+
+        public void receive_slice (uint8[] data, int count) throws IOError {
+            in_buf.append_bytes (data, 0, count);
             while (in_pos + 9 <= in_buf.len) {
                 int len = ((int) in_buf.buf[in_pos] << 16)
                         | ((int) in_buf.buf[in_pos + 1] << 8)

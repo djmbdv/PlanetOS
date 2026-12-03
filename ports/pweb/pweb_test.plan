@@ -194,6 +194,51 @@ line2</pre>
             failed++;
         }
 
+        // 6. Table & Div (inline-block, border-radius, text-align) check
+        var wv6 = new WebView ();
+        wv6.load_html ("""
+            <html>
+              <head>
+                <style>
+                  .card { border-radius: 8px; padding: 10px; background-color: #ffffff; }
+                  .pill { display: inline-block; width: 120px; text-align: center; }
+                </style>
+              </head>
+              <body>
+                <div id="dv" class="card">
+                  <div id="ib1" class="pill">One</div>
+                  <div id="ib2" class="pill">Two</div>
+                </div>
+                <table id="tbl">
+                  <caption>Demo</caption>
+                  <thead><tr id="r1"><th id="th1">Name</th><th id="th2">Val</th></tr></thead>
+                  <tbody><tr id="r2"><td id="td1">A</td><td id="td2">B</td></tr></tbody>
+                </table>
+              </body>
+            </html>
+        """);
+        var surf6 = wv6.render_to_surface (800, 600);
+        var dv = ((!) wv6.document).get_element_by_id ("dv");
+        var ib1 = ((!) wv6.document).get_element_by_id ("ib1");
+        var ib2 = ((!) wv6.document).get_element_by_id ("ib2");
+        var th1 = ((!) wv6.document).get_element_by_id ("th1");
+        var th2 = ((!) wv6.document).get_element_by_id ("th2");
+        var td1 = ((!) wv6.document).get_element_by_id ("td1");
+        if (dv != null && ((!) ((!) dv).computed_style).border_radius == 8.0
+            && ib1 != null && ib2 != null && ((!) ib1).layout_box != null && ((!) ib2).layout_box != null
+            && ((!) ((!) ib2).layout_box).x > ((!) ((!) ib1).layout_box).x
+            && th1 != null && th2 != null && td1 != null
+            && ((!) th1).layout_box != null && ((!) th2).layout_box != null && ((!) td1).layout_box != null
+            && ((!) ((!) th2).layout_box).x > ((!) ((!) th1).layout_box).x
+            && ((!) ((!) td1).layout_box).y > ((!) ((!) th1).layout_box).y
+            && surf6.is_valid ()) {
+            print ("PASS [pweb_table_and_div]\n");
+            passed++;
+        } else {
+            print ("FAIL [pweb_table_and_div]\n");
+            failed++;
+        }
+
         print (@"PWeb Test Suite: $(passed) passed, $(failed) failed\n");
         if (failed == 0) {
             print ("ALL PWEB TESTS PASSED\n");

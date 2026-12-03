@@ -26,6 +26,8 @@ namespace PWeb {
         public double padding_bottom = 0.0;
         public double padding_left = 0.0;
         public double border_width = 0.0;
+        public double border_radius = 0.0;
+        public string text_align = "left";
         public RGBA border_color;
         public double width = -1.0;
         public double height = -1.0;
@@ -49,6 +51,7 @@ namespace PWeb {
                 st.text_underline = p.text_underline;
                 st.text_strikethrough = p.text_strikethrough;
                 st.white_space = p.white_space;
+                st.text_align = p.text_align;
                 st.font_family = p.font_family;
             }
             return st;
@@ -212,6 +215,8 @@ namespace PWeb {
             else if (p == "padding-bottom") { st.padding_bottom = parse_px (v, 0.0); }
             else if (p == "padding-left") { st.padding_left = parse_px (v, 0.0); }
             else if (p == "border-width") { st.border_width = parse_px (v, 0.0); }
+            else if (p == "border-radius") { st.border_radius = parse_px (v, 0.0); }
+            else if (p == "text-align") { st.text_align = DomNode.ascii_lower (v); }
             else if (p == "border-color") {
                 var bc = new RGBA ();
                 if (bc.parse (v)) st.border_color = bc;
@@ -250,6 +255,14 @@ namespace PWeb {
                 if (t == "head" || t == "script" || t == "style" || t == "meta" || t == "link"
                     || t == "title" || t == "base" || t == "template") {
                     st.display = "none";
+                } else if (t == "table") {
+                    st.display = "table";
+                } else if (t == "thead" || t == "tbody" || t == "tfoot") {
+                    st.display = "table-row-group";
+                } else if (t == "tr") {
+                    st.display = "table-row";
+                } else if (t == "td" || t == "th") {
+                    st.display = "table-cell";
                 } else if (is_default_block (t)) {
                     st.display = "block";
                 } else {
@@ -279,6 +292,10 @@ namespace PWeb {
                 else if (t == "s" || t == "del") { st.text_strikethrough = true; }
                 else if (t == "mark") { st.has_bg = true; st.background_color.parse ("#fff3a8"); st.color.parse ("#111111"); }
                 else if (t == "small" || t == "sub" || t == "sup") { st.font_size = st.font_size * 0.8; }
+                else if (t == "table") { st.margin_top = 8.0; st.margin_bottom = 8.0; st.border_width = 1.0; st.border_color.parse ("#d0d7de"); }
+                else if (t == "td" || t == "th") { st.padding_top = 6.0; st.padding_bottom = 6.0; st.padding_left = 8.0; st.padding_right = 8.0; st.border_width = 1.0; st.border_color.parse ("#d0d7de"); }
+                if (t == "th") { st.font_bold = true; st.has_bg = true; st.background_color.parse ("#f6f8fa"); st.text_align = "center"; }
+                else if (t == "caption") { st.display = "block"; st.font_italic = true; st.margin_bottom = 4.0; }
 
                 // Collect matching rules and sort by (specificity, order)
                 var matched = new GenericArray<CssRule> ();

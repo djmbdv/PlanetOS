@@ -112,7 +112,7 @@ namespace Soup {
                     }
 
                     var ins = st_conn.get_input_stream ();
-                    var rbuf = new uint8[4096];
+                    var rbuf = new uint8[16384];
                     int idle_tries = 0;
                     while (!proto.is_response_complete ()) {
                         int nr = ins.read (rbuf, cancellable);
@@ -128,9 +128,7 @@ namespace Soup {
                             continue;
                         }
                         idle_tries = 0;
-                        var chunk = new uint8[nr];
-                        Memory.copy (Sys.byte_arr_addr (chunk), Sys.byte_arr_addr (rbuf), (size_t) nr);
-                        proto.receive_data (chunk);
+                        proto.receive_slice (rbuf, nr);
                         uint8[] ack_bytes = proto.data_to_send ();
                         if (ack_bytes.length > 0) {
                             int aw = 0;

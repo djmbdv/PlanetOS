@@ -228,6 +228,11 @@ namespace PWebApp {
         PWebApp.navigate (wv, url_entry, win, canvas, start_url);
         win.add (vbox);
         win.run (once);
+        if (bs.page_cache != null) {
+            ((!) bs.page_cache).destroy ();
+            bs.page_cache = null;
+        }
+        BrowserState.active = null;
         return 0;
     }
 }

@@ -11,6 +11,7 @@ namespace Soup {
         public abstract void send_request (Message msg, string host_header, string path_query) throws IOError;
         public abstract uint8[] data_to_send ();
         public abstract void receive_data (uint8[] data) throws IOError;
+        public abstract void receive_slice (uint8[] data, int len) throws IOError;
         public abstract void handle_eof () throws IOError;
         public abstract bool is_response_complete ();
         public abstract uint get_status_code ();
@@ -134,7 +135,11 @@ namespace Soup {
         }
 
         public void receive_data (uint8[] data) throws IOError {
-            in_buf.append_bytes (data);
+            receive_slice (data, data.length);
+        }
+
+        public void receive_slice (uint8[] data, int len) throws IOError {
+            in_buf.append_bytes (data, 0, len);
             process_input ();
             if (in_pos > 4096) {
                 in_buf.consume (in_pos);

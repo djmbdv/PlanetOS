@@ -10,7 +10,7 @@ namespace PWeb {
         public double y = 0.0;
         public double width = 0.0;
         public double height = 0.0;
-        public DomNode? node = null;
+        public weak DomNode? node = null;
         public CssStyle? style = null;
         public string text = "";
         public bool is_text = false;
@@ -65,7 +65,110 @@ namespace PWeb {
             return box;
         }
 
+        private static void shift_subtree_x (LayoutBox b, double dx) {
+            b.x += dx;
+            for (int i = 0; i < b.children.length; i++) {
+                shift_subtree_x (b.children[i], dx);
+            }
+        }
+
+        private static void collect_table_rows (DomNode node, GenericArray<DomNode> rows, GenericArray<DomNode> captions) {
+            for (int i = 0; i < node.children.length; i++) {
+                var ch = node.children[i];
+                if (ch.node_type != NodeType.ELEMENT) continue;
+                if (ch.tag_name == "tr") {
+                    rows.add (ch);
+                } else if (ch.tag_name == "thead" || ch.tag_name == "tbody" || ch.tag_name == "tfoot") {
+                    collect_table_rows (ch, rows, captions);
+                } else if (ch.tag_name == "caption") {
+                    captions.add (ch);
+                }
+            }
+        }
+
+        private static LayoutBox layout_table (Pango.Layout lay, FontDescription fd, DomNode node, CssStyle st, double x, double y, double avail_w) {
+            var box = new LayoutBox (node, st);
+            node.layout_box = box;
+
+            double bx = x + st.margin_left;
+            double by = y + st.margin_top;
+            double inner_w = (st.width >= 0.0) ? st.width : (avail_w - st.margin_left - st.margin_right);
+            if (inner_w < 0.0) inner_w = 0.0;
+            double content_x = bx + st.border_width + st.padding_left;
+            double cur_y = by + st.border_width + st.padding_top;
+            double content_w = inner_w - 2.0 * st.border_width - st.padding_left - st.padding_right;
+            if (content_w < 0.0) content_w = 0.0;
+
+            var rows = new GenericArray<DomNode> ();
+            var captions = new GenericArray<DomNode> ();
+            collect_table_rows (node, rows, captions);
+
+            for (int i = 0; i < captions.length; i++) {
+                var cap = captions[i];
+                var cst = (cap.computed_style != null) ? (!) cap.computed_style : st;
+                var cbox = layout_block (lay, fd, cap, cst, content_x, cur_y, content_w);
+                box.children.add (cbox);
+                cur_y += cst.margin_top + cbox.height + cst.margin_bottom;
+            }
+
+            int max_cols = 0;
+            for (int r = 0; r < rows.length; r++) {
+                int cols = 0;
+                var row = rows[r];
+                for (int c = 0; c < row.children.length; c++) {
+                    var cell = row.children[c];
+                    if (cell.node_type == NodeType.ELEMENT && (cell.tag_name == "td" || cell.tag_name == "th")) {
+                        cols++;
+                    }
+                }
+                if (cols > max_cols) max_cols = cols;
+            }
+
+            if (max_cols > 0) {
+                double col_w = content_w / (double) max_cols;
+                for (int r = 0; r < rows.length; r++) {
+                    var row = rows[r];
+                    var rst = (row.computed_style != null) ? (!) row.computed_style : st;
+                    var rbox = new LayoutBox (row, rst);
+                    row.layout_box = rbox;
+                    rbox.x = content_x;
+                    rbox.y = cur_y;
+                    rbox.width = content_w;
+
+                    double cell_x = content_x;
+                    double row_h = 0.0;
+                    for (int c = 0; c < row.children.length; c++) {
+                        var cell = row.children[c];
+                        if (cell.node_type != NodeType.ELEMENT || (cell.tag_name != "td" && cell.tag_name != "th")) continue;
+                        var cst = (cell.computed_style != null) ? (!) cell.computed_style : rst;
+                        double cw = (cst.width >= 0.0) ? cst.width : col_w;
+                        var cbox = layout_block (lay, fd, cell, cst, cell_x, cur_y, cw);
+                        cbox.width = cw;
+                        rbox.children.add (cbox);
+                        if (cbox.height > row_h) row_h = cbox.height;
+                        cell_x += cw;
+                    }
+                    for (int c = 0; c < rbox.children.length; c++) {
+                        rbox.children[c].height = row_h;
+                    }
+                    rbox.height = row_h;
+                    box.children.add (rbox);
+                    cur_y += row_h;
+                }
+            }
+
+            double auto_h = (cur_y - (by + st.border_width + st.padding_top)) + st.padding_top + st.padding_bottom + 2.0 * st.border_width;
+            box.x = bx;
+            box.y = by;
+            box.width = inner_w;
+            box.height = (st.height >= 0.0) ? st.height : auto_h;
+            return box;
+        }
+
         private static LayoutBox layout_block (Pango.Layout lay, FontDescription fd, DomNode node, CssStyle st, double x, double y, double avail_w) {
+            if (st.display == "table") {
+                return layout_table (lay, fd, node, st, x, y, avail_w);
+            }
             var box = new LayoutBox (node, st);
             node.layout_box = box;
 
@@ -176,7 +279,19 @@ namespace PWeb {
                         flex_x += cbox.width + cst.margin_left + cst.margin_right;
                         double ch_h = cbox.height + cst.margin_top + cst.margin_bottom;
                         if (ch_h > flex_max_h) flex_max_h = ch_h;
-                    } else if (cst.display == "block" || cst.display == "flex") {
+                    } else if (cst.display == "inline-block") {
+                        double ib_w = (cst.width >= 0.0) ? (cst.width + cst.margin_left + cst.margin_right) : (content_w * 0.4);
+                        if (inline_x + ib_w > content_x + content_w && inline_x > content_x) {
+                            cur_y += line_h;
+                            inline_x = content_x;
+                            line_h = 0.0;
+                        }
+                        var cbox = layout_block (lay, fd, ch, cst, inline_x, cur_y, ib_w);
+                        box.children.add (cbox);
+                        inline_x += cbox.width + cst.margin_left + cst.margin_right + 4.0;
+                        double ch_h = cbox.height + cst.margin_top + cst.margin_bottom;
+                        if (ch_h > line_h) line_h = ch_h;
+                    } else if (cst.display == "block" || cst.display == "flex" || cst.display == "table") {
                         if (line_h > 0.0) {
                             cur_y += line_h;
                             inline_x = content_x;
@@ -196,6 +311,28 @@ namespace PWeb {
                 cur_y += flex_max_h;
             } else if (line_h > 0.0) {
                 cur_y += line_h;
+            }
+
+            if ((st.text_align == "center" || st.text_align == "right") && box.children.length > 0) {
+                double max_r = content_x;
+                bool has_inline = false;
+                for (int i = 0; i < box.children.length; i++) {
+                    var c = box.children[i];
+                    if (c.is_text || (c.style != null && ((!) c.style).display == "inline-block")) {
+                        has_inline = true;
+                        if (c.x + c.width > max_r) max_r = c.x + c.width;
+                    }
+                }
+                if (has_inline && max_r < content_x + content_w) {
+                    double rem = (content_x + content_w) - max_r;
+                    double dx = (st.text_align == "center") ? (rem * 0.5) : rem;
+                    for (int i = 0; i < box.children.length; i++) {
+                        var c = box.children[i];
+                        if (c.is_text || (c.style != null && ((!) c.style).display == "inline-block")) {
+                            shift_subtree_x (c, dx);
+                        }
+                    }
+                }
             }
 
             double auto_h = (cur_y - content_y) + st.padding_top + st.padding_bottom + 2.0 * st.border_width;
