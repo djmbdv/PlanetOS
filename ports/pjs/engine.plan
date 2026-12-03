@@ -74,5 +74,9 @@ namespace PJS {
             ctx.current_module_dir = saved_dir;
             return res2;
         }
+
+        public void dispose () {
+            ctx.dispose ();
+        }
     }
 }

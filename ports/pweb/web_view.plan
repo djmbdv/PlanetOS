@@ -138,12 +138,21 @@ namespace PWeb {
             return obj;
         }
 
+        public void dispose () {
+            click_listeners = new GenericArray<ClickBinding> ();
+            if (js_ready) {
+                js.dispose ();
+                js_ready = false;
+            }
+            document = null;
+            layout_root = null;
+        }
+
         public void load_html (string html, string base_url = "about:blank") {
             current_url = base_url;
             base_href = base_url;
             extra_css = "";
-            click_listeners = new GenericArray<ClickBinding> ();
-            js_ready = false;
+            dispose ();
 
             var doc = HtmlParser.parse (html);
             document = doc;

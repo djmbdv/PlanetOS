@@ -349,6 +349,28 @@ namespace PJS {
             }
             return trimmed;
         }
+
+        public void clear_refs () {
+            proto = null;
+            props.remove_all ();
+            prop_count = 0;
+            elements = null;
+            elem_count = 0;
+            native_fn = null;
+            js_func = null;
+            var_refs = null;
+            map_table = null;
+            map_keys = null;
+            map_raw_keys = null;
+            promise_thens = null;
+            promise_catches = null;
+            promise_targets = null;
+            ta_buffer = null;
+            proxy_target = null;
+            proxy_handler = null;
+            gen_state = null;
+            native_data = null;
+        }
     }
 
     public sealed class JSContext : Object {
@@ -540,6 +562,38 @@ namespace PJS {
             current_exception = JSValue.from_object (err);
             has_exception = true;
             return JSValue.exception ();
+        }
+
+        public void dispose () {
+            global_obj.clear_refs ();
+            object_proto.clear_refs ();
+            array_proto.clear_refs ();
+            function_proto.clear_refs ();
+            string_proto.clear_refs ();
+            number_proto.clear_refs ();
+            boolean_proto.clear_refs ();
+            error_proto.clear_refs ();
+            map_proto.clear_refs ();
+            set_proto.clear_refs ();
+            regexp_proto.clear_refs ();
+            promise_proto.clear_refs ();
+            date_proto.clear_refs ();
+            ab_proto.clear_refs ();
+            u8_proto.clear_refs ();
+            i32_proto.clear_refs ();
+            f64_proto.clear_refs ();
+            gen_proto.clear_refs ();
+            dv_proto.clear_refs ();
+            bigint_proto.clear_refs ();
+            buffer_proto.clear_refs ();
+            module_cache.remove_all ();
+            cjs_cache.remove_all ();
+            builtin_modules.remove_all ();
+            job_queue = new GenericArray<JSJobItem> ();
+            timers = new GenericArray<JSTimerItem> ();
+            timer_runner = null;
+            module_loader = null;
+            current_exception = JSValue.undefined ();
         }
     }
 }

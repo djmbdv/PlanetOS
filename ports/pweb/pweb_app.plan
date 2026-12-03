@@ -285,6 +285,7 @@ namespace PWebApp {
             ((!) bs.page_cache).destroy ();
             bs.page_cache = null;
         }
+        wv.dispose ();
         BrowserState.active = null;
         return 0;
     }
