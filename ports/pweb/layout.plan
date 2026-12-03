@@ -42,18 +42,12 @@ namespace PWeb {
             return sb.str.strip ();
         }
 
-        private static FontDescription make_font_desc (CssStyle st) {
-            var fd = new FontDescription ();
+        private static void measure_text (Pango.Layout lay, FontDescription fd, string txt, CssStyle st, out double w, out double h) {
+            if (txt.length == 0) { w = 0.0; h = 0.0; return; }
             fd.family = st.font_family;
             fd.size = (int) st.font_size;
-            if (st.font_bold) fd.weight = Weight.BOLD;
-            return fd;
-        }
-
-        private static void measure_text (string txt, CssStyle st, out double w, out double h) {
-            if (txt.length == 0) { w = 0.0; h = 0.0; return; }
-            var lay = new Pango.Layout (new PangoContext ());
-            lay.set_font_description (make_font_desc (st));
+            fd.weight = st.font_bold ? Weight.BOLD : Weight.NORMAL;
+            lay.set_font_description (fd);
             lay.set_text (txt);
             int pw = 0; int ph = 0;
             lay.get_pixel_size (out pw, out ph);
@@ -63,12 +57,14 @@ namespace PWeb {
 
         public static LayoutBox layout (DomNode root, double viewport_w) {
             var st = (root.computed_style != null) ? (!) root.computed_style : new CssStyle ();
-            var box = layout_block (root, st, 0.0, 0.0, viewport_w);
+            var lay = new Pango.Layout (new PangoContext ());
+            var fd = new FontDescription ();
+            var box = layout_block (lay, fd, root, st, 0.0, 0.0, viewport_w);
             root.layout_box = box;
             return box;
         }
 
-        private static LayoutBox layout_block (DomNode node, CssStyle st, double x, double y, double avail_w) {
+        private static LayoutBox layout_block (Pango.Layout lay, FontDescription fd, DomNode node, CssStyle st, double x, double y, double avail_w) {
             var box = new LayoutBox (node, st);
             node.layout_box = box;
 
@@ -98,7 +94,7 @@ namespace PWeb {
                     string txt = collapse_ws (ch.text_content);
                     if (txt.length == 0) continue;
                     double tw = 0.0; double th = 0.0;
-                    measure_text (txt, cst, out tw, out th);
+                    measure_text (lay, fd, txt, cst, out tw, out th);
                     if (inline_x + tw > content_x + content_w && inline_x > content_x) {
                         cur_y += line_h;
                         inline_x = content_x;
@@ -121,7 +117,7 @@ namespace PWeb {
                 if (ch.node_type == NodeType.ELEMENT) {
                     if (is_flex) {
                         double item_w = (cst.width >= 0.0) ? (cst.width + cst.margin_left + cst.margin_right) : (content_w / 2.0);
-                        var cbox = layout_block (ch, cst, flex_x, cur_y, item_w);
+                        var cbox = layout_block (lay, fd, ch, cst, flex_x, cur_y, item_w);
                         box.children.add (cbox);
                         flex_x += cbox.width + cst.margin_left + cst.margin_right;
                         double ch_h = cbox.height + cst.margin_top + cst.margin_bottom;
@@ -132,12 +128,12 @@ namespace PWeb {
                             inline_x = content_x;
                             line_h = 0.0;
                         }
-                        var cbox = layout_block (ch, cst, content_x, cur_y, content_w);
+                        var cbox = layout_block (lay, fd, ch, cst, content_x, cur_y, content_w);
                         box.children.add (cbox);
                         cur_y += cst.margin_top + cbox.height + cst.margin_bottom;
                     } else {
                         // Inline element (e.g., <span>, <a>, <b>)
-                        layout_inline_children (ch, cst, box, content_x, content_w, ref inline_x, ref cur_y, ref line_h);
+                        layout_inline_children (lay, fd, ch, cst, box, content_x, content_w, ref inline_x, ref cur_y, ref line_h);
                     }
                 }
             }
@@ -156,7 +152,8 @@ namespace PWeb {
             return box;
         }
 
-        private static void layout_inline_children (DomNode elem, CssStyle st, LayoutBox parent_box,
+        private static void layout_inline_children (Pango.Layout lay, FontDescription fd,
+                                                    DomNode elem, CssStyle st, LayoutBox parent_box,
                                                     double content_x, double content_w,
                                                     ref double inline_x, ref double cur_y, ref double line_h) {
             if (elem.tag_name == "br") {
@@ -173,7 +170,7 @@ namespace PWeb {
                     string txt = collapse_ws (ch.text_content);
                     if (txt.length == 0) continue;
                     double tw = 0.0; double th = 0.0;
-                    measure_text (txt, st, out tw, out th);
+                    measure_text (lay, fd, txt, st, out tw, out th);
                     if (inline_x + tw > content_x + content_w && inline_x > content_x) {
                         cur_y += line_h;
                         inline_x = content_x;
@@ -191,7 +188,7 @@ namespace PWeb {
                     inline_x += tw + 4.0;
                     if (th > line_h) line_h = th;
                 } else if (ch.node_type == NodeType.ELEMENT) {
-                    layout_inline_children (ch, cst, parent_box, content_x, content_w, ref inline_x, ref cur_y, ref line_h);
+                    layout_inline_children (lay, fd, ch, cst, parent_box, content_x, content_w, ref inline_x, ref cur_y, ref line_h);
                 }
             }
         }

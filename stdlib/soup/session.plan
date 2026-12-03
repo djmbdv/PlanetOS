@@ -97,46 +97,52 @@ namespace Soup {
                     stream = client.connect_to_host (host, (uint16) port, cancellable);
                 }
                 if (stream == null) throw new IOError.FAILED (@"Failed to connect to $(host):$(port)");
+                var st_conn = (!) stream;
 
                 HttpProtocol proto = (msg.http_version == HttpVersion.HTTP_2_0)
                     ? (HttpProtocol) new H2Connection ()
                     : (HttpProtocol) new Http1Connection ();
-                proto.send_request (step_msg, host_hdr, path_query);
-                uint8[] out_bytes = proto.data_to_send ();
-                if (out_bytes.length > 0) {
-                    int wrote = 0;
-                    ((!) stream).get_output_stream ().write_all (out_bytes, out wrote, cancellable);
-                    ((!) stream).get_output_stream ().flush (cancellable);
-                }
+                try {
+                    proto.send_request (step_msg, host_hdr, path_query);
+                    uint8[] out_bytes = proto.data_to_send ();
+                    if (out_bytes.length > 0) {
+                        int wrote = 0;
+                        st_conn.get_output_stream ().write_all (out_bytes, out wrote, cancellable);
+                        st_conn.get_output_stream ().flush (cancellable);
+                    }
 
-                var ins = ((!) stream).get_input_stream ();
-                var rbuf = new uint8[4096];
-                int idle_tries = 0;
-                while (!proto.is_response_complete ()) {
-                    int nr = ins.read (rbuf, cancellable);
-                    if (nr < 0) {
-                        proto.handle_eof ();
-                        break;
-                    }
-                    if (nr == 0) {
-                        if (++idle_tries > 400) {
-                            throw new IOError.TIMED_OUT ("HTTP read timeout");
+                    var ins = st_conn.get_input_stream ();
+                    var rbuf = new uint8[4096];
+                    int idle_tries = 0;
+                    while (!proto.is_response_complete ()) {
+                        int nr = ins.read (rbuf, cancellable);
+                        if (nr < 0) {
+                            proto.handle_eof ();
+                            break;
                         }
-                        Sys.sleep_ms (5);
-                        continue;
+                        if (nr == 0) {
+                            if (++idle_tries > 400) {
+                                throw new IOError.TIMED_OUT ("HTTP read timeout");
+                            }
+                            Sys.sleep_ms (5);
+                            continue;
+                        }
+                        idle_tries = 0;
+                        var chunk = new uint8[nr];
+                        Memory.copy (Sys.byte_arr_addr (chunk), Sys.byte_arr_addr (rbuf), (size_t) nr);
+                        proto.receive_data (chunk);
+                        uint8[] ack_bytes = proto.data_to_send ();
+                        if (ack_bytes.length > 0) {
+                            int aw = 0;
+                            st_conn.get_output_stream ().write_all (ack_bytes, out aw, cancellable);
+                            st_conn.get_output_stream ().flush (cancellable);
+                        }
                     }
-                    idle_tries = 0;
-                    var chunk = new uint8[nr];
-                    for (int i = 0; i < nr; i++) chunk[i] = rbuf[i];
-                    proto.receive_data (chunk);
-                    uint8[] ack_bytes = proto.data_to_send ();
-                    if (ack_bytes.length > 0) {
-                        int aw = 0;
-                        ((!) stream).get_output_stream ().write_all (ack_bytes, out aw, cancellable);
-                        ((!) stream).get_output_stream ().flush (cancellable);
-                    }
+                    st_conn.close (cancellable);
+                } catch (IOError err) {
+                    try { st_conn.close (cancellable); } catch (IOError e2) {}
+                    throw new IOError.FAILED (err.message);
                 }
-                ((!) stream).close (cancellable);
 
                 msg.status_code = proto.get_status_code ();
                 msg.reason_phrase = proto.get_reason_phrase ();

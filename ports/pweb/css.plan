@@ -34,7 +34,7 @@ namespace PWeb {
             border_color.parse ("#cccccc");
         }
 
-        public CssStyle inherit_from (CssStyle? parent) {
+        public static CssStyle make_inherited (CssStyle? parent) {
             var st = new CssStyle ();
             if (parent != null) {
                 var p = (!) parent;
@@ -217,7 +217,11 @@ namespace PWeb {
         }
 
         private static void apply_recursive (DomNode node, CssStyle? parent_style, GenericArray<CssRule> rules) {
-            var st = new CssStyle ().inherit_from (parent_style);
+            if (node.node_type == NodeType.TEXT || node.node_type == NodeType.COMMENT) {
+                node.computed_style = parent_style;
+                return;
+            }
+            var st = CssStyle.make_inherited (parent_style);
             if (node.node_type == NodeType.DOCUMENT) {
                 st.display = "block";
             } else if (node.node_type == NodeType.ELEMENT) {

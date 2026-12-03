@@ -1,7 +1,6 @@
 // PlanetOS libsoup — Sans-I/O Protocol Abstraction + HTTP/1.1 State Machine
 // Inspired by python-hyper/h2: pure byte-in / byte-out state machine,
-// allowing Http1Connection, future H2Connection (HTTP/2), and H3Connection (HTTP/3 / QUIC)
-// to share the same Soup.Session transport & redirect/cookie/decompression pipeline.
+// using direct managed buffers + GLib.Memory.copy (O(N), zero ByteArray.data O(N^2) copies).
 
 using GLib;
 using Gio;
@@ -20,9 +19,58 @@ namespace Soup {
         public abstract Bytes get_response_body ();
     }
 
+    internal class FastBuf : Object {
+        public uint8[] buf;
+        public int len = 0;
+
+        public FastBuf (int cap = 1024) {
+            buf = new uint8[(cap > 64) ? cap : 64];
+        }
+
+        public void ensure (int extra) {
+            if (len + extra <= buf.length) return;
+            int ncap = buf.length * 2;
+            while (ncap < len + extra) ncap *= 2;
+            var nb = new uint8[ncap];
+            if (len > 0) Memory.copy (Sys.byte_arr_addr (nb), Sys.byte_arr_addr (buf), (size_t) len);
+            buf = nb;
+        }
+
+        public void append_bytes (uint8[] src, int off = 0, int count = -1) {
+            int n = (count < 0) ? (src.length - off) : count;
+            if (n <= 0) return;
+            ensure (n);
+            Memory.copy (Sys.byte_arr_addr (buf) + len, Sys.byte_arr_addr (src) + off, (size_t) n);
+            len += n;
+        }
+
+        public void append_str (string s) {
+            int n = s.length;
+            if (n <= 0) return;
+            ensure (n);
+            Memory.copy (Sys.byte_arr_addr (buf) + len, Sys.str_addr (s), (size_t) n);
+            len += n;
+        }
+
+        public void consume (int pos) {
+            if (pos <= 0) return;
+            if (pos >= len) { len = 0; return; }
+            int rem = len - pos;
+            Memory.copy (Sys.byte_arr_addr (buf), Sys.byte_arr_addr (buf) + pos, (size_t) rem);
+            len = rem;
+        }
+
+        public uint8[] take_all () {
+            var res = new uint8[len];
+            if (len > 0) Memory.copy (Sys.byte_arr_addr (res), Sys.byte_arr_addr (buf), (size_t) len);
+            len = 0;
+            return res;
+        }
+    }
+
     public class Http1Connection : Object, HttpProtocol {
-        private ByteArray out_buf;
-        private ByteArray in_buf;
+        private FastBuf out_buf;
+        private FastBuf in_buf;
         private int in_pos = 0;
 
         private bool headers_done = false;
@@ -37,13 +85,13 @@ namespace Soup {
         private uint status_code = 0;
         private string reason_phrase = "";
         private MessageHeaders resp_headers;
-        private ByteArray body_buf;
+        private FastBuf body_buf;
 
         public Http1Connection () {
-            out_buf = new ByteArray.sized (512);
-            in_buf = new ByteArray.sized (4096);
+            out_buf = new FastBuf (512);
+            in_buf = new FastBuf (4096);
             resp_headers = new MessageHeaders ();
-            body_buf = new ByteArray.sized (1024);
+            body_buf = new FastBuf (4096);
         }
 
         public void send_request (Message msg, string host_header, string path_query) throws IOError {
@@ -75,24 +123,23 @@ namespace Soup {
             }
             sb.append ("\r\n");
 
-            string hdr = sb.str;
-            for (int i = 0; i < hdr.length; i++) out_buf.append_byte (hdr[i]);
+            out_buf.append_str (sb.str);
             if (msg.request_body != null) {
-                uint8[] b = ((!) msg.request_body).get_data ();
-                for (int i = 0; i < b.length; i++) out_buf.append_byte (b[i]);
+                out_buf.append_bytes (((!) msg.request_body).get_data ());
             }
         }
 
         public uint8[] data_to_send () {
-            var res = new uint8[out_buf.len];
-            for (int i = 0; i < (int) out_buf.len; i++) res[i] = out_buf.data[i];
-            out_buf = new ByteArray.sized (64);
-            return res;
+            return out_buf.take_all ();
         }
 
         public void receive_data (uint8[] data) throws IOError {
-            for (int i = 0; i < data.length; i++) in_buf.append_byte (data[i]);
+            in_buf.append_bytes (data);
             process_input ();
+            if (in_pos > 4096) {
+                in_buf.consume (in_pos);
+                in_pos = 0;
+            }
         }
 
         public void handle_eof () throws IOError {
@@ -137,23 +184,28 @@ namespace Soup {
             if (is_chunked) {
                 process_chunks ();
             } else if (content_length > 0) {
-                int avail = (int) in_buf.len - in_pos;
+                int avail = in_buf.len - in_pos;
                 int64 need = content_length - (int64) body_buf.len;
                 int take = (avail < (int) need) ? avail : (int) need;
-                for (int i = 0; i < take; i++) body_buf.append_byte (in_buf.data[in_pos++]);
+                if (take > 0) {
+                    body_buf.append_bytes (in_buf.buf, in_pos, take);
+                    in_pos += take;
+                }
                 if ((int64) body_buf.len >= content_length) complete = true;
             } else {
-                while (in_pos < (int) in_buf.len) {
-                    body_buf.append_byte (in_buf.data[in_pos++]);
+                int avail = in_buf.len - in_pos;
+                if (avail > 0) {
+                    body_buf.append_bytes (in_buf.buf, in_pos, avail);
+                    in_pos += avail;
                 }
             }
         }
 
         private int find_crlfcrlf () {
-            int n = (int) in_buf.len;
+            int n = in_buf.len;
             for (int i = in_pos; i + 3 < n; i++) {
-                if (in_buf.data[i] == '\r' && in_buf.data[i + 1] == '\n'
-                    && in_buf.data[i + 2] == '\r' && in_buf.data[i + 3] == '\n') {
+                if (in_buf.buf[i] == '\r' && in_buf.buf[i + 1] == '\n'
+                    && in_buf.buf[i + 2] == '\r' && in_buf.buf[i + 3] == '\n') {
                     return i;
                 }
             }
@@ -161,16 +213,16 @@ namespace Soup {
         }
 
         private int find_crlf (int from) {
-            int n = (int) in_buf.len;
+            int n = in_buf.len;
             for (int i = from; i + 1 < n; i++) {
-                if (in_buf.data[i] == '\r' && in_buf.data[i + 1] == '\n') return i;
+                if (in_buf.buf[i] == '\r' && in_buf.buf[i + 1] == '\n') return i;
             }
             return -1;
         }
 
         private string slice_str (int from, int to) {
             var sb = new StringBuilder ();
-            for (int i = from; i < to; i++) sb.append_c ((char) in_buf.data[i]);
+            for (int i = from; i < to; i++) sb.append_c ((char) in_buf.buf[i]);
             return sb.str;
         }
 
@@ -208,15 +260,16 @@ namespace Soup {
         private void process_chunks () throws IOError {
             while (!complete) {
                 if (chunk_need_crlf) {
-                    if (in_pos + 2 > (int) in_buf.len) return;
+                    if (in_pos + 2 > in_buf.len) return;
                     in_pos += 2;
                     chunk_need_crlf = false;
                 }
                 if (chunk_rem > 0) {
-                    int avail = (int) in_buf.len - in_pos;
+                    int avail = in_buf.len - in_pos;
                     if (avail <= 0) return;
                     int take = (avail < chunk_rem) ? avail : chunk_rem;
-                    for (int i = 0; i < take; i++) body_buf.append_byte (in_buf.data[in_pos++]);
+                    body_buf.append_bytes (in_buf.buf, in_pos, take);
+                    in_pos += take;
                     chunk_rem -= take;
                     if (chunk_rem == 0) chunk_need_crlf = true;
                     continue;
@@ -258,9 +311,7 @@ namespace Soup {
         public string get_reason_phrase () { return reason_phrase; }
         public MessageHeaders get_response_headers () { return resp_headers; }
         public Bytes get_response_body () {
-            var arr = new uint8[body_buf.len];
-            for (int i = 0; i < (int) body_buf.len; i++) arr[i] = body_buf.data[i];
-            return new Bytes.take (arr);
+            return new Bytes.take (body_buf.take_all ());
         }
     }
 }

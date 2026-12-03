@@ -310,8 +310,8 @@ namespace Soup {
      * Sans-I/O HTTP/2 client connection state machine (RFC 7540).
      */
     public class H2Connection : Object, HttpProtocol {
-        private ByteArray out_buf;
-        private ByteArray in_buf;
+        private FastBuf out_buf;
+        private FastBuf in_buf;
         private int in_pos = 0;
         private bool preface_sent = false;
         private int next_stream_id = 1;
@@ -322,23 +322,22 @@ namespace Soup {
         private uint status_code = 0;
         private string reason_phrase = "";
         private MessageHeaders resp_headers;
-        private ByteArray body_buf;
-        private ByteArray hdr_block_acc;
+        private FastBuf body_buf;
+        private FastBuf hdr_block_acc;
 
         public H2Connection () {
-            out_buf = new ByteArray.sized (512);
-            in_buf = new ByteArray.sized (4096);
+            out_buf = new FastBuf (512);
+            in_buf = new FastBuf (4096);
             hpack = new HpackCodec ();
             resp_headers = new MessageHeaders ();
-            body_buf = new ByteArray.sized (1024);
-            hdr_block_acc = new ByteArray.sized (256);
+            body_buf = new FastBuf (4096);
+            hdr_block_acc = new FastBuf (256);
         }
 
         private void ensure_preface () {
             if (preface_sent) return;
             preface_sent = true;
-            string pref = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
-            for (int i = 0; i < pref.length; i++) out_buf.append_byte (pref[i]);
+            out_buf.append_str ("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
             // Empty client SETTINGS frame
             write_frame (H2FrameType.SETTINGS, H2Flags.NONE, 0, new uint8[0]);
         }
@@ -358,7 +357,15 @@ namespace Soup {
         }
 
         private void write_frame (uint8 ftype, uint8 flags, int stream_id, uint8[] payload) {
-            write_frame_to (out_buf, ftype, flags, stream_id, payload);
+            int len = payload.length;
+            uint8[] hdr = {
+                (uint8) ((len >> 16) & 0xFF), (uint8) ((len >> 8) & 0xFF), (uint8) (len & 0xFF),
+                ftype, flags,
+                (uint8) ((stream_id >> 24) & 0x7F), (uint8) ((stream_id >> 16) & 0xFF),
+                (uint8) ((stream_id >> 8) & 0xFF), (uint8) (stream_id & 0xFF)
+            };
+            out_buf.append_bytes (hdr);
+            if (len > 0) out_buf.append_bytes (payload);
         }
 
         public void send_request (Message msg, string host_header, string path_query) throws IOError {
@@ -384,8 +391,7 @@ namespace Soup {
 
             bool has_body = (msg.request_body != null && ((!) msg.request_body).get_size () > 0);
             uint8 hflags = H2Flags.END_HEADERS | (has_body ? H2Flags.NONE : H2Flags.END_STREAM);
-            var hpay = new uint8[hbuf.len];
-            for (int i = 0; i < (int) hbuf.len; i++) hpay[i] = hbuf.data[i];
+            var hpay = hbuf.data;
             write_frame (H2FrameType.HEADERS, hflags, sid, hpay);
 
             if (has_body) {
@@ -394,28 +400,29 @@ namespace Soup {
         }
 
         public uint8[] data_to_send () {
-            var res = new uint8[out_buf.len];
-            for (int i = 0; i < (int) out_buf.len; i++) res[i] = out_buf.data[i];
-            out_buf = new ByteArray.sized (64);
-            return res;
+            return out_buf.take_all ();
         }
 
         public void receive_data (uint8[] data) throws IOError {
-            for (int i = 0; i < data.length; i++) in_buf.append_byte (data[i]);
-            while (in_pos + 9 <= (int) in_buf.len) {
-                int len = ((int) in_buf.data[in_pos] << 16)
-                        | ((int) in_buf.data[in_pos + 1] << 8)
-                        | (int) in_buf.data[in_pos + 2];
-                if (in_pos + 9 + len > (int) in_buf.len) break;
-                uint8 ftype = in_buf.data[in_pos + 3];
-                uint8 flags = in_buf.data[in_pos + 4];
-                int sid = (((int) in_buf.data[in_pos + 5] & 0x7F) << 24)
-                        | ((int) in_buf.data[in_pos + 6] << 16)
-                        | ((int) in_buf.data[in_pos + 7] << 8)
-                        | (int) in_buf.data[in_pos + 8];
+            in_buf.append_bytes (data);
+            while (in_pos + 9 <= in_buf.len) {
+                int len = ((int) in_buf.buf[in_pos] << 16)
+                        | ((int) in_buf.buf[in_pos + 1] << 8)
+                        | (int) in_buf.buf[in_pos + 2];
+                if (in_pos + 9 + len > in_buf.len) break;
+                uint8 ftype = in_buf.buf[in_pos + 3];
+                uint8 flags = in_buf.buf[in_pos + 4];
+                int sid = (((int) in_buf.buf[in_pos + 5] & 0x7F) << 24)
+                        | ((int) in_buf.buf[in_pos + 6] << 16)
+                        | ((int) in_buf.buf[in_pos + 7] << 8)
+                        | (int) in_buf.buf[in_pos + 8];
                 int p_start = in_pos + 9;
                 in_pos += 9 + len;
                 handle_frame (ftype, flags, sid, p_start, len);
+            }
+            if (in_pos > 4096) {
+                in_buf.consume (in_pos);
+                in_pos = 0;
             }
         }
 
@@ -429,7 +436,7 @@ namespace Soup {
             if (ftype == H2FrameType.PING) {
                 if ((flags & H2Flags.ACK) == 0 && len == 8) {
                     var p = new uint8[8];
-                    for (int i = 0; i < 8; i++) p[i] = in_buf.data[p_start + i];
+                    Memory.copy (Sys.byte_arr_addr (p), Sys.byte_arr_addr (in_buf.buf) + p_start, 8);
                     write_frame (H2FrameType.PING, H2Flags.ACK, 0, p);
                 }
                 return;
@@ -447,18 +454,16 @@ namespace Soup {
                 int off = p_start;
                 int plen = len;
                 if (ftype == H2FrameType.HEADERS && (flags & H2Flags.PADDED) != 0 && plen > 0) {
-                    int pad = (int) in_buf.data[off++];
+                    int pad = (int) in_buf.buf[off++];
                     plen -= 1 + pad;
                 }
                 if (ftype == H2FrameType.HEADERS && (flags & H2Flags.PRIORITY) != 0 && plen >= 5) {
                     off += 5;
                     plen -= 5;
                 }
-                for (int i = 0; i < plen; i++) hdr_block_acc.append_byte (in_buf.data[off + i]);
+                if (plen > 0) hdr_block_acc.append_bytes (in_buf.buf, off, plen);
                 if ((flags & H2Flags.END_HEADERS) != 0) {
-                    var blk = new uint8[hdr_block_acc.len];
-                    for (int i = 0; i < (int) hdr_block_acc.len; i++) blk[i] = hdr_block_acc.data[i];
-                    hdr_block_acc = new ByteArray.sized (64);
+                    var blk = hdr_block_acc.take_all ();
                     uint st = 0;
                     hpack.decode_block (blk, resp_headers, out st);
                     if (st > 0) status_code = st;
@@ -468,10 +473,10 @@ namespace Soup {
                 int off = p_start;
                 int plen = len;
                 if ((flags & H2Flags.PADDED) != 0 && plen > 0) {
-                    int pad = (int) in_buf.data[off++];
+                    int pad = (int) in_buf.buf[off++];
                     plen -= 1 + pad;
                 }
-                for (int i = 0; i < plen; i++) body_buf.append_byte (in_buf.data[off + i]);
+                if (plen > 0) body_buf.append_bytes (in_buf.buf, off, plen);
                 if (len > 0) {
                     var wu = new uint8[4];
                     wu[0] = (uint8) ((len >> 24) & 0x7F);
@@ -494,9 +499,7 @@ namespace Soup {
         public string get_reason_phrase () { return reason_phrase; }
         public MessageHeaders get_response_headers () { return resp_headers; }
         public Bytes get_response_body () {
-            var arr = new uint8[body_buf.len];
-            for (int i = 0; i < (int) body_buf.len; i++) arr[i] = body_buf.data[i];
-            return new Bytes.take (arr);
+            return new Bytes.take (body_buf.take_all ());
         }
     }
 }

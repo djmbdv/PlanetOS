@@ -201,8 +201,8 @@ namespace PWeb {
                 p = lt + 1;
                 if (p >= n) break;
 
-                // Comment or DOCTYPE
-                if (html.substring (p).has_prefix ("!--")) {
+                // Comment or DOCTYPE (zero-alloc check)
+                if (p + 2 < n && html[p] == '!' && html[p + 1] == '-' && html[p + 2] == '-') {
                     int endc = html.index_of ("-->", p + 3);
                     p = (endc >= 0) ? (endc + 3) : n;
                     continue;
@@ -250,7 +250,11 @@ namespace PWeb {
                         break;
                     }
                     int as0 = p;
-                    while (p < n && html[p] != '=' && html[p] != '>' && html[p] != ' ' && html[p] != '\t' && html[p] != '\n' && html[p] != '/') p++;
+                    while (p < n && html[p] != '=' && html[p] != '>' && html[p] != ' ' && html[p] != '\t' && html[p] != '\n' && html[p] != '\r' && html[p] != '/') p++;
+                    if (p == as0) {
+                        p++;
+                        continue;
+                    }
                     string aname = html.substring (as0, p - as0);
                     string aval = "";
                     while (p < n && (html[p] == ' ' || html[p] == '\t')) p++;
@@ -265,7 +269,10 @@ namespace PWeb {
                             if (p < n) p++;
                         } else {
                             int vs = p;
-                            while (p < n && html[p] != ' ' && html[p] != '\t' && html[p] != '\n' && html[p] != '>') p++;
+                            while (p < n && html[p] != ' ' && html[p] != '\t' && html[p] != '\n' && html[p] != '\r' && html[p] != '>') {
+                                if (html[p] == '/' && p + 1 < n && html[p + 1] == '>') break;
+                                p++;
+                            }
                             aval = decode_entities (html.substring (vs, p - vs));
                         }
                     }
@@ -300,8 +307,13 @@ namespace PWeb {
             int m = close_tok.length;
             for (int i = from; i + m <= n; i++) {
                 if (html[i] == '<' && html[i + 1] == '/') {
-                    string sub = DomNode.ascii_lower (html.substring (i, m));
-                    if (sub == close_tok) return i;
+                    bool match = true;
+                    for (int k = 2; k < m; k++) {
+                        uint8 c = html[i + k];
+                        if (c >= 'A' && c <= 'Z') c = (uint8) (c + 32);
+                        if (c != close_tok[k]) { match = false; break; }
+                    }
+                    if (match) return i;
                 }
             }
             return -1;

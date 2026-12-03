@@ -293,9 +293,11 @@ namespace Gio {
         private static uint8[] inflate_raw (uint8[] src, int start_byte) throws IOError {
             int bit_pos = start_byte * 8;
             int total_bits = src.length * 8;
-            var res = new ByteArray.sized (src.length * 2 + 64);
+            int out_cap = src.length * 2 + 256;
+            if (out_cap < 256) out_cap = 256;
+            var out_buf = new uint8[out_cap];
+            int out_len = 0;
 
-            // Fixed Huffman tables (built on demand)
             int[] cl_order = { 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15 };
             int[] len_base = { 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258 };
             int[] len_ext = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0 };
@@ -306,7 +308,6 @@ namespace Gio {
                 int bfinal = read_bits (src, ref bit_pos, total_bits, 1);
                 int btype = read_bits (src, ref bit_pos, total_bits, 2);
                 if (btype == 0) {
-                    // Stored (uncompressed) block
                     int byte_p = (bit_pos + 7) >> 3;
                     if (byte_p + 4 > src.length) throw new IOError.INVALID_DATA ("Truncated stored block");
                     int blen = (int) src[byte_p] | ((int) src[byte_p + 1] << 8);
@@ -314,7 +315,16 @@ namespace Gio {
                     if ((blen ^ 0xFFFF) != nlen) throw new IOError.INVALID_DATA ("Invalid stored block length");
                     byte_p += 4;
                     if (byte_p + blen > src.length) throw new IOError.INVALID_DATA ("Truncated stored data");
-                    for (int i = 0; i < blen; i++) res.append_byte (src[byte_p + i]);
+                    if (out_len + blen > out_cap) {
+                        while (out_cap < out_len + blen) out_cap *= 2;
+                        var nb = new uint8[out_cap];
+                        if (out_len > 0) Memory.copy (Sys.byte_arr_addr (nb), Sys.byte_arr_addr (out_buf), (size_t) out_len);
+                        out_buf = nb;
+                    }
+                    if (blen > 0) {
+                        Memory.copy (Sys.byte_arr_addr (out_buf) + out_len, Sys.byte_arr_addr (src) + byte_p, (size_t) blen);
+                        out_len += blen;
+                    }
                     bit_pos = (byte_p + blen) * 8;
                 } else if (btype == 1 || btype == 2) {
                     int[] lit_lens;
@@ -375,7 +385,13 @@ namespace Gio {
                     while (true) {
                         int sym = decode_sym (src, ref bit_pos, total_bits, lit_counts, lit_syms);
                         if (sym < 256) {
-                            res.append_byte ((uint8) sym);
+                            if (out_len >= out_cap) {
+                                out_cap *= 2;
+                                var nb = new uint8[out_cap];
+                                Memory.copy (Sys.byte_arr_addr (nb), Sys.byte_arr_addr (out_buf), (size_t) out_len);
+                                out_buf = nb;
+                            }
+                            out_buf[out_len++] = (uint8) sym;
                         } else if (sym == 256) {
                             break;
                         } else {
@@ -385,10 +401,16 @@ namespace Gio {
                             int dsym = decode_sym (src, ref bit_pos, total_bits, dist_counts, dist_syms);
                             if (dsym < 0 || dsym >= 30) throw new IOError.INVALID_DATA ("Invalid distance symbol");
                             int dist = dist_base[dsym] + read_bits (src, ref bit_pos, total_bits, dist_ext[dsym]);
-                            if (dist > (int) res.len) throw new IOError.INVALID_DATA ("Distance exceeds output");
+                            if (dist > out_len) throw new IOError.INVALID_DATA ("Distance exceeds output");
+                            if (out_len + match_len > out_cap) {
+                                while (out_cap < out_len + match_len) out_cap *= 2;
+                                var nb = new uint8[out_cap];
+                                Memory.copy (Sys.byte_arr_addr (nb), Sys.byte_arr_addr (out_buf), (size_t) out_len);
+                                out_buf = nb;
+                            }
                             for (int k = 0; k < match_len; k++) {
-                                uint8 b = res.data[res.len - dist];
-                                res.append_byte (b);
+                                out_buf[out_len] = out_buf[out_len - dist];
+                                out_len++;
                             }
                         }
                     }
@@ -397,8 +419,8 @@ namespace Gio {
                 }
                 if (bfinal != 0) break;
             }
-            var final_out = new uint8[res.len];
-            for (int i = 0; i < (int) res.len; i++) final_out[i] = res.data[i];
+            var final_out = new uint8[out_len];
+            if (out_len > 0) Memory.copy (Sys.byte_arr_addr (final_out), Sys.byte_arr_addr (out_buf), (size_t) out_len);
             return final_out;
         }
 
