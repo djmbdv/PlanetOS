@@ -87,7 +87,7 @@ namespace Wm {
     public static string resolve_gui_binary (string nm) {
         string stem = binary_stem (nm);
         string[] gui = { "gtk_demo", "pcm4", "cairo_demo", "spv_demo", "vk_demo",
-                         "pango_demo", "compositor", "saturn" };
+                         "pango_demo", "compositor", "saturn", "pweb" };
         foreach (var g in gui) {
             if (stem == g)
                 return g + ".elf";
