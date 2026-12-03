@@ -209,7 +209,7 @@ wait_wave
 # Wave 5: gtk + vk_demo
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio --import-lib=cairo --import-lib=gdk --import-lib=gsk --import-lib=pango --import-lib=spirv --import-lib=venus --format=dlib --image-base="$BASE_gtk" "${GTK_SRCS[@]}" -o "$LIBDIR/gtk/gtk.dlib"
 mkdir -p "$LIBDIR/pjs"
-run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --format=dlib --image-base="$BASE_pjs" "${PJS_SRCS[@]}" -o "$LIBDIR/pjs/pjs.dlib"
+run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio --format=dlib --image-base="$BASE_pjs" "${PJS_SRCS[@]}" -o "$LIBDIR/pjs/pjs.dlib"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=spirv --import-lib=venus --import-lib=cairo --import-lib=gdk --import-lib=gsk "$ROOT/user/vk_demo.vala" -o "$OUT/vk_demo.elf"
 wait_wave
 

@@ -13,7 +13,7 @@ mkdir -p "$LIBDIR/pjs"
 
 eval "$(python3 "$ROOT/tools/dlib_layout.py" plan "$LIBDIR" --shell)"
 
-"$PLANC" -O2 --target=planetos "--library-dir=$LIBDIR" --format=dlib --image-base="$BASE_pjs" \
+"$PLANC" -O2 --target=planetos "--library-dir=$LIBDIR" --import-lib=gio --format=dlib --image-base="$BASE_pjs" \
     "$PORT/value.plan" \
     "$PORT/atom.plan" \
     "$PORT/object.plan" \

@@ -644,36 +644,40 @@ namespace PJS {
 
         private static JSValue js_fs_stat_sync (JSContext ctx, JSValue this_val, JSValue[] args) {
             string p = resolve_fs_path (ctx, Builtins.arg_at (args, 0));
-            if (!FileUtils.test (p, FileTest.EXISTS)) {
+            var f = File.new_for_path (p);
+            try {
+                var info = f.query_info ("*", FileQueryInfoFlags.NONE);
+                bool is_dir = (info.get_file_type () == FileType.DIRECTORY);
+                bool is_reg = (info.get_file_type () == FileType.REGULAR);
+                int sz = info.get_size ();
+                var st = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+                st.set_own_property (ctx.atoms.intern ("size"), JSValue.from_int (sz));
+                Builtins.def_fn (ctx, st, "isFile", (c, tv, a) => JSValue.from_bool (is_reg));
+                Builtins.def_fn (ctx, st, "isDirectory", (c, tv, a) => JSValue.from_bool (is_dir));
+                return JSValue.from_object (st);
+            } catch (IOError e) {
                 return ctx.throw_error ("Error", @"ENOENT: no such file or directory '$(p)'");
             }
-            bool is_dir = FileUtils.test (p, FileTest.IS_DIR);
-            bool is_reg = FileUtils.test (p, FileTest.IS_REGULAR);
-            int sz = 0;
-            Sys.stat_ex (p, out sz);
-            var st = new JSObject (JSClassId.OBJECT, ctx.object_proto);
-            st.set_own_property (ctx.atoms.intern ("size"), JSValue.from_int (sz));
-            Builtins.def_fn (ctx, st, "isFile", (c, tv, a) => JSValue.from_bool (is_reg));
-            Builtins.def_fn (ctx, st, "isDirectory", (c, tv, a) => JSValue.from_bool (is_dir));
-            return JSValue.from_object (st);
         }
 
         private static JSValue js_fs_readdir_sync (JSContext ctx, JSValue this_val, JSValue[] args) {
             string p = resolve_fs_path (ctx, Builtins.arg_at (args, 0));
-            var d = Dir.open (p);
-            if (d == null) {
+            var f = File.new_for_path (p);
+            try {
+                var en = f.enumerate_children ("*", FileQueryInfoFlags.NONE);
+                var arr = JSObject.new_array (ctx.array_proto);
+                int idx = 0;
+                while (true) {
+                    var info = en.next_file ();
+                    if (info == null) break;
+                    string n = ((!) info).get_name ();
+                    if (n == "." || n == "..") continue;
+                    arr.set_element (idx++, JSValue.from_string (n));
+                }
+                return JSValue.from_object (arr);
+            } catch (IOError e) {
                 return ctx.throw_error ("Error", @"ENOENT: cannot open directory '$(p)'");
             }
-            var arr = JSObject.new_array (ctx.array_proto);
-            int idx = 0;
-            while (true) {
-                string? name = ((!) d).read_name ();
-                if (name == null) break;
-                string n = (!) name;
-                if (n == "." || n == "..") continue;
-                arr.set_element (idx++, JSValue.from_string (n));
-            }
-            return JSValue.from_object (arr);
         }
 
         private static JSValue js_fs_mkdir_sync (JSContext ctx, JSValue this_val, JSValue[] args) {
@@ -682,28 +686,41 @@ namespace PJS {
             if (args.length > 1 && args[1].is_object ()) {
                 rec = ((!) args[1].obj_val).get_property (ctx.atoms, ctx.atoms.intern ("recursive")).to_boolean ();
             }
-            int r = rec ? DirUtils.create_with_parents (p, 0755) : Sys.mkdir (p);
-            if (r != 0 && !FileUtils.test (p, FileTest.IS_DIR)) {
+            var f = File.new_for_path (p);
+            try {
+                if (rec) f.make_directory_with_parents ();
+                else f.make_directory ();
+                return JSValue.undefined ();
+            } catch (IOError e) {
+                if (f.query_file_type (FileQueryInfoFlags.NONE) == FileType.DIRECTORY) {
+                    return JSValue.undefined ();
+                }
                 return ctx.throw_error ("Error", @"EIO: mkdir failed '$(p)'");
             }
-            return JSValue.undefined ();
         }
 
         private static JSValue js_fs_unlink_sync (JSContext ctx, JSValue this_val, JSValue[] args) {
             string p = resolve_fs_path (ctx, Builtins.arg_at (args, 0));
-            if (Sys.unlink (p) != 0) {
+            var f = File.new_for_path (p);
+            try {
+                f.delete ();
+                return JSValue.undefined ();
+            } catch (IOError e) {
                 return ctx.throw_error ("Error", @"ENOENT: unlink failed '$(p)'");
             }
-            return JSValue.undefined ();
         }
 
         private static JSValue js_fs_rename_sync (JSContext ctx, JSValue this_val, JSValue[] args) {
             string old_p = resolve_fs_path (ctx, Builtins.arg_at (args, 0));
             string new_p = resolve_fs_path (ctx, Builtins.arg_at (args, 1));
-            if (Sys.rename (old_p, new_p) != 0) {
+            var src = File.new_for_path (old_p);
+            var dst = File.new_for_path (new_p);
+            try {
+                src.move (dst, FileCopyFlags.OVERWRITE);
+                return JSValue.undefined ();
+            } catch (IOError e) {
                 return ctx.throw_error ("Error", @"EIO: rename failed '$(old_p)'");
             }
-            return JSValue.undefined ();
         }
 
         private static JSValue wrap_fs_promise (JSContext ctx, JSNativeFunc sync_fn, JSValue[] args) {
@@ -726,7 +743,7 @@ namespace PJS {
             Builtins.def_fn (ctx, fs_obj, "appendFileSync", js_fs_append_sync);
             Builtins.def_fn (ctx, fs_obj, "existsSync", (c, tv, a) => {
                 string p = NodeExt.resolve_fs_path (c, Builtins.arg_at (a, 0));
-                return JSValue.from_bool (FileUtils.test (p, FileTest.EXISTS));
+                return JSValue.from_bool (File.new_for_path (p).query_exists ());
             });
             Builtins.def_fn (ctx, fs_obj, "statSync", js_fs_stat_sync);
             Builtins.def_fn (ctx, fs_obj, "readdirSync", js_fs_readdir_sync);
