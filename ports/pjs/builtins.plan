@@ -6,8 +6,11 @@ namespace PJS {
 
     public sealed class Builtins : Object {
 
-        private static void def_fn (JSContext ctx, JSObject target, string name, JSNativeFunc fn) {
+        private static void def_fn (JSContext ctx, JSObject target, string name, JSNativeFunc fn, int fn_len = 0) {
             var f = JSObject.new_native_func (name, fn, ctx.function_proto);
+            f.is_constructor = false;
+            f.set_own_property (ctx.atoms.atom_name, JSValue.from_string (name), (int) JSPropFlags.CONFIGURABLE);
+            f.set_own_property (ctx.atoms.atom_length, JSValue.from_int (fn_len), (int) JSPropFlags.CONFIGURABLE);
             target.set_own_property (ctx.atoms.intern (name), JSValue.from_object (f), JSPropFlags.WRITABLE | JSPropFlags.CONFIGURABLE);
         }
 
@@ -253,6 +256,28 @@ namespace PJS {
             if (!cv.is_undefined () && !cv.to_boolean ()) flags &= ~((int) JSPropFlags.CONFIGURABLE);
             obj.set_own_property (atom, vv, flags);
             return target;
+        }
+
+        // ES7 §19.1.2.6 Object.getOwnPropertyDescriptor ( O, P )
+        private static JSValue js_object_get_own_desc (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var target = arg_at (args, 0);
+            if (!target.is_object ()) return JSValue.undefined ();
+            var obj = (!) target.obj_val;
+            int atom = ctx.atoms.intern (arg_at (args, 1).to_property_key ());
+            var slot = obj.get_own_slot (atom);
+            if (slot == null) return JSValue.undefined ();
+            var s = (!) slot;
+            var d = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            if ((s.flags & (int) JSPropFlags.GETSET) != 0) {
+                d.set_own_property (ctx.atoms.intern ("get"), (s.getter != null) ? JSValue.from_object ((!) s.getter) : JSValue.undefined ());
+                d.set_own_property (ctx.atoms.intern ("set"), (s.setter != null) ? JSValue.from_object ((!) s.setter) : JSValue.undefined ());
+            } else {
+                d.set_own_property (ctx.atoms.intern ("value"), s.val);
+                d.set_own_property (ctx.atoms.intern ("writable"), JSValue.from_bool ((s.flags & (int) JSPropFlags.WRITABLE) != 0));
+            }
+            d.set_own_property (ctx.atoms.intern ("enumerable"), JSValue.from_bool ((s.flags & (int) JSPropFlags.ENUMERABLE) != 0));
+            d.set_own_property (ctx.atoms.intern ("configurable"), JSValue.from_bool ((s.flags & (int) JSPropFlags.CONFIGURABLE) != 0));
+            return JSValue.from_object (d);
         }
 
         // ES7 §19.1.3.2 Object.prototype.hasOwnProperty ( V )
@@ -1380,7 +1405,9 @@ namespace PJS {
             def_fn (ctx, obj_ctor, "getPrototypeOf", js_object_get_proto);
             def_fn (ctx, obj_ctor, "setPrototypeOf", js_object_set_proto);
             def_fn (ctx, obj_ctor, "defineProperty", js_object_define_prop);
-            def_fn (ctx, obj_ctor, "is", (c, tv, a) => JSValue.from_bool (JSValue.same_value (Builtins.arg_at (a, 0), Builtins.arg_at (a, 1), false)));
+            def_fn (ctx, obj_ctor, "getOwnPropertyDescriptor", js_object_get_own_desc);
+            def_fn (ctx, obj_ctor, "getOwnPropertyNames", js_object_keys);
+            def_fn (ctx, obj_ctor, "is", (c, tv, a) => JSValue.from_bool (JSValue.same_value (Builtins.arg_at (a, 0), Builtins.arg_at (a, 1), false)), 2);
             ctx.global_obj.set_own_property (ctx.atoms.intern ("Object"), JSValue.from_object (obj_ctor));
 
             // Function.prototype
@@ -1559,12 +1586,23 @@ namespace PJS {
             def_fn (ctx, ab_ctor, "isView", js_ab_is_view);
             ctx.global_obj.set_own_property (ctx.atoms.intern ("ArrayBuffer"), JSValue.from_object (ab_ctor));
 
+            var ta_base_proto = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            var ta_bl_getter = JSObject.new_native_func ("get byteLength", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).class_id != JSClassId.TYPED_ARRAY) return JSValue.undefined ();
+                return ((!) tv.obj_val).get_property (c.atoms, c.atoms.intern ("byteLength"));
+            }, ctx.function_proto);
+            ta_bl_getter.is_constructor = false;
+            ta_base_proto.define_accessor (ctx.atoms.intern ("byteLength"), ta_bl_getter, null);
+            ctx.u8_proto.proto = ta_base_proto;
+            ctx.i32_proto.proto = ta_base_proto;
+            ctx.f64_proto.proto = ta_base_proto;
+
             install_typed_array (ctx, "Uint8Array", 0, ctx.u8_proto);
             install_typed_array (ctx, "Int32Array", 1, ctx.i32_proto);
             install_typed_array (ctx, "Float64Array", 2, ctx.f64_proto);
-            install_typed_array (ctx, "Int8Array", 3, new JSObject (JSClassId.OBJECT, ctx.object_proto));
-            install_typed_array (ctx, "Uint16Array", 4, new JSObject (JSClassId.OBJECT, ctx.object_proto));
-            install_typed_array (ctx, "Uint32Array", 5, new JSObject (JSClassId.OBJECT, ctx.object_proto));
+            install_typed_array (ctx, "Int8Array", 3, new JSObject (JSClassId.OBJECT, ta_base_proto));
+            install_typed_array (ctx, "Uint16Array", 4, new JSObject (JSClassId.OBJECT, ta_base_proto));
+            install_typed_array (ctx, "Uint32Array", 5, new JSObject (JSClassId.OBJECT, ta_base_proto));
 
             // Reflect & Proxy (§26)
             var refl_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
@@ -2375,6 +2413,12 @@ namespace PJS {
 
         private static JSValue js_reflect_construct (JSContext ctx, JSValue this_val, JSValue[] args) {
             var target = arg_at (args, 0);
+            if (args.length >= 3) {
+                var nt = args[2];
+                if (!nt.is_object () || ((!) nt.obj_val).class_id != JSClassId.FUNCTION || !((!) nt.obj_val).is_constructor) {
+                    return ctx.throw_error ("TypeError", "newTarget is not a constructor");
+                }
+            }
             var arr_v = arg_at (args, 1);
             JSValue[] fwd;
             if (arr_v.is_object ()) {

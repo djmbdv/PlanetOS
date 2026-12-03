@@ -116,6 +116,7 @@ namespace PJS {
         public JSFunctionBytecode? js_func = null;
         public JSVarRef[]? var_refs = null;
         public string func_name = "";
+        public bool is_constructor = true;
 
         // Map / Set storage (for JSClassId.MAP / JSClassId.SET)
         public HashTable<string, JSValue?>? map_table = null;

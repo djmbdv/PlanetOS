@@ -65,7 +65,7 @@ namespace PJS {
                 return ctx.throw_error ("TypeError", "value is not a constructor");
             }
             var fn_obj = (!) callee.obj_val;
-            if (fn_obj.class_id != JSClassId.FUNCTION) {
+            if (fn_obj.class_id != JSClassId.FUNCTION || !fn_obj.is_constructor) {
                 return ctx.throw_error ("TypeError", "value is not a constructor");
             }
             JSObject? proto = ctx.object_proto;

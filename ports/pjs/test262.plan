@@ -311,5 +311,45 @@ namespace PJS {
             }
             return 1;
         }
+
+        public static int run_batch (string bundle_path) {
+            string data;
+            if (!FileUtils.get_contents (bundle_path, out data)) {
+                print (@"test262-batch: cannot open '$(bundle_path)'\n");
+                return 1;
+            }
+            passed = 0;
+            failed = 0;
+            int pos = 0;
+            int len = data.length;
+            string hdr = "===TEST262===\n";
+            while (pos < len) {
+                int h = data.index_of (hdr, pos);
+                if (h < 0) break;
+                pos = h + hdr.length;
+                int nl1 = data.index_of_char ('\n', pos);
+                if (nl1 < 0) break;
+                string id = data.substring (pos, nl1 - pos);
+                pos = nl1 + 1;
+                int nl2 = data.index_of_char ('\n', pos);
+                if (nl2 < 0) break;
+                string neg = data.substring (pos, nl2 - pos);
+                pos = nl2 + 1;
+                int nl3 = data.index_of_char ('\n', pos);
+                if (nl3 < 0) break;
+                string async_s = data.substring (pos, nl3 - pos);
+                pos = nl3 + 1;
+                int nl4 = data.index_of_char ('\n', pos);
+                if (nl4 < 0) break;
+                int clen = int.parse (data.substring (pos, nl4 - pos));
+                pos = nl4 + 1;
+                if (pos + clen > len) break;
+                string code = data.substring (pos, clen);
+                pos += clen;
+                t262 (id, code, (neg.length > 0) ? neg : null, async_s == "1");
+            }
+            print (@"Test262 External Batch: $(passed) passed, $(failed) failed\n");
+            return (failed == 0) ? 0 : 1;
+        }
     }
 }
