@@ -18,6 +18,7 @@ OUT="${PLANETOS_OUT:-/tmp/planetos-qemu}"
 mkdir -p "$OUT"
 
 BUILD_ONLY=0
+NO_BUILD=0
 DISPLAY_MODE="window"
 WINDOW_BACKEND="gtk"
 # virtio-gpu with virgl by default; blob=on exposes RESOURCE_BLOB so the
@@ -32,6 +33,7 @@ RUN_SECONDS=60
 for arg in "$@"; do
     case "$arg" in
         --build-only) BUILD_ONLY=1 ;;
+        --no-build)   NO_BUILD=1 ;;
         --headless)   DISPLAY_MODE="none" ;;
         --display)    DISPLAY_MODE="gtk" ;;
         --vga)        GPU_MODE="std" ;;
@@ -47,6 +49,12 @@ for arg in "$@"; do
     esac
 done
 
+if [ "$NO_BUILD" = "1" ] && [ "${#ADD_FILES[@]}" -gt 0 ]; then
+    echo "run-qemu: --add needs the image rebuilt; drop --no-build" >&2
+    exit 1
+fi
+
+if [ "$NO_BUILD" = "0" ]; then
 if [ ! -x "$PLANC" ]; then
     if [ "$PLANC_FROM_ENV" = "1" ]; then
         echo "run-qemu: PLANC=$PLANC is not executable" >&2
@@ -283,6 +291,18 @@ python3 "$ROOT/tools/mkdisk.py" "$OUT/disk.img" \
     --lib "$LIBDIR/pweb/pweb.dlib" --lib "$LIBDIR/pweb/pweb.hlib" \
     --add "quad_tex.spv=$OUT/quad_tex.spv" \
     ${MK_ADD+"${MK_ADD[@]}"}
+else
+    echo "Skipping build (--no-build)."
+fi
+
+if [ ! -f "$OUT/planet-kernel" ]; then
+    echo "run-qemu: missing $OUT/planet-kernel (run without --no-build)" >&2
+    exit 1
+fi
+if [ ! -f "$OUT/disk.img" ]; then
+    echo "run-qemu: missing $OUT/disk.img (run without --no-build)" >&2
+    exit 1
+fi
 
 # --headless forces the serial-only mode; --display forces a window. Without a
 # flag: window when a display server exists, headless otherwise. Windows/MSYS2

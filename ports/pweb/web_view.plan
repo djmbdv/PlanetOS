@@ -19,7 +19,9 @@ namespace PWeb {
 
     public class WebView : Object {
         public string current_url = "about:blank";
+        public string base_href = "about:blank";
         public string title = "";
+        private string extra_css = "";
         public DomNode? document = null;
         public LayoutBox? layout_root = null;
         public PJS.Engine js;
@@ -132,6 +134,8 @@ namespace PWeb {
 
         public void load_html (string html, string base_url = "about:blank") {
             current_url = base_url;
+            base_href = base_url;
+            extra_css = "";
             click_listeners = new GenericArray<ClickBinding> ();
             js = new PJS.Engine (false);
             js.set_max_steps (1000000);
@@ -140,18 +144,49 @@ namespace PWeb {
             var doc = HtmlParser.parse (html);
             document = doc;
 
+            var bases = new GenericArray<DomNode> ();
+            doc.collect_by_tag ("base", bases);
+            if (bases.length > 0) {
+                string? bh = bases[0].get_attribute ("href");
+                if (bh != null && ((!) bh).strip ().length > 0) {
+                    base_href = resolve_url (base_url, ((!) bh).strip ());
+                }
+            }
+
             var titles = new GenericArray<DomNode> ();
             doc.collect_by_tag ("title", titles);
             title = (titles.length > 0) ? titles[0].inner_text ().strip () : "";
 
-            // Execute inline <script> tags
+            // Fetch external <link rel="stylesheet" href="...">
+            var links = new GenericArray<DomNode> ();
+            doc.collect_by_tag ("link", links);
+            if (base_href.has_prefix ("http")) {
+                var css_sb = new StringBuilder ();
+                for (int i = 0; i < links.length; i++) {
+                    string? rel = links[i].get_attribute ("rel");
+                    string? href = links[i].get_attribute ("href");
+                    if (rel != null && DomNode.ascii_lower ((!) rel).index_of ("stylesheet") >= 0
+                        && href != null && ((!) href).strip ().length > 0) {
+                        try {
+                            string css_url = resolve_url (base_href, ((!) href).strip ());
+                            var cmsg = new Soup.Message ("GET", css_url);
+                            var cbody = session.send_and_read (cmsg);
+                            css_sb.append (TextCodec.decode (cbody.get_data (), "utf-8"));
+                            css_sb.append_c ('\n');
+                        } catch (IOError e) {}
+                    }
+                }
+                extra_css = css_sb.str;
+            }
+
+            // Execute inline and external <script> tags
             var scripts = new GenericArray<DomNode> ();
             doc.collect_by_tag ("script", scripts);
             for (int i = 0; i < scripts.length; i++) {
                 string? src_attr = scripts[i].get_attribute ("src");
-                if (src_attr != null && ((!) src_attr).length > 0 && base_url.has_prefix ("http")) {
+                if (src_attr != null && ((!) src_attr).length > 0 && base_href.has_prefix ("http")) {
                     try {
-                        string script_url = resolve_url (base_url, (!) src_attr);
+                        string script_url = resolve_url (base_href, (!) src_attr);
                         var smsg = new Soup.Message ("GET", script_url);
                         var sbody = session.send_and_read (smsg);
                         js.eval (TextCodec.decode (sbody.get_data (), "utf-8"), script_url);
@@ -169,7 +204,7 @@ namespace PWeb {
 
         public void relayout () {
             if (document == null) return;
-            CssEngine.compute_styles ((!) document);
+            CssEngine.compute_styles ((!) document, extra_css);
             layout_root = LayoutEngine.layout ((!) document, viewport_width);
         }
 

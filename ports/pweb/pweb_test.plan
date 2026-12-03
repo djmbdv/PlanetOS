@@ -138,6 +138,49 @@ namespace PWebTest {
             failed++;
         }
 
+        // 5. WHATWG HTML5 Semantics check
+        var wv5 = new WebView ();
+        wv5.load_html ("""
+            <html>
+              <head><base href="https://example.org/docs/"><title>Semantics</title></head>
+              <body>
+                <header><nav><a id="lnk" href="guide.html">Guide</a></nav></header>
+                <main>
+                  <article>
+                    <hgroup><h1>Main</h1><h6>Sub</h6></hgroup>
+                    <p>Text with <em>em</em>, <strong>strong</strong>, <mark id="mk">mark</mark>, <del id="dl">old</del>, <ins id="in">new</ins><wbr/>!</p>
+                    <blockquote id="bq">Quote</blockquote>
+                    <pre id="pr">line1
+line2</pre>
+                    <ul><li>First</li></ul>
+                    <ol><li>One</li><li>Two</li></ol>
+                    <hr/>
+                  </article>
+                </main>
+                <footer><address>PlanetOS</address></footer>
+              </body>
+            </html>
+        """, "https://example.org/");
+        var bq = ((!) wv5.document).get_element_by_id ("bq");
+        var pr = ((!) wv5.document).get_element_by_id ("pr");
+        var mk = ((!) wv5.document).get_element_by_id ("mk");
+        var dl = ((!) wv5.document).get_element_by_id ("dl");
+        var ins = ((!) wv5.document).get_element_by_id ("in");
+        var surf5 = wv5.render_to_surface (640, 480);
+        if (wv5.base_href == "https://example.org/docs/"
+            && bq != null && ((!) bq).computed_style != null && ((!) ((!) bq).computed_style).margin_left == 24.0
+            && pr != null && ((!) pr).computed_style != null && ((!) ((!) pr).computed_style).white_space == "pre"
+            && mk != null && ((!) mk).computed_style != null && ((!) ((!) mk).computed_style).has_bg
+            && dl != null && ((!) dl).computed_style != null && ((!) ((!) dl).computed_style).text_strikethrough
+            && ins != null && ((!) ins).computed_style != null && ((!) ((!) ins).computed_style).text_underline
+            && surf5.is_valid ()) {
+            print ("PASS [pweb_html5_semantics]\n");
+            passed++;
+        } else {
+            print ("FAIL [pweb_html5_semantics]\n");
+            failed++;
+        }
+
         print (@"PWeb Test Suite: $(passed) passed, $(failed) failed\n");
         if (failed == 0) {
             print ("ALL PWEB TESTS PASSED\n");

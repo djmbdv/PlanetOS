@@ -39,13 +39,28 @@ namespace PWeb {
                         cr.stroke ();
                     }
                 } else if (box.text.length > 0) {
+                    if (st.has_bg && box.width > 0.0 && box.height > 0.0) {
+                        cr.set_source_rgba (st.background_color.red, st.background_color.green,
+                                            st.background_color.blue, st.background_color.alpha);
+                        cr.rectangle (px, py, box.width, box.height);
+                        cr.fill ();
+                    }
                     cr.set_source_rgba (st.color.red, st.color.green, st.color.blue, st.color.alpha);
                     fd.family = st.font_family;
                     fd.size = (int) st.font_size;
                     fd.weight = st.font_bold ? Weight.BOLD : Weight.NORMAL;
+                    fd.style = st.font_italic ? Style.ITALIC : Style.NORMAL;
                     lay.set_font_description (fd);
                     lay.set_text (box.text);
                     Pango.show_layout_at (cr, lay, (int) px, (int) py);
+                    if (st.text_underline && box.width > 0.0) {
+                        cr.rectangle (px, py + box.height - 2.0, box.width, 1.0);
+                        cr.fill ();
+                    }
+                    if (st.text_strikethrough && box.width > 0.0) {
+                        cr.rectangle (px, py + box.height * 0.55, box.width, 1.0);
+                        cr.fill ();
+                    }
                 }
             }
             for (int i = 0; i < box.children.length; i++) {

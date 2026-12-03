@@ -12,6 +12,10 @@ namespace PWeb {
         public bool has_bg = false;
         public double font_size = 16.0;
         public bool font_bold = false;
+        public bool font_italic = false;
+        public bool text_underline = false;
+        public bool text_strikethrough = false;
+        public string white_space = "normal";
         public string font_family = "sans";
         public double margin_top = 0.0;
         public double margin_right = 0.0;
@@ -41,6 +45,10 @@ namespace PWeb {
                 st.color = p.color;
                 st.font_size = p.font_size;
                 st.font_bold = p.font_bold;
+                st.font_italic = p.font_italic;
+                st.text_underline = p.text_underline;
+                st.text_strikethrough = p.text_strikethrough;
+                st.white_space = p.white_space;
                 st.font_family = p.font_family;
             }
             return st;
@@ -77,10 +85,13 @@ namespace PWeb {
 
         private static bool is_default_block (string tag) {
             return tag == "html" || tag == "body" || tag == "div" || tag == "p"
-                || tag == "h1" || tag == "h2" || tag == "h3" || tag == "h4"
-                || tag == "ul" || tag == "ol" || tag == "li" || tag == "section"
-                || tag == "header" || tag == "footer" || tag == "main" || tag == "article"
-                || tag == "nav" || tag == "pre" || tag == "blockquote" || tag == "form";
+                || tag == "h1" || tag == "h2" || tag == "h3" || tag == "h4" || tag == "h5" || tag == "h6"
+                || tag == "hgroup" || tag == "ul" || tag == "ol" || tag == "li"
+                || tag == "dl" || tag == "dt" || tag == "dd"
+                || tag == "section" || tag == "header" || tag == "footer" || tag == "main"
+                || tag == "article" || tag == "aside" || tag == "nav" || tag == "address"
+                || tag == "figure" || tag == "figcaption" || tag == "search"
+                || tag == "pre" || tag == "blockquote" || tag == "hr" || tag == "form";
         }
 
         public static GenericArray<CssRule> parse_stylesheet (string css) {
@@ -176,6 +187,16 @@ namespace PWeb {
                 string vl = DomNode.ascii_lower (v);
                 if (vl.index_of ("mono") >= 0 || vl.index_of ("consolas") >= 0) st.font_family = "mono";
                 else st.font_family = "sans";
+            } else if (p == "font-style") {
+                string vl = DomNode.ascii_lower (v);
+                st.font_italic = (vl == "italic" || vl == "oblique");
+            } else if (p == "text-decoration") {
+                string vl = DomNode.ascii_lower (v);
+                st.text_underline = (vl.index_of ("underline") >= 0);
+                st.text_strikethrough = (vl.index_of ("line-through") >= 0);
+            } else if (p == "white-space") {
+                string vl = DomNode.ascii_lower (v);
+                st.white_space = (vl == "pre" || vl == "pre-wrap") ? "pre" : "normal";
             } else if (p == "margin") {
                 double m = parse_px (v, 0.0);
                 st.margin_top = m; st.margin_right = m; st.margin_bottom = m; st.margin_left = m;
@@ -226,7 +247,8 @@ namespace PWeb {
                 st.display = "block";
             } else if (node.node_type == NodeType.ELEMENT) {
                 string t = node.tag_name;
-                if (t == "head" || t == "script" || t == "style" || t == "meta" || t == "link" || t == "title") {
+                if (t == "head" || t == "script" || t == "style" || t == "meta" || t == "link"
+                    || t == "title" || t == "base" || t == "template") {
                     st.display = "none";
                 } else if (is_default_block (t)) {
                     st.display = "block";
@@ -236,10 +258,27 @@ namespace PWeb {
                 if (t == "h1") { st.font_size = 28.0; st.font_bold = true; st.margin_top = 12.0; st.margin_bottom = 10.0; }
                 else if (t == "h2") { st.font_size = 22.0; st.font_bold = true; st.margin_top = 10.0; st.margin_bottom = 8.0; }
                 else if (t == "h3") { st.font_size = 18.0; st.font_bold = true; st.margin_top = 8.0; st.margin_bottom = 6.0; }
+                else if (t == "h4") { st.font_size = 16.0; st.font_bold = true; st.margin_top = 6.0; st.margin_bottom = 6.0; }
+                else if (t == "h5") { st.font_size = 14.0; st.font_bold = true; st.margin_top = 6.0; st.margin_bottom = 4.0; }
+                else if (t == "h6") { st.font_size = 12.0; st.font_bold = true; st.margin_top = 4.0; st.margin_bottom = 4.0; }
                 else if (t == "p") { st.margin_top = 6.0; st.margin_bottom = 8.0; }
+                else if (t == "hr") { st.height = 1.0; st.margin_top = 8.0; st.margin_bottom = 8.0; st.has_bg = true; st.background_color.parse ("#cccccc"); }
+                else if (t == "pre") { st.font_family = "mono"; st.white_space = "pre"; st.margin_top = 8.0; st.margin_bottom = 8.0; }
+                else if (t == "blockquote") { st.margin_top = 8.0; st.margin_bottom = 8.0; st.margin_left = 24.0; st.margin_right = 24.0; }
+                else if (t == "ul" || t == "ol" || t == "dl") { st.margin_top = 8.0; st.margin_bottom = 8.0; st.padding_left = 24.0; }
+                else if (t == "li") { st.margin_top = 2.0; st.margin_bottom = 2.0; }
+                else if (t == "dt") { st.font_bold = true; }
+                else if (t == "dd") { st.margin_left = 24.0; }
+                else if (t == "figure") { st.margin_top = 8.0; st.margin_bottom = 8.0; st.margin_left = 16.0; st.margin_right = 16.0; }
+                else if (t == "figcaption" || t == "address") { st.font_italic = true; }
                 else if (t == "b" || t == "strong") { st.font_bold = true; }
-                else if (t == "code" || t == "pre") { st.font_family = "mono"; }
-                else if (t == "a") { st.color.parse ("#0066cc"); }
+                else if (t == "em" || t == "i" || t == "cite" || t == "var" || t == "dfn") { st.font_italic = true; }
+                else if (t == "code" || t == "kbd" || t == "samp" || t == "tt") { st.font_family = "mono"; }
+                else if (t == "a") { st.color.parse ("#0066cc"); st.text_underline = true; }
+                else if (t == "u" || t == "ins") { st.text_underline = true; }
+                else if (t == "s" || t == "del") { st.text_strikethrough = true; }
+                else if (t == "mark") { st.has_bg = true; st.background_color.parse ("#fff3a8"); st.color.parse ("#111111"); }
+                else if (t == "small" || t == "sub" || t == "sup") { st.font_size = st.font_size * 0.8; }
 
                 // Collect matching rules and sort by (specificity, order)
                 var matched = new GenericArray<CssRule> ();
