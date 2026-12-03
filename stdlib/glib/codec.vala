@@ -436,4 +436,86 @@ namespace GLib {
             return res;
         }
     }
+
+    /**
+     * Web-compatible text encoding/decoding (UTF-8, ISO-8859-1 / Latin-1, Windows-1252, ASCII).
+     */
+    public class TextCodec : Object {
+        public static uint8[] encode_utf8 (string s) {
+            var res = new uint8[s.length];
+            for (int i = 0; i < s.length; i++) res[i] = s[i];
+            return res;
+        }
+
+        private static void append_utf8_cp (StringBuilder sb, uint32 cp) {
+            if (cp < 0x80) {
+                sb.append_c ((char) cp);
+            } else if (cp < 0x800) {
+                sb.append_c ((char) (0xC0 | (cp >> 6)));
+                sb.append_c ((char) (0x80 | (cp & 0x3F)));
+            } else if (cp < 0x10000) {
+                sb.append_c ((char) (0xE0 | (cp >> 12)));
+                sb.append_c ((char) (0x80 | ((cp >> 6) & 0x3F)));
+                sb.append_c ((char) (0x80 | (cp & 0x3F)));
+            } else {
+                sb.append_c ((char) (0xF0 | (cp >> 18)));
+                sb.append_c ((char) (0x80 | ((cp >> 12) & 0x3F)));
+                sb.append_c ((char) (0x80 | ((cp >> 6) & 0x3F)));
+                sb.append_c ((char) (0x80 | (cp & 0x3F)));
+            }
+        }
+
+        public static string decode (uint8[] data, string encoding = "utf-8") {
+            string enc = encoding.strip ();
+            // Normalize to lowercase ASCII
+            var esb = new StringBuilder ();
+            for (int i = 0; i < enc.length; i++) {
+                uint8 c = enc[i];
+                if (c >= 'A' && c <= 'Z') c = (uint8) (c + 32);
+                esb.append_c ((char) c);
+            }
+            string el = esb.str;
+
+            if (el == "utf-8" || el == "utf8" || el == "") {
+                int start = 0;
+                if (data.length >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF) {
+                    start = 3; // strip UTF-8 BOM
+                }
+                var sb = new StringBuilder ();
+                for (int i = start; i < data.length; i++) sb.append_c ((char) data[i]);
+                return sb.str;
+            }
+
+            if (el == "ascii" || el == "us-ascii") {
+                var sb = new StringBuilder ();
+                for (int i = 0; i < data.length; i++) {
+                    uint8 b = data[i];
+                    if (b < 0x80) sb.append_c ((char) b);
+                    else append_utf8_cp (sb, 0xFFFD);
+                }
+                return sb.str;
+            }
+
+            // ISO-8859-1 / Latin-1 / Windows-1252
+            uint32[] w1252 = {
+                0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+                0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+                0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+                0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178
+            };
+            bool is_w1252 = (el == "windows-1252" || el == "cp1252" || el == "latin1" || el == "iso-8859-1");
+            var sb = new StringBuilder ();
+            for (int i = 0; i < data.length; i++) {
+                uint8 b = data[i];
+                if (b < 0x80) {
+                    sb.append_c ((char) b);
+                } else if (is_w1252 && b >= 0x80 && b <= 0x9F) {
+                    append_utf8_cp (sb, w1252[b - 0x80]);
+                } else {
+                    append_utf8_cp (sb, (uint32) b);
+                }
+            }
+            return sb.str;
+        }
+    }
 }

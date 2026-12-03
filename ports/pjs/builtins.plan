@@ -1473,6 +1473,65 @@ namespace PJS {
             def_fn (ctx, bigint_ctor, "asUintN", js_bigint_as_uint_n);
             ctx.global_obj.set_own_property (ctx.atoms.intern ("BigInt"), JSValue.from_object (bigint_ctor));
 
+            // TextEncoder / TextDecoder (WHATWG Encoding)
+            var te_proto = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            def_fn (ctx, te_proto, "encode", (c, tv, a) => {
+                string s = (a.length > 0 && !a[0].is_undefined ()) ? a[0].to_js_string () : "";
+                uint8[] bytes = TextCodec.encode_utf8 (s);
+                var ab = new JSObject (JSClassId.ARRAY_BUFFER, c.ab_proto);
+                ab.buf_data = bytes;
+                var u8 = new JSObject (JSClassId.TYPED_ARRAY, c.u8_proto);
+                u8.ta_kind = 0;
+                u8.ta_buffer = ab;
+                u8.ta_offset = 0;
+                u8.ta_length = bytes.length;
+                return JSValue.from_object (u8);
+            });
+            var te_ctor = JSObject.new_native_func ("TextEncoder", (c, tv, a) => {
+                tv.obj_val.set_own_property (c.atoms.intern ("encoding"), JSValue.from_string ("utf-8"), 0);
+                return tv;
+            }, ctx.function_proto);
+            te_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (te_proto), 0);
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("TextEncoder"), JSValue.from_object (te_ctor));
+
+            var td_proto = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            def_fn (ctx, td_proto, "decode", (c, tv, a) => {
+                string enc = "utf-8";
+                if (tv.is_object ()) {
+                    var ev = ((!) tv.obj_val).get_property (c.atoms, c.atoms.intern ("encoding"));
+                    if (ev.is_string ()) enc = ev.str_val;
+                }
+                var v = Builtins.arg_at (a, 0);
+                if (v.is_undefined () || v.is_null ()) return JSValue.from_string ("");
+                if (v.is_object ()) {
+                    var o = (!) v.obj_val;
+                    if (o.class_id == JSClassId.ARRAY_BUFFER && o.buf_data != null) {
+                        return JSValue.from_string (TextCodec.decode ((!) o.buf_data, enc));
+                    }
+                    if (o.class_id == JSClassId.TYPED_ARRAY && o.ta_buffer != null) {
+                        var ab = (!) o.ta_buffer;
+                        if (ab.buf_data != null) {
+                            var raw = (!) ab.buf_data;
+                            int n = o.ta_length;
+                            var sl = new uint8[n];
+                            for (int i = 0; i < n; i++) {
+                                int idx = o.ta_offset + i;
+                                sl[i] = (idx >= 0 && idx < raw.length) ? raw[idx] : 0;
+                            }
+                            return JSValue.from_string (TextCodec.decode (sl, enc));
+                        }
+                    }
+                }
+                return c.throw_error ("TypeError", "TextDecoder.decode requires a BufferSource");
+            });
+            var td_ctor = JSObject.new_native_func ("TextDecoder", (c, tv, a) => {
+                string enc = (a.length > 0 && !a[0].is_undefined ()) ? a[0].to_js_string () : "utf-8";
+                tv.obj_val.set_own_property (c.atoms.intern ("encoding"), JSValue.from_string (enc), 0);
+                return tv;
+            }, ctx.function_proto);
+            td_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (td_proto), 0);
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("TextDecoder"), JSValue.from_object (td_ctor));
+
             // Math (§20.2)
             var math_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
             math_obj.set_own_property (ctx.atoms.intern ("PI"), JSValue.from_double (Math.PI), 0);

@@ -1,0 +1,290 @@
+// PlanetOS GDK — Lightweight SVG Parser & Cairo Rasterizer for pweb / UI icons
+
+using GLib;
+using Cairo;
+
+namespace Gdk {
+
+    private class SvgState : Object {
+        public string fill = "black";
+        public string stroke = "none";
+        public double stroke_width = 1.0;
+        public double opacity = 1.0;
+
+        public SvgState copy () {
+            var s = new SvgState ();
+            s.fill = fill;
+            s.stroke = stroke;
+            s.stroke_width = stroke_width;
+            s.opacity = opacity;
+            return s;
+        }
+    }
+
+    public class SvgRenderer : Object {
+        private Cairo.Context? cr = null;
+        private int target_w = 0;
+        private int target_h = 0;
+        private double vb_x = 0.0;
+        private double vb_y = 0.0;
+        private double vb_w = 0.0;
+        private double vb_h = 0.0;
+        private double scale_x = 1.0;
+        private double scale_y = 1.0;
+        private GenericArray<SvgState> stack;
+        public Cairo.ImageSurface? surface = null;
+
+        public SvgRenderer (int width = 0, int height = 0) {
+            this.target_w = width;
+            this.target_h = height;
+            this.stack = new GenericArray<SvgState> ();
+            this.stack.add (new SvgState ());
+        }
+
+        public static Cairo.ImageSurface? render_to_surface (string svg_xml, int width = 0, int height = 0) {
+            var r = new SvgRenderer (width, height);
+            var parser = new MarkupParser ();
+            parser.start_element = (ctx, elem, anames, avals) => {
+                r.on_start (elem, anames, avals);
+            };
+            parser.end_element = (ctx, elem) => {
+                r.on_end (elem);
+            };
+            var mctx = new MarkupParseContext (parser, MarkupParseFlags.NONE);
+            try {
+                mctx.parse (svg_xml, svg_xml.length);
+                mctx.end_parse ();
+            } catch (MarkupError e) {
+                return null;
+            }
+            return r.surface;
+        }
+
+        private SvgState cur_state () {
+            return stack[stack.length - 1];
+        }
+
+        private static string? find_attr (string[] names, string[] vals, string key) {
+            for (int i = 0; i < names.length && i < vals.length; i++) {
+                if (names[i] == key) return vals[i];
+            }
+            return null;
+        }
+
+        private static double parse_num (string? s, double def = 0.0) {
+            if (s == null || ((!) s).length == 0) return def;
+            return double.parse ((!) s);
+        }
+
+        private double sx (double x) { return (x - vb_x) * scale_x; }
+        private double sy (double y) { return (y - vb_y) * scale_y; }
+
+        private void apply_paint (SvgState st, bool do_fill, bool do_stroke) {
+            if (cr == null) return;
+            var c = (!) cr;
+            if (do_fill && st.fill != "none" && st.fill.length > 0) {
+                var rgba = new RGBA ();
+                if (rgba.parse (st.fill)) {
+                    c.set_source_rgba (rgba.red, rgba.green, rgba.blue, rgba.alpha * st.opacity);
+                    c.fill ();
+                }
+            }
+            if (do_stroke && st.stroke != "none" && st.stroke.length > 0) {
+                var rgba = new RGBA ();
+                if (rgba.parse (st.stroke)) {
+                    c.set_source_rgba (rgba.red, rgba.green, rgba.blue, rgba.alpha * st.opacity);
+                    c.set_line_width (st.stroke_width * scale_x);
+                    c.stroke ();
+                }
+            }
+        }
+
+        private void on_start (string elem, string[] anames, string[] avals) {
+            var st = cur_state ().copy ();
+            string? f = find_attr (anames, avals, "fill");
+            if (f != null) st.fill = (!) f;
+            string? sk = find_attr (anames, avals, "stroke");
+            if (sk != null) st.stroke = (!) sk;
+            string? sw = find_attr (anames, avals, "stroke-width");
+            if (sw != null) st.stroke_width = parse_num (sw, 1.0);
+            string? op = find_attr (anames, avals, "opacity");
+            if (op != null) st.opacity *= parse_num (op, 1.0);
+            stack.add (st);
+
+            if (elem == "svg") {
+                int w = (int) parse_num (find_attr (anames, avals, "width"), 0.0);
+                int h = (int) parse_num (find_attr (anames, avals, "height"), 0.0);
+                string? vb = find_attr (anames, avals, "viewBox");
+                if (vb != null) {
+                    var nums = parse_num_list ((!) vb);
+                    if (nums.length >= 4) {
+                        vb_x = nums[0]; vb_y = nums[1]; vb_w = nums[2]; vb_h = nums[3];
+                    }
+                }
+                if (w <= 0) w = (target_w > 0) ? target_w : ((vb_w > 0.0) ? (int) vb_w : 64);
+                if (h <= 0) h = (target_h > 0) ? target_h : ((vb_h > 0.0) ? (int) vb_h : 64);
+                if (target_w > 0) w = target_w;
+                if (target_h > 0) h = target_h;
+                if (vb_w <= 0.0) vb_w = (double) w;
+                if (vb_h <= 0.0) vb_h = (double) h;
+                scale_x = (double) w / vb_w;
+                scale_y = (double) h / vb_h;
+                var surf = new ImageSurface (Format.ARGB32, w, h);
+                surface = surf;
+                cr = new Cairo.Context (surf);
+                return;
+            }
+
+            if (cr == null) return;
+            var c = (!) cr;
+
+            if (elem == "rect") {
+                double x = parse_num (find_attr (anames, avals, "x"), 0.0);
+                double y = parse_num (find_attr (anames, avals, "y"), 0.0);
+                double w = parse_num (find_attr (anames, avals, "width"), 0.0);
+                double h = parse_num (find_attr (anames, avals, "height"), 0.0);
+                c.rectangle (sx (x), sy (y), w * scale_x, h * scale_y);
+                apply_paint (st, true, true);
+            } else if (elem == "circle") {
+                double cx = parse_num (find_attr (anames, avals, "cx"), 0.0);
+                double cy = parse_num (find_attr (anames, avals, "cy"), 0.0);
+                double r = parse_num (find_attr (anames, avals, "r"), 0.0);
+                c.arc (sx (cx), sy (cy), r * scale_x, 0.0, 6.283185307179586);
+                apply_paint (st, true, true);
+            } else if (elem == "line") {
+                double x1 = parse_num (find_attr (anames, avals, "x1"), 0.0);
+                double y1 = parse_num (find_attr (anames, avals, "y1"), 0.0);
+                double x2 = parse_num (find_attr (anames, avals, "x2"), 0.0);
+                double y2 = parse_num (find_attr (anames, avals, "y2"), 0.0);
+                c.move_to (sx (x1), sy (y1));
+                c.line_to (sx (x2), sy (y2));
+                apply_paint (st, false, true);
+            } else if (elem == "polyline" || elem == "polygon") {
+                string? pts = find_attr (anames, avals, "points");
+                if (pts != null) {
+                    var nums = parse_num_list ((!) pts);
+                    if (nums.length >= 4) {
+                        c.move_to (sx (nums[0]), sy (nums[1]));
+                        for (int i = 2; i + 1 < nums.length; i += 2) {
+                            c.line_to (sx (nums[i]), sy (nums[i + 1]));
+                        }
+                        if (elem == "polygon") c.line_to (sx (nums[0]), sy (nums[1]));
+                        apply_paint (st, elem == "polygon", true);
+                    }
+                }
+            } else if (elem == "path") {
+                string? d = find_attr (anames, avals, "d");
+                if (d != null) {
+                    draw_path (c, (!) d);
+                    apply_paint (st, true, true);
+                }
+            }
+        }
+
+        private void on_end (string elem) {
+            if (stack.length > 1) stack.remove_index (stack.length - 1);
+        }
+
+        private static double[] parse_num_list (string s) {
+            var arr = new GenericArray<string> ();
+            int p = 0;
+            while (p < s.length) {
+                while (p < s.length && (s[p] == ' ' || s[p] == ',' || s[p] == '\t' || s[p] == '\n' || s[p] == '\r')) p++;
+                if (p >= s.length) break;
+                int start = p;
+                if (s[p] == '+' || s[p] == '-') p++;
+                while (p < s.length && ((s[p] >= '0' && s[p] <= '9') || s[p] == '.')) p++;
+                if (p > start) arr.add (s.substring (start, p - start));
+                else p++;
+            }
+            var res = new double[arr.length];
+            for (int i = 0; i < arr.length; i++) res[i] = double.parse (arr[i]);
+            return res;
+        }
+
+        private void draw_path (Cairo.Context c, string d) {
+            int p = 0;
+            uint8 cmd = 0;
+            double cx = 0.0; double cy = 0.0;
+            double sx0 = 0.0; double sy0 = 0.0;
+            while (p < d.length) {
+                while (p < d.length && (d[p] == ' ' || d[p] == ',' || d[p] == '\t' || d[p] == '\n' || d[p] == '\r')) p++;
+                if (p >= d.length) break;
+                uint8 ch = d[p];
+                if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) {
+                    cmd = ch;
+                    p++;
+                    if (cmd == 'Z' || cmd == 'z') {
+                        c.line_to (sx (sx0), sy (sy0));
+                        cx = sx0; cy = sy0;
+                        continue;
+                    }
+                }
+                if (cmd == 'M' || cmd == 'm' || cmd == 'L' || cmd == 'l') {
+                    double x = read_path_num (d, ref p);
+                    double y = read_path_num (d, ref p);
+                    if (cmd == 'm' || cmd == 'l') { x += cx; y += cy; }
+                    if (cmd == 'M' || cmd == 'm') {
+                        c.move_to (sx (x), sy (y));
+                        sx0 = x; sy0 = y;
+                        cmd = (cmd == 'M') ? 'L' : 'l';
+                    } else {
+                        c.line_to (sx (x), sy (y));
+                    }
+                    cx = x; cy = y;
+                } else if (cmd == 'H' || cmd == 'h') {
+                    double x = read_path_num (d, ref p);
+                    if (cmd == 'h') x += cx;
+                    c.line_to (sx (x), sy (cy));
+                    cx = x;
+                } else if (cmd == 'V' || cmd == 'v') {
+                    double y = read_path_num (d, ref p);
+                    if (cmd == 'v') y += cy;
+                    c.line_to (sx (cx), sy (y));
+                    cy = y;
+                } else if (cmd == 'Q' || cmd == 'q') {
+                    double x1 = read_path_num (d, ref p);
+                    double y1 = read_path_num (d, ref p);
+                    double x = read_path_num (d, ref p);
+                    double y = read_path_num (d, ref p);
+                    if (cmd == 'q') { x1 += cx; y1 += cy; x += cx; y += cy; }
+                    for (int k = 1; k <= 8; k++) {
+                        double t = (double) k / 8.0;
+                        double mt = 1.0 - t;
+                        double px = mt * mt * cx + 2.0 * mt * t * x1 + t * t * x;
+                        double py = mt * mt * cy + 2.0 * mt * t * y1 + t * t * y;
+                        c.line_to (sx (px), sy (py));
+                    }
+                    cx = x; cy = y;
+                } else if (cmd == 'C' || cmd == 'c') {
+                    double x1 = read_path_num (d, ref p);
+                    double y1 = read_path_num (d, ref p);
+                    double x2 = read_path_num (d, ref p);
+                    double y2 = read_path_num (d, ref p);
+                    double x = read_path_num (d, ref p);
+                    double y = read_path_num (d, ref p);
+                    if (cmd == 'c') { x1 += cx; y1 += cy; x2 += cx; y2 += cy; x += cx; y += cy; }
+                    for (int k = 1; k <= 10; k++) {
+                        double t = (double) k / 10.0;
+                        double mt = 1.0 - t;
+                        double px = mt * mt * mt * cx + 3.0 * mt * mt * t * x1 + 3.0 * mt * t * t * x2 + t * t * t * x;
+                        double py = mt * mt * mt * cy + 3.0 * mt * mt * t * y1 + 3.0 * mt * t * t * y2 + t * t * t * y;
+                        c.line_to (sx (px), sy (py));
+                    }
+                    cx = x; cy = y;
+                } else {
+                    p++;
+                }
+            }
+        }
+
+        private static double read_path_num (string s, ref int p) {
+            while (p < s.length && (s[p] == ' ' || s[p] == ',' || s[p] == '\t' || s[p] == '\n' || s[p] == '\r')) p++;
+            int start = p;
+            if (p < s.length && (s[p] == '+' || s[p] == '-')) p++;
+            while (p < s.length && ((s[p] >= '0' && s[p] <= '9') || s[p] == '.')) p++;
+            if (p == start) return 0.0;
+            return double.parse (s.substring (start, p - start));
+        }
+    }
+}

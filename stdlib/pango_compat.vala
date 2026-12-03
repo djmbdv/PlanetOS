@@ -193,7 +193,27 @@ namespace Pango {
             return pango_mono_slot != null;
         }
 
+        private static HashTable<string, FontSlot?>? pango_custom_slots;
+
+        public static bool load_font_from_bytes (string family, uint8[] buf) {
+            if (buf.length == 0) return false;
+            var f = SftFont.load_mem (buf, buf.length);
+            if (f == null) return false;
+            var s = new FontSlot ();
+            s.font = f;
+            s.cache = new GenericArray<GlyphEntry> ();
+            if (pango_custom_slots == null) {
+                pango_custom_slots = new HashTable<string, FontSlot?> (str_hash, str_equal);
+            }
+            ((!) pango_custom_slots).insert (family, s);
+            return true;
+        }
+
         public static FontSlot? slot_for_family (string family) {
+            if (pango_custom_slots != null && ((!) pango_custom_slots).contains (family)) {
+                var cs = ((!) pango_custom_slots).lookup (family);
+                if (cs != null) return cs;
+            }
             if (family == "mono")
                 return (pango_mono_slot != null) ? pango_mono_slot : pango_sans_slot;
             return pango_sans_slot;

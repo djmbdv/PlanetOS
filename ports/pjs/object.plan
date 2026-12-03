@@ -382,6 +382,8 @@ namespace PJS {
         public string current_module_dir = "/";
         public string cwd = "/";
         public string[] argv;
+        public int64 max_steps = 0;
+        public int64 steps_executed = 0;
         public JSNativeFunc? module_loader = null;
         public int next_sym_id = 1;
         public HashTable<string, int> sym_registry;

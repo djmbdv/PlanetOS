@@ -161,6 +161,19 @@ namespace PJSTest {
             failed++;
         }
 
+        // Test 5: Engine.set_max_steps() infinite-loop guard for pweb
+        eng.set_max_steps (500);
+        var r5 = eng.eval ("while (true) {}");
+        eng.set_max_steps (0);
+        if (r5.is_exception () && eng.ctx.current_exception.is_object ()
+            && ((!) eng.ctx.current_exception.obj_val).get_property (eng.ctx.atoms, eng.ctx.atoms.atom_name).to_js_string () == "RangeError") {
+            print ("PASS [engine_max_steps_guard]\n");
+            passed++;
+        } else {
+            print ("FAIL [engine_max_steps_guard]\n");
+            failed++;
+        }
+
         print (@"PJS Node Extension Suite: $(passed) passed, $(failed) failed\n");
         if (failed == 0) {
             print ("ALL NODE TESTS PASSED\n");

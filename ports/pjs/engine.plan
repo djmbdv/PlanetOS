@@ -28,6 +28,10 @@ namespace PJS {
             return ctx.step_jobs ();
         }
 
+        public void set_max_steps (int64 limit) {
+            ctx.max_steps = limit;
+        }
+
         public void register_module (string name, JSObject exports) {
             if (node_enabled) {
                 NodeExt.register_builtin (ctx, name, exports);
@@ -37,6 +41,7 @@ namespace PJS {
         }
 
         public JSValue eval (string source, string filename = "<eval>") {
+            ctx.steps_executed = 0;
             var comp = new Compiler (ctx, source);
             var bc = comp.compile_program ();
             if (bc == null) {

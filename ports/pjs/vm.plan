@@ -1340,12 +1340,18 @@ namespace PJS {
 
                     case OpCode.JUMP:
                         {
+                            if (ctx.max_steps > 0 && ++ctx.steps_executed > ctx.max_steps) {
+                                return ctx.throw_error ("RangeError", "Script execution limit exceeded");
+                            }
                             int32 off = bc.read_i32 (pc);
                             pc += 4 + (int) off;
                         }
                         break;
                     case OpCode.JUMP_IF_FALSE:
                         {
+                            if (ctx.max_steps > 0 && ++ctx.steps_executed > ctx.max_steps) {
+                                return ctx.throw_error ("RangeError", "Script execution limit exceeded");
+                            }
                             int32 off = bc.read_i32 (pc);
                             pc += 4;
                             if (!stack[--sp].to_boolean ()) {
@@ -1355,6 +1361,9 @@ namespace PJS {
                         break;
                     case OpCode.JUMP_IF_TRUE:
                         {
+                            if (ctx.max_steps > 0 && ++ctx.steps_executed > ctx.max_steps) {
+                                return ctx.throw_error ("RangeError", "Script execution limit exceeded");
+                            }
                             int32 off = bc.read_i32 (pc);
                             pc += 4;
                             if (stack[--sp].to_boolean ()) {
@@ -1365,6 +1374,9 @@ namespace PJS {
 
                     case OpCode.CALL:
                         {
+                            if (ctx.max_steps > 0 && ++ctx.steps_executed > ctx.max_steps) {
+                                return ctx.throw_error ("RangeError", "Script execution limit exceeded");
+                            }
                             uint16 argc = bc.read_u16 (pc);
                             pc += 2;
                             var argv = new JSValue[argc];
