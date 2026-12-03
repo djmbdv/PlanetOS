@@ -81,16 +81,102 @@ namespace Wm {
         return nm;
     }
 
-    // Maps a stem (with either binary extension, or none) to the executable the
-    // image ships. The GUI clients still build as `.elf`; only new artifacts use
-    // the canonical `.b`, so the mapping stays explicit instead of guessing.
+    private static uint64 fnv1a_64_str (string s) {
+        uint64 h = 0xcbf29ce484222325UL;
+        for (int i = 0; i < s.length; i++) {
+            h = h ^ (uint64) s[i];
+            h = h * 0x100000001b3UL;
+        }
+        if (h == 0) h = 1;
+        return h;
+    }
+
+    private static uint32 read_u32_le (uint8[] b, int off) {
+        return ((uint32) b[off]) | ((uint32) b[off + 1] << 8)
+             | ((uint32) b[off + 2] << 16) | ((uint32) b[off + 3] << 24);
+    }
+
+    private static uint64 read_u64_le (uint8[] b, int off) {
+        uint64 v = 0;
+        for (int i = 0; i < 8; i++) v |= ((uint64) b[off + i]) << (i * 8);
+        return v;
+    }
+
+    private static bool plan_binary_uses_gui (string path) {
+        int fd = Sys.open (path);
+        if (fd < 0) return false;
+        int sz = Sys.file_size (fd);
+        if (sz < 64) { Sys.close (fd); return false; }
+        var buf = new uint8[sz];
+        int got = 0;
+        int first = Sys.read (fd, buf, sz);
+        if (first > 0) got = first;
+        if (got < sz) {
+            var tmp = new uint8[4096];
+            while (got < sz) {
+                int want = sz - got;
+                if (want > 4096) want = 4096;
+                int r = Sys.read (fd, tmp, want);
+                if (r <= 0) break;
+                for (int j = 0; j < r; j++) buf[got + j] = tmp[j];
+                got += r;
+            }
+        }
+        Sys.close (fd);
+        if (got < 64) return false;
+        // Magic "PLAN" (0x4E414C50) and kind == 0 (executable)
+        if (buf[0] != 'P' || buf[1] != 'L' || buf[2] != 'A' || buf[3] != 'N') return false;
+        if (buf[6] != 0 || buf[7] != 0) return false;
+
+        int exp_count = (int) read_u32_le (buf, 28);
+        int imp_count = (int) read_u32_le (buf, 32);
+        int ht_buckets = (int) read_u32_le (buf, 36);
+        int meta_off = (int) read_u64_le (buf, 40);
+        if (imp_count <= 0 || meta_off <= 0 || meta_off >= got) return false;
+
+        int pos = meta_off;
+        for (int i = 0; i < exp_count && pos + 12 <= got; i++) {
+            int nlen = (int) read_u32_le (buf, pos + 8);
+            pos += 12;
+            if (nlen <= 0 || pos + nlen > got) return false;
+            pos += nlen;
+        }
+        pos += ht_buckets * 16;
+
+        uint64 h_gtk = fnv1a_64_str ("gtk.dlib");
+        uint64 h_gdk = fnv1a_64_str ("gdk.dlib");
+        uint64 h_cairo = fnv1a_64_str ("cairo.dlib");
+        uint64 h_gsk = fnv1a_64_str ("gsk.dlib");
+        uint64 h_pango = fnv1a_64_str ("pango.dlib");
+        uint64 h_venus = fnv1a_64_str ("venus.dlib");
+        uint64 h_pweb = fnv1a_64_str ("pweb.dlib");
+
+        for (int k = 0; k < imp_count && pos + 24 <= got; k++) {
+            uint64 dh = read_u64_le (buf, pos);
+            if (dh == h_gtk || dh == h_gdk || dh == h_cairo || dh == h_gsk
+                || dh == h_pango || dh == h_venus || dh == h_pweb) {
+                return true;
+            }
+            pos += 24;
+        }
+        return false;
+    }
+
+    // Detects GUI binaries automatically by inspecting their PLAN dlib import table
+    // for graphical libraries (gtk, gdk, cairo, gsk, pango, venus, pweb).
     public static string resolve_gui_binary (string nm) {
-        string stem = binary_stem (nm);
-        string[] gui = { "gtk_demo", "pcm4", "cairo_demo", "spv_demo", "vk_demo",
-                         "pango_demo", "compositor", "saturn", "pweb" };
-        foreach (var g in gui) {
-            if (stem == g)
-                return g + ".elf";
+        string clean = nm;
+        while (clean.has_prefix ("/")) clean = clean.substring (1);
+        string stem = binary_stem (clean);
+        if (stem == "pcm4") return "pcm4.elf";
+        if (stem == "compositor" || stem == "saturn") return stem + ".elf";
+
+        string[] cands = { clean, stem + ".elf", stem + ".b" };
+        for (int i = 0; i < cands.length; i++) {
+            string c = cands[i];
+            if (c.length == 0) continue;
+            if (plan_binary_uses_gui (c)) return c;
+            if (plan_binary_uses_gui ("/" + c)) return c;
         }
         return "";
     }
@@ -291,8 +377,7 @@ namespace Wm {
                     push_line (partial_line);
                     partial_line = "";
                 }
-                if (rc != 0)
-                    push_line (@"[exit=$rc]");
+                push_line (@"[exit=$rc]");
                 child_tid = -1;
                 if (out_file.length > 0) {
                     Sys.unlink (out_file);
