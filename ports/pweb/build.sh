@@ -14,7 +14,7 @@ mkdir -p "$LIBDIR/pweb"
 eval "$(python3 "$ROOT/tools/dlib_layout.py" plan "$LIBDIR" --shell)"
 
 "$PLANC" -O2 --target=planetos "--library-dir=$LIBDIR" \
-    --import-lib=gio --import-lib=soup --import-lib=cairo --import-lib=pango --import-lib=gdk --import-lib=pjs \
+    --import-lib=gee --import-lib=gio --import-lib=soup --import-lib=cairo --import-lib=pango --import-lib=gdk --import-lib=pjs \
     --format=dlib --image-base="$BASE_pweb" \
     "$PORT/dom.plan" \
     "$PORT/css.plan" \
@@ -24,12 +24,12 @@ eval "$(python3 "$ROOT/tools/dlib_layout.py" plan "$LIBDIR" --shell)"
     -o "$LIBDIR/pweb/pweb.dlib" "$@"
 
 "$PLANC" -O2 --target=planetos "--library-dir=$LIBDIR" \
-    --import-lib=gio --import-lib=soup --import-lib=cairo --import-lib=pango --import-lib=gdk --import-lib=pjs --import-lib=pweb \
+    --import-lib=gee --import-lib=gio --import-lib=soup --import-lib=cairo --import-lib=pango --import-lib=gdk --import-lib=pjs --import-lib=pweb \
     "$PORT/pweb_test.plan" \
     -o "$OUT/pweb_test.elf" "$@"
 
 "$PLANC" -O2 --target=planetos "--library-dir=$LIBDIR" \
-    --import-lib=gio --import-lib=soup --import-lib=cairo --import-lib=pango --import-lib=gdk --import-lib=spirv --import-lib=venus --import-lib=gsk --import-lib=gtk --import-lib=pjs --import-lib=pweb \
+    --import-lib=gee --import-lib=gio --import-lib=soup --import-lib=cairo --import-lib=pango --import-lib=gdk --import-lib=spirv --import-lib=venus --import-lib=gsk --import-lib=gtk --import-lib=pjs --import-lib=pweb \
     "$PORT/pweb_app.plan" \
     -o "$OUT/pweb.elf" "$@"
 

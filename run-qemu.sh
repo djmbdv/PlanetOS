@@ -224,7 +224,7 @@ run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio --format=dli
 mkdir -p "$LIBDIR/pjs"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio --import-lib=soup --format=dlib --image-base="$BASE_pjs" "${PJS_SRCS[@]}" -o "$LIBDIR/pjs/pjs.dlib"
 mkdir -p "$LIBDIR/pweb"
-run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio --import-lib=soup --import-lib=cairo --import-lib=pango --import-lib=gdk --import-lib=pjs --format=dlib --image-base="$BASE_pweb" "${PWEB_SRCS[@]}" -o "$LIBDIR/pweb/pweb.dlib"
+run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gee --import-lib=gio --import-lib=soup --import-lib=cairo --import-lib=pango --import-lib=gdk --import-lib=pjs --format=dlib --image-base="$BASE_pweb" "${PWEB_SRCS[@]}" -o "$LIBDIR/pweb/pweb.dlib"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=spirv --import-lib=venus --import-lib=cairo --import-lib=gdk --import-lib=gsk "$ROOT/user/vk_demo.vala" -o "$OUT/vk_demo.elf"
 wait_wave
 

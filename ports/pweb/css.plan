@@ -1,6 +1,7 @@
 // PlanetOS WebKit Engine (pweb) — CSS Parser, Specificity & Cascade
 
 using GLib;
+using Gee;
 using Gdk;
 
 namespace PWeb {
@@ -81,6 +82,42 @@ namespace PWeb {
             else if (this.selector.has_prefix (".")) this.specificity = 10;
             else if (this.selector.index_of_char ('.') > 0) this.specificity = 11;
             else if (this.selector != "*") this.specificity = 1;
+        }
+    }
+
+    internal class CssRuleIndex : Object {
+        public HashMap<string, GenericArray<CssRule>> by_id;
+        public HashMap<string, GenericArray<CssRule>> by_class;
+        public HashMap<string, GenericArray<CssRule>> by_tag;
+        public GenericArray<CssRule> other;
+
+        public CssRuleIndex (GenericArray<CssRule> rules) {
+            by_id = new HashMap<string, GenericArray<CssRule>> ();
+            by_class = new HashMap<string, GenericArray<CssRule>> ();
+            by_tag = new HashMap<string, GenericArray<CssRule>> ();
+            other = new GenericArray<CssRule> ();
+            for (int i = 0; i < rules.length; i++) {
+                var r = rules[i];
+                string s = r.selector;
+                if (s.has_prefix ("#") && s.length > 1) {
+                    add_bucket (by_id, s.substring (1), r);
+                } else if (s.has_prefix (".") && s.length > 1) {
+                    add_bucket (by_class, s.substring (1), r);
+                } else if (s != "*" && s.index_of_char ('.') < 0 && s.index_of_char ('#') < 0) {
+                    add_bucket (by_tag, DomNode.ascii_lower (s), r);
+                } else {
+                    other.add (r);
+                }
+            }
+        }
+
+        private static void add_bucket (HashMap<string, GenericArray<CssRule>> map, string key, CssRule r) {
+            var arr = map.get (key);
+            if (arr == null) {
+                arr = new GenericArray<CssRule> ();
+                map.set (key, arr);
+            }
+            ((!) arr).add (r);
         }
     }
 
@@ -239,10 +276,11 @@ namespace PWeb {
                 css_sb.append (extra_css);
             }
             var rules = parse_stylesheet (css_sb.str);
-            apply_recursive (root, null, rules);
+            var index = new CssRuleIndex (rules);
+            apply_recursive (root, null, index);
         }
 
-        private static void apply_recursive (DomNode node, CssStyle? parent_style, GenericArray<CssRule> rules) {
+        private static void apply_recursive (DomNode node, CssStyle? parent_style, CssRuleIndex index) {
             if (node.node_type == NodeType.TEXT || node.node_type == NodeType.COMMENT) {
                 node.computed_style = parent_style;
                 return;
@@ -297,11 +335,41 @@ namespace PWeb {
                 if (t == "th") { st.font_bold = true; st.has_bg = true; st.background_color.parse ("#f6f8fa"); st.text_align = "center"; }
                 else if (t == "caption") { st.display = "block"; st.font_italic = true; st.margin_bottom = 4.0; }
 
-                // Collect matching rules and sort by (specificity, order)
+                // Collect matching rules via indexed Gee.HashMap buckets and sort by (specificity, order)
                 var matched = new GenericArray<CssRule> ();
-                for (int i = 0; i < rules.length; i++) {
-                    if (node.matches_simple (rules[i].selector)) {
-                        matched.add (rules[i]);
+                string? nid = node.get_attribute ("id");
+                if (nid != null && ((!) nid).length > 0) {
+                    var br = index.by_id.get ((!) nid);
+                    if (br != null) {
+                        var arr = (!) br;
+                        for (int i = 0; i < arr.length; i++) matched.add (arr[i]);
+                    }
+                }
+                string? ncls = node.get_attribute ("class");
+                if (ncls != null && ((!) ncls).length > 0) {
+                    string cs = (!) ncls;
+                    int s0 = 0;
+                    for (int k = 0; k <= cs.length; k++) {
+                        if (k == cs.length || cs[k] == ' ' || cs[k] == '\t') {
+                            if (k > s0) {
+                                var br = index.by_class.get (cs.substring (s0, k - s0));
+                                if (br != null) {
+                                    var arr = (!) br;
+                                    for (int i = 0; i < arr.length; i++) matched.add (arr[i]);
+                                }
+                            }
+                            s0 = k + 1;
+                        }
+                    }
+                }
+                var bt = index.by_tag.get (t);
+                if (bt != null) {
+                    var arr = (!) bt;
+                    for (int i = 0; i < arr.length; i++) matched.add (arr[i]);
+                }
+                for (int i = 0; i < index.other.length; i++) {
+                    if (node.matches_simple (index.other[i].selector)) {
+                        matched.add (index.other[i]);
                     }
                 }
                 for (int i = 1; i < matched.length; i++) {
@@ -331,7 +399,7 @@ namespace PWeb {
             }
             node.computed_style = st;
             for (int i = 0; i < node.children.length; i++) {
-                apply_recursive (node.children[i], st, rules);
+                apply_recursive (node.children[i], st, index);
             }
         }
     }

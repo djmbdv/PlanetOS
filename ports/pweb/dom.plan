@@ -1,6 +1,7 @@
 // PlanetOS WebKit Engine (pweb) — HTML5 Tokenizer & DOM Tree
 
 using GLib;
+using Gee;
 
 namespace PWeb {
 
@@ -20,6 +21,7 @@ namespace PWeb {
         public weak DomNode? parent = null;
         public CssStyle? computed_style = null;
         public LayoutBox? layout_box = null;
+        private AdaptiveRadixTree<DomNode>? id_index = null;
 
         public DomNode (NodeType t, string tag = "") {
             this.node_type = t;
@@ -53,7 +55,13 @@ namespace PWeb {
         }
 
         public void set_attribute (string name, string val) {
-            attrs.insert (ascii_lower (name), val);
+            string k = ascii_lower (name);
+            attrs.insert (k, val);
+            if (k == "id" && val.length > 0) {
+                DomNode cur = this;
+                while (cur.parent != null) cur = (!) cur.parent;
+                if (cur.id_index != null) ((!) cur.id_index).set (val, this);
+            }
         }
 
         public string? get_attribute (string name) {
@@ -97,7 +105,25 @@ namespace PWeb {
             }
         }
 
+        private void populate_id_index (AdaptiveRadixTree<DomNode> idx) {
+            if (node_type == NodeType.ELEMENT) {
+                string? iv = get_attribute ("id");
+                if (iv != null && ((!) iv).length > 0) idx.set ((!) iv, this);
+            }
+            for (int i = 0; i < children.length; i++) {
+                children[i].populate_id_index (idx);
+            }
+        }
+
         public DomNode? get_element_by_id (string id) {
+            if (node_type == NodeType.DOCUMENT) {
+                if (id_index == null) {
+                    var idx = new AdaptiveRadixTree<DomNode> ();
+                    populate_id_index (idx);
+                    id_index = idx;
+                }
+                return ((!) id_index).get (id);
+            }
             if (node_type == NodeType.ELEMENT) {
                 string? iv = get_attribute ("id");
                 if (iv != null && ((!) iv) == id) return this;
