@@ -1530,6 +1530,12 @@ namespace Planet.Kernel {
                 if (a2 > 0)
                     deadline57 = (int) (mmio_read64 (KernelLayout.TICK) + (a2 + 9) / 10);
                 while (true) {
+                    cpu_irq_save ();
+                    if (mmio_read32 (a0) != a1) {
+                        cpu_sti ();
+                        ok ();
+                        return 0;
+                    }
                     Sched.block_on (a0, deadline57);
                     cpu_sti ();
                     cpu_hlt ();

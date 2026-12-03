@@ -68,7 +68,7 @@ namespace Planet.Kernel {
         // the bitmap the window had to be indexed by the block's own offset in
         // the frame pool, which left every block above ~70 MiB with nowhere to
         // go, so SYS_MAP_SHARED failed for them.
-        public const int SHARED_MIRROR_TASKS = 16;      // matches TCB_TABLE
+        public const int SHARED_MIRROR_TASKS = 32;      // matches TCB_TABLE
         public const int SHARED_MIRROR_WORDS = SHARED_WINDOW_PAGES / 32;
 
         // Every user image is linked here, so a program builds once and runs
@@ -146,10 +146,10 @@ namespace Planet.Kernel {
         public const int SCHED_CUR = 0x123FF0;     // current tid
         public const int SCHED_ENABLED = SCHED_CUR + 8; // scheduler armed
         public const int SCHED_VARS_SIZE = 0x10;
-        public const int TCB_TABLE = 0x124000;     // 16 tasks x 128 bytes
-        public const int TCB_TABLE_SIZE = 0x800;
-        public const int FXSAVE_AREA = 0x125000;   // 16 tasks x 1024 bytes (XSAVE x87+SSE+AVX)
-        public const int FXSAVE_AREA_SIZE = 0x4000;
+        public const int TCB_TABLE = 0x124000;     // 32 tasks x 128 bytes
+        public const int TCB_TABLE_SIZE = 0x1000;
+        public const int FXSAVE_AREA = 0x125000;   // 32 tasks x 1024 bytes (XSAVE x87+SSE+AVX)
+        public const int FXSAVE_AREA_SIZE = 0x8000;
         // Blocks handed to userland by SYS_ALLOC_PAGE and ELF segments, so the
         // Tasks allowed to map a grant, indexed by handle slot: 64 x 4 tids.
         // (Per-frame ownership moved to a Pmm-allocated table in R-40.)

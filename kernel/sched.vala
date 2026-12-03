@@ -2,7 +2,7 @@
 
 namespace Planet.Kernel {
 
-    private const int MAX_TASKS      = 16;
+    private const int MAX_TASKS      = 32;
     private const int TCB_SIZE       = 128;
 
     private const int XSAVE_STRIDE   = 1024;
@@ -331,11 +331,30 @@ namespace Planet.Kernel {
             return woken;
         }
 
-        public static int spawn_ready (int entry, int arg_sp, int stack_base, int name_ptr, int name_len) {
-            int parent = current_tid ();
+        private static bool try_reap_orphan_zombies () {
+            bool reaped = false;
             for (int tid = 1; tid < MAX_TASKS; tid++) {
                 int tcb = KernelLayout.TCB_TABLE + tid * TCB_SIZE;
-                if (mmio_read64 (tcb) == TASK_FREE) {
+                if (mmio_read64 (tcb) != TASK_ZOMBIE)
+                    continue;
+                int par = mmio_read64 (tcb + 32);
+                if (par <= 0 || par >= MAX_TASKS)
+                    continue;
+                int pst = mmio_read64 (KernelLayout.TCB_TABLE + par * TCB_SIZE);
+                if (pst == TASK_FREE || pst == TASK_ZOMBIE) {
+                    reap_zombie (tid);
+                    reaped = true;
+                }
+            }
+            return reaped;
+        }
+
+        public static int spawn_ready (int entry, int arg_sp, int stack_base, int name_ptr, int name_len) {
+            int parent = current_tid ();
+            for (int pass = 0; pass < 2; pass++) {
+                for (int tid = 1; tid < MAX_TASKS; tid++) {
+                    int tcb = KernelLayout.TCB_TABLE + tid * TCB_SIZE;
+                    if (mmio_read64 (tcb) == TASK_FREE) {
                     // Build synthetic iretq + 15-GPR frame below arg_sp
                     mmio_write64 (arg_sp - 8,  0x10);   // SS
                     mmio_write64 (arg_sp - 16, arg_sp); // RSP
@@ -365,6 +384,9 @@ namespace Planet.Kernel {
                     mmio_write64 (tcb + 0, TASK_READY);
                     return tid;
                 }
+            }
+            if (pass == 0 && !try_reap_orphan_zombies ())
+                break;
             }
             return -1;
         }
@@ -583,7 +605,7 @@ namespace Planet.Kernel {
                 spages = 16;
             if (sbase != 0) {
                 bool own_cr3 = (ucr3 != 0 && ucr3 == current_cr3 ());
-                if (own_cr3)
+                if (ucr3 != 0 && ucr3 != Vmm.kernel_cr3 ())
                     Vmm.unmap_user_range (ucr3, sbase, spages * 4096);
                 // Pmm writes into the frame it releases, so it must be reachable
                 // from the active CR3 once the user mapping is gone.

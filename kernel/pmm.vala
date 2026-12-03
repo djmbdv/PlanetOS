@@ -39,28 +39,20 @@ namespace Planet.Kernel {
 
     [AsmBody(@"
         # zero_page(phys_addr in rdi)
-        mov %rdi, %rax
+        cld
+        xor %eax, %eax
         mov $512, %rcx
-        xor %rdx, %rdx
-    _zp_loop:
-        mov %rdx, (%rax)
-        add $8, %rax
-        dec %rcx
-        jnz _zp_loop
+        .byte 0xf3, 0x48, 0xab
         ret
     ")]
     public extern void zero_page_4k (int phys_addr);
 
     [AsmBody(@"
         # zero_page_u64(phys_addr in rdi)
-        mov %rdi, %rax
+        cld
+        xor %eax, %eax
         mov $512, %rcx
-        xor %rdx, %rdx
-    _zp64_loop:
-        mov %rdx, (%rax)
-        add $8, %rax
-        dec %rcx
-        jnz _zp64_loop
+        .byte 0xf3, 0x48, 0xab
         ret
     ")]
     private extern void zero_page_4k_u64 (uint64 phys_addr);
@@ -70,14 +62,10 @@ namespace Planet.Kernel {
     // (callers enter Vmm.kernel_cr3 () with IF=0 via cpu_irq_save).
     [AsmBody(@"
         # poison_page_4k(phys_addr in rdi) with 0xAA
-        mov %rdi, %rax
+        cld
+        mov $0xAAAAAAAAAAAAAAAA, %rax
         mov $512, %rcx
-        mov $0xAAAAAAAAAAAAAAAA, %rdx
-    _pp_loop:
-        mov %rdx, (%rax)
-        add $8, %rax
-        dec %rcx
-        jnz _pp_loop
+        .byte 0xf3, 0x48, 0xab
         ret
     ")]
     public extern void poison_page_4k (int phys_addr);
