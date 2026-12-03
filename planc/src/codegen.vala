@@ -6930,7 +6930,9 @@ namespace Planc {
                             copy_struct_rax_to_rcx (fslots);
                         }
                     } else {
-                        if (fld.field_type == ValaType.INT)
+                        if (is_fp_type (fld.field_type))
+                            emitter.movq_rax_xmm (0);
+                        else if (fld.field_type == ValaType.INT)
                             emit_int_narrow (fld.type_name);
                         emitter.store_rbp_disp (base_disp + 8 * off_slots);
                     }
@@ -17188,7 +17190,9 @@ namespace Planc {
                             copy_struct_rax_to_rcx (fslots);
                         }
                     } else {
-                        if (fld.field_type == ValaType.INT)
+                        if (is_fp_type (fld.field_type))
+                            emitter.movq_rax_xmm (0);
+                        else if (fld.field_type == ValaType.INT)
                             emit_int_narrow (fld.type_name);
                         emitter.store_rbp_disp (base_disp + 8 * off_slots);
                     }
@@ -17229,7 +17233,9 @@ namespace Planc {
                             }
                         }
                     } else {
-                        if (fld.field_type == ValaType.INT)
+                        if (is_fp_type (fld.field_type))
+                            emitter.movq_rax_xmm (0);
+                        else if (fld.field_type == ValaType.INT)
                             emit_int_narrow (fld.type_name);
                         emitter.store_rbp_disp (base_disp + byte_off);
                     }
