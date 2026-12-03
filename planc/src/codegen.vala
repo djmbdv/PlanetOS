@@ -62,6 +62,7 @@ namespace Planc {
         public bool need_str_concat = false;
         public bool need_str_slice = false;
         public bool need_str_strip = false;
+        public bool need_str_split = false;
         public bool need_int_to_str = false;
         public bool need_uint_to_str = false;
         public bool need_str_printf_rt = false;
@@ -301,6 +302,7 @@ namespace Planc {
         private bool need_str_concat = false;
         private bool need_str_slice = false;
         private bool need_str_strip = false;
+        private bool need_str_split = false;
         private bool need_int_to_str = false;
         private bool need_uint_to_str = false;
         private bool need_str_printf_rt = false;
@@ -694,7 +696,7 @@ namespace Planc {
             need_write_str = false; need_str_eq = false; need_write_int = false;
             need_write_uint = false; need_bounds_panic = false; need_alloc = false;
             need_ref = false; need_unref = false; need_str_concat = false;
-            need_str_slice = false; need_str_strip = false; need_int_to_str = false; need_uint_to_str = false;
+            need_str_slice = false; need_str_strip = false; need_str_split = false; need_int_to_str = false; need_uint_to_str = false;
             need_str_printf_rt = false;
             need_is_instance = false; need_mem_panic = false; need_null_panic = false;
             need_oom_panic = false;
@@ -739,7 +741,7 @@ namespace Planc {
             r.need_write_int = need_write_int; r.need_write_uint = need_write_uint;
             r.need_bounds_panic = need_bounds_panic; r.need_alloc = need_alloc;
             r.need_ref = need_ref; r.need_unref = need_unref;
-            r.need_str_concat = need_str_concat; r.need_str_slice = need_str_slice; r.need_str_strip = need_str_strip;
+            r.need_str_concat = need_str_concat; r.need_str_slice = need_str_slice; r.need_str_strip = need_str_strip; r.need_str_split = need_str_split;
             r.need_int_to_str = need_int_to_str; r.need_uint_to_str = need_uint_to_str;
             r.need_str_printf_rt = need_str_printf_rt;
             r.need_is_instance = need_is_instance; r.need_mem_panic = need_mem_panic;
@@ -832,6 +834,7 @@ namespace Planc {
             if (r.need_str_concat) need_str_concat = true;
             if (r.need_str_slice) need_str_slice = true;
             if (r.need_str_strip) need_str_strip = true;
+            if (r.need_str_split) need_str_split = true;
             if (r.need_int_to_str) need_int_to_str = true;
             if (r.need_uint_to_str) need_uint_to_str = true;
             if (r.need_str_printf_rt) need_str_printf_rt = true;
@@ -3047,6 +3050,11 @@ namespace Planc {
                 var start = emitter.here ();
                 emitter.emit_rt_str_strip ();
                 symbols.add (new Symbol ("__planc_str_strip", start, emitter.here () - start));
+            }
+            if (need_str_split && !has_runtime_sym ("__planc_str_split")) {
+                var start = emitter.here ();
+                emitter.emit_rt_str_split ();
+                symbols.add (new Symbol ("__planc_str_split", start, emitter.here () - start));
             }
             if (need_int_to_str) {
                 var start = emitter.here ();
@@ -7011,6 +7019,10 @@ namespace Planc {
                         need_str_slice = true;
                         need_str_strip = true;
                     }
+                    else if (bi_kind == "str_split") {
+                        need_alloc = true;
+                        need_str_split = true;
+                    }
                     else if (bi_kind == "str_char_count")
                         need_utf8_char_count = true;
                     else if (bi_kind == "str_get_char")
@@ -9339,6 +9351,11 @@ namespace Planc {
                     ret_t = ValaType.STRING;
                     return true;
                 }
+                if (mc.method_name == "split") {
+                    kind = "str_split";
+                    ret_t = ValaType.ARRAY;
+                    return true;
+                }
                 if (mc.method_name == "char_count") {
                     kind = "str_char_count";
                     ret_t = ValaType.INT;
@@ -10633,6 +10650,22 @@ namespace Planc {
                         throw new SemanticError.TYPE_MISMATCH (
                             @"replace() argument $(i + 1) must be string at $(mc.line):$(mc.column)");
                 }
+            } else if (kind == "str_split") {
+                if (mc.args.length < 1 || mc.args.length > 2)
+                    throw new SemanticError.WRONG_ARG_COUNT (
+                        @"split expects 1 or 2 argument(s), got $(mc.args.length) at $(mc.line):$(mc.column)");
+                string an0 = "";
+                var at0 = expr_type_full (mc.args[0], out an0);
+                if (!type_compatible (ValaType.STRING, "", at0, an0))
+                    throw new SemanticError.TYPE_MISMATCH (
+                        @"argument 1 of 'split' expects string, got $(type_label (at0, an0)) at $(mc.args[0].line):$(mc.args[0].column)");
+                if (mc.args.length == 2) {
+                    string an1 = "";
+                    var at1 = expr_type_full (mc.args[1], out an1);
+                    if (!is_int_like (at1))
+                        throw new SemanticError.TYPE_MISMATCH (
+                            @"argument 2 of 'split' expects int, got $(type_label (at1, an1)) at $(mc.args[1].line):$(mc.args[1].column)");
+                }
             } else if (kind == "str_has_prefix" || kind == "str_has_suffix" || kind == "str_ascii_casecmp") {
                 if (mc.args.length != 1)
                     throw new SemanticError.WRONG_ARG_COUNT (
@@ -11399,6 +11432,8 @@ namespace Planc {
                         tname = "uintptr";
                     else if (bi_kind == "int_to_pointer")
                         tname = "ptr:void";
+                    else if (bi_kind == "str_split")
+                        tname = "string";
                     else if (bi_kind == "char_tolower" || bi_kind == "char_toupper")
                         tname = "char";
                     else if (bi_kind == "char_totitle")
@@ -18819,6 +18854,40 @@ namespace Planc {
                 emitter.pop_reg (Reg.RDI);
                 push_depth--;
                 call_aligned ("__planc_str_replace");
+                if (program_uses_heap && mc.ref_temp_slot >= 0)
+                    emitter.store_local (mc.ref_temp_slot);
+                return;
+            }
+            if (kind == "str_split") {
+                if (mc.target == null)
+                    throw new SemanticError.TYPE_MISMATCH (
+                        @"'split()' requires a string receiver at $(mc.line):$(mc.column)");
+                string sn = "";
+                expr_type_full (mc.target, out sn);
+                gen_expr (mc.target);
+                emit_null_check_if_nullable (ValaType.STRING, sn);
+                emitter.push_rax ();
+                push_depth++;
+                string a0n = "";
+                expr_type_full (mc.args[0], out a0n);
+                gen_expr (mc.args[0]);
+                emit_null_check_if_nullable (ValaType.STRING, a0n);
+                emitter.push_rax ();
+                push_depth++;
+                if (mc.args.length == 2) {
+                    gen_expr (mc.args[1]);
+                    emitter.mov_rdx_rax ();
+                } else {
+                    emitter.code.u8 (0x31);
+                    emitter.code.u8 (0xD2); // xor edx, edx
+                }
+                emitter.pop_reg (Reg.RSI);
+                push_depth--;
+                emitter.pop_reg (Reg.RDI);
+                push_depth--;
+                need_alloc = true;
+                need_str_split = true;
+                call_aligned ("__planc_str_split");
                 if (program_uses_heap && mc.ref_temp_slot >= 0)
                     emitter.store_local (mc.ref_temp_slot);
                 return;

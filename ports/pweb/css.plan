@@ -240,16 +240,12 @@ namespace PWeb {
                 int rp = s.last_index_of_char (')');
                 if (lp > 0 && rp > lp) {
                     string inner = s.substring (lp + 1, rp - lp - 1);
-                    int c1 = inner.index_of_char (',');
-                    int c2 = (c1 >= 0) ? inner.index_of_char (',', c1 + 1) : -1;
-                    if (c1 > 0 && c2 > c1) {
-                        int c3 = inner.index_of_char (',', c2 + 1);
-                        double r = double.parse (inner.substring (0, c1).strip ());
-                        double g = double.parse (inner.substring (c1 + 1, c2 - c1 - 1).strip ());
-                        double b = (c3 > c2)
-                            ? double.parse (inner.substring (c2 + 1, c3 - c2 - 1).strip ())
-                            : double.parse (inner.substring (c2 + 1).strip ());
-                        double a = (c3 > c2) ? double.parse (inner.substring (c3 + 1).strip ()) : 1.0;
+                    var parts = inner.split (",");
+                    if (parts.length >= 3) {
+                        double r = double.parse (parts[0].strip ());
+                        double g = double.parse (parts[1].strip ());
+                        double b = double.parse (parts[2].strip ());
+                        double a = (parts.length >= 4) ? double.parse (parts[3].strip ()) : 1.0;
                         res.red = (float) (r / 255.0);
                         res.green = (float) (g / 255.0);
                         res.blue = (float) (b / 255.0);
@@ -291,6 +287,7 @@ namespace PWeb {
             else if (s == "darkblue") hex = "#00008b";
             else if (s == "darkgreen") hex = "#006400";
             else if (s == "darkred") hex = "#8b0000";
+            else if (s == "crimson") hex = "#dc143c";
             else if (s == "lightblue") hex = "#add8e6";
             else if (s == "lightgreen") hex = "#90ee90";
             if (hex != null) return res.parse ((!) hex);
@@ -610,6 +607,34 @@ namespace PWeb {
                 for (int i = 0; i < matched.length; i++) {
                     for (int k = 0; k < matched[i].decls.length; k++) {
                         apply_decl (st, matched[i].decls[k]);
+                    }
+                }
+
+                // Legacy HTML presentation attributes (<font color="..." size="...">, bgcolor="...")
+                if (node.tag_name == "font") {
+                    string? fcol = node.get_attribute ("color");
+                    if (fcol != null) {
+                        var fc = new RGBA ();
+                        if (parse_css_color ((!) fcol, out fc)) st.color = fc;
+                    }
+                    string? fsz = node.get_attribute ("size");
+                    if (fsz != null) {
+                        int nsz = int.parse (((!) fsz).strip ());
+                        if (nsz == 1) st.font_size = 10.0;
+                        else if (nsz == 2) st.font_size = 13.0;
+                        else if (nsz == 3) st.font_size = 16.0;
+                        else if (nsz == 4) st.font_size = 18.0;
+                        else if (nsz == 5) st.font_size = 24.0;
+                        else if (nsz == 6) st.font_size = 32.0;
+                        else if (nsz >= 7) st.font_size = 48.0;
+                    }
+                }
+                string? bgattr = node.get_attribute ("bgcolor");
+                if (bgattr != null) {
+                    var bgc = new RGBA ();
+                    if (parse_css_color ((!) bgattr, out bgc)) {
+                        st.background_color = bgc;
+                        st.has_bg = (bgc.alpha > 0.0f);
                     }
                 }
 

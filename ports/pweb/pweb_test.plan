@@ -283,7 +283,6 @@ line2</pre>
         """);
         var surf8 = wv8.render_to_surface (800, 600);
         var b8 = ((!) wv8.document).get_element_by_id ("box8");
-        var body8 = wv8.document;
         if (b8 != null && ((!) b8).computed_style != null && ((!) b8).layout_box != null) {
             var st8 = (!) ((!) b8).computed_style;
             var lb8 = (!) ((!) b8).layout_box;
@@ -299,6 +298,30 @@ line2</pre>
             }
         } else {
             print ("FAIL [pweb_css_bg_font_box_model]\n");
+            failed++;
+        }
+
+        // Test 9: HTML <font color size>, bgcolor, and protocol-relative URL resolution
+        var wv9 = new WebView ();
+        wv9.load_html ("""
+            <html><body bgcolor="#f0f0f0">
+              <font id="fc" color="crimson" size="5">Red text</font>
+            </body></html>
+        """);
+        var surf9 = wv9.render_to_surface (800, 600);
+        var fc = ((!) wv9.document).get_element_by_id ("fc");
+        string ru1 = WebView.resolve_url ("https://example.com/dir/page.html", "//cdn.example.com/app.css");
+        string ru2 = WebView.resolve_url ("https://example.com/dir/page.html", "./style.css");
+        if (fc != null && ((!) fc).computed_style != null
+            && ((!) ((!) fc).computed_style).font_size == 24.0
+            && ((!) ((!) fc).computed_style).color.red > 0.5
+            && ru1 == "https://cdn.example.com/app.css"
+            && ru2 == "https://example.com/dir/style.css"
+            && surf9.is_valid ()) {
+            print ("PASS [pweb_font_color_and_url_resolve]\n");
+            passed++;
+        } else {
+            print ("FAIL [pweb_font_color_and_url_resolve]\n");
             failed++;
         }
 

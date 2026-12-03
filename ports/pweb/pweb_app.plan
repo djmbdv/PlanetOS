@@ -79,26 +79,59 @@ namespace PWebApp {
 
         public bool is_loading = false;
         public int load_phase = 0;
+        public GenericArray<string> history;
+        public int hist_idx = -1;
 
         public BrowserState (WebView wv, Entry url_entry, GtkWindow win, DrawingArea canvas) {
             this.wv = wv;
             this.url_entry = url_entry;
             this.win = win;
             this.canvas = canvas;
+            this.history = new GenericArray<string> ();
         }
 
-        public void start_async_navigate (string target_url) {
+        public void record_history (string u) {
+            if (hist_idx >= 0 && hist_idx < history.length && history[hist_idx] == u)
+                return;
+            while (history.length > hist_idx + 1)
+                history.remove_index (history.length - 1);
+            history.add (u);
+            hist_idx = history.length - 1;
+        }
+
+        public void go_back () {
+            if (hist_idx > 0) {
+                hist_idx--;
+                start_async_navigate (history[hist_idx], false);
+            }
+        }
+
+        public void go_forward () {
+            if (hist_idx + 1 < history.length) {
+                hist_idx++;
+                start_async_navigate (history[hist_idx], false);
+            }
+        }
+
+        public void reload () {
+            if (wv.current_url.length > 0)
+                start_async_navigate (wv.current_url, false);
+        }
+
+        public void start_async_navigate (string target_url, bool push_hist = true) {
             BrowserState.active = this;
             string u = target_url.strip ();
             if (u.length == 0 || u == "about:home") {
                 is_loading = false;
                 cache_dirty = true;
+                if (push_hist) record_history ("about:home");
                 PWebApp.navigate (wv, url_entry, win, canvas, "about:home");
                 return;
             }
             if (!u.has_prefix ("http://") && !u.has_prefix ("https://")) {
                 u = "http://" + u;
             }
+            if (push_hist) record_history (u);
             url_entry.set_text (u);
             win.set_title (@"Loading $(u) - PWeb");
             is_loading = true;
@@ -107,14 +140,17 @@ namespace PWebApp {
             MainContext.default_ ().iteration (false);
             string? err = null;
             string? html = WebView.fetch_raw_bg (u, out err, wv.session);
-            is_loading = false;
             wv.scroll_y = 0.0;
             if (err != null || html == null) {
                 string em = (err != null) ? (!) err : "Failed to load";
                 wv.load_html (@"<html><title>Load Error</title><body><h1>Failed to load</h1><p>$(em)</p></body></html>", u);
             } else {
+                load_phase = 14;
+                canvas.queue_draw ();
+                MainContext.default_ ().iteration (false);
                 wv.load_html ((!) html, u);
             }
+            is_loading = false;
             if (wv.title.length > 0) win.set_title (@"$(wv.title) - PWeb");
             else win.set_title (@"$(u) - PWeb");
             cache_dirty = true;
@@ -142,6 +178,9 @@ namespace PWebApp {
         var toolbar = new Box (Orientation.HORIZONTAL, 6);
         var url_entry = new Entry (start_url);
         url_entry.hexpand = true;
+        var back_btn = new Button ("<");
+        var fwd_btn = new Button (">");
+        var reload_btn = new Button ("Reload");
         var go_btn = new Button ("Go");
         var home_btn = new Button ("Home");
         var canvas = new DrawingArea ();
@@ -149,6 +188,15 @@ namespace PWebApp {
         canvas.set_content_height (600);
         var bs = new BrowserState (wv, url_entry, win, canvas);
 
+        back_btn.clicked.connect ((sender) => {
+            bs.go_back ();
+        });
+        fwd_btn.clicked.connect ((sender) => {
+            bs.go_forward ();
+        });
+        reload_btn.clicked.connect ((sender) => {
+            bs.reload ();
+        });
         go_btn.clicked.connect ((sender) => {
             bs.start_async_navigate (url_entry.get_text ());
         });
@@ -210,17 +258,26 @@ namespace PWebApp {
         });
         canvas.scrolled.connect ((sender, rx, ry, dx, dy) => {
             wv.scroll_y -= (double) dy * 32.0;
+            if (wv.layout_root != null) {
+                double max_s = ((!) wv.layout_root).height - wv.viewport_height;
+                if (max_s < 0.0) max_s = 0.0;
+                if (wv.scroll_y > max_s) wv.scroll_y = max_s;
+            }
             if (wv.scroll_y < 0.0) wv.scroll_y = 0.0;
             bs.cache_dirty = true;
             canvas.queue_draw ();
         });
 
+        toolbar.pack_start (back_btn);
+        toolbar.pack_start (fwd_btn);
+        toolbar.pack_start (reload_btn);
         toolbar.pack_start (home_btn);
         toolbar.pack_start (url_entry);
         toolbar.pack_start (go_btn);
         vbox.pack_start (toolbar);
         vbox.pack_start (canvas);
 
+        bs.record_history (start_url);
         PWebApp.navigate (wv, url_entry, win, canvas, start_url);
         win.add (vbox);
         win.run (once);

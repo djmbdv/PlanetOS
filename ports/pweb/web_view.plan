@@ -175,8 +175,10 @@ namespace PWeb {
                             string css_url = resolve_url (base_href, ((!) href).strip ());
                             var cmsg = new Soup.Message ("GET", css_url);
                             var cbody = session.send_and_read (cmsg);
-                            css_sb.append (TextCodec.decode (cbody.get_data (), "utf-8"));
-                            css_sb.append_c ('\n');
+                            if (cmsg.status_code >= 200 && cmsg.status_code < 400 && cbody.get_size () > 0) {
+                                css_sb.append (TextCodec.decode (cbody.get_data (), "utf-8"));
+                                css_sb.append_c ('\n');
+                            }
                         } catch (IOError e) {}
                     }
                 }
@@ -192,10 +194,12 @@ namespace PWeb {
                     string? src_attr = scripts[i].get_attribute ("src");
                     if (src_attr != null && ((!) src_attr).length > 0 && base_href.has_prefix ("http")) {
                         try {
-                            string script_url = resolve_url (base_href, (!) src_attr);
+                            string script_url = resolve_url (base_href, ((!) src_attr).strip ());
                             var smsg = new Soup.Message ("GET", script_url);
                             var sbody = session.send_and_read (smsg);
-                            js.eval (TextCodec.decode (sbody.get_data (), "utf-8"), script_url);
+                            if (smsg.status_code >= 200 && smsg.status_code < 400 && sbody.get_size () > 0) {
+                                js.eval (TextCodec.decode (sbody.get_data (), "utf-8"), script_url);
+                            }
                         } catch (IOError e) {}
                     } else {
                         string code = scripts[i].inner_text ();
@@ -318,12 +322,14 @@ namespace PWeb {
             if (rel.has_prefix ("http://") || rel.has_prefix ("https://")) return rel;
             int sc = base_url.index_of ("://");
             if (sc < 0) return rel;
+            if (rel.has_prefix ("//")) return base_url.substring (0, sc) + ":" + rel;
             int sl = base_url.index_of_char ('/', sc + 3);
             string origin = (sl >= 0) ? base_url.substring (0, sl) : base_url;
             if (rel.has_prefix ("/")) return origin + rel;
+            string r = rel.has_prefix ("./") ? rel.substring (2) : rel;
             int last_sl = base_url.last_index_of_char ('/');
             string dir = (last_sl > sc + 2) ? base_url.substring (0, last_sl + 1) : (origin + "/");
-            return dir + rel;
+            return dir + r;
         }
     }
 }
