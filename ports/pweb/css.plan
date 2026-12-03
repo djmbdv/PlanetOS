@@ -49,7 +49,7 @@ namespace PWeb {
             var st = new CssStyle ();
             if (parent != null) {
                 var p = (!) parent;
-                st.color = p.color;
+                st.color = p.color.copy ();
                 st.font_size = p.font_size;
                 st.font_bold = p.font_bold;
                 st.font_italic = p.font_italic;

@@ -442,6 +442,48 @@ namespace GLib {
             return true;
         }
 
+        public static bool get_data (string path, out uint8[] data) {
+            data = new uint8[0];
+            if (path.length == 0)
+                return false;
+            int fd = Sys.open (path);
+            if (fd < 0)
+                return false;
+            int sz = Sys.file_size (fd);
+            if (sz < 0 || sz > 4194304) {
+                Sys.close (fd);
+                return false;
+            }
+            if (sz == 0) {
+                Sys.close (fd);
+                return true;
+            }
+            var buf = new uint8[sz];
+            // The kernel caps a single read at KernelIo.CHUNK, so keep reading
+            // into offsets of the same buffer until the file is complete.
+            int got = 0;
+            while (got < sz) {
+                int want = sz - got;
+                if (want > 4096)
+                    want = 4096;
+                int r = Sys.read_into (fd, buf, got, want);
+                if (r <= 0)
+                    break;
+                got = got + r;
+            }
+            Sys.close (fd);
+            if (got <= 0)
+                return false;
+            if (got == sz) {
+                data = buf;
+            } else {
+                var trimmed = new uint8[got];
+                Memory.copy (Sys.byte_arr_addr (trimmed), Sys.byte_arr_addr (buf), (size_t) got);
+                data = trimmed;
+            }
+            return true;
+        }
+
         public static bool set_contents (string path, string contents) {
             if (path.length == 0)
                 return false;

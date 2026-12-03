@@ -2,6 +2,7 @@
 
 using GLib;
 using Pango;
+using Cairo;
 
 namespace PWeb {
 
@@ -14,6 +15,8 @@ namespace PWeb {
         public CssStyle? style = null;
         public string text = "";
         public bool is_text = false;
+        public bool is_image = false;
+        public ImageSurface? img_surface = null;
         public GenericArray<LayoutBox> children;
 
         public LayoutBox (DomNode? node, CssStyle? style) {
@@ -291,6 +294,10 @@ namespace PWeb {
                 }
 
                 if (ch.node_type == NodeType.ELEMENT) {
+                    if (ch.tag_name == "img") {
+                        layout_img_box (ch, cst, box, content_x, content_w, ref inline_x, ref cur_y, ref line_h);
+                        continue;
+                    }
                     if (is_flex) {
                         double item_w = (cst.width >= 0.0) ? (cst.width + cst.margin_left + cst.margin_right) : (content_w / 2.0);
                         var cbox = layout_block (lay, fd, ch, cst, flex_x, cur_y, item_w);
@@ -362,10 +369,69 @@ namespace PWeb {
             return box;
         }
 
+        private static void layout_img_box (DomNode img, CssStyle cst, LayoutBox parent_box,
+                                            double content_x, double content_w,
+                                            ref double inline_x, ref double cur_y, ref double line_h) {
+            double nat_w = (img.img_surface != null) ? (double) ((!) img.img_surface).width : 32.0;
+            double nat_h = (img.img_surface != null) ? (double) ((!) img.img_surface).height : 24.0;
+            if (nat_w <= 0.0) nat_w = 32.0;
+            if (nat_h <= 0.0) nat_h = 24.0;
+            double iw = cst.width;
+            double ih = cst.height;
+            if (iw < 0.0) {
+                string? wa = img.get_attr_exact ("width");
+                if (wa != null) {
+                    double pw = double.parse ((!) wa);
+                    if (pw > 0.0) iw = pw;
+                }
+            }
+            if (ih < 0.0) {
+                string? ha = img.get_attr_exact ("height");
+                if (ha != null) {
+                    double ph = double.parse ((!) ha);
+                    if (ph > 0.0) ih = ph;
+                }
+            }
+            if (iw >= 0.0 && ih < 0.0) ih = iw * (nat_h / nat_w);
+            else if (ih >= 0.0 && iw < 0.0) iw = ih * (nat_w / nat_h);
+            else if (iw < 0.0 && ih < 0.0) { iw = nat_w; ih = nat_h; }
+
+            if (content_w > 0.0 && iw > content_w) {
+                double sc = content_w / iw;
+                iw = content_w;
+                ih = ih * sc;
+            }
+            if (inline_x + iw > content_x + content_w && inline_x > content_x) {
+                cur_y += line_h;
+                inline_x = content_x;
+                line_h = 0.0;
+            }
+            var ibox = new LayoutBox (img, cst);
+            ibox.is_image = true;
+            ibox.img_surface = img.img_surface;
+            if (img.img_surface == null) {
+                string? alt = img.get_attr_exact ("alt");
+                if (alt != null && ((!) alt).length > 0) ibox.text = (!) alt;
+            }
+            ibox.x = inline_x + cst.margin_left;
+            ibox.y = cur_y + cst.margin_top;
+            ibox.width = iw;
+            ibox.height = ih;
+            img.layout_box = ibox;
+            parent_box.children.add (ibox);
+            inline_x += iw + cst.margin_left + cst.margin_right + 4.0;
+            double tot_h = ih + cst.margin_top + cst.margin_bottom;
+            if (tot_h > line_h) line_h = tot_h;
+        }
+
         private static void layout_inline_children (Pango.Layout lay, FontDescription fd,
                                                     DomNode elem, CssStyle st, LayoutBox parent_box,
                                                     double content_x, double content_w,
                                                     ref double inline_x, ref double cur_y, ref double line_h) {
+            if (elem.tag_name == "img") {
+                layout_img_box (elem, st, parent_box, content_x, content_w, ref inline_x, ref cur_y, ref line_h);
+                return;
+            }
             if (elem.tag_name == "br") {
                 cur_y += (line_h > 0.0) ? line_h : (st.font_size * 1.3);
                 inline_x = content_x;

@@ -355,6 +355,36 @@ line2</pre>
             failed++;
         }
 
+        // Test 11: Font color isolation (<a> does not turn parent/siblings blue) and <img> SVG/raster support
+        var wv11 = new WebView ();
+        wv11.load_html ("""
+            <html><body>
+              <p id="p_col">Black text <a id="a_col" href="https://example.com">Blue link</a> still black</p>
+              <img id="im1" src="data:image/svg+xml,<svg width='24' height='24'><rect x='0' y='0' width='24' height='24' fill='#ff0000'/></svg>"/>
+              <img id="im2" src="winxp.jpg" width="48" height="32"/>
+            </body></html>
+        """);
+        var surf11 = wv11.render_to_surface (800, 600);
+        var p_col = ((!) wv11.document).get_element_by_id ("p_col");
+        var a_col = ((!) wv11.document).get_element_by_id ("a_col");
+        var im1 = ((!) wv11.document).get_element_by_id ("im1");
+        var im2 = ((!) wv11.document).get_element_by_id ("im2");
+        if (p_col != null && ((!) p_col).computed_style != null
+            && ((!) ((!) p_col).computed_style).color.blue < 0.2f
+            && a_col != null && ((!) a_col).computed_style != null
+            && ((!) ((!) a_col).computed_style).color.blue > 0.5f
+            && im1 != null && ((!) im1).img_surface != null
+            && ((!) im1).layout_box != null && ((!) ((!) im1).layout_box).width == 24.0
+            && im2 != null && ((!) im2).img_surface != null
+            && ((!) im2).layout_box != null && ((!) ((!) im2).layout_box).width == 48.0
+            && surf11.is_valid ()) {
+            print ("PASS [pweb_font_color_isolation_and_img]\n");
+            passed++;
+        } else {
+            print ("FAIL [pweb_font_color_isolation_and_img]\n");
+            failed++;
+        }
+
         print (@"PWeb Test Suite: $(passed) passed, $(failed) failed\n");
         if (failed == 0) {
             print ("ALL PWEB TESTS PASSED\n");

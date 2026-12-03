@@ -2,6 +2,7 @@
 
 using GLib;
 using Gee;
+using Cairo;
 
 namespace PWeb {
 
@@ -21,6 +22,7 @@ namespace PWeb {
         public weak DomNode? parent = null;
         public CssStyle? computed_style = null;
         public LayoutBox? layout_box = null;
+        public ImageSurface? img_surface = null;
         private AdaptiveRadixTree<DomNode>? id_index = null;
 
         public DomNode (NodeType t, string tag = "") {

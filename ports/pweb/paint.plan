@@ -50,7 +50,30 @@ namespace PWeb {
             }
             if (box.style != null) {
                 var st = (!) box.style;
-                if (!box.is_text) {
+                if (box.is_image) {
+                    if (box.img_surface != null) {
+                        var isurf = (!) box.img_surface;
+                        cr.blit_surface (isurf, (int) px, (int) py, (int) box.width, (int) box.height);
+                    } else if (box.width > 0.0 && box.height > 0.0) {
+                        cr.set_source_rgba (0.94, 0.95, 0.97, 1.0);
+                        cr.rectangle (px, py, box.width, box.height);
+                        cr.fill ();
+                        cr.set_source_rgba (0.75, 0.78, 0.82, 1.0);
+                        cr.set_line_width (1.0);
+                        cr.rectangle (px, py, box.width, box.height);
+                        cr.stroke ();
+                        if (box.text.length > 0) {
+                            cr.set_source_rgba (0.35, 0.38, 0.42, 1.0);
+                            fd.family = "sans";
+                            fd.size = 12;
+                            fd.weight = Weight.NORMAL;
+                            fd.style = Style.NORMAL;
+                            lay.set_font_description (fd);
+                            lay.set_text (box.text);
+                            Pango.show_layout_at (cr, lay, (int) px + 4, (int) py + 4);
+                        }
+                    }
+                } else if (!box.is_text) {
                     if (st.has_bg && box.width > 0.0 && box.height > 0.0) {
                         cr.set_source_rgba (st.background_color.red, st.background_color.green,
                                             st.background_color.blue, st.background_color.alpha);

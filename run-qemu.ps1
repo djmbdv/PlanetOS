@@ -398,7 +398,7 @@ if (-not $NoBuild) {
     )
     $CompositorSrcs = @(
         (Join-Path (Join-Path $Root 'tools') 'c2plan_rt.plan'),
-        (Join-Path $StdDir 'gdk\stb_image.vala'),
+        (Join-Path $StdDir 'gdk\stb_image.plan'),
         (Join-Path $UserDir 'compositor\apps.plan'),
         (Join-Path $UserDir 'compositor\win.plan'),
         (Join-Path $UserDir 'compositor\wm.plan'),

@@ -1,9 +1,11 @@
 // PlanetOS WebKit Engine (pweb) — WebView & PJS DOM Bridge
 
 using GLib;
+using Gee;
 using Gio;
 using Soup;
 using Cairo;
+using Gdk;
 using PJS;
 
 namespace PWeb {
@@ -31,10 +33,14 @@ namespace PWeb {
         public double viewport_height = 600.0;
         public double scroll_y = 0.0;
         private GenericArray<ClickBinding> click_listeners;
+        private HashMap<string, ImageSurface?> img_cache;
+        private GenericArray<ImageSurface> owned_images;
 
         public WebView () {
             session = new Soup.Session ();
             click_listeners = new GenericArray<ClickBinding> ();
+            img_cache = new HashMap<string, ImageSurface?> ();
+            owned_images = new GenericArray<ImageSurface> ();
         }
 
         private void ensure_js () {
@@ -144,6 +150,11 @@ namespace PWeb {
                 js.dispose ();
                 js_ready = false;
             }
+            for (int i = 0; i < owned_images.length; i++) {
+                owned_images[i].destroy ();
+            }
+            owned_images = new GenericArray<ImageSurface> ();
+            img_cache = new HashMap<string, ImageSurface?> ();
             document = null;
             layout_root = null;
         }
@@ -219,7 +230,100 @@ namespace PWeb {
                 }
             }
 
+            // Load <img> elements (PNG, JPEG, BMP, GIF via StbImage; SVG via Gdk.SvgRenderer)
+            load_images (doc);
+
             relayout ();
+        }
+
+        private ImageSurface? decode_image_bytes (uint8[] data, string hint_url) {
+            if (data.length == 0) return null;
+            string low = DomNode.ascii_lower (hint_url);
+            if (low.has_suffix (".svg") || low.has_prefix ("data:image/svg")) {
+                string svg_txt = TextCodec.decode (data, "utf-8");
+                var s = SvgRenderer.render_to_surface (svg_txt);
+                if (s != null) {
+                    owned_images.add ((!) s);
+                    return s;
+                }
+                return null;
+            }
+            int iw = 0;
+            int ih = 0;
+            int[]? argb = StbImage.decode_argb (data, out iw, out ih);
+            if (argb != null && iw > 0 && ih > 0) {
+                var surf = new ImageSurface (Format.ARGB32, iw, ih);
+                if (surf.is_valid () && surf.buf_addr != 0) {
+                    StbImage.copy_argb_to_buf ((!) argb, surf.buf_addr, iw * ih);
+                    owned_images.add (surf);
+                    return surf;
+                }
+                surf.destroy ();
+            }
+            // Fallback: check if payload starts with '<svg' or '<?xml'
+            if (data.length >= 4 && data[0] == '<') {
+                string txt = TextCodec.decode (data, "utf-8");
+                if (txt.index_of ("<svg") >= 0) {
+                    var s = SvgRenderer.render_to_surface (txt);
+                    if (s != null) {
+                        owned_images.add ((!) s);
+                        return s;
+                    }
+                }
+            }
+            return null;
+        }
+
+        private void load_images (DomNode doc) {
+            var imgs = new GenericArray<DomNode> ();
+            doc.collect_by_tag ("img", imgs);
+            for (int i = 0; i < imgs.length; i++) {
+                var node = imgs[i];
+                string? src = node.get_attr_exact ("src");
+                if (src == null) continue;
+                string s = ((!) src).strip ();
+                if (s.length == 0) continue;
+
+                if (s.has_prefix ("data:image/svg+xml")) {
+                    int comma = s.index_of_char (',');
+                    if (comma >= 0) {
+                        string svg_raw = s.substring (comma + 1);
+                        var svg_surf = SvgRenderer.render_to_surface (svg_raw);
+                        if (svg_surf != null) {
+                            owned_images.add ((!) svg_surf);
+                            node.img_surface = svg_surf;
+                        }
+                    }
+                    continue;
+                }
+
+                string url = base_href.has_prefix ("http") ? resolve_url (base_href, s) : s;
+                var cached = img_cache.get (url);
+                if (cached != null) {
+                    node.img_surface = cached;
+                    continue;
+                }
+
+                ImageSurface? decoded = null;
+                if (url.has_prefix ("http://") || url.has_prefix ("https://")) {
+                    try {
+                        var imsg = new Soup.Message ("GET", url);
+                        var ibody = session.send_and_read (imsg);
+                        if (imsg.status_code >= 200 && imsg.status_code < 400 && ibody.get_size () > 0) {
+                            decoded = decode_image_bytes (ibody.get_data (), url);
+                        }
+                    } catch (IOError e) {}
+                } else {
+                    uint8[] fdata;
+                    if (FileUtils.get_data (url, out fdata)) {
+                        decoded = decode_image_bytes (fdata, url);
+                    }
+                }
+                if (decoded != null) {
+                    img_cache.set (url, decoded);
+                    node.img_surface = decoded;
+                }
+            }
         }
 
         public void relayout () {
