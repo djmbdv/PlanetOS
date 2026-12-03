@@ -1909,6 +1909,42 @@ namespace Planet.Kernel {
                 else
                     Acpi.poweroff ();
                 return 0;
+            case 77: // SYS_PROC_INFO(buf, max_records) -> record count (64B each)
+                if (a1 <= 0)
+                    return fail (E_INVAL);
+                int max77 = (a1 > 32) ? 32 : a1;
+                if (!user_ok_w (a0, max77 * 64))
+                    return fail (E_INVAL);
+                int n77 = Sched.fill_proc_info (KernelLayout.IO_SCRATCH, max77);
+                if (n77 > 0) {
+                    var cr3s = new int[n77];
+                    var pages = new int[n77];
+                    for (int i = 0; i < n77; i++) {
+                        int rec = KernelLayout.IO_SCRATCH + i * 64;
+                        cr3s[i] = mmio_read64 (rec + 24);
+                        pages[i] = mmio_read32 (rec + 12); // stack_pages
+                    }
+                    if (owner_table_base != 0) {
+                        for (int f = 0; f < owner_hi_frame; f++) {
+                            int ow = mmio_read32 (owner_table_base + f * 4);
+                            if (ow == 0)
+                                continue;
+                            for (int i = 0; i < n77; i++) {
+                                if (cr3s[i] != 0 && cr3s[i] == ow)
+                                    pages[i] = pages[i] + 1;
+                            }
+                        }
+                    }
+                    for (int i = 0; i < n77; i++)
+                        mmio_write64 (KernelLayout.IO_SCRATCH + i * 64 + 24, pages[i]);
+                    if (copy_guarded (a0, KernelLayout.IO_SCRATCH, n77 * 64) != 0)
+                        return fail (E_INVAL);
+                }
+                ok ();
+                return n77;
+            case 78: // SYS_MEM_TOTAL() -> total 4 KiB frames in physical memory
+                ok ();
+                return Pmm.total_frames ();
             default:
                 return -1;
         }

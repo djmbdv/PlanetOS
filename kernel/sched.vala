@@ -761,5 +761,42 @@ namespace Planet.Kernel {
             }
             return pos;
         }
+
+        // Fills up to `max_records` 64-byte task records into `buf`:
+        //   +0  int32  tid
+        //   +4  int32  parent_tid
+        //   +8  int32  state (1=READY, 2=RUNNING, 3=ZOMBIE, 4=BLOCKED)
+        //   +12 int32  stack_pages
+        //   +16 uint64 ticks
+        //   +24 uint64 cr3 (replaced by mem_pages in SYS_PROC_INFO)
+        //   +32 char[32] name
+        public static int fill_proc_info (int buf, int max_records) {
+            if (max_records <= 0)
+                return 0;
+            int count = 0;
+            for (int tid = 0; tid < MAX_TASKS && count < max_records; tid++) {
+                int tcb = KernelLayout.TCB_TABLE + tid * TCB_SIZE;
+                int st = mmio_read64 (tcb);
+                if (st == TASK_FREE)
+                    continue;
+                int rec = buf + count * 64;
+                mmio_write32 (rec + 0, tid);
+                mmio_write32 (rec + 4, mmio_read64 (tcb + 32));
+                mmio_write32 (rec + 8, st);
+                int sp = mmio_read64 (tcb + 80);
+                if (sp <= 0) sp = 16;
+                mmio_write32 (rec + 12, sp);
+                mmio_write64 (rec + 16, mmio_read64 (tcb + 40));
+                mmio_write64 (rec + 24, mmio_read64 (tcb + 88));
+                bool ended = false;
+                for (int k = 0; k < 32; k++) {
+                    int ch = ended ? 0 : read_u8 (tcb + 48 + k);
+                    if (ch == 0) ended = true;
+                    mmio_write8 (rec + 32 + k, ch);
+                }
+                count = count + 1;
+            }
+            return count;
+        }
     }
 }

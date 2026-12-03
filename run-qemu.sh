@@ -198,6 +198,7 @@ run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe --import-
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=cairo --format=dlib --image-base="$BASE_pango" "$ROOT/stdlib/schrift.vala" "$ROOT/stdlib/pango_compat.vala" -o "$LIBDIR/pango/pango.dlib"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe --format=dlib --image-base="$BASE_gmodule" "$ROOT/stdlib/gmodule_compat.plan" -o "$LIBDIR/gmodule/gmodule.dlib"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gee "$ROOT/user/wc.plan" -o "$OUT/wc.elf"
+run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/user/top.plan" -o "$OUT/top.elf"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gobject "$ROOT/user/gobject_demo.vala" -o "$OUT/gobject_demo.elf"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe "$ROOT/user/sys_demo.vala" -o "$OUT/sys_demo.elf"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gee "$ROOT/user/shell.plan" -o "$OUT/shell.elf"
@@ -290,6 +291,7 @@ python3 "$ROOT/tools/mkdisk.py" "$OUT/disk.img" \
     --lib "$LIBDIR/pjs/pjs.dlib" --lib "$LIBDIR/pjs/pjs.hlib" \
     --lib "$LIBDIR/pweb/pweb.dlib" --lib "$LIBDIR/pweb/pweb.hlib" \
     --add "quad_tex.spv=$OUT/quad_tex.spv" \
+    --add "top.elf=$OUT/top.elf" \
     ${MK_ADD+"${MK_ADD[@]}"}
 else
     echo "Skipping build (--no-build)."

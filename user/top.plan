@@ -1,0 +1,282 @@
+// PlanetOS process, CPU, and memory monitor (top.elf).
+// Uses SYS_PROC_INFO (77) + SYS_MEM_TOTAL (78) + SYS_MEM_FREE (73) + SYS_TICKS (2)
+// and zero-copy '@' views to decode the 64-byte kernel task records.
+
+using Planet
+
+internal class ProcSample {
+    public int tid
+    public int ppid
+    public int state
+    public int stack_pages
+    public uint64 ticks
+    public uint64 mem_pages
+    public string name
+
+    public ProcSample (int tid, int ppid, int state, int stack_pages, uint64 ticks, uint64 mem_pages, string name) {
+        this.tid = tid
+        this.ppid = ppid
+        this.state = state
+        this.stack_pages = stack_pages
+        this.ticks = ticks
+        this.mem_pages = mem_pages
+        this.name = name
+    }
+}
+
+internal string state_label (int st) {
+    if (st == 1) return "READY  "
+    if (st == 2) return "RUNNING"
+    if (st == 3) return "ZOMBIE "
+    if (st == 4) return "BLOCKED"
+    return "FREE   "
+}
+
+internal string pad_left (string s, int width) {
+    if (s.length >= width) return s
+    var sb = new StringBuilder ()
+    for (int i = 0; i < width - s.length; i++)
+        sb.append_c (' ')
+    sb.append (s)
+    return sb.str
+}
+
+internal string pad_right (string s, int width) {
+    if (s.length >= width) return s
+    var sb = new StringBuilder ()
+    sb.append (s)
+    for (int i = 0; i < width - s.length; i++)
+        sb.append_c (' ')
+    return sb.str
+}
+
+internal string format_pct_tenths (uint64 num, uint64 den) {
+    if (den == 0) return "  0.0%"
+    uint64 tenths = (num * 1000) / den
+    if (tenths > 1000) tenths = 1000
+    uint64 whole = tenths / 10
+    uint64 frac = tenths % 10
+    return pad_left (@"$(whole).$(frac)%", 6)
+}
+
+internal string format_mem_kib (uint64 pages) {
+    uint64 kib = pages * 4
+    if (kib >= 10240) {
+        uint64 mib = kib / 1024
+        uint64 frac = ((kib % 1024) * 10) / 1024
+        return pad_left (@"$(mib).$(frac) MiB", 10)
+    }
+    return pad_left (@"$(kib) KiB", 10)
+}
+
+internal string read_cstr (uint8[] buf, int off, int max_len) {
+    var sb = new StringBuilder ()
+    for (int i = 0; i < max_len; i++) {
+        uint8 c = buf[off + i]
+        if (c == 0) break
+        sb.append_c ((char) c)
+    }
+    return sb.str
+}
+
+internal ProcSample[] sample_procs (uint8[] raw_buf) {
+    int count = Sys.proc_info (raw_buf, 32)
+    if (count <= 0) return new ProcSample[0]
+    var res = new ProcSample[count]
+    for (int i = 0; i < count; i++) {
+        int off = i * 64
+        int tid = 0
+        int ppid = 0
+        int state = 0
+        int spages = 0
+        uint64 ticks = 0
+        uint64 mem_pages = 0
+        @(int32[] i32s = raw_buf, off) {
+            tid = (int) i32s[0]
+            ppid = (int) i32s[1]
+            state = (int) i32s[2]
+            spages = (int) i32s[3]
+        }
+        @(uint64[] u64s = raw_buf, off + 16) {
+            ticks = u64s[0]
+            mem_pages = u64s[1]
+        }
+        res[i] = new ProcSample (
+            tid,
+            ppid,
+            state,
+            spages,
+            ticks,
+            mem_pages,
+            read_cstr (raw_buf, off + 32, 32)
+        )
+    }
+    return res
+}
+
+internal void render_snapshot (ProcSample[] cur, ProcSample[]? prev, uint64 total_delta_ticks, uint64 sys_ticks, bool clear_screen) {
+    int running = 0
+    int ready = 0
+    int blocked = 0
+    int zombie = 0
+    uint64 sum_task_ticks = 0
+
+    for (int i = 0; i < cur.length; i++) {
+        int st = cur[i].state
+        if (st == 2) running++
+        else if (st == 1) ready++
+        else if (st == 4) blocked++
+        else if (st == 3) zombie++
+        sum_task_ticks += cur[i].ticks
+    }
+
+    // Compute per-task delta ticks if we have a previous sample
+    var d_ticks = new uint64[cur.length]
+    uint64 d_sum = 0
+    if (prev != null) {
+        var p = (!) prev
+        for (int i = 0; i < cur.length; i++) {
+            uint64 prev_t = 0
+            for (int j = 0; j < p.length; j++) {
+                if (p[j].tid == cur[i].tid) {
+                    prev_t = p[j].ticks
+                    break
+                }
+            }
+            uint64 dt = (cur[i].ticks >= prev_t) ? (cur[i].ticks - prev_t) : 0
+            d_ticks[i] = dt
+            d_sum += dt
+        }
+    } else {
+        for (int i = 0; i < cur.length; i++) {
+            d_ticks[i] = cur[i].ticks
+            d_sum += cur[i].ticks
+        }
+    }
+
+    uint64 cpu_den = (prev != null)
+        ? ((total_delta_ticks > 0) ? total_delta_ticks : d_sum)
+        : sum_task_ticks
+
+    // Sort indices by delta ticks descending, then mem_pages descending
+    var order = new int[cur.length]
+    for (int i = 0; i < cur.length; i++) order[i] = i
+    for (int i = 0; i < cur.length; i++) {
+        for (int j = i + 1; j < cur.length; j++) {
+            int a = order[i]
+            int b = order[j]
+            bool swap = false
+            if (d_ticks[b] > d_ticks[a]) swap = true
+            else if (d_ticks[b] == d_ticks[a] && cur[b].mem_pages > cur[a].mem_pages) swap = true
+            if (swap) {
+                order[i] = b
+                order[j] = a
+            }
+        }
+    }
+
+    int total_frames = Sys.mem_total ()
+    int free_frames = Sys.free_pages ()
+    int used_frames = (total_frames > free_frames && free_frames >= 0) ? (total_frames - free_frames) : 0
+    int total_mib = (total_frames > 0) ? ((total_frames * 4) / 1024) : 0
+    int free_mib = (free_frames > 0) ? ((free_frames * 4) / 1024) : 0
+    int used_mib = (used_frames > 0) ? ((used_frames * 4) / 1024) : 0
+
+    var out_sb = new StringBuilder ()
+    if (clear_screen)
+        out_sb.append ("\x1b[2J\x1b[H")
+    out_sb.append (@"PlanetOS top - tasks: $(cur.length) ($running running, $ready ready, $blocked blocked, $zombie zombie) | ticks: $sys_ticks\n")
+    out_sb.append (@"Mem: $total_mib MiB total, $used_mib MiB used, $free_mib MiB free ($free_frames free pages)\n\n")
+    out_sb.append ("  TID  PPID  STATE     %CPU       TICKS         MEM  NAME\n")
+
+    for (int k = 0; k < cur.length; k++) {
+        var p = cur[order[k]]
+        string s_tid = pad_left (@"$(p.tid)", 5)
+        string s_ppid = pad_left (@"$(p.ppid)", 5)
+        string s_state = state_label (p.state)
+        string s_cpu = format_pct_tenths (d_ticks[order[k]], cpu_den)
+        string s_ticks = pad_left (@"$(p.ticks)", 10)
+        string s_mem = format_mem_kib (p.mem_pages)
+        out_sb.append (@"$s_tid $s_ppid  $s_state $s_cpu $s_ticks  $s_mem  $(p.name)\n")
+    }
+    if (clear_screen)
+        out_sb.append ("\n[q / Esc / Ctrl+C to quit]\n")
+    print (out_sb.str)
+}
+
+internal int parse_int_arg (string s) {
+    int v = 0
+    for (int i = 0; i < s.length; i++) {
+        uint8 c = s[i]
+        if (c >= '0' && c <= '9')
+            v = v * 10 + (int) (c - '0')
+        else
+            return -1
+    }
+    return v
+}
+
+int main (string[] args) {
+    bool once = false
+    int max_iters = -1
+    int interval_ms = 500
+
+    for (int i = 1; i < args.length; i++) {
+        string a = args[i]
+        if (a == "--once" || a == "-1" || a == "-b") {
+            once = true
+        } else if (a == "-n" && i + 1 < args.length) {
+            max_iters = parse_int_arg (args[++i])
+            if (max_iters <= 0) max_iters = 1
+        } else if (a == "-d" && i + 1 < args.length) {
+            int ms = parse_int_arg (args[++i])
+            if (ms >= 50) interval_ms = ms
+        } else if (a == "-h" || a == "--help") {
+            print ("usage: top.elf [--once | -1] [-n count] [-d ms]\n")
+            return 0
+        }
+    }
+
+    var raw_buf = new uint8[32 * 64]
+    uint64 prev_sys_ticks = (uint64) Sys.ticks ()
+    var cur = sample_procs (raw_buf)
+    if (cur.length == 0) {
+        printerr ("top: SYS_PROC_INFO unavailable\n")
+        return 1
+    }
+
+    if (once) {
+        render_snapshot (cur, null, prev_sys_ticks, prev_sys_ticks, false)
+        return 0
+    }
+
+    ProcSample[]? prev = null
+    int iter = 0
+    loop {
+        uint64 now_ticks = (uint64) Sys.ticks ()
+        uint64 dt = (now_ticks >= prev_sys_ticks) ? (now_ticks - prev_sys_ticks) : 0
+        render_snapshot (cur, prev, dt, now_ticks, max_iters < 0)
+        iter++
+        if (max_iters > 0 && iter >= max_iters)
+            break
+
+        // Sleep in small slices so 'q' / Ctrl+C exits promptly
+        int slept = 0
+        bool quit = false
+        while (slept < interval_ms) {
+            int ch = Sys.read_key ()
+            if (ch == 'q' || ch == 'Q' || ch == 3 || ch == 27) {
+                quit = true
+                break
+            }
+            Sys.sleep_ms (50)
+            slept += 50
+        }
+        if (quit) break
+
+        prev = cur
+        prev_sys_ticks = now_ticks
+        cur = sample_procs (raw_buf)
+    }
+    return 0
+}

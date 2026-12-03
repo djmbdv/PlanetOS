@@ -612,6 +612,16 @@ namespace Planet {
             return __sys4 (18, __arr_data (buf), max_bytes, 0, 0);
         }
 
+        public static int proc_info (uint8[] buf, int max_records) {
+            if (max_records <= 0 || !range_ok (buf, max_records * 64))
+                return -1;
+            return __sys4 (77, __arr_data (buf), max_records, 0, 0);
+        }
+
+        public static int mem_total () {
+            return __sys4 (78, 0, 0, 0, 0);
+        }
+
         public static int set_stdio (int in_fd, int out_fd) {
             // Handles are opaque values (`index | generation << 8`), so the
             // only local check is the -1 sentinel; the kernel validates them.
