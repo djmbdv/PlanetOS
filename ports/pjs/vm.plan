@@ -17,6 +17,41 @@ namespace PJS {
 
     public sealed class VM : Object {
 
+        public static double to_number_ctx (JSContext ctx, JSValue v, out bool ok) {
+            ok = true;
+            if (v.is_symbol ()) {
+                ctx.throw_error ("TypeError", "Cannot convert a Symbol value to a number");
+                ok = false;
+                return 0.0 / 0.0;
+            }
+            if (v.is_object ()) {
+                var obj = (!) v.obj_val;
+                var vo = obj.get_property (ctx.atoms, ctx.atoms.atom_valueOf);
+                if (vo.is_object () && ((!) vo.obj_val).class_id == JSClassId.FUNCTION) {
+                    var res = call_value (ctx, vo, v, new JSValue[0]);
+                    if (res.is_exception ()) { ok = false; return 0.0 / 0.0; }
+                    if (!res.is_object ()) return to_number_ctx (ctx, res, out ok);
+                }
+                var ts = obj.get_property (ctx.atoms, ctx.atoms.atom_toString);
+                if (ts.is_object () && ((!) ts.obj_val).class_id == JSClassId.FUNCTION) {
+                    var res = call_value (ctx, ts, v, new JSValue[0]);
+                    if (res.is_exception ()) { ok = false; return 0.0 / 0.0; }
+                    if (!res.is_object ()) return to_number_ctx (ctx, res, out ok);
+                }
+                ctx.throw_error ("TypeError", "Cannot convert object to primitive value");
+                ok = false;
+                return 0.0 / 0.0;
+            }
+            return v.to_number ();
+        }
+
+        public static double to_integer_ctx (JSContext ctx, JSValue v, out bool ok) {
+            double number = to_number_ctx (ctx, v, out ok);
+            if (!ok || Math.isnan (number) != 0) return 0.0;
+            if (number == 0.0 || Math.isinf (number) != 0) return number;
+            return (number < 0.0) ? -Math.floor (-number) : Math.floor (number);
+        }
+
         public static JSValue call_value (JSContext ctx, JSValue callee, JSValue this_val, JSValue[] args) {
             if (!callee.is_object ()) {
                 return ctx.throw_error ("TypeError", "value is not a function");
@@ -238,7 +273,16 @@ namespace PJS {
                     double d = key_val.to_number ();
                     int idx = (int) d;
                     if ((double) idx == d && idx >= 0) {
-                        return obj.get_element (idx);
+                        int katom = ctx.atoms.intern (idx.to_string ());
+                        var kslot = obj.get_slot_in_chain (katom);
+                        if (kslot != null && (((!) kslot).flags & (int) JSPropFlags.GETSET) != 0) {
+                            var g = ((!) kslot).getter;
+                            return (g != null) ? call_value (ctx, JSValue.from_object ((!) g), obj_val, new JSValue[0]) : JSValue.undefined ();
+                        }
+                        if (idx < obj.elem_count && obj.elements != null && ((!) obj.elements)[idx] != null) {
+                            return obj.get_element (idx);
+                        }
+                        return obj.get_property (ctx.atoms, katom);
                     }
                 }
                 if (obj.class_id == JSClassId.TYPED_ARRAY && key_val.is_number ()) {

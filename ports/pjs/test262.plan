@@ -189,7 +189,19 @@ namespace PJS {
                 assert.sameValue([1, 2, 3].includes(2, -2), true);
                 assert.sameValue([1, 2, 3].includes(2, -1), false);
                 assert.sameValue([1, 2, 3].includes(4), false);
+                assert.sameValue([1, 2, 3].includes(2, Infinity), false);
+                assert.sameValue([].includes.call({ length: 2, 0: 'a', 1: 'b' }, 'b'), true);
+                assert.throws(TypeError, () => [].includes.call([1], 1, Symbol()));
             """);
+
+            // ---- ES7 §25.4.4.5 Promise.resolve(thenable) ----
+            t262 ("built-ins/Promise/resolve/thenable", """
+                let thenable = { then: function(resolve, reject) { resolve(88); } };
+                Promise.resolve(thenable).then(v => {
+                    assert.sameValue(v, 88);
+                    $DONE();
+                }).catch($DONE);
+            """, null, true);
 
             // ---- ES7 §19.1.2.10 Object.is (test262: built-ins/Object/is) ----
             t262 ("built-ins/Object/is/same-value", """

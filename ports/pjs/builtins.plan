@@ -909,16 +909,33 @@ namespace PJS {
 
         // ES7 §22.1.3.11 Array.prototype.includes ( searchElement [ , fromIndex ] )
         private static JSValue js_arr_includes (JSContext ctx, JSValue this_val, JSValue[] args) {
-            var obj = require_array (ctx, this_val);
-            if (obj == null) return JSValue.exception ();
-            var arr = (!) obj;
+            if (this_val.is_nullish ()) {
+                return ctx.throw_error ("TypeError", "Array.prototype.includes called on null or undefined");
+            }
+            var len_v = VM.get_prop_val (ctx, this_val, ctx.atoms.atom_length);
+            if (len_v.is_exception ()) return len_v;
+            bool ok = true;
+            double len_d = VM.to_integer_ctx (ctx, len_v, out ok);
+            if (!ok) return JSValue.exception ();
+            if (len_d <= 0.0) return JSValue.from_bool (false);
+            if (len_d > 9007199254740991.0) len_d = 9007199254740991.0;
+
             var search = arg_at (args, 0);
-            int start = (args.length > 1 && !args[1].is_undefined ()) ? args[1].to_int32 () : 0;
-            if (start < 0) start = (arr.elem_count + start < 0) ? 0 : arr.elem_count + start;
-            for (int i = start; i < arr.elem_count; i++) {
-                if (JSValue.same_value_zero (arr.get_element (i), search)) {
-                    return JSValue.from_bool (true);
-                }
+            double n = 0.0;
+            if (args.length > 1 && !args[1].is_undefined ()) {
+                n = VM.to_integer_ctx (ctx, args[1], out ok);
+                if (!ok) return JSValue.exception ();
+            }
+            if (n >= len_d) return JSValue.from_bool (false);
+
+            double k = (n >= 0.0) ? n : (len_d + n);
+            if (k < 0.0) k = 0.0;
+            while (k < len_d) {
+                JSValue key_v = (k <= 2147483647.0) ? JSValue.from_int ((int32) k) : JSValue.from_double (k);
+                var el = VM.get_elem_val (ctx, this_val, key_v);
+                if (el.is_exception ()) return el;
+                if (JSValue.same_value_zero (el, search)) return JSValue.from_bool (true);
+                k += 1.0;
             }
             return JSValue.from_bool (false);
         }
@@ -1490,7 +1507,8 @@ namespace PJS {
             def_fn (ctx, ctx.array_proto, "pop", js_arr_pop);
             def_fn (ctx, ctx.array_proto, "shift", js_arr_shift);
             def_fn (ctx, ctx.array_proto, "unshift", js_arr_unshift);
-            def_fn (ctx, ctx.array_proto, "join", js_arr_join);
+            def_fn (ctx, ctx.array_proto, "join", js_arr_join, 1);
+            def_fn (ctx, ctx.array_proto, "toString", js_arr_join, 0);
             def_fn (ctx, ctx.array_proto, "slice", js_arr_slice);
             def_fn (ctx, ctx.array_proto, "splice", js_arr_splice);
             def_fn (ctx, ctx.array_proto, "sort", js_arr_sort);
@@ -1498,7 +1516,7 @@ namespace PJS {
             def_fn (ctx, ctx.array_proto, "reverse", js_arr_reverse);
             def_fn (ctx, ctx.array_proto, "indexOf", js_arr_index_of);
             def_fn (ctx, ctx.array_proto, "lastIndexOf", js_arr_last_index_of);
-            def_fn (ctx, ctx.array_proto, "includes", js_arr_includes);
+            def_fn (ctx, ctx.array_proto, "includes", js_arr_includes, 1);
             def_fn (ctx, ctx.array_proto, "forEach", js_arr_for_each);
             def_fn (ctx, ctx.array_proto, "map", js_arr_map);
             def_fn (ctx, ctx.array_proto, "filter", js_arr_filter);
@@ -2129,6 +2147,35 @@ namespace PJS {
             var v = arg_at (args, 0);
             if (v.is_object () && ((!) v.obj_val).class_id == JSClassId.PROMISE) return v;
             var p = new_promise (ctx);
+            if (v.is_object ()) {
+                var then_v = VM.get_prop_val (ctx, v, ctx.atoms.intern ("then"));
+                if (then_v.is_exception ()) {
+                    var err = ctx.current_exception;
+                    ctx.has_exception = false;
+                    promise_reject (ctx, p, err);
+                    return JSValue.from_object (p);
+                }
+                if (then_v.is_object () && ((!) then_v.obj_val).class_id == JSClassId.FUNCTION) {
+                    var res_fn = JSObject.new_native_func ("resolve", (c, tv, a) => {
+                        Builtins.promise_resolve (c, p, Builtins.arg_at (a, 0));
+                        return JSValue.undefined ();
+                    }, ctx.function_proto);
+                    var rej_fn = JSObject.new_native_func ("reject", (c, tv, a) => {
+                        Builtins.promise_reject (c, p, Builtins.arg_at (a, 0));
+                        return JSValue.undefined ();
+                    }, ctx.function_proto);
+                    ctx.enqueue_job ((c, tv, a) => {
+                        var r = VM.call_value (c, then_v, v, new JSValue[] { JSValue.from_object (res_fn), JSValue.from_object (rej_fn) });
+                        if (r.is_exception ()) {
+                            var err = c.current_exception;
+                            c.has_exception = false;
+                            Builtins.promise_reject (c, p, err);
+                        }
+                        return JSValue.undefined ();
+                    });
+                    return JSValue.from_object (p);
+                }
+            }
             promise_resolve (ctx, p, v);
             return JSValue.from_object (p);
         }

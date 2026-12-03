@@ -2068,6 +2068,13 @@ namespace PJS {
                         int count = 0;
                         bool has_spread = false;
                         while (cur.kind != TokKind.RBRACKET && cur.kind != TokKind.EOF && !has_error) {
+                            if (cur.kind == TokKind.COMMA) {
+                                advance ();
+                                fc.bc.emit_op (OpCode.PUSH_UNDEF);
+                                if (has_spread) fc.bc.emit_op (OpCode.ARRAY_APPEND);
+                                else count++;
+                                continue;
+                            }
                             if (match (TokKind.ELLIPSIS)) {
                                 if (!has_spread) {
                                     fc.bc.emit_op (OpCode.MAKE_ARRAY);

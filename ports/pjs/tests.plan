@@ -213,6 +213,9 @@ namespace PJS {
             check ("yield_star_gen_rt", "function* g1() { yield 1; yield 2; } function* g2() { yield* g1(); yield 3; } function* g3() { try { yield 10; } catch (e) { yield 'caught:' + e; } } let a = [...g2()]; let x = g1(); let r1 = x.return(77); let y = g3(); y.next(); let t1 = y.throw('err'); a.join(',') + '|' + r1.value + ':' + r1.done + '|' + t1.value", "1,2,3|77:true|caught:err");
             check ("more_typed_arrays", "let i8 = new Int8Array([-5, 127]); let u16 = new Uint16Array([65535]); let u32 = new Uint32Array([4000000000]); i8[0] + ',' + u16[0] + ',' + u32[0]", "-5,65535,4000000000");
 
+            // 32. Sparse arrays, Array.toString, getOwnPropertyDescriptor
+            check ("sparse_array_and_desc", "let sp = [1, , 3]; let d = Object.getOwnPropertyDescriptor({ a: 7 }, 'a'); sp.length + ',' + (sp[1] === undefined) + ',' + [1, 2].toString() + ',' + d.value + ',' + d.writable", "3,true,1,2,7,true");
+
             print (@"PJS Regression Suite: $(passed) passed, $(failed) failed\n");
             if (failed == 0) {
                 print ("ALL TESTS PASSED\n");
