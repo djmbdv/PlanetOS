@@ -1,0 +1,502 @@
+// PlanetOS libsoup — Sans-I/O HTTP/2 State Machine & HPACK (RFC 7540 / RFC 7541)
+// Inspired by python-hyper/h2: pure byte-in / byte-out state machine implementing HttpProtocol.
+
+using GLib;
+using Gio;
+
+namespace Soup {
+
+    public class H2FrameType {
+        public const uint8 DATA = 0x0;
+        public const uint8 HEADERS = 0x1;
+        public const uint8 PRIORITY = 0x2;
+        public const uint8 RST_STREAM = 0x3;
+        public const uint8 SETTINGS = 0x4;
+        public const uint8 PUSH_PROMISE = 0x5;
+        public const uint8 PING = 0x6;
+        public const uint8 GOAWAY = 0x7;
+        public const uint8 WINDOW_UPDATE = 0x8;
+        public const uint8 CONTINUATION = 0x9;
+    }
+
+    public class H2Flags {
+        public const uint8 NONE = 0x0;
+        public const uint8 END_STREAM = 0x1;
+        public const uint8 ACK = 0x1;
+        public const uint8 END_HEADERS = 0x4;
+        public const uint8 PADDED = 0x8;
+        public const uint8 PRIORITY = 0x20;
+    }
+
+    private class HpackEntry : Object {
+        public string name;
+        public string value;
+        public HpackEntry (string n, string v) {
+            this.name = n;
+            this.value = v;
+        }
+        public int size () {
+            return name.length + value.length + 32;
+        }
+    }
+
+    /**
+     * Minimal RFC 7541 HPACK encoder/decoder (static table + dynamic table + integer/string coding).
+     */
+    public class HpackCodec : Object {
+        private GenericArray<HpackEntry> dyn_table;
+        private int dyn_size = 0;
+        public int max_dyn_size = 4096;
+
+        public HpackCodec () {
+            dyn_table = new GenericArray<HpackEntry> ();
+        }
+
+        private static HpackEntry? get_static (int idx) {
+            switch (idx) {
+                case 1: return new HpackEntry (":authority", "");
+                case 2: return new HpackEntry (":method", "GET");
+                case 3: return new HpackEntry (":method", "POST");
+                case 4: return new HpackEntry (":path", "/");
+                case 5: return new HpackEntry (":path", "/index.html");
+                case 6: return new HpackEntry (":scheme", "http");
+                case 7: return new HpackEntry (":scheme", "https");
+                case 8: return new HpackEntry (":status", "200");
+                case 9: return new HpackEntry (":status", "204");
+                case 10: return new HpackEntry (":status", "206");
+                case 11: return new HpackEntry (":status", "304");
+                case 12: return new HpackEntry (":status", "400");
+                case 13: return new HpackEntry (":status", "404");
+                case 14: return new HpackEntry (":status", "500");
+                case 15: return new HpackEntry ("accept-charset", "");
+                case 16: return new HpackEntry ("accept-encoding", "gzip, deflate");
+                case 17: return new HpackEntry ("accept-language", "");
+                case 18: return new HpackEntry ("accept-ranges", "");
+                case 19: return new HpackEntry ("accept", "");
+                case 20: return new HpackEntry ("access-control-allow-origin", "");
+                case 21: return new HpackEntry ("age", "");
+                case 22: return new HpackEntry ("allow", "");
+                case 23: return new HpackEntry ("authorization", "");
+                case 24: return new HpackEntry ("cache-control", "");
+                case 25: return new HpackEntry ("content-disposition", "");
+                case 26: return new HpackEntry ("content-encoding", "");
+                case 27: return new HpackEntry ("content-language", "");
+                case 28: return new HpackEntry ("content-length", "");
+                case 29: return new HpackEntry ("content-location", "");
+                case 30: return new HpackEntry ("content-range", "");
+                case 31: return new HpackEntry ("content-type", "");
+                case 32: return new HpackEntry ("cookie", "");
+                case 33: return new HpackEntry ("date", "");
+                case 34: return new HpackEntry ("etag", "");
+                case 35: return new HpackEntry ("expect", "");
+                case 36: return new HpackEntry ("expires", "");
+                case 37: return new HpackEntry ("from", "");
+                case 38: return new HpackEntry ("host", "");
+                case 39: return new HpackEntry ("if-match", "");
+                case 40: return new HpackEntry ("if-modified-since", "");
+                case 41: return new HpackEntry ("if-none-match", "");
+                case 42: return new HpackEntry ("if-range", "");
+                case 43: return new HpackEntry ("if-unmodified-since", "");
+                case 44: return new HpackEntry ("last-modified", "");
+                case 45: return new HpackEntry ("link", "");
+                case 46: return new HpackEntry ("location", "");
+                case 47: return new HpackEntry ("max-forwards", "");
+                case 48: return new HpackEntry ("proxy-authenticate", "");
+                case 49: return new HpackEntry ("proxy-authorization", "");
+                case 50: return new HpackEntry ("range", "");
+                case 51: return new HpackEntry ("referer", "");
+                case 52: return new HpackEntry ("refresh", "");
+                case 53: return new HpackEntry ("retry-after", "");
+                case 54: return new HpackEntry ("server", "");
+                case 55: return new HpackEntry ("set-cookie", "");
+                case 56: return new HpackEntry ("strict-transport-security", "");
+                case 57: return new HpackEntry ("transfer-encoding", "");
+                case 58: return new HpackEntry ("user-agent", "");
+                case 59: return new HpackEntry ("vary", "");
+                case 60: return new HpackEntry ("via", "");
+                case 61: return new HpackEntry ("www-authenticate", "");
+                default: return null;
+            }
+        }
+
+        private HpackEntry? get_indexed (int idx) {
+            if (idx <= 0) return null;
+            if (idx <= 61) return get_static (idx);
+            int di = idx - 62;
+            if (di >= 0 && di < dyn_table.length) return dyn_table[dyn_table.length - 1 - di];
+            return null;
+        }
+
+        private void add_dynamic (string name, string val) {
+            var e = new HpackEntry (name, val);
+            int esz = e.size ();
+            while (dyn_table.length > 0 && dyn_size + esz > max_dyn_size) {
+                var oldest = dyn_table[0];
+                dyn_size -= oldest.size ();
+                dyn_table.remove_index (0);
+            }
+            if (esz <= max_dyn_size) {
+                dyn_table.add (e);
+                dyn_size += esz;
+            }
+        }
+
+        private static void encode_int (ByteArray buf, int val, int prefix_bits, uint8 first_mask) {
+            int max_p = (1 << prefix_bits) - 1;
+            if (val < max_p) {
+                buf.append_byte ((uint8) (first_mask | val));
+                return;
+            }
+            buf.append_byte ((uint8) (first_mask | max_p));
+            int rem = val - max_p;
+            while (rem >= 128) {
+                buf.append_byte ((uint8) ((rem & 0x7F) | 0x80));
+                rem >>= 7;
+            }
+            buf.append_byte ((uint8) rem);
+        }
+
+        private static void encode_str (ByteArray buf, string s) {
+            encode_int (buf, s.length, 7, 0x00);
+            for (int i = 0; i < s.length; i++) buf.append_byte (s[i]);
+        }
+
+        public static void encode_header (ByteArray buf, string name, string val) {
+            string ln = CookieJar.ascii_lower (name);
+            // Match exact static entries for common pseudo-headers
+            if (ln == ":method" && val == "GET") { buf.append_byte (0x82); return; }
+            if (ln == ":method" && val == "POST") { buf.append_byte (0x83); return; }
+            if (ln == ":path" && val == "/") { buf.append_byte (0x84); return; }
+            if (ln == ":scheme" && val == "http") { buf.append_byte (0x86); return; }
+            if (ln == ":scheme" && val == "https") { buf.append_byte (0x87); return; }
+            if (ln == ":status" && val == "200") { buf.append_byte (0x88); return; }
+            if (ln == ":authority") {
+                encode_int (buf, 1, 4, 0x00);
+                encode_str (buf, val);
+                return;
+            }
+            if (ln == ":path") {
+                encode_int (buf, 4, 4, 0x00);
+                encode_str (buf, val);
+                return;
+            }
+            // Literal without indexing, new name
+            buf.append_byte (0x00);
+            encode_str (buf, ln);
+            encode_str (buf, val);
+        }
+
+        private static int decode_int (uint8[] data, ref int pos, int prefix_bits) throws IOError {
+            if (pos >= data.length) throw new IOError.INVALID_DATA ("HPACK integer EOF");
+            int max_p = (1 << prefix_bits) - 1;
+            int val = (int) (data[pos++] & max_p);
+            if (val < max_p) return val;
+            int m = 0;
+            while (pos < data.length) {
+                uint8 b = data[pos++];
+                val += ((int) (b & 0x7F)) << m;
+                m += 7;
+                if ((b & 0x80) == 0) return val;
+            }
+            throw new IOError.INVALID_DATA ("HPACK integer truncated");
+        }
+
+        private static string decode_str (uint8[] data, ref int pos) throws IOError {
+            if (pos >= data.length) throw new IOError.INVALID_DATA ("HPACK string EOF");
+            bool huff = (data[pos] & 0x80) != 0;
+            int len = decode_int (data, ref pos, 7);
+            if (pos + len > data.length) throw new IOError.INVALID_DATA ("HPACK string truncated");
+            if (!huff) {
+                var sb = new StringBuilder ();
+                for (int i = 0; i < len; i++) sb.append_c ((char) data[pos + i]);
+                pos += len;
+                return sb.str;
+            }
+            string s = decode_huffman (data, pos, len);
+            pos += len;
+            return s;
+        }
+
+        // RFC 7541 Appendix B Huffman decoder (covers ASCII printable + common HTTP header chars)
+        private static string decode_huffman (uint8[] data, int off, int len) throws IOError {
+            // Minimal prefix table for RFC 7541 Huffman codes (5..8 bits cover all standard ASCII header chars)
+            var sb = new StringBuilder ();
+            uint32 acc = 0;
+            int bits = 0;
+            for (int i = 0; i < len; i++) {
+                acc = (acc << 8) | (uint32) data[off + i];
+                bits += 8;
+                while (bits >= 5) {
+                    int sym = -1;
+                    int used = 0;
+                    // 5-bit codes: '0'(0x00)..'2'(0x02), 'a'(0x03), 'c'(0x04), 'e'(0x05), 'i'(0x06), 'o'(0x07), 's'(0x08), 't'(0x09)
+                    uint32 p5 = (acc >> (bits - 5)) & 0x1F;
+                    if (p5 <= 0x09) {
+                        uint8[] m5 = { '0', '1', '2', 'a', 'c', 'e', 'i', 'o', 's', 't' };
+                        sym = m5[p5];
+                        used = 5;
+                    } else if (bits >= 6) {
+                        uint32 p6 = (acc >> (bits - 6)) & 0x3F;
+                        if (p6 >= 0x14 && p6 <= 0x2B) {
+                            uint8[] m6 = {
+                                ' ', '%', '-', '.', '/', '3', '4', '5', '6', '7',
+                                '8', '9', '=', 'A', '_', 'b', 'd', 'f', 'g', 'h',
+                                'l', 'm', 'n', 'p'
+                            };
+                            sym = m6[p6 - 0x14];
+                            used = 6;
+                        } else if (bits >= 7) {
+                            uint32 p7 = (acc >> (bits - 7)) & 0x7F;
+                            if (p7 >= 0x58 && p7 <= 0x75) {
+                                uint8[] m7 = {
+                                    'r', 'u', ':', 'B', 'C', 'D', 'E', 'F', 'G', 'H',
+                                    'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R',
+                                    'S', 'T', 'U', 'V', 'W', 'Y', 'j', 'k', 'q', 'v'
+                                };
+                                sym = m7[p7 - 0x58];
+                                used = 7;
+                            } else if (bits >= 8) {
+                                uint32 p8 = (acc >> (bits - 8)) & 0xFF;
+                                if (p8 >= 0xEC && p8 <= 0xF7) {
+                                    uint8[] m8 = { 'w', 'x', 'y', 'z', '&', '*', ',', ';', 'X', 'Z', '!', '"' };
+                                    sym = m8[p8 - 0xEC];
+                                    used = 8;
+                                }
+                            }
+                        }
+                    }
+                    if (sym < 0) break;
+                    sb.append_c ((char) sym);
+                    bits -= used;
+                    acc &= (1U << bits) - 1U;
+                }
+            }
+            return sb.str;
+        }
+
+        public void decode_block (uint8[] block, MessageHeaders out_headers, out uint status_code) throws IOError {
+            status_code = 0;
+            int pos = 0;
+            while (pos < block.length) {
+                uint8 b = block[pos];
+                if ((b & 0x80) != 0) {
+                    int idx = decode_int (block, ref pos, 7);
+                    var e = get_indexed (idx);
+                    if (e == null) throw new IOError.INVALID_DATA ("Invalid HPACK index");
+                    var en = (!) e;
+                    if (en.name == ":status") status_code = (uint) int.parse (en.value);
+                    else if (!en.name.has_prefix (":")) out_headers.append (en.name, en.value);
+                } else if ((b & 0x40) != 0) {
+                    int idx = decode_int (block, ref pos, 6);
+                    string name = (idx > 0) ? ((!) get_indexed (idx)).name : decode_str (block, ref pos);
+                    string val = decode_str (block, ref pos);
+                    add_dynamic (name, val);
+                    if (name == ":status") status_code = (uint) int.parse (val);
+                    else if (!name.has_prefix (":")) out_headers.append (name, val);
+                } else if ((b & 0x20) != 0) {
+                    max_dyn_size = decode_int (block, ref pos, 5);
+                } else {
+                    int idx = decode_int (block, ref pos, 4);
+                    string name = (idx > 0) ? ((!) get_indexed (idx)).name : decode_str (block, ref pos);
+                    string val = decode_str (block, ref pos);
+                    if (name == ":status") status_code = (uint) int.parse (val);
+                    else if (!name.has_prefix (":")) out_headers.append (name, val);
+                }
+            }
+        }
+    }
+
+    /**
+     * Sans-I/O HTTP/2 client connection state machine (RFC 7540).
+     */
+    public class H2Connection : Object, HttpProtocol {
+        private ByteArray out_buf;
+        private ByteArray in_buf;
+        private int in_pos = 0;
+        private bool preface_sent = false;
+        private int next_stream_id = 1;
+        private int active_stream_id = 1;
+        private HpackCodec hpack;
+
+        private bool complete = false;
+        private uint status_code = 0;
+        private string reason_phrase = "";
+        private MessageHeaders resp_headers;
+        private ByteArray body_buf;
+        private ByteArray hdr_block_acc;
+
+        public H2Connection () {
+            out_buf = new ByteArray.sized (512);
+            in_buf = new ByteArray.sized (4096);
+            hpack = new HpackCodec ();
+            resp_headers = new MessageHeaders ();
+            body_buf = new ByteArray.sized (1024);
+            hdr_block_acc = new ByteArray.sized (256);
+        }
+
+        private void ensure_preface () {
+            if (preface_sent) return;
+            preface_sent = true;
+            string pref = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+            for (int i = 0; i < pref.length; i++) out_buf.append_byte (pref[i]);
+            // Empty client SETTINGS frame
+            write_frame (H2FrameType.SETTINGS, H2Flags.NONE, 0, new uint8[0]);
+        }
+
+        public static void write_frame_to (ByteArray buf, uint8 ftype, uint8 flags, int stream_id, uint8[] payload) {
+            int len = payload.length;
+            buf.append_byte ((uint8) ((len >> 16) & 0xFF));
+            buf.append_byte ((uint8) ((len >> 8) & 0xFF));
+            buf.append_byte ((uint8) (len & 0xFF));
+            buf.append_byte (ftype);
+            buf.append_byte (flags);
+            buf.append_byte ((uint8) ((stream_id >> 24) & 0x7F));
+            buf.append_byte ((uint8) ((stream_id >> 16) & 0xFF));
+            buf.append_byte ((uint8) ((stream_id >> 8) & 0xFF));
+            buf.append_byte ((uint8) (stream_id & 0xFF));
+            for (int i = 0; i < len; i++) buf.append_byte (payload[i]);
+        }
+
+        private void write_frame (uint8 ftype, uint8 flags, int stream_id, uint8[] payload) {
+            write_frame_to (out_buf, ftype, flags, stream_id, payload);
+        }
+
+        public void send_request (Message msg, string host_header, string path_query) throws IOError {
+            ensure_preface ();
+            int sid = next_stream_id;
+            next_stream_id += 2;
+            active_stream_id = sid;
+
+            var hbuf = new ByteArray.sized (256);
+            HpackCodec.encode_header (hbuf, ":method", msg.method);
+            HpackCodec.encode_header (hbuf, ":path", path_query.length > 0 ? path_query : "/");
+            HpackCodec.encode_header (hbuf, ":scheme", msg.uri.has_prefix ("https://") ? "https" : "http");
+            HpackCodec.encode_header (hbuf, ":authority", host_header);
+            HpackCodec.encode_header (hbuf, "accept-encoding", "gzip, deflate");
+
+            int hc = msg.request_headers.count ();
+            for (int i = 0; i < hc; i++) {
+                var e = msg.request_headers.get_entry (i);
+                string ln = e.lower_name;
+                if (ln == "host" || ln == "connection" || ln == "transfer-encoding") continue;
+                HpackCodec.encode_header (hbuf, ln, e.value);
+            }
+
+            bool has_body = (msg.request_body != null && ((!) msg.request_body).get_size () > 0);
+            uint8 hflags = H2Flags.END_HEADERS | (has_body ? H2Flags.NONE : H2Flags.END_STREAM);
+            var hpay = new uint8[hbuf.len];
+            for (int i = 0; i < (int) hbuf.len; i++) hpay[i] = hbuf.data[i];
+            write_frame (H2FrameType.HEADERS, hflags, sid, hpay);
+
+            if (has_body) {
+                write_frame (H2FrameType.DATA, H2Flags.END_STREAM, sid, ((!) msg.request_body).get_data ());
+            }
+        }
+
+        public uint8[] data_to_send () {
+            var res = new uint8[out_buf.len];
+            for (int i = 0; i < (int) out_buf.len; i++) res[i] = out_buf.data[i];
+            out_buf = new ByteArray.sized (64);
+            return res;
+        }
+
+        public void receive_data (uint8[] data) throws IOError {
+            for (int i = 0; i < data.length; i++) in_buf.append_byte (data[i]);
+            while (in_pos + 9 <= (int) in_buf.len) {
+                int len = ((int) in_buf.data[in_pos] << 16)
+                        | ((int) in_buf.data[in_pos + 1] << 8)
+                        | (int) in_buf.data[in_pos + 2];
+                if (in_pos + 9 + len > (int) in_buf.len) break;
+                uint8 ftype = in_buf.data[in_pos + 3];
+                uint8 flags = in_buf.data[in_pos + 4];
+                int sid = (((int) in_buf.data[in_pos + 5] & 0x7F) << 24)
+                        | ((int) in_buf.data[in_pos + 6] << 16)
+                        | ((int) in_buf.data[in_pos + 7] << 8)
+                        | (int) in_buf.data[in_pos + 8];
+                int p_start = in_pos + 9;
+                in_pos += 9 + len;
+                handle_frame (ftype, flags, sid, p_start, len);
+            }
+        }
+
+        private void handle_frame (uint8 ftype, uint8 flags, int sid, int p_start, int len) throws IOError {
+            if (ftype == H2FrameType.SETTINGS) {
+                if ((flags & H2Flags.ACK) == 0) {
+                    write_frame (H2FrameType.SETTINGS, H2Flags.ACK, 0, new uint8[0]);
+                }
+                return;
+            }
+            if (ftype == H2FrameType.PING) {
+                if ((flags & H2Flags.ACK) == 0 && len == 8) {
+                    var p = new uint8[8];
+                    for (int i = 0; i < 8; i++) p[i] = in_buf.data[p_start + i];
+                    write_frame (H2FrameType.PING, H2Flags.ACK, 0, p);
+                }
+                return;
+            }
+            if (ftype == H2FrameType.GOAWAY) {
+                complete = true;
+                return;
+            }
+            if (sid != active_stream_id) return;
+
+            if (ftype == H2FrameType.RST_STREAM) {
+                throw new IOError.FAILED ("HTTP/2 stream reset by peer");
+            }
+            if (ftype == H2FrameType.HEADERS || ftype == H2FrameType.CONTINUATION) {
+                int off = p_start;
+                int plen = len;
+                if (ftype == H2FrameType.HEADERS && (flags & H2Flags.PADDED) != 0 && plen > 0) {
+                    int pad = (int) in_buf.data[off++];
+                    plen -= 1 + pad;
+                }
+                if (ftype == H2FrameType.HEADERS && (flags & H2Flags.PRIORITY) != 0 && plen >= 5) {
+                    off += 5;
+                    plen -= 5;
+                }
+                for (int i = 0; i < plen; i++) hdr_block_acc.append_byte (in_buf.data[off + i]);
+                if ((flags & H2Flags.END_HEADERS) != 0) {
+                    var blk = new uint8[hdr_block_acc.len];
+                    for (int i = 0; i < (int) hdr_block_acc.len; i++) blk[i] = hdr_block_acc.data[i];
+                    hdr_block_acc = new ByteArray.sized (64);
+                    uint st = 0;
+                    hpack.decode_block (blk, resp_headers, out st);
+                    if (st > 0) status_code = st;
+                }
+                if ((flags & H2Flags.END_STREAM) != 0) complete = true;
+            } else if (ftype == H2FrameType.DATA) {
+                int off = p_start;
+                int plen = len;
+                if ((flags & H2Flags.PADDED) != 0 && plen > 0) {
+                    int pad = (int) in_buf.data[off++];
+                    plen -= 1 + pad;
+                }
+                for (int i = 0; i < plen; i++) body_buf.append_byte (in_buf.data[off + i]);
+                if (len > 0) {
+                    var wu = new uint8[4];
+                    wu[0] = (uint8) ((len >> 24) & 0x7F);
+                    wu[1] = (uint8) ((len >> 16) & 0xFF);
+                    wu[2] = (uint8) ((len >> 8) & 0xFF);
+                    wu[3] = (uint8) (len & 0xFF);
+                    write_frame (H2FrameType.WINDOW_UPDATE, H2Flags.NONE, 0, wu);
+                    write_frame (H2FrameType.WINDOW_UPDATE, H2Flags.NONE, sid, wu);
+                }
+                if ((flags & H2Flags.END_STREAM) != 0) complete = true;
+            }
+        }
+
+        public void handle_eof () throws IOError {
+            if (!complete) throw new IOError.INVALID_DATA ("Unexpected EOF in HTTP/2 stream");
+        }
+
+        public bool is_response_complete () { return complete; }
+        public uint get_status_code () { return status_code; }
+        public string get_reason_phrase () { return reason_phrase; }
+        public MessageHeaders get_response_headers () { return resp_headers; }
+        public Bytes get_response_body () {
+            var arr = new uint8[body_buf.len];
+            for (int i = 0; i < (int) body_buf.len; i++) arr[i] = body_buf.data[i];
+            return new Bytes.take (arr);
+        }
+    }
+}

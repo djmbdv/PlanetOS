@@ -3,6 +3,7 @@
 // process, path, fs, buffer, os, events, crypto (both 'name' and 'node:name').
 
 using GLib;
+using Soup;
 
 namespace PJS {
 
@@ -16,6 +17,7 @@ namespace PJS {
             install_os (ctx);
             install_events (ctx);
             install_crypto (ctx);
+            install_http (ctx);
 
             // Global require()
             var req_fn = JSObject.new_native_func ("require", js_require, ctx.function_proto);
@@ -894,6 +896,201 @@ namespace PJS {
                 return JSValue.from_object (hasher);
             });
             register_builtin (ctx, "crypto", cr_obj);
+        }
+
+        // ---- Soup-backed fetch() & node:http / node:https ----
+
+        private static JSValue js_fetch (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var p = Builtins.new_promise (ctx);
+            string url = Builtins.arg_at (args, 0).to_js_string ();
+            if (url.length == 0) {
+                var err = new JSObject (JSClassId.ERROR, ctx.error_proto);
+                err.set_own_property (ctx.atoms.atom_name, JSValue.from_string ("TypeError"));
+                err.set_own_property (ctx.atoms.atom_message, JSValue.from_string ("fetch() requires a URL"));
+                Builtins.promise_reject (ctx, p, JSValue.from_object (err));
+                return JSValue.from_object (p);
+            }
+            string method = "GET";
+            string body_str = "";
+            bool has_body = false;
+            bool use_h2 = false;
+            var req_headers = new GenericArray<string> ();
+            var req_hvals = new GenericArray<string> ();
+
+            if (args.length > 1 && args[1].is_object ()) {
+                var opt = (!) args[1].obj_val;
+                var mv = opt.get_property (ctx.atoms, ctx.atoms.intern ("method"));
+                if (mv.is_string () && mv.str_val.length > 0) method = mv.str_val;
+                var bv = opt.get_property (ctx.atoms, ctx.atoms.intern ("body"));
+                if (!bv.is_undefined () && !bv.is_null ()) {
+                    body_str = bv.to_js_string ();
+                    has_body = true;
+                }
+                var h2v = opt.get_property (ctx.atoms, ctx.atoms.intern ("http2"));
+                if (h2v.to_boolean ()) use_h2 = true;
+                var hv = opt.get_property (ctx.atoms, ctx.atoms.intern ("headers"));
+                if (hv.is_object ()) {
+                    var ho = (!) hv.obj_val;
+                    int[] hatoms = ho.own_enumerable_atoms ();
+                    for (int i = 0; i < hatoms.length; i++) {
+                        string k = ctx.atoms.get_name (hatoms[i]);
+                        req_headers.add (k);
+                        req_hvals.add (ho.get_property (ctx.atoms, hatoms[i]).to_js_string ());
+                    }
+                }
+            }
+
+            try {
+                var sess = new Soup.Session ();
+                var msg = new Soup.Message (method, url);
+                if (use_h2) msg.http_version = Soup.HttpVersion.HTTP_2_0;
+                for (int i = 0; i < req_headers.length; i++) {
+                    msg.request_headers.replace (req_headers[i], req_hvals[i]);
+                }
+                if (has_body) {
+                    var bdata = new uint8[body_str.length];
+                    for (int i = 0; i < body_str.length; i++) bdata[i] = body_str[i];
+                    msg.set_request_body_from_bytes (null, new Bytes.take (bdata));
+                }
+                var body = sess.send_and_read (msg);
+                uint8[] raw = body.get_data ();
+                var sb = new StringBuilder ();
+                for (int i = 0; i < raw.length; i++) sb.append_c ((char) raw[i]);
+                string text_body = sb.str;
+
+                var resp = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+                int st = (int) msg.status_code;
+                resp.set_own_property (ctx.atoms.intern ("status"), JSValue.from_int (st));
+                resp.set_own_property (ctx.atoms.intern ("ok"), JSValue.from_bool (st >= 200 && st < 300));
+                resp.set_own_property (ctx.atoms.intern ("statusText"), JSValue.from_string (msg.reason_phrase));
+
+                var hdrs = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+                Builtins.def_fn (ctx, hdrs, "get", (c, tv, a) => {
+                    string? v = msg.response_headers.get_one (Builtins.arg_at (a, 0).to_js_string ());
+                    return (v != null) ? JSValue.from_string ((!) v) : JSValue.null_val ();
+                });
+                resp.set_own_property (ctx.atoms.intern ("headers"), JSValue.from_object (hdrs));
+
+                Builtins.def_fn (ctx, resp, "text", (c, tv, a) => {
+                    var tp = Builtins.new_promise (c);
+                    Builtins.promise_resolve (c, tp, JSValue.from_string (text_body));
+                    return JSValue.from_object (tp);
+                });
+                Builtins.def_fn (ctx, resp, "json", (c, tv, a) => {
+                    var jp = Builtins.new_promise (c);
+                    var json_obj = c.global_obj.get_property (c.atoms, c.atoms.intern ("JSON"));
+                    var parse_fn = ((!) json_obj.obj_val).get_property (c.atoms, c.atoms.intern ("parse"));
+                    var jv = VM.call_value (c, parse_fn, json_obj, new JSValue[] { JSValue.from_string (text_body) });
+                    if (jv.is_exception ()) {
+                        var ex = c.current_exception;
+                        c.has_exception = false;
+                        Builtins.promise_reject (c, jp, ex);
+                    } else {
+                        Builtins.promise_resolve (c, jp, jv);
+                    }
+                    return JSValue.from_object (jp);
+                });
+                Builtins.def_fn (ctx, resp, "arrayBuffer", (c, tv, a) => {
+                    var ap = Builtins.new_promise (c);
+                    var ab = new JSObject (JSClassId.ARRAY_BUFFER, c.ab_proto);
+                    var cp = new uint8[raw.length];
+                    for (int i = 0; i < raw.length; i++) cp[i] = raw[i];
+                    ab.buf_data = cp;
+                    Builtins.promise_resolve (c, ap, JSValue.from_object (ab));
+                    return JSValue.from_object (ap);
+                });
+
+                Builtins.promise_resolve (ctx, p, JSValue.from_object (resp));
+            } catch (IOError e) {
+                var err = new JSObject (JSClassId.ERROR, ctx.error_proto);
+                err.set_own_property (ctx.atoms.atom_name, JSValue.from_string ("Error"));
+                err.set_own_property (ctx.atoms.atom_message, JSValue.from_string (e.message));
+                Builtins.promise_reject (ctx, p, JSValue.from_object (err));
+            }
+            return JSValue.from_object (p);
+        }
+
+        private static JSValue js_http_request (JSContext ctx, JSValue this_val, JSValue[] args) {
+            string url = Builtins.arg_at (args, 0).to_js_string ();
+            JSValue cb = JSValue.undefined ();
+            if (args.length > 1 && args[1].is_object () && ((!) args[1].obj_val).class_id == JSClassId.FUNCTION) {
+                cb = args[1];
+            } else if (args.length > 2 && args[2].is_object () && ((!) args[2].obj_val).class_id == JSClassId.FUNCTION) {
+                cb = args[2];
+            }
+
+            var req_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            JSValue err_cb = JSValue.undefined ();
+            Builtins.def_fn (ctx, req_obj, "on", (c, tv, a) => {
+                if (Builtins.arg_at (a, 0).to_js_string () == "error") {
+                    err_cb = Builtins.arg_at (a, 1);
+                }
+                return tv;
+            });
+            Builtins.def_fn (ctx, req_obj, "end", (c, tv, a) => {
+                try {
+                    var sess = new Soup.Session ();
+                    var msg = new Soup.Message ("GET", url);
+                    var body = sess.send_and_read (msg);
+                    uint8[] raw = body.get_data ();
+                    var sb = new StringBuilder ();
+                    for (int i = 0; i < raw.length; i++) sb.append_c ((char) raw[i]);
+                    string text_body = sb.str;
+
+                    var res_obj = new JSObject (JSClassId.OBJECT, c.object_proto);
+                    res_obj.set_own_property (c.atoms.intern ("statusCode"), JSValue.from_int ((int) msg.status_code));
+                    var hobj = new JSObject (JSClassId.OBJECT, c.object_proto);
+                    for (int i = 0; i < msg.response_headers.count (); i++) {
+                        var e = msg.response_headers.get_entry (i);
+                        hobj.set_own_property (c.atoms.intern (e.lower_name), JSValue.from_string (e.value));
+                    }
+                    res_obj.set_own_property (c.atoms.intern ("headers"), JSValue.from_object (hobj));
+
+                    JSValue data_cb = JSValue.undefined ();
+                    JSValue end_cb = JSValue.undefined ();
+                    Builtins.def_fn (c, res_obj, "on", (c2, tv2, a2) => {
+                        string ev = Builtins.arg_at (a2, 0).to_js_string ();
+                        var fn = Builtins.arg_at (a2, 1);
+                        if (ev == "data") data_cb = fn;
+                        else if (ev == "end") end_cb = fn;
+                        return tv2;
+                    });
+                    if (cb.is_object ()) {
+                        VM.call_value (c, cb, JSValue.undefined (), new JSValue[] { JSValue.from_object (res_obj) });
+                    }
+                    if (data_cb.is_object ()) {
+                        VM.call_value (c, data_cb, JSValue.from_object (res_obj), new JSValue[] { JSValue.from_string (text_body) });
+                    }
+                    if (end_cb.is_object ()) {
+                        VM.call_value (c, end_cb, JSValue.from_object (res_obj), new JSValue[0]);
+                    }
+                } catch (IOError e) {
+                    if (err_cb.is_object ()) {
+                        var eo = new JSObject (JSClassId.ERROR, c.error_proto);
+                        eo.set_own_property (c.atoms.atom_message, JSValue.from_string (e.message));
+                        VM.call_value (c, err_cb, JSValue.undefined (), new JSValue[] { JSValue.from_object (eo) });
+                    }
+                }
+                return tv;
+            });
+            return JSValue.from_object (req_obj);
+        }
+
+        private static void install_http (JSContext ctx) {
+            Builtins.def_fn (ctx, ctx.global_obj, "fetch", js_fetch);
+
+            var http_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            Builtins.def_fn (ctx, http_obj, "request", js_http_request);
+            Builtins.def_fn (ctx, http_obj, "get", (c, tv, a) => {
+                var r = NodeExt.js_http_request (c, tv, a);
+                if (r.is_object ()) {
+                    var end_fn = ((!) r.obj_val).get_property (c.atoms, c.atoms.intern ("end"));
+                    VM.call_value (c, end_fn, r, new JSValue[0]);
+                }
+                return r;
+            });
+            register_builtin (ctx, "http", http_obj);
+            register_builtin (ctx, "https", http_obj);
         }
     }
 }

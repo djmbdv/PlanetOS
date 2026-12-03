@@ -276,3 +276,29 @@ private uint8 __planc_rt_ascii_lower (uint8 c) {
         }
         return neg ? -acc : acc;
     }
+
+    public string __planc_str_replace (in string? s, in string? old_str, in string? new_str) {
+        if (s == null) return "";
+        string src = (!) s;
+        if (old_str == null || ((!) old_str).length == 0) return src;
+        string needle = (!) old_str;
+        string rep = (new_str != null) ? (!) new_str : "";
+        if (src.length == 0 || needle == rep) return src;
+        int first = __planc_str_index_of (src, needle, 0);
+        if (first < 0) return src;
+        string acc = "";
+        if (first > 0) acc = acc + src.substring (0, first);
+        acc = acc + rep;
+        int pos = first + needle.length;
+        while (pos < src.length) {
+            int idx = __planc_str_index_of (src, needle, pos);
+            if (idx < 0) {
+                acc = acc + src.substring (pos);
+                break;
+            }
+            if (idx > pos) acc = acc + src.substring (pos, idx - pos);
+            acc = acc + rep;
+            pos = idx + needle.length;
+        }
+        return acc;
+    }

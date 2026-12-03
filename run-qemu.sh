@@ -87,7 +87,7 @@ CAIRO_SRCS=("$ROOT/stdlib/cairo/surface.vala" "$ROOT/stdlib/cairo/context.vala")
 GDK_SRCS=("$ROOT/stdlib/gdk/rgba.vala" "$ROOT/stdlib/gdk/event.vala" "$ROOT/stdlib/gdk/window.vala" "$ROOT/stdlib/gdk/clipboard.vala" "$ROOT/stdlib/gdk/display.vala")
 GSK_SRCS=("$ROOT/stdlib/gsk/path.vala" "$ROOT/stdlib/gsk/types.vala" "$ROOT/stdlib/gsk/nodes.vala" "$ROOT/stdlib/gsk/renderer.vala")
 GTK_SRCS=("$ROOT/stdlib/gtk/style.plan" "$ROOT/stdlib/gtk/text.vala" "$ROOT/stdlib/gtk/widget.vala" "$ROOT/stdlib/gtk/widgets.vala" "$ROOT/stdlib/gtk/container.vala" "$ROOT/stdlib/gtk/scrolled.vala" "$ROOT/stdlib/gtk/listview.vala" "$ROOT/stdlib/gtk/image.vala" "$ROOT/stdlib/gtk/layout.plan" "$ROOT/stdlib/gtk/textview.plan" "$ROOT/stdlib/gtk/popup.plan" "$ROOT/stdlib/gtk/window.vala")
-SOUP_SRCS=("$ROOT/stdlib/soup/status.plan" "$ROOT/stdlib/soup/headers.plan" "$ROOT/stdlib/soup/http1.plan" "$ROOT/stdlib/soup/session.plan")
+SOUP_SRCS=("$ROOT/stdlib/soup/status.plan" "$ROOT/stdlib/soup/headers.plan" "$ROOT/stdlib/soup/http1.plan" "$ROOT/stdlib/soup/h2.plan" "$ROOT/stdlib/soup/session.plan")
 PJS_SRCS=("$ROOT/ports/pjs/value.plan" "$ROOT/ports/pjs/atom.plan" "$ROOT/ports/pjs/object.plan" "$ROOT/ports/pjs/lexer.plan" "$ROOT/ports/pjs/bytecode.plan" "$ROOT/ports/pjs/vm.plan" "$ROOT/ports/pjs/compiler.plan" "$ROOT/ports/pjs/builtins.plan" "$ROOT/ports/pjs/node_ext.plan" "$ROOT/ports/pjs/engine.plan")
 COMPOSITOR_SRCS=("$ROOT/tools/c2plan_rt.plan" "$ROOT/stdlib/gdk/stb_image.vala" "$ROOT/user/compositor/apps.plan" "$ROOT/user/compositor/win.plan" "$ROOT/user/compositor/wm.plan" "$ROOT/user/compositor/main.plan")
 
@@ -212,7 +212,7 @@ run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio --import-lib
 mkdir -p "$LIBDIR/soup"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio --format=dlib --image-base="$BASE_soup" "${SOUP_SRCS[@]}" -o "$LIBDIR/soup/soup.dlib"
 mkdir -p "$LIBDIR/pjs"
-run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio --format=dlib --image-base="$BASE_pjs" "${PJS_SRCS[@]}" -o "$LIBDIR/pjs/pjs.dlib"
+run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio --import-lib=soup --format=dlib --image-base="$BASE_pjs" "${PJS_SRCS[@]}" -o "$LIBDIR/pjs/pjs.dlib"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=spirv --import-lib=venus --import-lib=cairo --import-lib=gdk --import-lib=gsk "$ROOT/user/vk_demo.vala" -o "$OUT/vk_demo.elf"
 wait_wave
 

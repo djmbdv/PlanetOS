@@ -9331,6 +9331,11 @@ namespace Planc {
                     ret_t = ValaType.STRING;
                     return true;
                 }
+                if (mc.method_name == "replace") {
+                    kind = "str_replace";
+                    ret_t = ValaType.STRING;
+                    return true;
+                }
                 if (mc.method_name == "char_count") {
                     kind = "str_char_count";
                     ret_t = ValaType.INT;
@@ -10608,6 +10613,17 @@ namespace Planc {
                 if (mc.args.length != 0)
                     throw new SemanticError.WRONG_ARG_COUNT (
                         @"strip expects 0 argument(s), got $(mc.args.length) at $(mc.line):$(mc.column)");
+            } else if (kind == "str_replace") {
+                if (mc.args.length != 2)
+                    throw new SemanticError.WRONG_ARG_COUNT (
+                        @"replace expects 2 argument(s), got $(mc.args.length) at $(mc.line):$(mc.column)");
+                for (int i = 0; i < 2; i++) {
+                    string an = "";
+                    var at = expr_type_full (mc.args[i], out an);
+                    if (!type_compatible (ValaType.STRING, "", at, an))
+                        throw new SemanticError.TYPE_MISMATCH (
+                            @"replace() argument $(i + 1) must be string at $(mc.line):$(mc.column)");
+                }
             } else if (kind == "str_has_prefix" || kind == "str_has_suffix" || kind == "str_ascii_casecmp") {
                 if (mc.args.length != 1)
                     throw new SemanticError.WRONG_ARG_COUNT (
@@ -18760,6 +18776,36 @@ namespace Planc {
                 need_str_slice = true;
                 need_str_strip = true;
                 call_aligned ("__planc_str_strip");
+                if (program_uses_heap && mc.ref_temp_slot >= 0)
+                    emitter.store_local (mc.ref_temp_slot);
+                return;
+            }
+            if (kind == "str_replace") {
+                if (mc.target == null)
+                    throw new SemanticError.TYPE_MISMATCH (
+                        @"'replace()' requires a string receiver at $(mc.line):$(mc.column)");
+                string sn = "";
+                expr_type_full (mc.target, out sn);
+                gen_expr (mc.target);
+                emit_null_check_if_nullable (ValaType.STRING, sn);
+                emitter.push_rax ();
+                push_depth++;
+                string a0n = "";
+                expr_type_full (mc.args[0], out a0n);
+                gen_expr (mc.args[0]);
+                emit_null_check_if_nullable (ValaType.STRING, a0n);
+                emitter.push_rax ();
+                push_depth++;
+                string a1n = "";
+                expr_type_full (mc.args[1], out a1n);
+                gen_expr (mc.args[1]);
+                emit_null_check_if_nullable (ValaType.STRING, a1n);
+                emitter.mov_rdx_rax ();
+                emitter.pop_reg (Reg.RSI);
+                push_depth--;
+                emitter.pop_reg (Reg.RDI);
+                push_depth--;
+                call_aligned ("__planc_str_replace");
                 if (program_uses_heap && mc.ref_temp_slot >= 0)
                     emitter.store_local (mc.ref_temp_slot);
                 return;

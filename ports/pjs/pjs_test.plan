@@ -1,6 +1,7 @@
 // pjs-test — Regression, Test262, and Node-compat test runner powered by pjs.dlib
 
 using GLib;
+using Gio;
 using PJS;
 
 namespace PJSTest {
@@ -87,6 +88,76 @@ namespace PJSTest {
             passed++;
         } else {
             print (@"FAIL [node_esm_import]: got '$(s3)', expected 'z'\n");
+            failed++;
+        }
+
+        // Test 4: Soup-backed fetch() and node:http.get() over loopback
+        try {
+            var lis = new SocketListener ();
+            uint16 port = lis.add_any_inet_port ();
+            var srv = new Thread ("pjs_http_srv", () => {
+                int served = 0;
+                int tries = 0;
+                while (served < 2 && tries < 400) {
+                    tries++;
+                    SocketConnection? st = null;
+                    try {
+                        Object? o = null;
+                        st = lis.accept (out o);
+                    } catch (IOError e) {
+                        Sys.sleep_ms (5);
+                        continue;
+                    }
+                    if (st == null) { Sys.sleep_ms (5); continue; }
+                    try {
+                        var ins = ((!) st).get_input_stream ();
+                        var buf = new uint8[512];
+                        for (int rt = 0; rt < 50; rt++) {
+                            if (ins.read (buf) > 0) break;
+                            Sys.sleep_ms (2);
+                        }
+                        string resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 14\r\n\r\n{\"hello\":true}";
+                        var rb = new uint8[resp.length];
+                        for (int i = 0; i < resp.length; i++) rb[i] = resp[i];
+                        int w = 0;
+                        var outs = ((!) st).get_output_stream ();
+                        outs.write_all (rb, out w);
+                        outs.flush ();
+                        Sys.sleep_ms (10);
+                        ((!) st).close ();
+                        served++;
+                    } catch (IOError e) {}
+                }
+                return null;
+            });
+
+            string js_src = """
+                const http = require('node:http');
+                globalThis.__http_out = '';
+                http.get('http://127.0.0.1:__PORT__/api', res => {
+                    let body = '';
+                    res.on('data', c => { body += c; });
+                    res.on('end', () => { __http_out = res.statusCode + ':' + body; });
+                });
+                globalThis.__fetch_out = '';
+                fetch('http://127.0.0.1:__PORT__/api').then(r => r.json().then(j => {
+                    __fetch_out = r.ok + ':' + r.status + ':' + j.hello;
+                }));
+            """.replace ("__PORT__", port.to_string ());
+            eng.eval (js_src);
+            srv.join ();
+            var r4 = eng.eval ("__http_out + '|' + __fetch_out");
+            string s4 = r4.is_exception () ? ("EXC:" + eng.ctx.current_exception.to_js_string ()) : r4.to_js_string ();
+            string e4 = "200:{\"hello\":true}|true:200:true";
+            if (s4 == e4) {
+                print ("PASS [node_fetch_and_http]\n");
+                passed++;
+            } else {
+                print (@"FAIL [node_fetch_and_http]: got '$(s4)', expected '$(e4)'\n");
+                failed++;
+            }
+        } catch (IOError e) {
+            print (@"FAIL [node_fetch_and_http]: $(e.message)\n");
             failed++;
         }
 

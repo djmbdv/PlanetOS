@@ -90,7 +90,9 @@ namespace Soup {
                 var stream = client.connect_to_host (host, (uint16) port, cancellable);
                 if (stream == null) throw new IOError.FAILED (@"Failed to connect to $(host):$(port)");
 
-                var proto = new Http1Connection ();
+                HttpProtocol proto = (msg.http_version == HttpVersion.HTTP_2_0)
+                    ? (HttpProtocol) new H2Connection ()
+                    : (HttpProtocol) new Http1Connection ();
                 proto.send_request (step_msg, host_hdr, path_query);
                 uint8[] out_bytes = proto.data_to_send ();
                 if (out_bytes.length > 0) {
@@ -119,6 +121,12 @@ namespace Soup {
                     var chunk = new uint8[nr];
                     for (int i = 0; i < nr; i++) chunk[i] = rbuf[i];
                     proto.receive_data (chunk);
+                    uint8[] ack_bytes = proto.data_to_send ();
+                    if (ack_bytes.length > 0) {
+                        int aw = 0;
+                        ((!) stream).get_output_stream ().write_all (ack_bytes, out aw, cancellable);
+                        ((!) stream).get_output_stream ().flush (cancellable);
+                    }
                 }
                 ((!) stream).close (cancellable);
 

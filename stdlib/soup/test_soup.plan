@@ -162,6 +162,48 @@ namespace SoupTest {
             failed++;
         }
 
+        // 5. Sans-I/O HTTP/2 (H2Connection + HPACK + SETTINGS ACK + HEADERS + DATA)
+        try {
+            var h2 = new H2Connection ();
+            var m2 = new Message ("GET", "http://example.com/h2");
+            h2.send_request (m2, "example.com", "/h2");
+            uint8[] c_out = h2.data_to_send ();
+            string c_pref = bytes_to_str (c_out).substring (0, 24);
+
+            // Build server frames: SETTINGS + HEADERS(:status 200 + x-proto: h2) + DATA("H2 OK", END_STREAM)
+            var srv_bytes = new ByteArray.sized (128);
+            H2Connection.write_frame_to (srv_bytes, H2FrameType.SETTINGS, H2Flags.NONE, 0, new uint8[0]);
+            var hblk = new ByteArray.sized (64);
+            HpackCodec.encode_header (hblk, ":status", "200");
+            HpackCodec.encode_header (hblk, "x-proto", "h2");
+            var hpay = new uint8[hblk.len];
+            for (int i = 0; i < (int) hblk.len; i++) hpay[i] = hblk.data[i];
+            H2Connection.write_frame_to (srv_bytes, H2FrameType.HEADERS, H2Flags.END_HEADERS, 1, hpay);
+            string h2_body = "H2 OK";
+            var dpay = new uint8[h2_body.length];
+            for (int i = 0; i < h2_body.length; i++) dpay[i] = h2_body[i];
+            H2Connection.write_frame_to (srv_bytes, H2FrameType.DATA, H2Flags.END_STREAM, 1, dpay);
+
+            var sb_arr = new uint8[srv_bytes.len];
+            for (int i = 0; i < (int) srv_bytes.len; i++) sb_arr[i] = srv_bytes.data[i];
+            h2.receive_data (sb_arr);
+            uint8[] ack_out = h2.data_to_send ();
+            string h2_res = bytes_to_str (h2.get_response_body ().get_data ());
+
+            if (c_pref == "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" && ack_out.length >= 9
+                && h2.is_response_complete () && h2.get_status_code () == 200
+                && h2.get_response_headers ().get_one ("x-proto") == "h2" && h2_res == "H2 OK") {
+                print ("PASS [soup_h2_sans_io_hpack]\n");
+                passed++;
+            } else {
+                print (@"FAIL [soup_h2_sans_io_hpack]: st=$(h2.get_status_code ()) body='$(h2_res)'\n");
+                failed++;
+            }
+        } catch (IOError e) {
+            print (@"FAIL [soup_h2_sans_io_hpack]: $(e.message)\n");
+            failed++;
+        }
+
         print (@"Soup Test Suite: $(passed) passed, $(failed) failed\n");
         if (failed == 0) {
             print ("ALL SOUP TESTS PASSED\n");

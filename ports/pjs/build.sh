@@ -13,7 +13,7 @@ mkdir -p "$LIBDIR/pjs"
 
 eval "$(python3 "$ROOT/tools/dlib_layout.py" plan "$LIBDIR" --shell)"
 
-"$PLANC" -O2 --target=planetos "--library-dir=$LIBDIR" --import-lib=gio --format=dlib --image-base="$BASE_pjs" \
+"$PLANC" -O2 --target=planetos "--library-dir=$LIBDIR" --import-lib=gio --import-lib=soup --format=dlib --image-base="$BASE_pjs" \
     "$PORT/value.plan" \
     "$PORT/atom.plan" \
     "$PORT/object.plan" \
@@ -26,11 +26,11 @@ eval "$(python3 "$ROOT/tools/dlib_layout.py" plan "$LIBDIR" --shell)"
     "$PORT/engine.plan" \
     -o "$LIBDIR/pjs/pjs.dlib" "$@"
 
-"$PLANC" -O2 --target=planetos "--library-dir=$LIBDIR" --import-lib=pjs \
+"$PLANC" -O2 --target=planetos "--library-dir=$LIBDIR" --import-lib=gio --import-lib=soup --import-lib=pjs \
     "$PORT/pjs_run.plan" \
     -o "$OUT/pjs-run.elf" "$@"
 
-"$PLANC" -O2 --target=planetos "--library-dir=$LIBDIR" --import-lib=pjs \
+"$PLANC" -O2 --target=planetos "--library-dir=$LIBDIR" --import-lib=gio --import-lib=soup --import-lib=pjs \
     "$PORT/tests.plan" \
     "$PORT/test262.plan" \
     "$PORT/pjs_test.plan" \

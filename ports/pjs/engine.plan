@@ -24,6 +24,10 @@ namespace PJS {
             }
         }
 
+        public int64 step_jobs () {
+            return ctx.step_jobs ();
+        }
+
         public void register_module (string name, JSObject exports) {
             if (node_enabled) {
                 NodeExt.register_builtin (ctx, name, exports);
