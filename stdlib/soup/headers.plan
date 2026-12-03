@@ -1,0 +1,119 @@
+// PlanetOS libsoup — MessageHeaders and Message
+
+using GLib;
+
+namespace Soup {
+
+    public class HeaderEntry : Object {
+        public string name;
+        public string lower_name;
+        public string value;
+
+        public HeaderEntry (string name, string value) {
+            this.name = name;
+            this.lower_name = CookieJar.ascii_lower (name);
+            this.value = value;
+        }
+    }
+
+    public class MessageHeaders : Object {
+        private GenericArray<HeaderEntry> entries;
+
+        public MessageHeaders () {
+            entries = new GenericArray<HeaderEntry> ();
+        }
+
+        public void append (string name, string value) {
+            entries.add (new HeaderEntry (name, value));
+        }
+
+        public void replace (string name, string value) {
+            remove (name);
+            append (name, value);
+        }
+
+        public void remove (string name) {
+            string ln = CookieJar.ascii_lower (name);
+            for (int i = entries.length - 1; i >= 0; i--) {
+                if (entries[i].lower_name == ln) {
+                    entries.remove_index (i);
+                }
+            }
+        }
+
+        public void clear () {
+            entries = new GenericArray<HeaderEntry> ();
+        }
+
+        public string? get_one (string name) {
+            string ln = CookieJar.ascii_lower (name);
+            for (int i = 0; i < entries.length; i++) {
+                if (entries[i].lower_name == ln) return entries[i].value;
+            }
+            return null;
+        }
+
+        public string[] get_all (string name) {
+            string ln = CookieJar.ascii_lower (name);
+            var list = new GenericArray<string> ();
+            for (int i = 0; i < entries.length; i++) {
+                if (entries[i].lower_name == ln) list.add (entries[i].value);
+            }
+            var res = new string[list.length];
+            for (int i = 0; i < list.length; i++) res[i] = list[i];
+            return res;
+        }
+
+        public int64 get_content_length () {
+            string? v = get_one ("content-length");
+            if (v == null) return -1;
+            return int64.parse (((!) v).strip ());
+        }
+
+        public string? get_content_type () {
+            string? v = get_one ("content-type");
+            if (v == null) return null;
+            string s = (!) v;
+            int semi = s.index_of_char (';');
+            if (semi >= 0) return s.substring (0, semi).strip ();
+            return s.strip ();
+        }
+
+        public int count () {
+            return entries.length;
+        }
+
+        public HeaderEntry get_entry (int index) {
+            return entries[index];
+        }
+    }
+
+    public class Message : Object {
+        public string method = "GET";
+        public string uri = "";
+        public uint status_code = 0;
+        public string reason_phrase = "";
+        public HttpVersion http_version = HttpVersion.HTTP_1_1;
+        public MessageHeaders request_headers;
+        public MessageHeaders response_headers;
+        public Bytes? request_body = null;
+        public Bytes? response_body = null;
+
+        public Message (string method, string uri) {
+            this.method = method;
+            this.uri = uri;
+            this.request_headers = new MessageHeaders ();
+            this.response_headers = new MessageHeaders ();
+        }
+
+        public void set_request_body_from_bytes (string? content_type, Bytes? bytes) {
+            request_body = bytes;
+            if (content_type != null) {
+                request_headers.replace ("Content-Type", (!) content_type);
+            }
+            if (bytes != null) {
+                request_headers.replace ("Content-Length", ((!) bytes).get_size ().to_string ());
+            }
+        }
+    }
+}

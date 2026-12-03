@@ -1,0 +1,172 @@
+// Test suite for Gio.ZlibDecompressor and Soup (Sans-I/O Http1Connection, CookieJar, Session)
+
+using GLib;
+using Gio;
+using Soup;
+
+namespace SoupTest {
+
+    // Gzip-compressed "Hello PlanetOS Soup!" (valid RFC 1952 fixed-Huffman/stored stream)
+    private static uint8[] make_gzip_hello () {
+        // Pre-compressed with Python gzip.compress(b"Hello PlanetOS Soup!", mtime=0)
+        return new uint8[] {
+            0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff,
+            0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0x57, 0x08, 0xc8, 0x49, 0xcc,
+            0x4b, 0x2d, 0xf1, 0x0f, 0x56, 0x08, 0xce, 0x2f, 0x2d, 0x50,
+            0x04, 0x00, 0x8a, 0xc3, 0x4b, 0x62, 0x14, 0x00, 0x00, 0x00
+        };
+    }
+
+    private static string bytes_to_str (uint8[] b) {
+        var sb = new StringBuilder ();
+        for (int i = 0; i < b.length; i++) sb.append_c ((char) b[i]);
+        return sb.str;
+    }
+
+    public static int main (string[] args) {
+        int passed = 0;
+        int failed = 0;
+
+        // 1. ZlibDecompressor (gzip)
+        try {
+            uint8[] gz = make_gzip_hello ();
+            uint8[] dec = ZlibDecompressor.decompress_all (gz, ZlibCompressorFormat.GZIP);
+            string s = bytes_to_str (dec);
+            if (s == "Hello PlanetOS Soup!") {
+                print ("PASS [zlib_gzip_decompress]\n");
+                passed++;
+            } else {
+                print (@"FAIL [zlib_gzip_decompress]: got '$(s)'\n");
+                failed++;
+            }
+        } catch (IOError e) {
+            print (@"FAIL [zlib_gzip_decompress]: $(e.message)\n");
+            failed++;
+        }
+
+        // 2. Sans-I/O Http1Connection (chunked response)
+        try {
+            var conn = new Http1Connection ();
+            var msg = new Message ("GET", "http://example.com/test");
+            conn.send_request (msg, "example.com", "/test");
+            uint8[] req = conn.data_to_send ();
+            string req_s = bytes_to_str (req);
+            string raw_resp = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nX-Test: yes\r\n\r\n5\r\nHello\r\n6\r\n World\r\n0\r\n\r\n";
+            var rb = new uint8[raw_resp.length];
+            for (int i = 0; i < raw_resp.length; i++) rb[i] = raw_resp[i];
+            conn.receive_data (rb);
+            string body_s = bytes_to_str (conn.get_response_body ().get_data ());
+            if (req_s.has_prefix ("GET /test HTTP/1.1\r\n") && conn.is_response_complete ()
+                && conn.get_status_code () == 200 && conn.get_response_headers ().get_one ("x-test") == "yes"
+                && body_s == "Hello World") {
+                print ("PASS [soup_http1_sans_io_chunked]\n");
+                passed++;
+            } else {
+                print (@"FAIL [soup_http1_sans_io_chunked]: body='$(body_s)' status=$(conn.get_status_code ())\n");
+                failed++;
+            }
+        } catch (IOError e) {
+            print (@"FAIL [soup_http1_sans_io_chunked]: $(e.message)\n");
+            failed++;
+        }
+
+        // 3. CookieJar
+        var jar = new CookieJar ();
+        jar.parse_set_cookie ("example.com", "/app", "sid=abc123; Path=/app; HttpOnly");
+        string ck_match = jar.get_cookies_header ("example.com", "/app/home", false);
+        string ck_miss = jar.get_cookies_header ("other.com", "/app/home", false);
+        if (ck_match == "sid=abc123" && ck_miss == "") {
+            print ("PASS [soup_cookie_jar]\n");
+            passed++;
+        } else {
+            print (@"FAIL [soup_cookie_jar]: match='$(ck_match)' miss='$(ck_miss)'\n");
+            failed++;
+        }
+
+        // 4. End-to-end Soup.Session over TCP loopback (302 redirect + Set-Cookie + gzip + chunked)
+        try {
+            var lis = new SocketListener ();
+            uint16 port = lis.add_any_inet_port ();
+            var srv = new Thread ("soup_srv", () => {
+                int served = 0;
+                int tries = 0;
+                while (served < 2 && tries < 400) {
+                    tries++;
+                    SocketConnection? st = null;
+                    try {
+                        Object? o = null;
+                        st = lis.accept (out o);
+                    } catch (IOError e) {
+                        Sys.sleep_ms (5);
+                        continue;
+                    }
+                    if (st == null) {
+                        Sys.sleep_ms (5);
+                        continue;
+                    }
+                    try {
+                        var ins = ((!) st).get_input_stream ();
+                        var buf = new uint8[1024];
+                        int nr = 0;
+                        for (int rt = 0; rt < 50; rt++) {
+                            nr = ins.read (buf);
+                            if (nr > 0) break;
+                            Sys.sleep_ms (2);
+                        }
+                        string rtxt = "";
+                        if (nr > 0) {
+                            var sb = new StringBuilder ();
+                            for (int i = 0; i < nr; i++) sb.append_c ((char) buf[i]);
+                            rtxt = sb.str;
+                        }
+                        var outs = ((!) st).get_output_stream ();
+                        if (rtxt.index_of ("GET /redir ") >= 0) {
+                            string r1 = "HTTP/1.1 302 Found\r\nLocation: /final\r\nSet-Cookie: tok=xyz; Path=/\r\nContent-Length: 0\r\n\r\n";
+                            var b1 = new uint8[r1.length];
+                            for (int i = 0; i < r1.length; i++) b1[i] = r1[i];
+                            int w1 = 0;
+                            outs.write_all (b1, out w1);
+                        } else {
+                            bool has_ck = rtxt.index_of ("Cookie: tok=xyz") >= 0;
+                            string h2 = @"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nX-Has-Cookie: $(has_ck ? "1" : "0")\r\nContent-Length: 40\r\n\r\n";
+                            uint8[] gz = SoupTest.make_gzip_hello ();
+                            var b2 = new uint8[h2.length + gz.length];
+                            for (int i = 0; i < h2.length; i++) b2[i] = h2[i];
+                            for (int i = 0; i < gz.length; i++) b2[h2.length + i] = gz[i];
+                            int w2 = 0;
+                            outs.write_all (b2, out w2);
+                        }
+                        outs.flush ();
+                        Sys.sleep_ms (10);
+                        ((!) st).close ();
+                        served++;
+                    } catch (IOError e) {}
+                }
+                return null;
+            });
+
+            var sess = new Soup.Session ();
+            var m = new Soup.Message ("GET", @"http://127.0.0.1:$(port)/redir");
+            var body = sess.send_and_read (m);
+            srv.join ();
+            string final_s = SoupTest.bytes_to_str (body.get_data ());
+            if (m.status_code == 200 && final_s == "Hello PlanetOS Soup!" && m.response_headers.get_one ("x-has-cookie") == "1") {
+                print ("PASS [soup_session_e2e_redirect_cookie_gzip]\n");
+                passed++;
+            } else {
+                print (@"FAIL [soup_session_e2e_redirect_cookie_gzip]: status=$(m.status_code) body='$(final_s)'\n");
+                failed++;
+            }
+        } catch (IOError e) {
+            print (@"FAIL [soup_session_e2e_redirect_cookie_gzip]: $(e.message)\n");
+            failed++;
+        }
+
+        print (@"Soup Test Suite: $(passed) passed, $(failed) failed\n");
+        if (failed == 0) {
+            print ("ALL SOUP TESTS PASSED\n");
+            return 0;
+        }
+        return 1;
+    }
+}

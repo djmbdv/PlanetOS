@@ -1,0 +1,165 @@
+// PlanetOS libsoup — Session (HTTP/HTTPS transport, redirects, cookies, gzip/deflate)
+
+using GLib;
+using Gio;
+
+namespace Soup {
+
+    public class Session : Object {
+        public string user_agent = "PlanetOS-Soup/1.0";
+        public int max_redirects = 10;
+        public CookieJar cookie_jar;
+
+        public Session () {
+            cookie_jar = new CookieJar ();
+        }
+
+        private static bool parse_url (string raw, out string scheme, out string host, out int port, out string path_query) {
+            scheme = "http";
+            host = "";
+            port = 80;
+            path_query = "/";
+
+            int sc = raw.index_of ("://");
+            if (sc <= 0) return false;
+            scheme = CookieJar.ascii_lower (raw.substring (0, sc));
+            if (scheme != "http" && scheme != "https") return false;
+            int default_port = (scheme == "https") ? 443 : 80;
+            port = default_port;
+
+            string rest = raw.substring (sc + 3);
+            int slash = rest.index_of_char ('/');
+            string authority = (slash >= 0) ? rest.substring (0, slash) : rest;
+            path_query = (slash >= 0) ? rest.substring (slash) : "/";
+            if (path_query.length == 0) path_query = "/";
+
+            int colon = authority.index_of_char (':');
+            if (colon >= 0) {
+                host = authority.substring (0, colon);
+                port = int.parse (authority.substring (colon + 1));
+                if (port <= 0) port = default_port;
+            } else {
+                host = authority;
+            }
+            return host.length > 0;
+        }
+
+        private static string resolve_redirect (string base_url, string loc) {
+            if (loc.index_of ("://") > 0) return loc;
+            string sch, host, pq;
+            int port;
+            if (!parse_url (base_url, out sch, out host, out port, out pq)) return loc;
+            int def_p = (sch == "https") ? 443 : 80;
+            string auth = (port == def_p) ? host : @"$(host):$(port)";
+            if (loc.has_prefix ("/")) {
+                return @"$(sch)://$(auth)$(loc)";
+            }
+            return @"$(sch)://$(auth)/$(loc)";
+        }
+
+        public Bytes send_and_read (Message msg, Cancellable? cancellable = null) throws IOError {
+            string cur_url = msg.uri;
+            string cur_method = msg.method;
+
+            for (int redir = 0; redir <= max_redirects; redir++) {
+                string scheme, host, path_query;
+                int port;
+                if (!parse_url (cur_url, out scheme, out host, out port, out path_query)) {
+                    throw new IOError.INVALID_ARGUMENT (@"Invalid HTTP URL: $(cur_url)");
+                }
+                bool is_https = (scheme == "https");
+                int def_port = is_https ? 443 : 80;
+                string host_hdr = (port == def_port) ? host : @"$(host):$(port)";
+
+                var step_msg = new Message (cur_method, cur_url);
+                for (int i = 0; i < msg.request_headers.count (); i++) {
+                    var e = msg.request_headers.get_entry (i);
+                    step_msg.request_headers.append (e.name, e.value);
+                }
+                if (step_msg.request_headers.get_one ("user-agent") == null && user_agent.length > 0) {
+                    step_msg.request_headers.replace ("User-Agent", user_agent);
+                }
+                string ck = cookie_jar.get_cookies_header (host, path_query, is_https);
+                if (ck.length > 0 && step_msg.request_headers.get_one ("cookie") == null) {
+                    step_msg.request_headers.replace ("Cookie", ck);
+                }
+                step_msg.request_body = msg.request_body;
+
+                var client = new SocketClient ();
+                client.tls = is_https;
+                var stream = client.connect_to_host (host, (uint16) port, cancellable);
+                if (stream == null) throw new IOError.FAILED (@"Failed to connect to $(host):$(port)");
+
+                var proto = new Http1Connection ();
+                proto.send_request (step_msg, host_hdr, path_query);
+                uint8[] out_bytes = proto.data_to_send ();
+                if (out_bytes.length > 0) {
+                    int wrote = 0;
+                    ((!) stream).get_output_stream ().write_all (out_bytes, out wrote, cancellable);
+                    ((!) stream).get_output_stream ().flush (cancellable);
+                }
+
+                var ins = ((!) stream).get_input_stream ();
+                var rbuf = new uint8[4096];
+                int idle_tries = 0;
+                while (!proto.is_response_complete ()) {
+                    int nr = ins.read (rbuf, cancellable);
+                    if (nr < 0) {
+                        proto.handle_eof ();
+                        break;
+                    }
+                    if (nr == 0) {
+                        if (++idle_tries > 400) {
+                            throw new IOError.TIMED_OUT ("HTTP read timeout");
+                        }
+                        Sys.sleep_ms (5);
+                        continue;
+                    }
+                    idle_tries = 0;
+                    var chunk = new uint8[nr];
+                    for (int i = 0; i < nr; i++) chunk[i] = rbuf[i];
+                    proto.receive_data (chunk);
+                }
+                ((!) stream).close (cancellable);
+
+                msg.status_code = proto.get_status_code ();
+                msg.reason_phrase = proto.get_reason_phrase ();
+                msg.response_headers = proto.get_response_headers ();
+
+                string[] set_cks = msg.response_headers.get_all ("set-cookie");
+                for (int i = 0; i < set_cks.length; i++) {
+                    cookie_jar.parse_set_cookie (host, path_query, set_cks[i]);
+                }
+
+                if ((msg.status_code == 301 || msg.status_code == 302 || msg.status_code == 303
+                     || msg.status_code == 307 || msg.status_code == 308) && redir < max_redirects) {
+                    string? loc = msg.response_headers.get_one ("location");
+                    if (loc != null && ((!) loc).length > 0) {
+                        cur_url = resolve_redirect (cur_url, (!) loc);
+                        if (msg.status_code == 303 || ((msg.status_code == 301 || msg.status_code == 302) && CookieJar.ascii_lower (cur_method) == "post")) {
+                            cur_method = "GET";
+                            msg.request_body = null;
+                        }
+                        continue;
+                    }
+                }
+
+                var raw_body = proto.get_response_body ();
+                string? ce = msg.response_headers.get_one ("content-encoding");
+                if (ce != null) {
+                    string cel = CookieJar.ascii_lower (((!) ce).strip ());
+                    if (cel == "gzip") {
+                        uint8[] dec = ZlibDecompressor.decompress_all (raw_body.get_data (), ZlibCompressorFormat.GZIP);
+                        raw_body = new Bytes.take (dec);
+                    } else if (cel == "deflate") {
+                        uint8[] dec = ZlibDecompressor.decompress_all (raw_body.get_data (), ZlibCompressorFormat.ZLIB);
+                        raw_body = new Bytes.take (dec);
+                    }
+                }
+                msg.response_body = raw_body;
+                return raw_body;
+            }
+            throw new IOError.FAILED ("Too many HTTP redirects");
+        }
+    }
+}

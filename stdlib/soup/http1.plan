@@ -1,0 +1,266 @@
+// PlanetOS libsoup — Sans-I/O Protocol Abstraction + HTTP/1.1 State Machine
+// Inspired by python-hyper/h2: pure byte-in / byte-out state machine,
+// allowing Http1Connection, future H2Connection (HTTP/2), and H3Connection (HTTP/3 / QUIC)
+// to share the same Soup.Session transport & redirect/cookie/decompression pipeline.
+
+using GLib;
+using Gio;
+
+namespace Soup {
+
+    public interface HttpProtocol : Object {
+        public abstract void send_request (Message msg, string host_header, string path_query) throws IOError;
+        public abstract uint8[] data_to_send ();
+        public abstract void receive_data (uint8[] data) throws IOError;
+        public abstract void handle_eof () throws IOError;
+        public abstract bool is_response_complete ();
+        public abstract uint get_status_code ();
+        public abstract string get_reason_phrase ();
+        public abstract MessageHeaders get_response_headers ();
+        public abstract Bytes get_response_body ();
+    }
+
+    public class Http1Connection : Object, HttpProtocol {
+        private ByteArray out_buf;
+        private ByteArray in_buf;
+        private int in_pos = 0;
+
+        private bool headers_done = false;
+        private bool complete = false;
+        private bool is_head = false;
+        private bool is_chunked = false;
+        private int64 content_length = -1;
+
+        private int chunk_rem = 0;
+        private bool chunk_need_crlf = false;
+
+        private uint status_code = 0;
+        private string reason_phrase = "";
+        private MessageHeaders resp_headers;
+        private ByteArray body_buf;
+
+        public Http1Connection () {
+            out_buf = new ByteArray.sized (512);
+            in_buf = new ByteArray.sized (4096);
+            resp_headers = new MessageHeaders ();
+            body_buf = new ByteArray.sized (1024);
+        }
+
+        public void send_request (Message msg, string host_header, string path_query) throws IOError {
+            is_head = (CookieJar.ascii_lower (msg.method) == "head");
+            var sb = new StringBuilder ();
+            sb.append (msg.method);
+            sb.append_c (' ');
+            sb.append (path_query.length > 0 ? path_query : "/");
+            sb.append (" HTTP/1.1\r\n");
+
+            if (msg.request_headers.get_one ("host") == null) {
+                sb.append ("Host: ");
+                sb.append (host_header);
+                sb.append ("\r\n");
+            }
+            if (msg.request_headers.get_one ("connection") == null) {
+                sb.append ("Connection: close\r\n");
+            }
+            if (msg.request_headers.get_one ("accept-encoding") == null) {
+                sb.append ("Accept-Encoding: gzip, deflate\r\n");
+            }
+            int hc = msg.request_headers.count ();
+            for (int i = 0; i < hc; i++) {
+                var e = msg.request_headers.get_entry (i);
+                sb.append (e.name);
+                sb.append (": ");
+                sb.append (e.value);
+                sb.append ("\r\n");
+            }
+            sb.append ("\r\n");
+
+            string hdr = sb.str;
+            for (int i = 0; i < hdr.length; i++) out_buf.append_byte (hdr[i]);
+            if (msg.request_body != null) {
+                uint8[] b = ((!) msg.request_body).get_data ();
+                for (int i = 0; i < b.length; i++) out_buf.append_byte (b[i]);
+            }
+        }
+
+        public uint8[] data_to_send () {
+            var res = new uint8[out_buf.len];
+            for (int i = 0; i < (int) out_buf.len; i++) res[i] = out_buf.data[i];
+            out_buf = new ByteArray.sized (64);
+            return res;
+        }
+
+        public void receive_data (uint8[] data) throws IOError {
+            for (int i = 0; i < data.length; i++) in_buf.append_byte (data[i]);
+            process_input ();
+        }
+
+        public void handle_eof () throws IOError {
+            if (!headers_done) {
+                throw new IOError.INVALID_DATA ("Unexpected EOF before HTTP headers");
+            }
+            if (!complete) {
+                if (!is_chunked && content_length < 0) {
+                    complete = true;
+                } else {
+                    throw new IOError.INVALID_DATA ("Unexpected EOF in HTTP body");
+                }
+            }
+        }
+
+        private void process_input () throws IOError {
+            if (!headers_done) {
+                int hdr_end = find_crlfcrlf ();
+                if (hdr_end < 0) return;
+                parse_headers (hdr_end);
+                in_pos = hdr_end + 4;
+                headers_done = true;
+
+                if (is_head || status_code == 204 || status_code == 304) {
+                    complete = true;
+                    return;
+                }
+                string? te = resp_headers.get_one ("transfer-encoding");
+                if (te != null && CookieJar.ascii_lower ((!) te).index_of ("chunked") >= 0) {
+                    is_chunked = true;
+                } else {
+                    content_length = resp_headers.get_content_length ();
+                    if (content_length == 0) {
+                        complete = true;
+                        return;
+                    }
+                }
+            }
+
+            if (complete) return;
+
+            if (is_chunked) {
+                process_chunks ();
+            } else if (content_length > 0) {
+                int avail = (int) in_buf.len - in_pos;
+                int64 need = content_length - (int64) body_buf.len;
+                int take = (avail < (int) need) ? avail : (int) need;
+                for (int i = 0; i < take; i++) body_buf.append_byte (in_buf.data[in_pos++]);
+                if ((int64) body_buf.len >= content_length) complete = true;
+            } else {
+                while (in_pos < (int) in_buf.len) {
+                    body_buf.append_byte (in_buf.data[in_pos++]);
+                }
+            }
+        }
+
+        private int find_crlfcrlf () {
+            int n = (int) in_buf.len;
+            for (int i = in_pos; i + 3 < n; i++) {
+                if (in_buf.data[i] == '\r' && in_buf.data[i + 1] == '\n'
+                    && in_buf.data[i + 2] == '\r' && in_buf.data[i + 3] == '\n') {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        private int find_crlf (int from) {
+            int n = (int) in_buf.len;
+            for (int i = from; i + 1 < n; i++) {
+                if (in_buf.data[i] == '\r' && in_buf.data[i + 1] == '\n') return i;
+            }
+            return -1;
+        }
+
+        private string slice_str (int from, int to) {
+            var sb = new StringBuilder ();
+            for (int i = from; i < to; i++) sb.append_c ((char) in_buf.data[i]);
+            return sb.str;
+        }
+
+        private void parse_headers (int hdr_end) throws IOError {
+            int line_end = find_crlf (in_pos);
+            if (line_end < 0 || line_end > hdr_end) line_end = hdr_end;
+            string status_line = slice_str (in_pos, line_end);
+            int sp1 = status_line.index_of_char (' ');
+            if (sp1 < 0) throw new IOError.INVALID_DATA ("Invalid HTTP status line");
+            string rest = status_line.substring (sp1 + 1).strip ();
+            int sp2 = rest.index_of_char (' ');
+            if (sp2 >= 0) {
+                status_code = (uint) int.parse (rest.substring (0, sp2));
+                reason_phrase = rest.substring (sp2 + 1).strip ();
+            } else {
+                status_code = (uint) int.parse (rest);
+                reason_phrase = "";
+            }
+
+            int p = line_end + 2;
+            while (p < hdr_end) {
+                int nl = find_crlf (p);
+                if (nl < 0 || nl > hdr_end) nl = hdr_end;
+                string hline = slice_str (p, nl);
+                int colon = hline.index_of_char (':');
+                if (colon > 0) {
+                    string hname = hline.substring (0, colon).strip ();
+                    string hval = hline.substring (colon + 1).strip ();
+                    resp_headers.append (hname, hval);
+                }
+                p = nl + 2;
+            }
+        }
+
+        private void process_chunks () throws IOError {
+            while (!complete) {
+                if (chunk_need_crlf) {
+                    if (in_pos + 2 > (int) in_buf.len) return;
+                    in_pos += 2;
+                    chunk_need_crlf = false;
+                }
+                if (chunk_rem > 0) {
+                    int avail = (int) in_buf.len - in_pos;
+                    if (avail <= 0) return;
+                    int take = (avail < chunk_rem) ? avail : chunk_rem;
+                    for (int i = 0; i < take; i++) body_buf.append_byte (in_buf.data[in_pos++]);
+                    chunk_rem -= take;
+                    if (chunk_rem == 0) chunk_need_crlf = true;
+                    continue;
+                }
+                int nl = find_crlf (in_pos);
+                if (nl < 0) return;
+                string sz_line = slice_str (in_pos, nl);
+                in_pos = nl + 2;
+                int semi = sz_line.index_of_char (';');
+                if (semi >= 0) sz_line = sz_line.substring (0, semi);
+                sz_line = sz_line.strip ();
+                int sz = parse_hex_int (sz_line);
+                if (sz < 0) throw new IOError.INVALID_DATA ("Invalid chunk size");
+                if (sz == 0) {
+                    complete = true;
+                    return;
+                }
+                chunk_rem = sz;
+            }
+        }
+
+        private static int parse_hex_int (string s) {
+            if (s.length == 0) return -1;
+            int v = 0;
+            for (int i = 0; i < s.length; i++) {
+                uint8 c = s[i];
+                int d = -1;
+                if (c >= '0' && c <= '9') d = (int) (c - '0');
+                else if (c >= 'a' && c <= 'f') d = 10 + (int) (c - 'a');
+                else if (c >= 'A' && c <= 'F') d = 10 + (int) (c - 'A');
+                else return -1;
+                v = (v << 4) | d;
+            }
+            return v;
+        }
+
+        public bool is_response_complete () { return complete; }
+        public uint get_status_code () { return status_code; }
+        public string get_reason_phrase () { return reason_phrase; }
+        public MessageHeaders get_response_headers () { return resp_headers; }
+        public Bytes get_response_body () {
+            var arr = new uint8[body_buf.len];
+            for (int i = 0; i < (int) body_buf.len; i++) arr[i] = body_buf.data[i];
+            return new Bytes.take (arr);
+        }
+    }
+}
