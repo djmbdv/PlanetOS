@@ -1679,4 +1679,54 @@ namespace Gtk {
             return false;
         }
     }
+
+    public delegate void DrawingAreaDrawFunc (DrawingArea area, Context cr, int width, int height);
+
+    public class DrawingArea : Widget {
+        public int content_width = 0;
+        public int content_height = 0;
+        private DrawingAreaDrawFunc? draw_func = null;
+
+        public signal void pressed (int rx, int ry, int button);
+        public signal void scrolled (int rx, int ry, int dx, int dy);
+
+        public DrawingArea () {
+            hexpand = true;
+            vexpand = true;
+        }
+
+        public void set_content_width (int w) { content_width = w; }
+        public void set_content_height (int h) { content_height = h; }
+        public void set_draw_func (DrawingAreaDrawFunc fn) {
+            draw_func = fn;
+            damage_self ();
+        }
+        public int get_origin_x () { return x; }
+        public int get_origin_y () { return y; }
+
+        public override void measure (out int min_w, out int min_h) {
+            min_w = (content_width > 0) ? content_width : 100;
+            min_h = (content_height > 0) ? content_height : 100;
+        }
+
+        public override void draw (Context cr) {
+            if (!visible || width <= 0 || height <= 0) return;
+            if (draw_func != null) {
+                var fn = (!) draw_func;
+                fn (this, cr, width, height);
+            }
+        }
+
+        public override bool on_pointer_press (int mx, int my, int button) {
+            if (!visible || !sensitive || !contains (mx, my)) return false;
+            pressed (mx - x, my - y, button);
+            return true;
+        }
+
+        public override bool on_scroll (int mx, int my, int dx, int dy) {
+            if (!visible || !sensitive || !contains (mx, my)) return false;
+            scrolled (mx - x, my - y, dx, dy);
+            return true;
+        }
+    }
 }

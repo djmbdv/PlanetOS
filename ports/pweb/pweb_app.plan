@@ -1,0 +1,131 @@
+// pweb.elf — PlanetOS Web Browser (GTK + PWeb WebKit-style engine + PJS + Libsoup)
+
+using GLib;
+using Gio;
+using Cairo;
+using Gdk;
+using Gtk;
+using PWeb;
+
+namespace PWebApp {
+
+    private static string home_html () {
+        return """
+            <!DOCTYPE html>
+            <html>
+              <head>
+                <title>PlanetOS PWeb</title>
+                <style>
+                  body { background-color: #f4f6f9; padding: 18px; }
+                  .card { background-color: #ffffff; border-width: 1px; border-color: #d0d7de; padding: 16px; margin: 10px; }
+                  h1 { color: #0969da; }
+                  #status { color: #1a7f37; font-size: 18px; margin-top: 8px; }
+                  #btn { background-color: #0969da; color: #ffffff; padding: 8px; margin-top: 10px; width: 160px; }
+                </style>
+              </head>
+              <body>
+                <h1>PlanetOS PWeb Browser</h1>
+                <div class="card">
+                  <p>Powered by pweb.dlib + pjs.dlib (ES2020) + soup.dlib (HTTP/1.1 &amp; HTTP/2) + Cairo/Pango/GTK.</p>
+                  <p id="status">JS Ready (clicks: 0)</p>
+                  <div id="btn">Click JS Counter</div>
+                </div>
+                <script>
+                  let count = 0;
+                  let st = document.getElementById('status');
+                  let btn = document.getElementById('btn');
+                  btn.addEventListener('click', () => {
+                    count++;
+                    st.textContent = 'JS Interactive (clicks: ' + count + ')';
+                  });
+                </script>
+              </body>
+            </html>
+        """;
+    }
+
+    private static void navigate (WebView wv, Entry url_entry, GtkWindow win, DrawingArea canvas, string target_url) {
+        string u = target_url.strip ();
+        if (u.length == 0 || u == "about:home") {
+            wv.load_html (PWebApp.home_html (), "about:home");
+            url_entry.set_text ("about:home");
+        } else {
+            if (!u.has_prefix ("http://") && !u.has_prefix ("https://")) {
+                u = "http://" + u;
+            }
+            url_entry.set_text (u);
+            try {
+                wv.load_uri (u);
+            } catch (IOError e) {
+                wv.load_html (@"<html><title>Load Error</title><body><h1>Failed to load</h1><p>$(e.message)</p></body></html>", u);
+            }
+        }
+        wv.scroll_y = 0.0;
+        if (wv.title.length > 0) win.set_title (@"$(wv.title) - PWeb");
+        canvas.queue_draw ();
+    }
+
+    public static int main (string[] args) {
+        bool once = false;
+        string start_url = "about:home";
+        for (int i = 1; i < args.length; i++) {
+            if (args[i] == "--once") once = true;
+            else if (!args[i].has_prefix ("-")) start_url = args[i];
+        }
+
+        Gtk.init (args);
+        Gtk.load_ttf ("Tahoma.ttf");
+        TextHelper.load_mono_ttf ("Consolas-Regular.ttf");
+
+        var win = new GtkWindow (1024, 680);
+        win.set_title ("PlanetOS PWeb");
+
+        var wv = new WebView ();
+        var vbox = new Box (Orientation.VERTICAL, 6);
+        var toolbar = new Box (Orientation.HORIZONTAL, 6);
+        var url_entry = new Entry (start_url);
+        url_entry.hexpand = true;
+        var go_btn = new Button ("Go");
+        var home_btn = new Button ("Home");
+        var canvas = new DrawingArea ();
+        canvas.set_content_width (1000);
+        canvas.set_content_height (600);
+
+        go_btn.clicked.connect ((sender) => {
+            PWebApp.navigate (wv, url_entry, win, canvas, url_entry.get_text ());
+        });
+        url_entry.activate.connect ((sender) => {
+            PWebApp.navigate (wv, url_entry, win, canvas, url_entry.get_text ());
+        });
+        home_btn.clicked.connect ((sender) => {
+            PWebApp.navigate (wv, url_entry, win, canvas, "about:home");
+        });
+
+        canvas.set_draw_func ((area, cr, w, h) => {
+            wv.render_to_context (cr, area.get_origin_x (), area.get_origin_y (), w, h);
+        });
+        canvas.pressed.connect ((sender, rx, ry, btn) => {
+            if (wv.click_at ((double) rx, (double) ry)) {
+                url_entry.set_text (wv.current_url);
+                if (wv.title.length > 0) win.set_title (@"$(wv.title) - PWeb");
+                canvas.queue_draw ();
+            }
+        });
+        canvas.scrolled.connect ((sender, rx, ry, dx, dy) => {
+            wv.scroll_y -= (double) dy * 32.0;
+            if (wv.scroll_y < 0.0) wv.scroll_y = 0.0;
+            canvas.queue_draw ();
+        });
+
+        toolbar.pack_start (home_btn);
+        toolbar.pack_start (url_entry);
+        toolbar.pack_start (go_btn);
+        vbox.pack_start (toolbar);
+        vbox.pack_start (canvas);
+
+        PWebApp.navigate (wv, url_entry, win, canvas, start_url);
+        win.add (vbox);
+        win.run (once);
+        return 0;
+    }
+}

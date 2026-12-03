@@ -195,6 +195,17 @@ namespace PWeb {
             return surf;
         }
 
+        public void render_to_context (Cairo.Context cr, int ox, int oy, int width, int height) {
+            if (viewport_width != (double) width || viewport_height != (double) height) {
+                viewport_width = (double) width;
+                viewport_height = (double) height;
+                if (document != null) relayout ();
+            }
+            if (layout_root != null) {
+                Painter.paint ((!) layout_root, cr, (double) width, (double) height, scroll_y, (double) ox, (double) oy);
+            }
+        }
+
         public bool click_at (double x, double y) {
             if (layout_root == null) return false;
             var hit = LayoutEngine.hit_test ((!) layout_root, x, y + scroll_y);

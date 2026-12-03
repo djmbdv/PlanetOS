@@ -8,30 +8,32 @@ namespace PWeb {
 
     public class Painter : Object {
 
-        public static void paint (LayoutBox root, Cairo.Context cr, double width, double height, double scroll_y = 0.0) {
+        public static void paint (LayoutBox root, Cairo.Context cr, double width, double height,
+                                  double scroll_y = 0.0, double offset_x = 0.0, double offset_y = 0.0) {
             // White page background
             cr.set_source_rgba (1.0, 1.0, 1.0, 1.0);
-            cr.rectangle (0.0, 0.0, width, height);
+            cr.rectangle (offset_x, offset_y, width, height);
             cr.fill ();
-            paint_box (root, cr, scroll_y);
+            paint_box (root, cr, offset_x, offset_y - scroll_y);
         }
 
-        private static void paint_box (LayoutBox box, Cairo.Context cr, double scroll_y) {
-            double py = box.y - scroll_y;
+        private static void paint_box (LayoutBox box, Cairo.Context cr, double ox, double oy) {
+            double px = box.x + ox;
+            double py = box.y + oy;
             if (box.style != null) {
                 var st = (!) box.style;
                 if (!box.is_text) {
                     if (st.has_bg && box.width > 0.0 && box.height > 0.0) {
                         cr.set_source_rgba (st.background_color.red, st.background_color.green,
                                             st.background_color.blue, st.background_color.alpha);
-                        cr.rectangle (box.x, py, box.width, box.height);
+                        cr.rectangle (px, py, box.width, box.height);
                         cr.fill ();
                     }
                     if (st.border_width > 0.0 && box.width > 0.0 && box.height > 0.0) {
                         cr.set_source_rgba (st.border_color.red, st.border_color.green,
                                             st.border_color.blue, st.border_color.alpha);
                         cr.set_line_width (st.border_width);
-                        cr.rectangle (box.x, py, box.width, box.height);
+                        cr.rectangle (px, py, box.width, box.height);
                         cr.stroke ();
                     }
                 } else if (box.text.length > 0) {
@@ -43,11 +45,11 @@ namespace PWeb {
                     if (st.font_bold) fd.weight = Weight.BOLD;
                     lay.set_font_description (fd);
                     lay.set_text (box.text);
-                    Pango.show_layout_at (cr, lay, (int) box.x, (int) py);
+                    Pango.show_layout_at (cr, lay, (int) px, (int) py);
                 }
             }
             for (int i = 0; i < box.children.length; i++) {
-                paint_box (box.children[i], cr, scroll_y);
+                paint_box (box.children[i], cr, ox, oy);
             }
         }
     }

@@ -28,4 +28,9 @@ eval "$(python3 "$ROOT/tools/dlib_layout.py" plan "$LIBDIR" --shell)"
     "$PORT/pweb_test.plan" \
     -o "$OUT/pweb_test.elf" "$@"
 
-echo "Built $LIBDIR/pweb/pweb.dlib and $OUT/pweb_test.elf"
+"$PLANC" -O2 --target=planetos "--library-dir=$LIBDIR" \
+    --import-lib=gio --import-lib=soup --import-lib=cairo --import-lib=pango --import-lib=gdk --import-lib=spirv --import-lib=venus --import-lib=gsk --import-lib=gtk --import-lib=pjs --import-lib=pweb \
+    "$PORT/pweb_app.plan" \
+    -o "$OUT/pweb.elf" "$@"
+
+echo "Built $LIBDIR/pweb/pweb.dlib, $OUT/pweb_test.elf, and $OUT/pweb.elf"
