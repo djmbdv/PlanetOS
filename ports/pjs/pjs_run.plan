@@ -27,6 +27,39 @@ namespace PJSRun {
         print ("  -h, --help    Show this help\n");
     }
 
+    private static string? read_repl_line () {
+        var sb = new StringBuilder ();
+        while (true) {
+            int ch = Sys.read_key ();
+            if (ch == -2) {
+                if (sb.len == 0) return null;
+                print ("\n");
+                return sb.str;
+            }
+            if (ch < 0) {
+                Sys.yield_cpu ();
+                continue;
+            }
+            if (ch == '\r' || ch == '\n') {
+                print ("\n");
+                return sb.str;
+            }
+            if (ch == 8 || ch == 127) {
+                if (sb.len > 0) {
+                    sb.truncate (sb.len - 1);
+                    print ("\b \b");
+                }
+                continue;
+            }
+            if (ch >= 32 && ch < 127) {
+                sb.append_c ((char) ch);
+                var one = new uint8[1];
+                one[0] = (uint8) ch;
+                Sys.write (1, one, 1);
+            }
+        }
+    }
+
     public static int main (string[] args) {
         if (args.length >= 2 && (args[1] == "-v" || args[1] == "--version")) {
             print ("pjs-run v20.0.0-pjs (PlanetOS)\n");
@@ -42,7 +75,12 @@ namespace PJSRun {
 
         if (args.length >= 3 && (args[1] == "-e" || args[1] == "-p")) {
             bool do_print = (args[1] == "-p");
-            var res = eng.eval (args[2], "<eval>");
+            var code_sb = new StringBuilder ();
+            for (int i = 2; i < args.length; i++) {
+                if (i > 2) code_sb.append_c (' ');
+                code_sb.append (args[i]);
+            }
+            var res = eng.eval (code_sb.str, "<eval>");
             if (res.is_exception ()) {
                 print_error (eng.ctx);
                 return 1;
@@ -55,10 +93,9 @@ namespace PJSRun {
 
         if (args.length < 2 || args[1] == "--repl" || args[1] == "-i") {
             print ("PlanetOS Node-compatible PJS REPL — type '.exit' to quit\n");
-            var sin = get_stdin ();
             while (true) {
                 print ("js> ");
-                string? line = sin.read_line ();
+                string? line = read_repl_line ();
                 if (line == null) break;
                 string trimmed = ((!) line).strip ();
                 if (trimmed == "exit" || trimmed == ".exit") break;
