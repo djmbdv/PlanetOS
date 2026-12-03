@@ -6342,10 +6342,11 @@ namespace Planc {
                 if (vs.offset_expr != null)
                     prepare_expr ((Expr) vs.offset_expr, ref struct_temps, ref ref_temps);
                 var view_mark = locals.length;
+                next_var_slot++; // src_slot
+                var v_len_slot = vs.target_is_array ? next_var_slot++ : -1;
                 var v_slot = next_var_slot++;
                 if (vs.target_is_array) {
                     push_local (vs.var_name, ValaType.ARRAY, vs.target_type_name, v_slot, true);
-                    var v_len_slot = next_var_slot++;
                     int view_idx = lookup (vs.var_name);
                     if (view_idx >= 0) {
                         local_view_len_slots[view_idx] = v_len_slot;
@@ -9444,6 +9445,12 @@ namespace Planc {
                     return program.type_layout (ValaType.STRUCT, sd.name).storage_bytes;
             }
             return 8;
+        }
+
+        private int view_elem_stride_bytes (ValaType et, string et_name) {
+            if (et == ValaType.FLOAT)
+                return 4;
+            return elem_stride_bytes (et, et_name);
         }
 
         private bool is_struct_elem (ValaType et, string et_name) {
@@ -14189,7 +14196,7 @@ namespace Planc {
                 if (is_view) {
                     int view_stride = elem_kind != ElemLayout.SLOT
                         ? packed_stride (elem_kind)
-                        : elem_stride_bytes (et, et_name);
+                        : view_elem_stride_bytes (et, et_name);
                     emit_view_index_elem_addr (view_stride);
                     if (elem_kind != ElemLayout.SLOT) {
                         emit_packed_elem_store (elem_kind, ia.op, ia.value);
@@ -14288,7 +14295,7 @@ namespace Planc {
                     throw new SemanticError.TYPE_MISMATCH (
                         @"'@' view on a primitive type must be an array (e.g. '$(vs.target_type_name)[]') at $(vs.line):$(vs.column)");
                 }
-                int dst_stride = elem_stride_bytes (dst_et, dst_etn);
+                int dst_stride = view_elem_stride_bytes (dst_et, dst_etn);
 
                 var view_mark = locals.length;
                 var src_slot = next_var_slot++;
@@ -16846,7 +16853,7 @@ namespace Planc {
                         string arr_etn = "";
                         parse_array_elem (tt_name, out arr_et, out arr_etn);
                         if (is_view_array_expr (ix.target)) {
-                            int view_stride = elem_stride_bytes (arr_et, arr_etn);
+                            int view_stride = view_elem_stride_bytes (arr_et, arr_etn);
                             if (is_struct_elem (arr_et, arr_etn)) {
                                 int nsl = type_slots (ValaType.STRUCT, strip_null (arr_etn));
                                 if (ix.temp_slot < 0)

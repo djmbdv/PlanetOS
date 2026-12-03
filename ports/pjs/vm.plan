@@ -268,20 +268,28 @@ namespace PJS {
             if (obj.ta_kind == 0) return JSValue.from_int ((int) b[off]);
             if (obj.ta_kind == 3) return JSValue.from_int ((int) ((int8) b[off]));
             if (obj.ta_kind == 4) {
-                uint32 u16 = ((uint32) b[off]) | ((uint32) b[off + 1] << 8);
-                return JSValue.from_int ((int) u16);
+                @(uint16[] u16s = b, off) {
+                    return JSValue.from_int ((int) u16s[0]);
+                }
             }
-            if (obj.ta_kind == 1 || obj.ta_kind == 5 || obj.ta_kind == 6) {
-                uint32 u = ((uint32) b[off]) | ((uint32) b[off + 1] << 8) | ((uint32) b[off + 2] << 16) | ((uint32) b[off + 3] << 24);
-                if (obj.ta_kind == 6) return num_result (f32_bits_to_f64 (u));
-                if (obj.ta_kind == 5) return num_result ((double) u);
-                return JSValue.from_int ((int32) u);
+            if (obj.ta_kind == 1) {
+                @(int32[] i32s = b, off) {
+                    return JSValue.from_int ((int) i32s[0]);
+                }
             }
-            uint64 bits = 0;
-            for (int k = 0; k < 8; k++) {
-                bits |= ((uint64) b[off + k]) << (k * 8);
+            if (obj.ta_kind == 5) {
+                @(uint32[] u32s = b, off) {
+                    return num_result ((double) u32s[0]);
+                }
             }
-            return JSValue.from_float (Math.bits_to_dbl (bits));
+            if (obj.ta_kind == 6) {
+                @(float[] f32s = b, off) {
+                    return num_result ((double) f32s[0]);
+                }
+            }
+            @(double[] f64s = b, off) {
+                return JSValue.from_float (f64s[0]);
+            }
         }
 
         public static void ta_set_elem (JSObject obj, int idx, JSValue val) {
@@ -295,19 +303,24 @@ namespace PJS {
             if (obj.ta_kind == 0 || obj.ta_kind == 3) {
                 b[off] = (uint8) (val.to_int32 () & 0xFF);
             } else if (obj.ta_kind == 4) {
-                uint32 u16 = (uint32) val.to_int32 ();
-                b[off] = (uint8) (u16 & 0xFF);
-                b[off + 1] = (uint8) ((u16 >> 8) & 0xFF);
-            } else if (obj.ta_kind == 1 || obj.ta_kind == 5 || obj.ta_kind == 6) {
-                uint32 u = (obj.ta_kind == 6) ? f64_to_f32_bits (val.to_number ()) : ((obj.ta_kind == 5) ? val.to_uint32 () : (uint32) val.to_int32 ());
-                b[off] = (uint8) (u & 0xFF);
-                b[off + 1] = (uint8) ((u >> 8) & 0xFF);
-                b[off + 2] = (uint8) ((u >> 16) & 0xFF);
-                b[off + 3] = (uint8) ((u >> 24) & 0xFF);
+                @(uint16[] u16s = b, off) {
+                    u16s[0] = (uint16) val.to_int32 ();
+                }
+            } else if (obj.ta_kind == 1) {
+                @(int32[] i32s = b, off) {
+                    i32s[0] = (int32) val.to_int32 ();
+                }
+            } else if (obj.ta_kind == 5) {
+                @(uint32[] u32s = b, off) {
+                    u32s[0] = val.to_uint32 ();
+                }
+            } else if (obj.ta_kind == 6) {
+                @(float[] f32s = b, off) {
+                    f32s[0] = (float) val.to_number ();
+                }
             } else {
-                uint64 bits = Math.dbl_bits (val.to_number ());
-                for (int k = 0; k < 8; k++) {
-                    b[off + k] = (uint8) ((bits >> (k * 8)) & 0xFF);
+                @(double[] f64s = b, off) {
+                    f64s[0] = val.to_number ();
                 }
             }
         }
