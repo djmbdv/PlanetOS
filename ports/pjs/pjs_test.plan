@@ -1,0 +1,117 @@
+// pjs-test — Regression, Test262, and Node-compat test runner powered by pjs.dlib
+
+using GLib;
+using PJS;
+
+namespace PJSTest {
+
+    private static int run_node_tests () {
+        int passed = 0;
+        int failed = 0;
+
+        var eng = new Engine (true);
+        eng.set_argv (new string[] { "pjs-run", "/tmp/node_test.js", "--flag" });
+
+        // Test 1: path, os, buffer, events, crypto, process
+        var r1 = eng.eval ("""
+            const path = require('node:path');
+            const os = require('os');
+            const { EventEmitter } = require('node:events');
+            const crypto = require('crypto');
+
+            let p = path.join('/a/b', '../c', 'file.js');
+            let parsed = path.parse(p);
+            let b = Buffer.from('hello', 'utf8');
+            let b64 = b.toString('base64');
+            let b2 = Buffer.from(b64, 'base64').toString('utf8');
+
+            let ee = new EventEmitter();
+            let ev_sum = 0;
+            ee.on('add', x => { ev_sum += x; });
+            ee.once('add', x => { ev_sum += x * 10; });
+            ee.emit('add', 2);
+            ee.emit('add', 3);
+
+            let h = crypto.createHash('sha256').update('abc').digest('hex');
+            let u = crypto.randomUUID();
+
+            p + '|' + parsed.name + ',' + parsed.ext + '|' + b2 + ',' + b.toString('hex') + '|' + ev_sum + '|' + os.platform() + '|' + process.argv[2] + '|' + h.slice(0, 8) + '|' + (u.length === 36);
+        """);
+        string s1 = r1.is_exception () ? ("EXC:" + eng.ctx.current_exception.to_js_string ()) : r1.to_js_string ();
+        string e1 = "/a/c/file.js|file,.js|hello,68656c6c6f|25|planetos|--flag|ba7816bf|true";
+        if (s1 == e1) {
+            print ("PASS [node_core_modules]\n");
+            passed++;
+        } else {
+            print (@"FAIL [node_core_modules]: got '$(s1)', expected '$(e1)'\n");
+            failed++;
+        }
+
+        // Test 2: fs + relative require() + JSON require() + eval_file()
+        DirUtils.create_with_parents ("/tmp", 0755);
+        FileUtils.set_contents ("/tmp/pjs_mod_helper.js", "exports.mul = (a, b) => a * b;");
+        FileUtils.set_contents ("/tmp/pjs_mod_cfg.json", "{\"factor\": 7}");
+        FileUtils.set_contents ("/tmp/pjs_mod_main.js", """
+            const fs = require('node:fs');
+            const h = require('./pjs_mod_helper');
+            const cfg = require('./pjs_mod_cfg.json');
+            fs.mkdirSync('/tmp/pjs_dir', { recursive: true });
+            fs.writeFileSync('/tmp/pjs_dir/data.txt', 'ok:' + h.mul(6, cfg.factor));
+            let txt = fs.readFileSync('/tmp/pjs_dir/data.txt', 'utf8');
+            let st = fs.statSync('/tmp/pjs_dir/data.txt');
+            let list = fs.readdirSync('/tmp/pjs_dir');
+            module.exports = txt + '|' + st.isFile() + '|' + st.size + '|' + list.join(',');
+        """);
+        var r2 = eng.eval_file ("/tmp/pjs_mod_main.js");
+        string s2 = r2.is_exception () ? ("EXC:" + eng.ctx.current_exception.to_js_string ()) : r2.to_js_string ();
+        if (r2.is_exception () && eng.ctx.current_exception.is_object ()) {
+            s2 = "EXC:" + ((!) eng.ctx.current_exception.obj_val).get_property (eng.ctx.atoms, eng.ctx.atoms.atom_message).to_js_string ();
+        }
+        string e2 = "ok:42|true|5|data.txt";
+        if (s2 == e2) {
+            print ("PASS [node_fs_and_require]\n");
+            passed++;
+        } else {
+            print (@"FAIL [node_fs_and_require]: got '$(s2)', expected '$(e2)'\n");
+            failed++;
+        }
+
+        // Test 3: ESM import from node:*
+        var r3 = eng.eval ("""
+            import p from 'node:path';
+            p.basename('/x/y/z.ts', '.ts');
+        """);
+        string s3 = r3.is_exception () ? ("EXC:" + eng.ctx.current_exception.to_js_string ()) : r3.to_js_string ();
+        if (s3 == "z") {
+            print ("PASS [node_esm_import]\n");
+            passed++;
+        } else {
+            print (@"FAIL [node_esm_import]: got '$(s3)', expected 'z'\n");
+            failed++;
+        }
+
+        print (@"PJS Node Extension Suite: $(passed) passed, $(failed) failed\n");
+        if (failed == 0) {
+            print ("ALL NODE TESTS PASSED\n");
+            return 0;
+        }
+        return 1;
+    }
+
+    public static int main (string[] args) {
+        if (args.length >= 2 && args[1] == "--test") {
+            return TestSuite.run_all ();
+        }
+        if (args.length >= 2 && args[1] == "--test262") {
+            return Test262Suite.run_all ();
+        }
+        if (args.length >= 3 && args[1] == "--test262-batch") {
+            return Test262Suite.run_batch (args[2]);
+        }
+        if (args.length >= 2 && args[1] == "--node-test") {
+            return run_node_tests ();
+        }
+        print ("Usage: pjs-test [--test | --test262 | --test262-batch <file> | --node-test]\n");
+        return 1;
+    }
+}

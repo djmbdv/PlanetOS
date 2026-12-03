@@ -1,0 +1,69 @@
+// PlanetOS JS Engine (PJS) - Embeddable Library API (pjs.dlib)
+
+using GLib;
+
+namespace PJS {
+
+    public class Engine : Object {
+        public JSContext ctx;
+        public bool node_enabled = false;
+
+        public Engine (bool enable_node = false) {
+            ctx = new JSContext ();
+            Builtins.install (ctx);
+            node_enabled = enable_node;
+            if (enable_node) {
+                NodeExt.install (ctx);
+            }
+        }
+
+        public void set_argv (string[] argv) {
+            ctx.argv = argv;
+            if (node_enabled) {
+                NodeExt.update_process_argv (ctx);
+            }
+        }
+
+        public void register_module (string name, JSObject exports) {
+            if (node_enabled) {
+                NodeExt.register_builtin (ctx, name, exports);
+            } else {
+                ctx.module_cache.insert (name, exports);
+            }
+        }
+
+        public JSValue eval (string source, string filename = "<eval>") {
+            var comp = new Compiler (ctx, source);
+            var bc = comp.compile_program ();
+            if (bc == null) {
+                ctx.throw_error ("SyntaxError", comp.error_msg);
+                return JSValue.exception ();
+            }
+            var res = VM.exec_bytecode (ctx, (!) bc, null, JSValue.from_object (ctx.global_obj), new JSValue[0]);
+            if (!res.is_exception ()) {
+                ctx.drain_jobs ();
+            }
+            return res;
+        }
+
+        public JSValue eval_file (string path) {
+            string abs_path = NodeExt.path_resolve_pair (ctx.cwd, path);
+            if (node_enabled) {
+                var res = NodeExt.js_require (ctx, JSValue.undefined (), new JSValue[] { JSValue.from_string (abs_path) });
+                if (!res.is_exception ()) {
+                    ctx.drain_jobs ();
+                }
+                return res;
+            }
+            string contents;
+            if (!FileUtils.get_contents (abs_path, out contents)) {
+                return ctx.throw_error ("Error", @"Cannot open '$(path)'");
+            }
+            string saved_dir = ctx.current_module_dir;
+            ctx.current_module_dir = NodeExt.path_dirname (abs_path);
+            var res2 = eval (contents, abs_path);
+            ctx.current_module_dir = saved_dir;
+            return res2;
+        }
+    }
+}

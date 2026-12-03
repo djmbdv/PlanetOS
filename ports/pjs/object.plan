@@ -373,8 +373,14 @@ namespace PJS {
         public JSObject gen_proto;
         public JSObject dv_proto;
         public JSObject bigint_proto;
+        public JSObject buffer_proto;
         public HashTable<string, string> module_sources;
         public HashTable<string, JSObject?> module_cache;
+        public HashTable<string, JSValue?> cjs_cache;
+        public HashTable<string, JSObject?> builtin_modules;
+        public string current_module_dir = "/";
+        public string cwd = "/";
+        public string[] argv;
         public JSNativeFunc? module_loader = null;
         public int next_sym_id = 1;
         public HashTable<string, int> sym_registry;
@@ -408,12 +414,16 @@ namespace PJS {
             gen_proto = new JSObject (JSClassId.OBJECT, object_proto);
             dv_proto = new JSObject (JSClassId.OBJECT, object_proto);
             bigint_proto = new JSObject (JSClassId.OBJECT, object_proto);
+            buffer_proto = new JSObject (JSClassId.OBJECT, u8_proto);
             global_obj = new JSObject (JSClassId.OBJECT, object_proto);
             job_queue = new GenericArray<JSJobItem> ();
             timers = new GenericArray<JSTimerItem> ();
             call_stack = new GenericArray<string> ();
             module_sources = new HashTable<string, string> (str_hash, str_equal);
             module_cache = new HashTable<string, JSObject?> (str_hash, str_equal);
+            cjs_cache = new HashTable<string, JSValue?> (str_hash, str_equal);
+            builtin_modules = new HashTable<string, JSObject?> (str_hash, str_equal);
+            argv = new string[0];
             sym_registry = new HashTable<string, int> (str_hash, str_equal);
             sym_iterator_id = next_sym_id++;
         }

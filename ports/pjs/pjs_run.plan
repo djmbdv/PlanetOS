@@ -1,0 +1,85 @@
+// pjs-run — Node-style JavaScript runner powered by pjs.dlib
+
+using GLib;
+using PJS;
+
+namespace PJSRun {
+
+    private static void print_error (JSContext ctx) {
+        if (ctx.current_exception.is_object ()) {
+            var obj = (!) ctx.current_exception.obj_val;
+            var stk = obj.get_property (ctx.atoms, ctx.atoms.intern ("stack"));
+            if (stk.is_string () && stk.str_val.length > 0) {
+                print (@"Uncaught $(stk.str_val)\n");
+                return;
+            }
+        }
+        print (@"Uncaught $(ctx.current_exception.to_js_string ())\n");
+    }
+
+    private static void print_usage () {
+        print ("Usage: pjs-run [options] [script.js] [args...]\n");
+        print ("Options:\n");
+        print ("  -e <code>     Evaluate inline JavaScript\n");
+        print ("  -p <code>     Evaluate and print result\n");
+        print ("  -i, --repl    Start interactive REPL\n");
+        print ("  -v, --version Print PJS version\n");
+        print ("  -h, --help    Show this help\n");
+    }
+
+    public static int main (string[] args) {
+        if (args.length >= 2 && (args[1] == "-v" || args[1] == "--version")) {
+            print ("pjs-run v20.0.0-pjs (PlanetOS)\n");
+            return 0;
+        }
+        if (args.length >= 2 && (args[1] == "-h" || args[1] == "--help")) {
+            print_usage ();
+            return 0;
+        }
+
+        var eng = new Engine (true);
+        eng.set_argv (args);
+
+        if (args.length >= 3 && (args[1] == "-e" || args[1] == "-p")) {
+            bool do_print = (args[1] == "-p");
+            var res = eng.eval (args[2], "<eval>");
+            if (res.is_exception ()) {
+                print_error (eng.ctx);
+                return 1;
+            }
+            if (do_print || !res.is_undefined ()) {
+                print (@"$(res.to_js_string ())\n");
+            }
+            return 0;
+        }
+
+        if (args.length < 2 || args[1] == "--repl" || args[1] == "-i") {
+            print ("PlanetOS Node-compatible PJS REPL — type '.exit' to quit\n");
+            var sin = get_stdin ();
+            while (true) {
+                print ("js> ");
+                string? line = sin.read_line ();
+                if (line == null) break;
+                string trimmed = ((!) line).strip ();
+                if (trimmed == "exit" || trimmed == ".exit") break;
+                if (trimmed.length == 0) continue;
+                var res = eng.eval (trimmed, "<repl>");
+                if (res.is_exception ()) {
+                    print_error (eng.ctx);
+                    eng.ctx.has_exception = false;
+                } else if (!res.is_undefined ()) {
+                    print (@"$(res.to_js_string ())\n");
+                }
+            }
+            return 0;
+        }
+
+        string script_path = args[1];
+        var res = eng.eval_file (script_path);
+        if (res.is_exception ()) {
+            print_error (eng.ctx);
+            return 1;
+        }
+        return 0;
+    }
+}

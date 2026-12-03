@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
-# Builds the PlanetOS JS Engine (pjs.elf)
+# Builds PJS as a shared library (pjs.dlib) + pjs-run.elf and pjs-test.elf
 set -euo pipefail
 
 PORT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$PORT/../.." && pwd)"
 PLANC="${PLANC:-$ROOT/planc/build/planc}"
 OUT="${PLANETOS_OUT:-/tmp/planetos-qemu}"
+LIBDIR="$OUT/library"
 
-[ -d "$OUT/library" ] || { echo "Run ./run-qemu.sh --build-only first" >&2; exit 1; }
+[ -d "$LIBDIR" ] || { echo "Run ./run-qemu.sh --build-only first" >&2; exit 1; }
+mkdir -p "$LIBDIR/pjs"
 
-"$PLANC" -O2 --target=planetos "--library-dir=$OUT/library" \
+eval "$(python3 "$ROOT/tools/dlib_layout.py" plan "$LIBDIR" --shell)"
+
+"$PLANC" -O2 --target=planetos "--library-dir=$LIBDIR" --format=dlib --image-base="$BASE_pjs" \
     "$PORT/value.plan" \
     "$PORT/atom.plan" \
     "$PORT/object.plan" \
@@ -18,9 +22,18 @@ OUT="${PLANETOS_OUT:-/tmp/planetos-qemu}"
     "$PORT/vm.plan" \
     "$PORT/compiler.plan" \
     "$PORT/builtins.plan" \
+    "$PORT/node_ext.plan" \
+    "$PORT/engine.plan" \
+    -o "$LIBDIR/pjs/pjs.dlib" "$@"
+
+"$PLANC" -O2 --target=planetos "--library-dir=$LIBDIR" --import-lib=pjs \
+    "$PORT/pjs_run.plan" \
+    -o "$OUT/pjs-run.elf" "$@"
+
+"$PLANC" -O2 --target=planetos "--library-dir=$LIBDIR" --import-lib=pjs \
     "$PORT/tests.plan" \
     "$PORT/test262.plan" \
-    "$PORT/main.plan" \
-    -o "$OUT/pjs.elf" "$@"
+    "$PORT/pjs_test.plan" \
+    -o "$OUT/pjs-test.elf" "$@"
 
-echo "Built $OUT/pjs.elf"
+echo "Built $LIBDIR/pjs/pjs.dlib, $OUT/pjs-run.elf, $OUT/pjs-test.elf"
