@@ -87,6 +87,13 @@
     .\run-qemu.ps1 -Headless -Add .\build\doom.elf,.\build\freedoom1.wad `
         -Run 'doom.elf -iwad /freedoom1.wad' -RunSeconds 60
 
+.EXAMPLE
+    # Boot the PWeb browser: build the port, then add pweb.elf and launch it
+    # from the shell (a windowed run needs -Serial to type the command).
+    .\run-qemu.ps1 -BuildOnly
+    .\ports\pweb\build.ps1
+    .\run-qemu.ps1 -Sdl -Serial -Add pweb.elf
+
 .NOTES
     If PowerShell refuses to run the script, start it with:
         powershell -NoProfile -ExecutionPolicy Bypass -File .\run-qemu.ps1
@@ -370,11 +377,14 @@ if (-not $NoBuild) {
         (Join-Path $StdDir 'cairo\context.plan')
     )
     $GdkSrcs = @(
+        (Join-Path (Join-Path $Root 'tools') 'c2plan_rt.plan'),
         (Join-Path $StdDir 'gdk\rgba.vala'),
         (Join-Path $StdDir 'gdk\event.vala'),
         (Join-Path $StdDir 'gdk\window.vala'),
         (Join-Path $StdDir 'gdk\clipboard.vala'),
-        (Join-Path $StdDir 'gdk\display.vala')
+        (Join-Path $StdDir 'gdk\display.vala'),
+        (Join-Path $StdDir 'gdk\svg.plan'),
+        (Join-Path $StdDir 'gdk\stb_image.plan')
     )
     $GskSrcs = @(
         (Join-Path $StdDir 'gsk\path.vala'),
@@ -396,9 +406,33 @@ if (-not $NoBuild) {
         (Join-Path $StdDir 'gtk\popup.plan'),
         (Join-Path $StdDir 'gtk\window.vala')
     )
+    $SoupSrcs = @(
+        (Join-Path $StdDir 'soup\status.plan'),
+        (Join-Path $StdDir 'soup\headers.plan'),
+        (Join-Path $StdDir 'soup\http1.plan'),
+        (Join-Path $StdDir 'soup\h2.plan'),
+        (Join-Path $StdDir 'soup\session.plan')
+    )
+    $PjsSrcs = @(
+        (Join-Path $Root 'ports\pjs\value.plan'),
+        (Join-Path $Root 'ports\pjs\atom.plan'),
+        (Join-Path $Root 'ports\pjs\object.plan'),
+        (Join-Path $Root 'ports\pjs\lexer.plan'),
+        (Join-Path $Root 'ports\pjs\bytecode.plan'),
+        (Join-Path $Root 'ports\pjs\vm.plan'),
+        (Join-Path $Root 'ports\pjs\compiler.plan'),
+        (Join-Path $Root 'ports\pjs\builtins.plan'),
+        (Join-Path $Root 'ports\pjs\node_ext.plan'),
+        (Join-Path $Root 'ports\pjs\engine.plan')
+    )
+    $PwebSrcs = @(
+        (Join-Path $Root 'ports\pweb\dom.plan'),
+        (Join-Path $Root 'ports\pweb\css.plan'),
+        (Join-Path $Root 'ports\pweb\layout.plan'),
+        (Join-Path $Root 'ports\pweb\paint.plan'),
+        (Join-Path $Root 'ports\pweb\web_view.plan')
+    )
     $CompositorSrcs = @(
-        (Join-Path (Join-Path $Root 'tools') 'c2plan_rt.plan'),
-        (Join-Path $StdDir 'gdk\stb_image.plan'),
         (Join-Path $UserDir 'compositor\apps.plan'),
         (Join-Path $UserDir 'compositor\win.plan'),
         (Join-Path $UserDir 'compositor\wm.plan'),
@@ -406,13 +440,14 @@ if (-not $NoBuild) {
     )
 
     $LibDir = Out-Path 'library'
-    foreach ($pkg in @('glib','gee','gio','cairo','gdk','pango','spirv','venus','gsk','gtk','gobject','gmodule','unsafe')) {
+    foreach ($pkg in @('glib','gee','gio','cairo','gdk','pango','spirv','venus','gsk','gtk','gobject','gmodule','unsafe','soup','pjs','pweb')) {
         New-Item -ItemType Directory -Force -Path (Join-Path $LibDir $pkg) | Out-Null
     }
     $LibFlags = '--library-dir=' + $LibDir
     function Lib-Dlib([string]$Pkg) { return (Join-Path (Join-Path $LibDir $Pkg) ($Pkg + '.dlib')) }
     function Lib-Hlib([string]$Pkg) { return (Join-Path (Join-Path $LibDir $Pkg) ($Pkg + '.hlib')) }
 
+    $BuildLibs = {
     Invoke-Planc (@('--target=planetos', $Opt, '--nostdlib', '--format=dlib', '--image-base=0x1800000', $PlanetSys) + $GlibSrcs + @('-o', (Lib-Dlib 'glib')))
     $DlibBases = @{}
     foreach ($line in (& python (Join-Path $Root 'tools/dlib_layout.py') plan $LibDir --ps1)) {
@@ -422,6 +457,7 @@ if (-not $NoBuild) {
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--format=dlib', "--image-base=$($DlibBases['unsafe'])", (Join-Path $StdDir 'planet_unsafe.vala'), '-o', (Lib-Dlib 'unsafe'))
     Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--format=dlib', "--image-base=$($DlibBases['gee'])") + $GeeSrcs + @('-o', (Lib-Dlib 'gee')))
     Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--format=dlib', "--image-base=$($DlibBases['gio'])") + $GioSrcs + @('-o', (Lib-Dlib 'gio')))
+    Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=gio', '--format=dlib', "--image-base=$($DlibBases['soup'])") + $SoupSrcs + @('-o', (Lib-Dlib 'soup')))
     Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--format=dlib', "--image-base=$($DlibBases['cairo'])") + $CairoSrcs + @('-o', (Lib-Dlib 'cairo')))
     Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--import-lib=cairo', '--format=dlib', "--image-base=$($DlibBases['gdk'])") + $GdkSrcs + @('-o', (Lib-Dlib 'gdk')))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=cairo', '--format=dlib', "--image-base=$($DlibBases['pango'])", (Join-Path $StdDir 'schrift.plan'), (Join-Path $StdDir 'pango_compat.plan'), '-o', (Lib-Dlib 'pango'))
@@ -429,10 +465,21 @@ if (-not $NoBuild) {
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--format=dlib', "--image-base=$($DlibBases['venus'])", (Join-Path $StdDir 'venus_compat.plan'), '-o', (Lib-Dlib 'venus'))
     Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=spirv', '--import-lib=venus', '--format=dlib', "--image-base=$($DlibBases['gsk'])") + $GskSrcs + @('-o', (Lib-Dlib 'gsk')))
     Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=gio', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=gsk', '--import-lib=pango', '--import-lib=spirv', '--import-lib=venus', '--format=dlib', "--image-base=$($DlibBases['gtk'])") + $GtkSrcs + @('-o', (Lib-Dlib 'gtk')))
+    Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=gio', '--import-lib=soup', '--format=dlib', "--image-base=$($DlibBases['pjs'])") + $PjsSrcs + @('-o', (Lib-Dlib 'pjs')))
+    Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=gee', '--import-lib=gio', '--import-lib=soup', '--import-lib=cairo', '--import-lib=pango', '--import-lib=gdk', '--import-lib=pjs', '--format=dlib', "--image-base=$($DlibBases['pweb'])") + $PwebSrcs + @('-o', (Lib-Dlib 'pweb')))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--format=dlib', "--image-base=$($DlibBases['gobject'])", (Join-Path $StdDir 'gobject_compat.vala'), '-o', (Lib-Dlib 'gobject'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--format=dlib', "--image-base=$($DlibBases['gmodule'])", (Join-Path $StdDir 'gmodule_compat.plan'), '-o', (Lib-Dlib 'gmodule'))
+    }
+    & $BuildLibs
     & python (Join-Path $Root 'tools/dlib_layout.py') verify $LibDir
-    if ($LASTEXITCODE -ne 0) { throw "dlib_layout verify failed" }
+    if ($LASTEXITCODE -ne 0) {
+        # A library that grew (e.g. gdk with svg/stb_image) can outgrow the
+        # spans used for the first packing pass; rebuild once with measured sizes.
+        Write-Step 'Re-packing .dlib image bases with measured sizes...'
+        & $BuildLibs
+        & python (Join-Path $Root 'tools/dlib_layout.py') verify $LibDir
+        if ($LASTEXITCODE -ne 0) { throw "dlib_layout verify failed" }
+    }
 
     # In-guest compiles need the GLib declarations (c2plan_sdk.plan),
     # packed into one file because the guest shell line buffer is only 480 bytes.
@@ -468,7 +515,7 @@ if (-not $NoBuild) {
     # sys_demo carries the `system` case checks (handles, grants, rings, blk):
     # without this line the suite runs whatever stale binary the image had.
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', (Join-Path $UserDir 'sys_demo.vala'), '-o', (Out-Path 'sys_demo.elf'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gio', (Join-Path $UserDir 'mercury.vala'), '-o', (Out-Path 'mercury.elf'))
+    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gio', (Join-Path $UserDir 'mercury.plan'), '-o', (Out-Path 'mercury.elf'))
 
     $C2planDir = Join-Path $Root 'tools\c2plan'
     Invoke-Planc (@(
@@ -626,6 +673,9 @@ foreach ($addFile in $Add) {
         '--lib' (Lib-Dlib 'gobject') '--lib' (Lib-Hlib 'gobject') `
         '--lib' (Lib-Dlib 'gmodule') '--lib' (Lib-Hlib 'gmodule') `
         '--lib' (Lib-Dlib 'unsafe') '--lib' (Lib-Hlib 'unsafe') `
+        '--lib' (Lib-Dlib 'soup') '--lib' (Lib-Hlib 'soup') `
+        '--lib' (Lib-Dlib 'pjs') '--lib' (Lib-Hlib 'pjs') `
+        '--lib' (Lib-Dlib 'pweb') '--lib' (Lib-Hlib 'pweb') `
         @addArgs
     if ($LASTEXITCODE -ne 0) {
         Fail 'mkdisk.py failed'

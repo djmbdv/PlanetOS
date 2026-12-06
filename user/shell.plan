@@ -24,6 +24,7 @@ namespace PlanetShell {
         return @"$v";
     }
 
+    [NoAlloc]
     private int read_le32 (uint8[] buf, int off) {
         return ((int) buf[off + 0] & 0xFF)
             | (((int) buf[off + 1] & 0xFF) << 8)
@@ -42,6 +43,7 @@ namespace PlanetShell {
         return "?";
     }
 
+    [NoAlloc]
     private int klog_cat_id (string name) {
         if (name == "boot") return 0;
         if (name == "input") return 1;

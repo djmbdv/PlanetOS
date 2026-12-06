@@ -19,6 +19,15 @@ namespace PWeb {
         }
     }
 
+    private sealed class FetchTask : Object {
+        public string url;
+        public string? text_data = null;
+        public ImageSurface? img_surface = null;
+        public FetchTask (string u) {
+            this.url = u;
+        }
+    }
+
     public sealed class WebView : Object {
         public string current_url = "about:blank";
         public string base_href = "about:blank";
@@ -45,9 +54,12 @@ namespace PWeb {
 
         private void ensure_js () {
             if (js_ready) return;
-            js = new PJS.Engine (false);
+            // One engine for the whole WebView: the builtin realm is built once
+            // (persistent arena) and each navigation only re-installs the document
+            // bindings and runs the page script in the per-page arena, so we avoid
+            // rebuilding ~250 builtin objects on every load.
+            js = new PJS.Engine (false, true);
             js.set_max_steps (1000000);
-            install_dom_bindings ();
             js_ready = true;
         }
 
@@ -144,12 +156,11 @@ namespace PWeb {
             return obj;
         }
 
-        public void dispose () {
+        // Resets the per-page state between navigations while keeping the engine
+        // (and its builtin realm). Objects created by the previous page — script
+        // objects, DOM wrappers, and any cycles among them — are reclaimed here.
+        private void reset_for_load () {
             click_listeners = new GenericArray<ClickBinding> ();
-            if (js_ready) {
-                js.dispose ();
-                js_ready = false;
-            }
             for (int i = 0; i < owned_images.length; i++) {
                 owned_images[i].destroy ();
             }
@@ -157,13 +168,22 @@ namespace PWeb {
             img_cache = new HashMap<string, ImageSurface?> ();
             document = null;
             layout_root = null;
+            if (js_ready) js.reset_page ();
+        }
+
+        public void dispose () {
+            reset_for_load ();
+            if (js_ready) {
+                js.dispose ();
+                js_ready = false;
+            }
         }
 
         public void load_html (string html, string base_url = "about:blank") {
             current_url = base_url;
             base_href = base_url;
             extra_css = "";
-            dispose ();
+            reset_for_load ();
 
             var doc = HtmlParser.parse (html);
             document = doc;
@@ -181,46 +201,63 @@ namespace PWeb {
             doc.collect_by_tag ("title", titles);
             title = (titles.length > 0) ? titles[0].inner_text ().strip () : "";
 
-            // Fetch external <link rel="stylesheet" href="...">
+            // Fetch external <link rel="stylesheet" href="..."> in parallel
             var links = new GenericArray<DomNode> ();
             doc.collect_by_tag ("link", links);
             if (base_href.has_prefix ("http")) {
-                var css_sb = new StringBuilder ();
+                var css_tasks = new GenericArray<FetchTask> ();
                 for (int i = 0; i < links.length; i++) {
                     string? rel = links[i].get_attribute ("rel");
                     string? href = links[i].get_attribute ("href");
                     if (rel != null && DomNode.ascii_lower ((!) rel).index_of ("stylesheet") >= 0
                         && href != null && ((!) href).strip ().length > 0) {
-                        try {
-                            string css_url = resolve_url (base_href, ((!) href).strip ());
-                            var cmsg = new Soup.Message ("GET", css_url);
-                            var cbody = session.send_and_read (cmsg);
-                            if (cmsg.status_code >= 200 && cmsg.status_code < 400 && cbody.get_size () > 0) {
-                                css_sb.append (TextCodec.decode (cbody.get_data (), "utf-8"));
-                                css_sb.append_c ('\n');
-                            }
-                        } catch (IOError e) {}
+                        css_tasks.add (new FetchTask (resolve_url (base_href, ((!) href).strip ())));
                     }
                 }
-                extra_css = css_sb.str;
+                if (css_tasks.length > 0) {
+                    fetch_texts_parallel (css_tasks);
+                    var css_sb = new StringBuilder ();
+                    for (int i = 0; i < css_tasks.length; i++) {
+                        if (css_tasks[i].text_data != null) {
+                            css_sb.append ((!) css_tasks[i].text_data);
+                            css_sb.append_c ('\n');
+                        }
+                    }
+                    extra_css = css_sb.str;
+                }
             }
 
-            // Execute inline and external <script> tags (initialize PJS lazily)
+            // Pre-fetch external <script src="..."> in parallel, then execute in document order
             var scripts = new GenericArray<DomNode> ();
             doc.collect_by_tag ("script", scripts);
             if (scripts.length > 0) {
-                ensure_js ();
+                var script_tasks = new GenericArray<FetchTask> ();
+                var script_task_idx = new int[scripts.length];
                 for (int i = 0; i < scripts.length; i++) {
+                    script_task_idx[i] = -1;
                     string? src_attr = scripts[i].get_attribute ("src");
                     if (src_attr != null && ((!) src_attr).length > 0 && base_href.has_prefix ("http")) {
-                        try {
-                            string script_url = resolve_url (base_href, ((!) src_attr).strip ());
-                            var smsg = new Soup.Message ("GET", script_url);
-                            var sbody = session.send_and_read (smsg);
-                            if (smsg.status_code >= 200 && smsg.status_code < 400 && sbody.get_size () > 0) {
-                                js.eval (TextCodec.decode (sbody.get_data (), "utf-8"), script_url);
-                            }
-                        } catch (IOError e) {}
+                        script_task_idx[i] = script_tasks.length;
+                        script_tasks.add (new FetchTask (resolve_url (base_href, ((!) src_attr).strip ())));
+                    }
+                }
+                if (script_tasks.length > 0) {
+                    fetch_texts_parallel (script_tasks);
+                }
+
+                ensure_js ();
+                // DOM bindings belong to the current page: install them in the
+                // per-page arena so reset_for_load() reclaims them next time.
+                js.begin_page ();
+                install_dom_bindings ();
+                js.end_page ();
+                for (int i = 0; i < scripts.length; i++) {
+                    int tidx = script_task_idx[i];
+                    if (tidx >= 0) {
+                        var task = script_tasks[tidx];
+                        if (task.text_data != null && ((!) task.text_data).length > 0) {
+                            js.eval ((!) task.text_data, task.url);
+                        }
                     } else {
                         string code = scripts[i].inner_text ();
                         if (code.strip ().length > 0) {
@@ -274,9 +311,51 @@ namespace PWeb {
             return null;
         }
 
+        private void fetch_texts_parallel (GenericArray<FetchTask> tasks) {
+            if (tasks.length == 0) return;
+            if (tasks.length == 1) {
+                try {
+                    var msg = new Soup.Message ("GET", tasks[0].url);
+                    var body = session.send_and_read (msg);
+                    if (msg.status_code >= 200 && msg.status_code < 400 && body.get_size () > 0) {
+                        tasks[0].text_data = TextCodec.decode (body.get_data (), "utf-8");
+                    }
+                } catch (IOError e) {}
+                return;
+            }
+            int workers = (tasks.length < 4) ? tasks.length : 4;
+            var threads = new GenericArray<Thread> ();
+            for (int w = 0; w < workers; w++) {
+                int wid = w;
+                var t = new Thread ("pweb_fetch", () => {
+                    var wsess = new Soup.Session ();
+                    for (int idx = wid; idx < tasks.length; idx += workers) {
+                        try {
+                            var msg = new Soup.Message ("GET", tasks[idx].url);
+                            var body = wsess.send_and_read (msg);
+                            if (msg.status_code >= 200 && msg.status_code < 400 && body.get_size () > 0) {
+                                tasks[idx].text_data = TextCodec.decode (body.get_data (), "utf-8");
+                            }
+                        } catch (IOError e) {}
+                    }
+                });
+                threads.add (t);
+            }
+            for (int w = 0; w < threads.length; w++) {
+                threads[w].join ();
+            }
+        }
+
         private void load_images (DomNode doc) {
             var imgs = new GenericArray<DomNode> ();
             doc.collect_by_tag ("img", imgs);
+            if (imgs.length == 0) return;
+
+            var tasks = new GenericArray<FetchTask> ();
+            var task_map = new HashMap<string, int> ();
+            var pending_nodes = new GenericArray<DomNode> ();
+            var pending_task_idx = new GenericArray<int> ();
+
             for (int i = 0; i < imgs.length; i++) {
                 var node = imgs[i];
                 string? src = node.get_attr_exact ("src");
@@ -304,24 +383,77 @@ namespace PWeb {
                     continue;
                 }
 
-                ImageSurface? decoded = null;
-                if (url.has_prefix ("http://") || url.has_prefix ("https://")) {
+                int tidx = -1;
+                if (task_map.has_key (url)) {
+                    tidx = task_map.get (url);
+                } else {
+                    tidx = tasks.length;
+                    tasks.add (new FetchTask (url));
+                    task_map.set (url, tidx);
+                }
+                pending_nodes.add (node);
+                pending_task_idx.add (tidx);
+            }
+
+            if (tasks.length == 1) {
+                string u = tasks[0].url;
+                if (u.has_prefix ("http://") || u.has_prefix ("https://")) {
                     try {
-                        var imsg = new Soup.Message ("GET", url);
+                        var imsg = new Soup.Message ("GET", u);
                         var ibody = session.send_and_read (imsg);
                         if (imsg.status_code >= 200 && imsg.status_code < 400 && ibody.get_size () > 0) {
-                            decoded = decode_image_bytes (ibody.get_data (), url);
+                            tasks[0].img_surface = decode_image_bytes (ibody.get_data (), u);
                         }
                     } catch (IOError e) {}
                 } else {
                     uint8[] fdata;
-                    if (FileUtils.get_data (url, out fdata)) {
-                        decoded = decode_image_bytes (fdata, url);
+                    if (FileUtils.get_data (u, out fdata)) {
+                        tasks[0].img_surface = decode_image_bytes (fdata, u);
                     }
                 }
-                if (decoded != null) {
-                    img_cache.set (url, decoded);
-                    node.img_surface = decoded;
+            } else if (tasks.length > 1) {
+                int workers = (tasks.length < 4) ? tasks.length : 4;
+                var threads = new GenericArray<Thread> ();
+                for (int w = 0; w < workers; w++) {
+                    int wid = w;
+                    var t = new Thread ("pweb_img", () => {
+                        var wsess = new Soup.Session ();
+                        for (int idx = wid; idx < tasks.length; idx += workers) {
+                            string u = tasks[idx].url;
+                            if (u.has_prefix ("http://") || u.has_prefix ("https://")) {
+                                try {
+                                    var imsg = new Soup.Message ("GET", u);
+                                    var ibody = wsess.send_and_read (imsg);
+                                    if (imsg.status_code >= 200 && imsg.status_code < 400 && ibody.get_size () > 0) {
+                                        tasks[idx].img_surface = decode_image_bytes (ibody.get_data (), u);
+                                    }
+                                } catch (IOError e) {}
+                            } else {
+                                uint8[] fdata;
+                                if (FileUtils.get_data (u, out fdata)) {
+                                    tasks[idx].img_surface = decode_image_bytes (fdata, u);
+                                }
+                            }
+                        }
+                    });
+                    threads.add (t);
+                }
+                for (int w = 0; w < threads.length; w++) {
+                    threads[w].join ();
+                }
+            }
+
+            for (int i = 0; i < tasks.length; i++) {
+                if (tasks[i].img_surface != null) {
+                    var surf = (!) tasks[i].img_surface;
+                    owned_images.add (surf);
+                    img_cache.set (tasks[i].url, surf);
+                }
+            }
+            for (int i = 0; i < pending_nodes.length; i++) {
+                var surf = tasks[pending_task_idx[i]].img_surface;
+                if (surf != null) {
+                    pending_nodes[i].img_surface = surf;
                 }
             }
         }

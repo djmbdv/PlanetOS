@@ -7,14 +7,73 @@ namespace PJS {
     public sealed class Engine : Object {
         public JSContext ctx;
         public bool node_enabled = false;
+        // When true, every JSObject built under this engine is tracked on the
+        // context arena and reclaimed in one pass by dispose(). Off by default so
+        // a long-lived interpreter (qjs) keeps plain ARC lifetime; a browser that
+        // builds an engine per page turns it on to avoid leaking cyclic graphs.
+        public bool arena = false;
 
-        public Engine (bool enable_node = false) {
+        public Engine (bool enable_node = false, bool arena = false) {
+            this.arena = arena;
             ctx = new JSContext ();
-            Builtins.install (ctx);
-            node_enabled = enable_node;
-            if (enable_node) {
-                NodeExt.install (ctx);
+            var prev_rec = JSObject.rec;
+            var prev_persist = JSObject.rec_persist;
+            if (arena) {
+                JSObject.rec = ctx;
+                JSObject.rec_persist = true;
             }
+            try {
+                Builtins.install (ctx);
+                node_enabled = enable_node;
+                if (enable_node) {
+                    NodeExt.install (ctx);
+                }
+            } finally {
+                if (arena) {
+                    JSObject.rec = prev_rec;
+                    JSObject.rec_persist = prev_persist;
+                }
+            }
+            if (arena) ctx.snapshot_builtins ();
+        }
+
+        // Long-lived realm window: objects created here (builtins, host DOM
+        // bindings) survive reset_page() and are only freed by dispose().
+        public void begin_persist () {
+            if (arena) {
+                JSObject.rec = ctx;
+                JSObject.rec_persist = true;
+            }
+        }
+
+        public void end_persist () {
+            if (arena && JSObject.rec == ctx) {
+                JSObject.rec = null;
+                JSObject.rec_persist = false;
+            }
+        }
+
+        // Per-page window for objects created outside eval().
+        public void begin_page () {
+            if (arena) {
+                JSObject.rec = ctx;
+                JSObject.rec_persist = false;
+            }
+        }
+
+        public void end_page () {
+            if (arena && JSObject.rec == ctx) {
+                JSObject.rec = null;
+                JSObject.rec_persist = false;
+            }
+        }
+
+        // Reclaims the previous page's objects and globals while keeping the
+        // builtin realm, so one engine can serve many navigations without churn.
+        public void reset_page () {
+            if (!arena) return;
+            ctx.reset_globals ();
+            ctx.reset_page ();
         }
 
         public void set_argv (string[] argv) {
@@ -25,7 +84,20 @@ namespace PJS {
         }
 
         public int64 step_jobs () {
-            return ctx.step_jobs ();
+            var prev_rec = JSObject.rec;
+            var prev_persist = JSObject.rec_persist;
+            if (arena) {
+                JSObject.rec = ctx;
+                JSObject.rec_persist = false;
+            }
+            try {
+                return ctx.step_jobs ();
+            } finally {
+                if (arena) {
+                    JSObject.rec = prev_rec;
+                    JSObject.rec_persist = prev_persist;
+                }
+            }
         }
 
         public void set_max_steps (int64 limit) {
@@ -42,17 +114,30 @@ namespace PJS {
 
         public JSValue eval (string source, string filename = "<eval>") {
             ctx.steps_executed = 0;
-            var comp = new Compiler (ctx, source);
-            var bc = comp.compile_program ();
-            if (bc == null) {
-                ctx.throw_error ("SyntaxError", comp.error_msg);
-                return JSValue.exception ();
+            var prev_rec = JSObject.rec;
+            var prev_persist = JSObject.rec_persist;
+            if (arena) {
+                JSObject.rec = ctx;
+                JSObject.rec_persist = false;
             }
-            var res = VM.exec_bytecode (ctx, (!) bc, null, JSValue.from_object (ctx.global_obj), new JSValue[0]);
-            if (!res.is_exception ()) {
-                ctx.drain_jobs ();
+            try {
+                var comp = new Compiler (ctx, source);
+                var bc = comp.compile_program ();
+                if (bc == null) {
+                    ctx.throw_error ("SyntaxError", comp.error_msg);
+                    return JSValue.exception ();
+                }
+                var res = VM.exec_bytecode (ctx, (!) bc, null, JSValue.from_object (ctx.global_obj), new JSValue[0]);
+                if (!res.is_exception ()) {
+                    ctx.drain_jobs ();
+                }
+                return res;
+            } finally {
+                if (arena) {
+                    JSObject.rec = prev_rec;
+                    JSObject.rec_persist = prev_persist;
+                }
             }
-            return res;
         }
 
         public JSValue eval_file (string path) {
@@ -76,6 +161,7 @@ namespace PJS {
         }
 
         public void dispose () {
+            if (JSObject.rec == ctx) JSObject.rec = null;
             ctx.dispose ();
         }
     }

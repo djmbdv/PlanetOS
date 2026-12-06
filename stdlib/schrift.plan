@@ -199,25 +199,30 @@ namespace Schrift {
             return f
         }
 
+        [NoAlloc]
         public bool is_safe_offset (int offset, int margin) {
             if (offset < 0 || margin < 0 || offset > size)
                 return false
             return (size - offset) >= margin
         }
 
+        [NoAlloc]
         public int getu8 (int offset) {
             return (int) memory[offset]
         }
 
+        [NoAlloc]
         public int geti8 (int offset) {
             int v = (int) memory[offset]
             return (v >= 128) ? (v - 256) : v
         }
 
+        [NoAlloc]
         public int getu16 (int offset) {
             return ((int) memory[offset] << 8) | (int) memory[offset + 1]
         }
 
+        [NoAlloc]
         public int geti16 (int offset) {
             int v = getu16 (offset)
             return (v >= 32768) ? (v - 65536) : v

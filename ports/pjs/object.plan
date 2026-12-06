@@ -101,6 +101,12 @@ namespace PJS {
         public bool extensible = true;
         public int obj_id = 0;
         private static int next_obj_id = 1;
+        // Arena recording hook: while non-null, every JSObject constructed is
+        // registered on that context's arena so dispose() (or reset_page()) can
+        // reclaim a whole realm/segment in one flat pass. rec_persist routes the
+        // object to the long-lived realm list instead of the per-page list.
+        public static JSContext? rec;
+        public static bool rec_persist = false;
 
         // Property storage indexed by atom ID via GLib.HashTable + insertion order list
         private HashTable<int, JSPropertySlot?> props;
@@ -164,6 +170,10 @@ namespace PJS {
             this.props = new HashTable<int, JSPropertySlot?> (int_hash, int_equal);
             this.prop_cap = 8;
             this.prop_order = new int[prop_cap];
+            if (JSObject.rec != null) {
+                if (JSObject.rec_persist) JSObject.rec.track_persist (this);
+                else JSObject.rec.track (this);
+            }
         }
 
         public static JSObject new_array (JSObject? array_proto = null) {
@@ -350,6 +360,16 @@ namespace PJS {
             return trimmed;
         }
 
+        // Atoms of the properties currently set on this object (used to reset the
+        // global object back to its builtin-only shape between page loads).
+        public GenericArray<int> own_atoms () {
+            return props.get_keys ();
+        }
+
+        public void remove_own_prop (int atom) {
+            if (props.remove (atom) && prop_count > 0) prop_count--;
+        }
+
         public void clear_refs () {
             proto = null;
             props.remove_all ();
@@ -413,6 +433,14 @@ namespace PJS {
         public JSValue current_exception = JSValue.undefined ();
         public bool has_exception = false;
         private GenericArray<JSJobItem> job_queue;
+        // Objects constructed while this context is the recording target. The page
+        // list is reclaimed per navigation (reset_page), the persist list holds the
+        // long-lived realm (builtins/prototypes) and is freed by dispose().
+        public GenericArray<JSObject>? tracked = null;
+        public GenericArray<JSObject>? persist = null;
+        // Atoms of the global object's builtin properties, so reset_globals() can
+        // drop anything a page script added without touching the builtins.
+        public HashTable<int, bool>? builtin_atoms = null;
         public GenericArray<JSTimerItem> timers;
         public GenericArray<string> call_stack;
         public int next_timer_id = 1;
@@ -564,7 +592,73 @@ namespace PJS {
             return JSValue.exception ();
         }
 
+        // Called from the JSObject constructor while JSObject.rec == this.
+        public void track (JSObject o) {
+            if (tracked == null) tracked = new GenericArray<JSObject> ();
+            tracked.add (o);
+        }
+
+        public void track_persist (JSObject o) {
+            if (persist == null) persist = new GenericArray<JSObject> ();
+            persist.add (o);
+        }
+
+        // Records the builtin global properties so reset_globals() can remove the
+        // ones a page script adds. Call once, after the builtins are installed.
+        public void snapshot_builtins () {
+            builtin_atoms = new HashTable<int, bool> (int_hash, int_equal);
+            var keys = global_obj.own_atoms ();
+            for (int i = 0; i < keys.length; i++)
+                builtin_atoms.insert (keys[i], true);
+        }
+
+        // Drops every global property that is not a builtin (page script vars).
+        public void reset_globals () {
+            if (builtin_atoms == null) return;
+            var keys = global_obj.own_atoms ();
+            for (int i = 0; i < keys.length; i++) {
+                if (!builtin_atoms.contains (keys[i]))
+                    global_obj.remove_own_prop (keys[i]);
+            }
+            has_exception = false;
+            current_exception = JSValue.undefined ();
+        }
+
+        // Reclaims the per-page object graph (script objects, DOM wrappers, and the
+        // cycles among them) while keeping the persistent builtin realm alive.
+        public void reset_page () {
+            if (tracked != null) {
+                var obs = (!) tracked;
+                for (int i = 0; i < obs.length; i++)
+                    obs[i].clear_refs ();
+                tracked = new GenericArray<JSObject> ();
+            }
+            job_queue = new GenericArray<JSJobItem> ();
+            timers = new GenericArray<JSTimerItem> ();
+            call_stack = new GenericArray<string> ();
+        }
+
         public void dispose () {
+            // Flat arena reclaim: every JSObject built while this context was
+            // recording is cleared in one pass. Clearing each object's fields
+            // breaks the reference cycles (constructor/prototype, closures, DOM
+            // wrappers) that ARC cannot collect on its own, so an engine created
+            // per page load frees completely instead of leaking the cycles.
+            if (tracked != null) {
+                var obs = (!) tracked;
+                for (int i = 0; i < obs.length; i++)
+                    obs[i].clear_refs ();
+                tracked = null;
+            }
+            if (persist != null) {
+                var obs = (!) persist;
+                for (int i = 0; i < obs.length; i++)
+                    obs[i].clear_refs ();
+                persist = null;
+            }
+            builtin_atoms = null;
+            // The prototypes and the global object are created in the constructor,
+            // before recording starts, so they are cleared explicitly.
             global_obj.clear_refs ();
             object_proto.clear_refs ();
             array_proto.clear_refs ();

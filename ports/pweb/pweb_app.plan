@@ -79,6 +79,7 @@ namespace PWebApp {
 
         public bool is_loading = false;
         public int load_phase = 0;
+        public int nav_generation = 0;
         public GenericArray<string> history;
         public int hist_idx = -1;
 
@@ -97,6 +98,13 @@ namespace PWebApp {
                 history.remove_index (history.length - 1);
             history.add (u);
             hist_idx = history.length - 1;
+            // Bound the session history so a long browsing session cannot grow
+            // its memory (and the back/forward list) without limit; drop the
+            // oldest entry and keep the cursor on the same page.
+            while (history.length > 128) {
+                history.remove_index (0);
+                hist_idx--;
+            }
         }
 
         public void go_back () {
@@ -134,12 +142,32 @@ namespace PWebApp {
             if (push_hist) record_history (u);
             url_entry.set_text (u);
             win.set_title (@"Loading $(u) - PWeb");
+            nav_generation++;
+            int my_gen = nav_generation;
             is_loading = true;
-            load_phase = 6;
-            canvas.queue_draw ();
-            MainContext.default_ ().iteration (false);
+            load_phase = 0;
+
+            bool fetch_done = false;
             string? err = null;
-            string? html = WebView.fetch_raw_bg (u, out err, wv.session);
+            string? html = null;
+            var fetch_thread = new Thread ("pweb_nav", () => {
+                string? bg_err = null;
+                string? bg_html = WebView.fetch_raw_bg (u, out bg_err, null);
+                err = bg_err;
+                html = bg_html;
+                fetch_done = true;
+            });
+
+            while (!fetch_done) {
+                load_phase = (load_phase + 1) % 24;
+                canvas.queue_draw ();
+                MainContext.default_ ().iteration (false);
+                Sys.sleep_ms (16);
+            }
+            fetch_thread.join ();
+
+            if (my_gen != nav_generation) return;
+
             wv.scroll_y = 0.0;
             if (err != null || html == null) {
                 string em = (err != null) ? (!) err : "Failed to load";

@@ -13619,7 +13619,13 @@ namespace Planc {
                         if (d.init != null) {
                             gen_expr (d.init);
                             consume_ref_expr (d.init);
+                            // The initial value lives in rax, but cleanup_expr_temps
+                            // emits an unref that clobbers rax; stash it in the
+                            // (still free) box slot so the box is initialised with
+                            // the real value instead of null.
+                            emitter.store_local (box_slot);
                             cleanup_expr_temps (d.init);
+                            emitter.load_local (box_slot);
                         } else if (vtype == ValaType.STRING && !is_nullable_type (vtype, vtname)) {
                             emitter.lea_rax_rip (emitter.add_string (""));
                         } else {
@@ -13634,7 +13640,9 @@ namespace Planc {
                             } else if (vtype == ValaType.INT) {
                                 emit_int_narrow (vtname);
                             }
+                            emitter.store_local (box_slot);
                             cleanup_expr_temps (d.init);
+                            emitter.load_local (box_slot);
                         } else {
                             emitter.xor_eax ();
                         }
