@@ -72,8 +72,11 @@ namespace Venus {
     public const int VK_CMD_CREATE_GRAPHICS_PIPELINES  = 39;
     public const int VK_CMD_CREATE_COMPUTE_PIPELINES   = 40;
     public const int VK_CMD_CREATE_IMAGE               = 29;
+    public const int VK_CMD_DESTROY_IMAGE              = 30;
     public const int VK_CMD_CREATE_IMAGE_VIEW          = 31;
+    public const int VK_CMD_DESTROY_IMAGE_VIEW         = 32;
     public const int VK_CMD_CREATE_SAMPLER             = 43;
+    public const int VK_CMD_DESTROY_SAMPLER            = 44;
     public const int VK_CMD_BEGIN_COMMAND_BUFFER       = 49;
     public const int VK_CMD_END_COMMAND_BUFFER         = 50;
     public const int VK_CMD_QUEUE_SUBMIT               = 55;
@@ -248,6 +251,24 @@ namespace Venus {
 
         public void encode_create_sampler (int dev_id, int sampler_id) {
             encode_header (VK_CMD_CREATE_SAMPLER, 0);
+            write_u64 (dev_id);
+            write_u64 (sampler_id);
+        }
+
+        public void encode_destroy_image (int dev_id, int img_id) {
+            encode_header (VK_CMD_DESTROY_IMAGE, 0);
+            write_u64 (dev_id);
+            write_u64 (img_id);
+        }
+
+        public void encode_destroy_image_view (int dev_id, int view_id) {
+            encode_header (VK_CMD_DESTROY_IMAGE_VIEW, 0);
+            write_u64 (dev_id);
+            write_u64 (view_id);
+        }
+
+        public void encode_destroy_sampler (int dev_id, int sampler_id) {
+            encode_header (VK_CMD_DESTROY_SAMPLER, 0);
             write_u64 (dev_id);
             write_u64 (sampler_id);
         }
@@ -533,6 +554,17 @@ namespace Venus {
             enc.encode_create_image_view (1, view_id, img_id);
             enc.encode_create_sampler (1, sampler_id);
             return img_id;
+        }
+
+        public void destroy_texture_2d (int img_id, int view_id, int sampler_id) {
+            if (!using_hw_venus)
+                return;
+            if (sampler_id > 0)
+                enc.encode_destroy_sampler (1, sampler_id);
+            if (view_id > 0)
+                enc.encode_destroy_image_view (1, view_id);
+            if (img_id > 0)
+                enc.encode_destroy_image (1, img_id);
         }
 
         public bool upload_surface (int img_id, int src_addr, int w, int h) {

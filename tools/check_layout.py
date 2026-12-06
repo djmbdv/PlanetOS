@@ -27,7 +27,7 @@ import struct
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LAYOUT = os.path.join(ROOT, "kernel", "layout.vala")
+LAYOUT = os.path.join(ROOT, "kernel", "layout.plan")
 
 # Region table, in the same order as KernelLayout.verify (): label, base, size.
 REGIONS = [
@@ -64,13 +64,13 @@ ASM_REFS = [
     ("planetrt/boot_mb2.vala", "GDT", 0),
     ("planetrt/boot_mb2.vala", "STACK_TOP", 0),
     ("planetrt/boot_mb2.vala", "IMAGE_BASE", 0),
-    ("kernel/cpu.vala", "TICK", 0),
-    ("kernel/elf_loader.vala", "TSS_RSP0", 0),
-    ("kernel/keyboard.vala", "KB_RING", 0),
-    ("kernel/keyboard.vala", "KB_HEAD", 0),
-    ("kernel/syscall.vala", "COPY_VARS", 0),
-    ("kernel/mouse.vala", "MOUSE_RING", 0),
-    ("kernel/mouse.vala", "MOUSE_HEAD", 0),
+    ("kernel/cpu.plan", "TICK", 0),
+    ("kernel/elf_loader.plan", "TSS_RSP0", 0),
+    ("kernel/keyboard.plan", "KB_RING", 0),
+    ("kernel/keyboard.plan", "KB_HEAD", 0),
+    ("kernel/syscall.plan", "COPY_VARS", 0),
+    ("kernel/mouse.plan", "MOUSE_RING", 0),
+    ("kernel/mouse.plan", "MOUSE_HEAD", 0),
 ]
 
 CONST_RE = re.compile(r"public const int (\w+)\s*=\s*([^;]+?)\s*;")

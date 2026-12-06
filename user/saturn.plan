@@ -10,13 +10,6 @@ using Gtk;
 
 namespace SaturnIDE {
 
-    private static string ch_str (uint8 c) {
-        string ascii = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
-        if (c < 32 || c >= 127)
-            return "";
-        return ascii.substring ((int) c - 32, 1);
-    }
-
     /**
      * Geany-style code editor: a Gtk.TextView embedded in a ScrolledWindow,
      * with Vala/C syntax colouring, file load/save and line-level editing
@@ -79,13 +72,14 @@ namespace SaturnIDE {
         }
 
         public bool load_file (in string path) {
-            filename = path;
             string raw = "";
-            bool ok = FileUtils.get_contents (path, out raw);
-            buffer.set_text (ok ? sanitize_line (raw) : "");
+            if (!FileUtils.get_contents (path, out raw))
+                return false;
+            filename = path;
+            buffer.set_text (sanitize_line (raw));
             reset_damage ();
             damage_all ();
-            return ok;
+            return true;
         }
 
         public int save_file (in string path) {
@@ -188,13 +182,14 @@ namespace SaturnIDE {
                 var ycb = Clipboard.get_default ();
                 if (ycb != null)
                     ((!) ycb).set_text (cut_buf);
-                if (buffer.get_line_count () > 1) {
-                    if (cur + 1 < buffer.get_line_count ())
+                int nlines = buffer.get_line_count ();
+                if (nlines > 1) {
+                    if (cur + 1 < nlines)
                         buffer.replace_range (cur, 0, cur + 1, 0, "");
                     else
-                        buffer.replace_range (cur - 1, buffer.get_line (cur - 1).length, cur, buffer.get_line (cur).length, "");
+                        buffer.replace_range (cur - 1, buffer.get_line (cur - 1).length, cur, cut_buf.length, "");
                 } else {
-                    buffer.replace_range (0, 0, 0, buffer.get_line (0).length, "");
+                    buffer.replace_range (0, 0, 0, cut_buf.length, "");
                 }
                 return true;
             }
@@ -211,14 +206,15 @@ namespace SaturnIDE {
                     }
                 }
                 if (paste.length > 0) {
-                    buffer.replace_range (cur, buffer.get_line (cur).length, cur, buffer.get_line (cur).length, "\n" + paste);
+                    int len = buffer.get_line (cur).length;
+                    buffer.replace_range (cur, len, cur, len, "\n" + paste);
                     move_to (cur + 1, 0, false);
                 }
                 return true;
             }
             if (key == 4 || (ctrl && (key == 'd' || key == 'D'))) {
-                int len = buffer.get_line (cur).length;
                 string dup = buffer.get_line (cur);
+                int len = dup.length;
                 buffer.replace_range (cur, len, cur, len, "\n" + dup);
                 return true;
             }
@@ -250,9 +246,8 @@ namespace SaturnIDE {
                 || CodeView.at_prefix (ln, k, "class ") || CodeView.at_prefix (ln, k, "int main")
                 || CodeView.at_prefix (ln, k, "public void ") || CodeView.at_prefix (ln, k, "private void ")
                 || CodeView.at_prefix (ln, k, "public bool ") || CodeView.at_prefix (ln, k, "private static ")) {
-                string t = ln.substring (k);
-                int paren = t.index_of ("{");
-                string label = (paren > 0) ? t.substring (0, paren) : t;
+                int brace = ln.index_of ("{", k);
+                string label = (brace > k) ? ln.substring (k, brace - k) : ln.substring (k);
                 syms.add (label);
                 icons.add ("text-x-generic");
                 st.sym_lines.add (i);
@@ -460,6 +455,23 @@ namespace SaturnIDE {
 
         print (@"saturn:summary checks=$checks failures=$fails\n");
         return (fails == 0) ? 0 : 1;
+    }
+
+    private static void update_status (SaturnState st, int ln, int col, int total, bool is_dirty) {
+        string mod = is_dirty ? " [Modified]" : "";
+        st.status_lbl.set_text (@"Ln $ln, Col $col | $total lines | $(st.editor.filename)$mod");
+    }
+
+    private static void open_file_in_editor (SaturnState st, in string path) {
+        if (path.length == 0)
+            return;
+        if (st.editor.load_file (path)) {
+            st.sc_editor.scroll_to (0, 0);
+            refresh_symbols (st);
+            st.msg_lbl.set_text (@"Opened $path");
+        } else {
+            st.msg_lbl.set_text (@"Could not open $path");
+        }
     }
 
     private static void run_find (SaturnState st, Entry find_entry) {        string q = find_entry.get_text ();
@@ -828,14 +840,6 @@ private int lt_checks = 0;
 
         var hpaned = new Paned (Orientation.HORIZONTAL);
         hpaned.set_position (230);
-        // Proportional split: the sidebar keeps its share of the width when the
-        // window grows, and the message pane keeps its share of the height.
-        win.size_allocate.connect ((_sender, w, h) => {
-            int side = w * 22 / 100;
-            if (side < 170) side = 170;
-            if (side > w - 240) side = (w > 420) ? (w - 240) : 170;
-            hpaned.set_position (side);
-        });
 
         var side_nb = new Notebook ();
         var sc_files = new ScrolledWindow ();
@@ -851,7 +855,14 @@ private int lt_checks = 0;
 
         var vpaned = new Paned (Orientation.VERTICAL);
         vpaned.set_position (280);
+        // Proportional split: the sidebar keeps its share of the width when the
+        // window grows, and the message pane keeps its share of the height.
         win.size_allocate.connect ((_sender, w, h) => {
+            int side = w * 22 / 100;
+            if (side < 170) side = 170;
+            if (side > w - 240) side = (w > 420) ? (w - 240) : 170;
+            hpaned.set_position (side);
+
             int top = h * 62 / 100;
             if (top < 180) top = 180;
             if (top > h - 120) top = (h > 300) ? (h - 120) : 180;
@@ -889,13 +900,11 @@ private int lt_checks = 0;
         refresh_symbols (st);
 
         editor.cursor_moved.connect ((sender, ln, col, total) => {
-            string mod = editor.dirty ? " [Modified]" : "";
-            status_lbl.set_text (@"Ln $ln, Col $col | $total lines | $(editor.filename)$mod");
+            update_status (st, ln, col, total, editor.dirty);
             sc_editor.ensure_visible ((ln - 1) * editor.line_h, editor.line_h);
         });
         editor.modified_changed.connect ((sender, is_dirty) => {
-            string mod = is_dirty ? " [Modified]" : "";
-            status_lbl.set_text (@"Ln $(editor.cy + 1), Col $(editor.cx + 1) | $(editor.lines.length) lines | $(editor.filename)$mod");
+            update_status (st, editor.cy + 1, editor.cx + 1, editor.lines.length, is_dirty);
         });
         editor.save_requested.connect ((sender) => {
             string target = path_entry.get_text ();
@@ -951,12 +960,7 @@ private int lt_checks = 0;
         });
 
         path_entry.activate.connect ((sender) => {
-            string target = path_entry.get_text ();
-            if (target.length > 0 && editor.load_file (target)) {
-                sc_editor.scroll_to (0, 0);
-                refresh_symbols (st);
-                msg_lbl.set_text (@"Opened $target");
-            }
+            open_file_in_editor (st, path_entry.get_text ());
         });
 
         // Text dropped from another window lands in the editor: the payload is
@@ -970,6 +974,7 @@ private int lt_checks = 0;
             if (t == null)
                 return;
             editor.buffer.set_text ((!) t);
+            refresh_symbols (st);
             msg_lbl.set_text (@"Dropped $((!) t).length chars at $dx,$dy");
             win.send_notification ("Dropped text into the editor");
         });
@@ -978,11 +983,7 @@ private int lt_checks = 0;
             if (idx >= 0 && idx < st.file_names.length) {
                 string nm = st.file_names[idx];
                 path_entry.set_text (nm);
-                if (editor.load_file (nm)) {
-                    sc_editor.scroll_to (0, 0);
-                    refresh_symbols (st);
-                    msg_lbl.set_text (@"Opened $nm");
-                }
+                open_file_in_editor (st, nm);
             }
         });
 

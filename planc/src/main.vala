@@ -82,6 +82,7 @@ namespace Planc {
         var debug_memory = false;
         var asm_anywhere = false;
         var strict_ownership = false;
+        var strict_narrowing = false;
         var warn_unused = true;
         var allow_asm = true;
         var opt_level = 0;
@@ -151,6 +152,8 @@ namespace Planc {
                 asm_anywhere = true;
             } else if (a == "--strict-ownership") {
                 strict_ownership = true;
+            } else if (a == "--strict-narrowing") {
+                strict_narrowing = true;
             } else if (a == "--no-warn-unused") {
                 warn_unused = false;
             } else if (a == "--check-overflow") {
@@ -452,12 +455,15 @@ namespace Planc {
                 int pe = program.enums.length;
                 int ps = program.structs.length;
                 int pc = program.classes.length;
+                bool is_plan_file = source_paths[i].has_suffix (".plan") || source_paths[i].has_suffix (".hlib");
                 var parser = new Parser.with_program (sources[i], program);
-                parser.is_plan = source_paths[i].has_suffix (".plan") || source_paths[i].has_suffix (".hlib");
+                parser.is_plan = is_plan_file;
                 parser.recover = error_recovery;
                 parser.parse_unit ();
-                for (int k = pf; k < program.functions.length; k++)
+                for (int k = pf; k < program.functions.length; k++) {
                     program.functions[k].file = source_paths[i];
+                    program.functions[k].from_plan = is_plan_file;
+                }
                 for (int k = pg; k < program.globals.length; k++)
                     program.globals[k].file = source_paths[i];
                 for (int k = pco; k < program.consts.length; k++)
@@ -474,19 +480,33 @@ namespace Planc {
             for (int i = 0; i < program.classes.length; i++) {
                 var cd = program.classes[i];
                 if (cd.file != "") {
-                    for (int j = 0; j < cd.methods.length; j++)
+                    bool cd_plan = cd.file.has_suffix (".plan") || cd.file.has_suffix (".hlib");
+                    for (int j = 0; j < cd.methods.length; j++) {
                         if (cd.methods[j].file == "") cd.methods[j].file = cd.file;
-                    for (int j = 0; j < cd.named_ctors.length; j++)
+                        if (cd_plan) cd.methods[j].from_plan = true;
+                    }
+                    for (int j = 0; j < cd.named_ctors.length; j++) {
                         if (cd.named_ctors[j].file == "") cd.named_ctors[j].file = cd.file;
-                    if (cd.ctor != null && cd.ctor.file == "") cd.ctor.file = cd.file;
-                    if (cd.dtor != null && cd.dtor.file == "") cd.dtor.file = cd.file;
+                        if (cd_plan) cd.named_ctors[j].from_plan = true;
+                    }
+                    if (cd.ctor != null) {
+                        if (cd.ctor.file == "") cd.ctor.file = cd.file;
+                        if (cd_plan) cd.ctor.from_plan = true;
+                    }
+                    if (cd.dtor != null) {
+                        if (cd.dtor.file == "") cd.dtor.file = cd.file;
+                        if (cd_plan) cd.dtor.from_plan = true;
+                    }
                 }
             }
             for (int i = 0; i < program.structs.length; i++) {
                 var sd = program.structs[i];
                 if (sd.file != "") {
-                    for (int j = 0; j < sd.methods.length; j++)
+                    bool sd_plan = sd.file.has_suffix (".plan") || sd.file.has_suffix (".hlib");
+                    for (int j = 0; j < sd.methods.length; j++) {
                         if (sd.methods[j].file == "") sd.methods[j].file = sd.file;
+                        if (sd_plan) sd.methods[j].from_plan = true;
+                    }
                 }
             }
             for (int i = 0; i < program.enums.length; i++) {
@@ -546,6 +566,7 @@ namespace Planc {
         codegen.debug_memory = debug_memory;
         codegen.asm_anywhere = asm_anywhere;
         codegen.strict_ownership = strict_ownership;
+        codegen.strict_narrowing = strict_narrowing;
         codegen.warn_unused = warn_unused;
         codegen.check_overflow = check_overflow;
         codegen.allow_asm = allow_asm;

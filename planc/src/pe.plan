@@ -43,9 +43,9 @@ namespace Planc {
     public sealed class Pe : Object {
 
         public const uint64 DEFAULT_IMAGE_BASE = 0x140000000UL;
-        public const int SECTION_ALIGN = 0x1000;
-        public const int FILE_ALIGN = 0x200;
-        public const int HEADER_RAW_SIZE = 0x400;
+        public const uint32 SECTION_ALIGN = 0x1000;
+        public const uint32 FILE_ALIGN = 0x200;
+        public const uint32 HEADER_RAW_SIZE = 0x400;
 
         public const int IAT_EXIT_PROCESS = 0;
         public const int IAT_GET_STD_HANDLE = 1;

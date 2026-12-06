@@ -1042,42 +1042,42 @@ namespace Cairo {
 
         public void rectangle (double x, double y, double w, double h) {
             path_kind = 1
-            px = (int) x
-            py = (int) y
-            pw = (int) w
-            ph = (int) h
+            px = (int32) x
+            py = (int32) y
+            pw = (int32) w
+            ph = (int32) h
         }
 
         public void rounded_rectangle (double x, double y, double w, double h, double radius) {
             path_kind = 4
-            px = (int) x
-            py = (int) y
-            pw = (int) w
-            ph = (int) h
-            pr = (int) radius
+            px = (int32) x
+            py = (int32) y
+            pw = (int32) w
+            ph = (int32) h
+            pr = (int32) radius
             if (pr < 0) pr = 0
-            if (pr * 2 > pw) pr = pw / 2
-            if (pr * 2 > ph) pr = ph / 2
+            if (pr * 2 > pw) pr = (int32) (pw / 2)
+            if (pr * 2 > ph) pr = (int32) (ph / 2)
         }
 
         public void arc (double xc, double yc, double radius, double a1, double a2) {
             path_kind = 2
-            px = (int) xc
-            py = (int) yc
-            pw = (int) radius
+            px = (int32) xc
+            py = (int32) yc
+            pw = (int32) radius
         }
 
         public void move_to (double x, double y) {
-            cur_x = (int) x
-            cur_y = (int) y
+            cur_x = (int32) x
+            cur_y = (int32) y
         }
 
         public void line_to (double x, double y) {
             path_kind = 3
             px = cur_x
             py = cur_y
-            pw = (int) x
-            ph = (int) y
+            pw = (int32) x
+            ph = (int32) y
             cur_x = pw
             cur_y = ph
         }

@@ -2025,6 +2025,12 @@ namespace Planc {
             code.u8 (0x48); code.u8 (0x8B); code.u8 (0x47); code.u8 (0x10);
             code.u8 (0x48); code.u8 (0x85); code.u8 (0xC0);
             branch (BranchKind.JE, l_load_zero);
+            // If the target's destructor is already running (0xFFFFFFFE),
+            // treat the weak reference as expired instead of panicking in ref.
+            // mov edx, [rax]; cmp edx, 0xFFFFFFFE; je zero
+            code.u8 (0x8B); code.u8 (0x10);
+            code.u8 (0x81); code.u8 (0xFA); code.u32le (0xFFFFFFFEu);
+            branch (BranchKind.JE, l_load_zero);
             push_rbp ();
             mov_rsp_to_rbp ();
             push_reg (Reg.RBX);
@@ -2152,7 +2158,7 @@ namespace Planc {
             ret ();
         }
 
-        public void emit_rt_alloc (int bss_base, Label mem_panic_lbl, int free_heap_bss_off = -1, bool target_planetos = false, Label? oom_panic_lbl = null) {
+        public void emit_rt_alloc (int bss_base, Label mem_panic_lbl, int free_heap_bss_off = -1, bool target_planetos = false, Label? oom_panic_lbl = null, bool has_kernel_alloc = false) {
             Label oom_lbl = (oom_panic_lbl != null) ? oom_panic_lbl : mem_panic_lbl;
             var l_class_loop = new_label ();
             var l_found_class = new_label ();
@@ -2279,6 +2285,25 @@ namespace Planc {
                 code.u8 (0x48); code.u8 (0x89); code.u8 (0xF8);
                 code.u8 (0xB1); code.u8 (0xFF); // mov cl, 255
                 branch (BranchKind.JMP, l_init_header);
+            } else if (has_kernel_alloc && free_heap_bss_off >= 0) {
+                // Freestanding kernel with PMM backing: allocate (pages + 1)
+                // pages via __planc_kernel_alloc_pages, storing page count at [rax].
+                code.u8 (0x41); code.u8 (0x56);                   // push r14
+                code.u8 (0x4C); code.u8 (0x89); code.u8 (0xF7);   // mov rdi, r14
+                code.u8 (0x48); code.u8 (0x81); code.u8 (0xC7); code.u32le (4095);
+                code.u8 (0x48); code.u8 (0xC1); code.u8 (0xEF); code.u8 (0x0C); // shr rdi, 12
+                code.u8 (0x48); code.u8 (0xFF); code.u8 (0xC7);   // inc rdi
+                call_rel32 ("__planc_kernel_alloc_pages");
+                code.u8 (0x41); code.u8 (0x5E);                   // pop r14
+                code.u8 (0x48); code.u8 (0x85); code.u8 (0xC0);   // test rax, rax
+                branch (BranchKind.JLE, oom_lbl);
+                code.u8 (0x4D); code.u8 (0x89); code.u8 (0xF0);   // mov r8, r14
+                code.u8 (0x49); code.u8 (0x81); code.u8 (0xC0); code.u32le (4095);
+                code.u8 (0x49); code.u8 (0xC1); code.u8 (0xE8); code.u8 (0x0C); // shr r8, 12
+                code.u8 (0x44); code.u8 (0x89); code.u8 (0x00);   // mov [rax], r8d
+                code.u8 (0x48); code.u8 (0x8D); code.u8 (0x80); code.u32le (4096); // lea rax, [rax + 4096]
+                code.u8 (0xB1); code.u8 (0xFF);                   // mov cl, 255
+                branch (BranchKind.JMP, l_init_header);
             } else {
             // Large allocation (> 4096): one page that holds only the block's
             // page count, the block itself, and a PROT_NONE guard page. The
@@ -2374,9 +2399,12 @@ namespace Planc {
             // Map new 64KB slab + 4KB PROT_NONE guard page (0x11000)
             bind (l_new_slab);
             if (free_heap_bss_off >= 0) {
-                // Freestanding static 256 KiB BSS heap: only valid if [rbx + 24] == 0
+                // Freestanding static 256 KiB BSS heap: on first use ([rbx + 24] == 0)
+                // carve from .bss; once exhausted, grow via __planc_kernel_alloc_pages
+                // if the kernel provides it.
+                var l_kernel_grow = new_label ();
                 code.u8 (0x48); code.u8 (0x83); code.u8 (0x7B); code.u8 (0x18); code.u8 (0x00);
-                branch (BranchKind.JNE, oom_lbl);
+                branch (BranchKind.JNE, has_kernel_alloc ? l_kernel_grow : oom_lbl);
                 code.u8 (0x4C); code.u8 (0x8D); code.u8 (0x25); // lea r12, [rip + free_heap_bss_off]
                 record_rip (free_heap_bss_off, PatchSpace.BSS);
                 code.u8 (0x4C); code.u8 (0x89); code.u8 (0xE0);
@@ -2388,6 +2416,27 @@ namespace Planc {
                 code.u8 (0xC7); code.u8 (0x43); code.u8 (0x60); code.u32le (0); // unlock
                 code.u8 (0x4C); code.u8 (0x89); code.u8 (0xE0); // rax = r12
                 branch (BranchKind.JMP, l_init_header);
+                if (has_kernel_alloc) {
+                    bind (l_kernel_grow);
+                    push_reg (Reg.RCX);
+                    push_reg (Reg.RDX);
+                    code.u8 (0xBF); code.u32le (1); // mov edi, 1
+                    call_rel32 ("__planc_kernel_alloc_pages");
+                    pop_reg (Reg.RDX);
+                    pop_reg (Reg.RCX);
+                    code.u8 (0x48); code.u8 (0x85); code.u8 (0xC0); // test rax, rax
+                    branch (BranchKind.JLE, oom_lbl);
+                    code.u8 (0x49); code.u8 (0x89); code.u8 (0xC4); // mov r12, rax
+                    code.u8 (0x4C); code.u8 (0x89); code.u8 (0xE0);
+                    code.u8 (0x48); code.u8 (0x01); code.u8 (0xD0);
+                    code.u8 (0x48); code.u8 (0x89); code.u8 (0x43); code.u8 (0x10); // arena_cur = r12 + rdx
+                    code.u8 (0x4D); code.u8 (0x89); code.u8 (0xE1);
+                    code.u8 (0x49); code.u8 (0x81); code.u8 (0xC1); code.u32le (0x1000); // 4 KiB
+                    code.u8 (0x4C); code.u8 (0x89); code.u8 (0x4B); code.u8 (0x18); // arena_end
+                    code.u8 (0xC7); code.u8 (0x43); code.u8 (0x60); code.u32le (0); // unlock
+                    code.u8 (0x4C); code.u8 (0x89); code.u8 (0xE0); // rax = r12
+                    branch (BranchKind.JMP, l_init_header);
+                }
             } else if (target_planetos) {
                 // PlanetOS userland: allocate 4 KiB page via SYS_ALLOC_PAGE (3)
                 push_reg (Reg.RCX);
@@ -2657,6 +2706,11 @@ namespace Planc {
             // cmp eax, 0xDEADDEAD             3D AD DE AD DE
             code.u8 (0x3D); code.u32le (0xDEADDEADu);
             branch (BranchKind.JE, mem_panic_lbl);
+            // Ignore unref on an object whose destructor is already running so
+            // the 0xFFFFFFFE dying sentinel stays intact for ref resurrection checks.
+            // cmp eax, 0xFFFFFFFE             3D FE FF FF FF
+            code.u8 (0x3D); code.u32le (0xFFFFFFFEu);
+            branch (BranchKind.JE, l_ret);
             // cmp word ptr [rdi + 6], 0x504C  66 81 7F 06 4C 50
             code.u8 (0x66); code.u8 (0x81); code.u8 (0x7F); code.u8 (0x06);
             code.u8 (0x4C); code.u8 (0x50);

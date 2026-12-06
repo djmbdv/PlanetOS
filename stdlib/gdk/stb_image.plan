@@ -4576,7 +4576,7 @@ uint8[] stbi__bmp_load (stbi__context? s, int[] x, int[] y, int[] comp, int req_
         return stbi__errpuc (("bad size").data, ("Invalid image dimensions (corrupt?)").data)
     }
     flip_vertically = (int) (((((int) s.img_y) > 0)) ? 1 : 0)
-    s.img_y = ((((int) s.img_y) < 0) ? -((int) s.img_y) : ((int) s.img_y))
+    s.img_y = (uint32) ((((int) s.img_y) < 0) ? -((int) s.img_y) : ((int) s.img_y))
     mr = info.mr
     mg = info.mg
     mb = info.mb
@@ -4720,7 +4720,7 @@ uint8[] stbi__bmp_load (stbi__context? s, int[] x, int[] y, int[] comp, int req_
                     if ((i + 1) == ((int) s.img_x)) {
                         break
                     }
-                    v = ((info.bpp == 8) ? stbi__get8 (s) : v2)
+                    v = ((info.bpp == 8) ? (int) stbi__get8 (s) : v2)
                     @out[(int) (z++)] = pal[(int) (v) * 4 + 0]
                     @out[(int) (z++)] = pal[(int) (v) * 4 + 1]
                     @out[(int) (z++)] = pal[(int) (v) * 4 + 2]
@@ -4821,7 +4821,7 @@ uint8[] stbi__bmp_load (stbi__context? s, int[] x, int[] y, int[] comp, int req_
                     @out[(int) (z++)] = ((uchar) ((stbi__shiftsigned ((v & mr), rshift, rcount) & 255)))
                     @out[(int) (z++)] = ((uchar) ((stbi__shiftsigned ((v & mg), gshift, gcount) & 255)))
                     @out[(int) (z++)] = ((uchar) ((stbi__shiftsigned ((v & mb), bshift, bcount) & 255)))
-                    a = ((ma != 0) ? stbi__shiftsigned ((v & ma), ashift, acount) : 255)
+                    a = ((ma != 0) ? (uint32) stbi__shiftsigned ((v & ma), ashift, acount) : (uint32) 255)
                     all_a |= a
                     if (target == 4) {
                         @out[(int) (z++)] = ((uchar) ((a & ((uint32) 255))))
@@ -5128,7 +5128,7 @@ uint8[] stbi__tga_load (stbi__context? s, int[] x, int[] y, int[] comp, int req_
             {
                 if (tga_indexed != 0) 
                 {
-                    int pal_idx = ((tga_bits_per_pixel == 8) ? stbi__get8 (s) : stbi__get16le (s))
+                    int pal_idx = ((tga_bits_per_pixel == 8) ? (int) stbi__get8 (s) : stbi__get16le (s))
                     if (pal_idx >= tga_palette_len) 
                     {
                         pal_idx = 0

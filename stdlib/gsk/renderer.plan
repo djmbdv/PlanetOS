@@ -84,6 +84,7 @@ namespace Gsk {
                         tn.vk_img_id = vk.create_texture_2d (tn.surface.width, tn.surface.height, out vid, out sid)
                         tn.vk_view_id = vid
                         tn.vk_sampler_id = sid
+                        tn.vk_ctx = vk
                     }
                     if (tn.vk_img_id > 0 && vk.upload_surface (tn.vk_img_id, tn.surface.buf_addr, tn.surface.width, tn.surface.height)) {
                         int a8 = (int) (tn.opacity * 255.0 + 0.5)

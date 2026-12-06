@@ -674,6 +674,14 @@ namespace GLib {
             return __planc_host_bytes_to_str (buf, n);
         }
 
+        public static string from_char (uint8 c) {
+            if (c == 0)
+                return "";
+            var buf = new uint8[1];
+            buf[0] = c;
+            return __planc_host_bytes_to_str (buf, 1);
+        }
+
         public static string ascii_down (string s) {
             int n = s.length;
             if (n == 0)

@@ -156,6 +156,9 @@ namespace Planet.Kernel {
             pmm_wr32 (addr, w);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
+        [Wrap]
         private static int pack_meta (bool is_free, bool is_root, int order, int lbc) {
             int v = (order & 0x1F) << 7;
             v = v | (lbc & 0x7F);
@@ -166,19 +169,33 @@ namespace Planet.Kernel {
             return v;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         private static bool meta_is_free (int m) { return (m & META_FREE) != 0; }
+        [NoAlloc]
+        [AlwaysInline]
         private static bool meta_is_root (int m) { return (m & META_ROOT) != 0; }
+        [NoAlloc]
+        [AlwaysInline]
         private static int meta_order (int m) { return (m >> 7) & 0x1F; }
+        [NoAlloc]
+        [AlwaysInline]
         private static int meta_lbc (int m) { return m & 0x7F; }
 
+        [NoAlloc]
+        [AlwaysInline]
         private static int fib_size (int order) {
             return mmio_read32 (FIB_BASE + order * 4);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         private static int avail_base (int zone) {
             return (zone == ZONE_LOW) ? AVAIL_LOW_BASE : AVAIL_HIGH_BASE;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         private static int zone_of (int frame) {
             return (frame < LOW_LIMIT_FRAMES) ? ZONE_LOW : ZONE_HIGH;
         }

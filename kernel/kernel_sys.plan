@@ -1,0 +1,54 @@
+// Kernel-side Planet.Sys backend for GLib (memory, slice, atomic).
+// Maps page allocation and CPU yield primitives directly onto PMM/Sched
+// instead of issuing userland int 0x80 syscalls.
+
+using Planet.Kernel;
+
+// Hook invoked by planc's --freestanding allocator when the initial 256 KiB
+// .bss heap is exhausted or for large (>4 KiB) allocations.
+[NoAlloc]
+public int __planc_kernel_alloc_pages (int pages) {
+    if (pages <= 0)
+        return 0;
+    if (pages == 1)
+        return Pmm.alloc_frame ();
+    return Pmm.alloc_contiguous (pages);
+}
+
+namespace Planet {
+
+    [AsmBody(@"
+        .byte 0xf3, 0x90
+        ret
+    ")]
+    private extern void __ksys_pause ();
+
+    public class Sys : Object {
+
+        [NoAlloc]
+        [AlwaysInline]
+        public static int alloc_pages (int pages) {
+            if (pages <= 0)
+                return 0;
+            if (pages == 1)
+                return Pmm.alloc_frame ();
+            return Pmm.alloc_contiguous (pages);
+        }
+
+        [NoAlloc]
+        [AlwaysInline]
+        public static int free_page (int addr) {
+            if (addr <= 0)
+                return -1;
+            Pmm.free_frame (addr);
+            return 0;
+        }
+
+        [NoAlloc]
+        [AlwaysInline]
+        public static int yield_cpu () {
+            __ksys_pause ();
+            return 0;
+        }
+    }
+}

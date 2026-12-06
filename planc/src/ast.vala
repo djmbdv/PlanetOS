@@ -199,11 +199,13 @@ namespace Planc {
         public string callee { get; set; }
         public GenericArray<Expr> args { get; private set; }
         public GenericArray<string> type_arg_names { get; private set; }
+        public GenericArray<int> span_slots { get; private set; }
         public int temp_slot { get; set; default = -1; }
 
         public CallExpr () {
             args = new GenericArray<Expr> ();
             type_arg_names = new GenericArray<string> ();
+            span_slots = new GenericArray<int> ();
         }
     }
 
@@ -260,9 +262,11 @@ namespace Planc {
         public int bi_slot12 { get; set; default = -1; }
         public bool is_null_cond { get; set; default = false; }
         public int nc_slot { get; set; default = -1; }
+        public GenericArray<int> span_slots { get; private set; }
 
         public MethodCallExpr () {
             args = new GenericArray<Expr> ();
+            span_slots = new GenericArray<int> ();
         }
     }
 
@@ -315,6 +319,7 @@ namespace Planc {
         public GenericArray<ValaType> captured_types { get; private set; }
         public GenericArray<string> captured_type_names { get; private set; }
         public GenericArray<bool> captured_is_box { get; private set; }
+        public GenericArray<bool> captured_is_weak { get; private set; }
         public int ref_cap_count { get; set; default = 0; }
 
         public LambdaExpr () {
@@ -324,6 +329,7 @@ namespace Planc {
             captured_types = new GenericArray<ValaType> ();
             captured_type_names = new GenericArray<string> ();
             captured_is_box = new GenericArray<bool> ();
+            captured_is_weak = new GenericArray<bool> ();
         }
     }
 
@@ -356,6 +362,8 @@ namespace Planc {
         public bool is_unowned { get; set; default = false; }
         public bool stack_alloc { get; set; default = false; }
         public bool is_const { get; set; default = false; }
+        public bool is_readonly { get; set; default = false; }
+        public int fixed_len { get; set; default = -1; }
         public string name { get; set; }
         public Expr? init { get; set; }     // null: zero/empty-initialized
     }
@@ -541,6 +549,8 @@ namespace Planc {
         public bool is_unowned { get; set; default = false; }
         public bool stack_alloc { get; set; default = false; }
         public bool is_const { get; set; default = false; }
+        public bool is_readonly { get; set; default = false; }
+        public int fixed_len { get; set; default = -1; }
         public string name { get; set; }
         public int line { get; set; }
         public int column { get; set; }
@@ -591,11 +601,14 @@ namespace Planc {
         public bool is_unowned { get; set; default = false; }
         public bool stack_alloc { get; set; default = false; }
         public bool is_const { get; set; default = false; }
+        public bool is_readonly { get; set; default = false; }
+        public int fixed_len { get; set; default = -1; }
         public string name { get; set; }
         public bool unmanaged { get; set; default = false; }
         public bool is_ref { get; set; default = false; }
         public bool is_out { get; set; default = false; }
         public bool is_in { get; set; default = false; }
+        public bool is_span { get; set; default = false; }
         public Expr? default_value { get; set; default = null; }
         public int line { get; set; }
         public int column { get; set; }
@@ -606,6 +619,7 @@ namespace Planc {
     public class Function : Object {
         public string name { get; set; }
         public Visibility visibility { get; set; default = Visibility.PUBLIC; }
+        public bool from_plan { get; set; default = false; }
         public string file { get; set; default = ""; }
         public bool is_compact_free { get; set; default = false; }
         public bool is_arena { get; set; default = false; }
@@ -701,10 +715,13 @@ namespace Planc {
     public class ClassField : Object {
         public ValaType field_type { get; set; }
         public Visibility visibility { get; set; default = Visibility.PUBLIC; }
+        public bool from_plan { get; set; default = false; }
         public string type_name { get; set; default = ""; }
         public bool is_weak { get; set; default = false; }
         public bool is_unowned { get; set; default = false; }
         public bool is_static { get; set; default = false; }
+        public bool is_readonly { get; set; default = false; }
+        public int fixed_len { get; set; default = -1; }
         public string name { get; set; }
         public Expr? init { get; set; }
         public int line { get; set; }
@@ -792,6 +809,8 @@ namespace Planc {
         public bool is_unowned { get; set; default = false; }
         public bool stack_alloc { get; set; default = false; }
         public bool is_const { get; set; default = false; }
+        public bool is_readonly { get; set; default = false; }
+        public int fixed_len { get; set; default = -1; }
         public string name { get; set; }
         public string owner_type { get; set; default = ""; }
         public int64 int_value { get; set; }
@@ -1218,6 +1237,36 @@ namespace Planc {
                 bool pod = true;
                 for (int i = 0; i < nf; i++) {
                     var fld = sd.fields[i];
+                    if (fld.fixed_len > 0) {
+                        string etn = fld.type_name.has_suffix ("[]")
+                            ? fld.type_name.substring (0, fld.type_name.length - 2)
+                            : fld.type_name;
+                        int eb = packed_field_bytes (ValaType.INT, etn);
+                        if (etn == "float") eb = 4;
+                        else if (etn == "double" || etn == "string" || etn == "bool" || etn == "int" || etn == "int64" || etn == "uint64") eb = 8;
+                        int fb_arr = fld.fixed_len * eb;
+                        int fs_arr = (fb_arr + 7) / 8;
+                        if (fs_arr < 1) fs_arr = 1;
+                        tl.field_slot_offsets[i] = sd.is_union ? 0 : slot_off;
+                        if (sd.is_union) {
+                            if (fs_arr > max_slots) max_slots = fs_arr;
+                        } else {
+                            slot_off += fs_arr;
+                        }
+                        int fb = sd.is_packed ? fb_arr : (8 * fs_arr);
+                        tl.field_bytes[i] = fb;
+                        tl.field_byte_offsets[i] = sd.is_union ? 0 : byte_off;
+                        if (sd.is_union) {
+                            if (fb > max_bytes) max_bytes = fb;
+                        } else {
+                            byte_off += fb;
+                        }
+                        if (etn == "string") {
+                            refs = true;
+                            pod = false;
+                        }
+                        continue;
+                    }
                     var fl = type_layout (fld.field_type, fld.type_name);
                     tl.field_slot_offsets[i] = sd.is_union ? 0 : slot_off;
                     if (sd.is_union) {

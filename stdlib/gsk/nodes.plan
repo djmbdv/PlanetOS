@@ -3,6 +3,7 @@
 using Planet
 using Cairo
 using Spv
+using Venus
 
 namespace Gsk {
 
@@ -41,11 +42,21 @@ namespace Gsk {
         public int vk_img_id = 0
         public int vk_view_id = 0
         public int vk_sampler_id = 0
+        public weak GpuDevice? vk_ctx = null
 
         public TextureNode (Rect rect, ImageSurface? surf, double alpha = 1.0) {
             bounds = rect
             surface = surf
             opacity = (alpha < 0.0) ? 0.0 : ((alpha > 1.0) ? 1.0 : alpha)
+        }
+
+        ~TextureNode () {
+            var ctx = vk_ctx
+            if (ctx != null && (vk_img_id > 0 || vk_view_id > 0 || vk_sampler_id > 0))
+                ctx.destroy_texture_2d (vk_img_id, vk_view_id, vk_sampler_id)
+            vk_img_id = 0
+            vk_view_id = 0
+            vk_sampler_id = 0
         }
 
         public override void draw_cairo (Context cr) {

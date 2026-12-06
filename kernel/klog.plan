@@ -40,11 +40,13 @@ namespace Planet.Kernel {
         public const int LVL_INFO  = 2;
         public const int LVL_DEBUG = 3;
 
+        [NoAlloc]
+        [AlwaysInline]
         private static int slot_addr (int slot) {
             return KernelLayout.KLOG_RING + slot * REC_SIZE;
         }
 
-        private static void store (int cat, int level, string msg) {
+        private static void store (int cat, int level, in string msg) {
             int rec = slot_addr (klog_head);
             int len = msg.length;
             if (len > REC_TEXT)
@@ -62,7 +64,7 @@ namespace Planet.Kernel {
             klog_total = klog_total + 1;
         }
 
-        public static void write (int cat, int level, string msg) {
+        public static void write (int cat, int level, in string msg) {
             if (cat < 0 || cat >= CAT_MAX || level < 0 || level > LVL_DEBUG)
                 return;
             if ((klog_mask & (1 << cat)) == 0 || level > klog_level)

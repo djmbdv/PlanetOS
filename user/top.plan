@@ -69,7 +69,7 @@ internal string format_mem_kib (uint64 pages) {
     return pad_left (@"$(kib) KiB", 10)
 }
 
-internal string read_cstr (uint8[] buf, int off, int max_len) {
+internal string read_cstr (in span<uint8> buf, int off, int max_len) {
     var sb = new StringBuilder ()
     for (int i = 0; i < max_len; i++) {
         uint8 c = buf[off + i]

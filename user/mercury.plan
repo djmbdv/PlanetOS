@@ -76,7 +76,7 @@ static void udp_send (PlanetRing ring, PlanetGrant g, int tx_off, int tx_buf, in
     ring.kick ()
 }
 
-static uint8[] dhcp_encode_discover (uint8[] mac, int xid) {
+static uint8[] dhcp_encode_discover (in span<uint8> mac, int xid) {
     var pkt = new uint8[300]
     pkt[0] = 1 // BOOTREQUEST
     pkt[1] = 1 // Ethernet
@@ -317,7 +317,7 @@ class TcpConn : Object {
     private uint64[] seg_xmit_tsc = new uint64[TCP_MAX_FLIGHT]
     private bool[] seg_retrans = new bool[TCP_MAX_FLIGHT]
     private bool[] seg_active = new bool[TCP_MAX_FLIGHT]
-    private uint8[] rx_buf = new uint8[4096]
+    private uint8[4096] rx_buf
     public int rx_len = 0
     public int rack_retrans_count = 0
     public int tlp_probes = 0
@@ -582,7 +582,7 @@ class TcpConn : Object {
     }
 }
 
-static string fmt_mac (uint8[] mac) {
+static string fmt_mac (in span<uint8> mac) {
     string hex = "0123456789abcdef"
     string s = ""
     for (int i = 0; i < 6; i++) {

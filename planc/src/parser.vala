@@ -2565,8 +2565,11 @@ namespace Planc {
                     continue;
                 }
                 bool is_static = false;
-                if (is_tok_kw (current, "static")) {
-                    is_static = true;
+                bool is_readonly = false;
+                while (current.kind == TokenKind.IDENTIFIER && !current.is_escaped
+                       && (current.text == "static" || (is_plan && current.text == "readonly"))) {
+                    if (current.text == "static") is_static = true;
+                    else is_readonly = true;
                     advance ();
                 }
                 parse_ownership_weak ();
@@ -2580,7 +2583,24 @@ namespace Planc {
                 var fl = current.line;
                 var fc = current.column;
                 advance ();
-                parse_type_suffix (ref ft, ref ft_name);
+                int struct_fixed_len = -1;
+                if (is_plan && current.kind == TokenKind.LBRACKET) {
+                    var look_fl = lexer.clone_state ();
+                    var tok_fl = look_fl.next ();
+                    if (tok_fl.kind != TokenKind.RBRACKET && tok_fl.kind != TokenKind.COMMA) {
+                        advance (); // '['
+                        int64 fn = parse_const_int_expr ("fixed-size array length must be a constant positive integer", sd.name);
+                        if (fn <= 0 || fn > 65536)
+                            throw new ParseError.UNEXPECTED_TOKEN (
+                                @"invalid fixed-size array length $fn at $fl:$fc");
+                        expect (TokenKind.RBRACKET, "']'");
+                        ft_name = array_elem_type_name (ft, ft_name);
+                        ft = ValaType.ARRAY;
+                        struct_fixed_len = (int) fn;
+                    }
+                }
+                if (struct_fixed_len < 0)
+                    parse_type_suffix (ref ft, ref ft_name);
                 if (current.kind != TokenKind.IDENTIFIER)
                     throw new ParseError.UNEXPECTED_TOKEN (
                         @"expected member name at $(current.line):$(current.column)");
@@ -2657,6 +2677,8 @@ namespace Planc {
                     sd.fields.add (new StructField () {
                         field_type = ft,
                         type_name = ft_name,
+                        is_readonly = is_readonly,
+                        fixed_len = struct_fixed_len,
                         name = fname,
                         line = fl,
                         column = fc
@@ -2725,11 +2747,29 @@ namespace Planc {
                     bool p_weak = parse_ownership (out p_unowned);
                     ValaType pt = ValaType.VOID;
                     string pt_name = "";
-                    if (!parse_type_with_ns (out pt, out pt_name) || pt == ValaType.VOID) {
-                        throw new ParseError.UNEXPECTED_TOKEN (
-                            @"expected a parameter type in parameter list at $(current.line):$(current.column)");
+                    bool p_is_span = false;
+                    if (is_plan && current.kind == TokenKind.IDENTIFIER && !current.is_escaped && current.text == "span") {
+                        var look_sp = lexer.clone_state ();
+                        if (look_sp.next ().kind == TokenKind.LT) {
+                            advance (); // 'span'
+                            advance (); // '<'
+                            if (!parse_type_with_ns (out pt, out pt_name) || pt == ValaType.VOID) {
+                                throw new ParseError.UNEXPECTED_TOKEN (
+                                    @"expected element type in 'span<...>' at $(current.line):$(current.column)");
+                            }
+                            expect (TokenKind.GT, "'>'");
+                            pt_name = array_elem_type_name (pt, pt_name);
+                            pt = ValaType.ARRAY;
+                            p_is_span = true;
+                        }
                     }
-                    parse_type_suffix (ref pt, ref pt_name);
+                    if (!p_is_span) {
+                        if (!parse_type_with_ns (out pt, out pt_name) || pt == ValaType.VOID) {
+                            throw new ParseError.UNEXPECTED_TOKEN (
+                                @"expected a parameter type in parameter list at $(current.line):$(current.column)");
+                        }
+                        parse_type_suffix (ref pt, ref pt_name);
+                    }
                     if (current.kind != TokenKind.IDENTIFIER)
                         throw new ParseError.UNEXPECTED_TOKEN (
                             @"expected a parameter name at $(current.line):$(current.column)");
@@ -2743,7 +2783,8 @@ namespace Planc {
                         is_ref = is_ref,
                         is_out = is_out,
                         is_in = is_in,
-                        is_unowned = p_unowned || is_in,
+                        is_span = p_is_span,
+                        is_unowned = p_unowned || is_in || p_is_span,
                         is_weak = p_weak,
                         line = current.line,
                         column = current.column
@@ -2955,17 +2996,19 @@ namespace Planc {
                 bool is_extern_m = false;
                 bool is_signal = false;
                 bool is_async_m = false;
+                bool is_readonly_m = false;
                 while (current.kind == TokenKind.IDENTIFIER && !current.is_escaped
                        && (current.text == "virtual" || current.text == "override"
                            || current.text == "abstract" || current.text == "static"
                            || current.text == "extern" || current.text == "signal"
-                           || current.text == "async")) {
+                           || current.text == "async" || (is_plan && current.text == "readonly"))) {
                     if (current.text == "virtual") is_virtual = true;
                     else if (current.text == "override") is_override = true;
                     else if (current.text == "abstract") is_abstract_m = true;
                     else if (current.text == "static") is_static_m = true;
                     else if (current.text == "extern") is_extern_m = true;
                     else if (current.text == "async") is_async_m = true;
+                    else if (current.text == "readonly") is_readonly_m = true;
                     else is_signal = true;
                     advance ();
                 }
@@ -3087,6 +3130,7 @@ namespace Planc {
                         @"expected member declaration in class '$(cd.name)' at $(current.line):$(current.column)");
 
                 bool mem_is_unowned = false;
+                int class_fixed_len = -1;
                 bool mem_is_weak = parse_ownership (out mem_is_unowned);
 
                 var ml = current.line;
@@ -3213,7 +3257,23 @@ namespace Planc {
                     if (!parse_type_with_ns (out ft, out ft_name))
                         throw new ParseError.UNEXPECTED_TOKEN (
                             @"unknown member type '$(current.text)' in class '$(cd.name)' at $ml:$mc");
-                    parse_type_suffix (ref ft, ref ft_name);
+                    if (is_plan && current.kind == TokenKind.LBRACKET) {
+                        var look_fl = lexer.clone_state ();
+                        var tok_fl = look_fl.next ();
+                        if (tok_fl.kind != TokenKind.RBRACKET && tok_fl.kind != TokenKind.COMMA) {
+                            advance (); // '['
+                            int64 fn = parse_const_int_expr ("fixed-size array length must be a constant positive integer", cd.name);
+                            if (fn <= 0 || fn > 65536)
+                                throw new ParseError.UNEXPECTED_TOKEN (
+                                    @"invalid fixed-size array length $fn at $ml:$mc");
+                            expect (TokenKind.RBRACKET, "']'");
+                            ft_name = array_elem_type_name (ft, ft_name);
+                            ft = ValaType.ARRAY;
+                            class_fixed_len = (int) fn;
+                        }
+                    }
+                    if (class_fixed_len < 0)
+                        parse_type_suffix (ref ft, ref ft_name);
                 }
 
                 // Indexer: `public T this [I i] { get { } set { } }` lowers to
@@ -3439,6 +3499,8 @@ namespace Planc {
                         is_weak = mem_is_weak,
                         is_unowned = mem_is_unowned,
                         is_static = is_static_m,
+                        is_readonly = is_readonly_m,
+                        fixed_len = class_fixed_len,
                         name = mname,
                         visibility = m_vis,
                         init = finit,

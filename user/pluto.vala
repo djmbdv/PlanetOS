@@ -25,13 +25,6 @@ namespace PlutoEditor {
             lines.add ("");
         }
 
-        private static string ch_str (uint8 c) {
-            string ascii = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
-            if (c < 32 || c >= 127)
-                return "";
-            return ascii.substring ((int) c - 32, 1);
-        }
-
         private static string sanitize_line (string ln) {
             string s = Str.replace (ln, "\r", "");
             return Str.replace (s, "\t", "    ");
@@ -88,11 +81,10 @@ namespace PlutoEditor {
         }
 
         public void insert_char (uint8 c) {
-            string s = lines[cy];
-            string ch = ch_str (c);
-            if (ch.length == 0)
+            if (c < 32 || c >= 127)
                 return;
-            lines[cy] = s.substring (0, cx) + ch + s.substring (cx);
+            string s = lines[cy];
+            lines[cy] = s.substring (0, cx) + Str.from_char (c) + s.substring (cx);
             cx++;
             dirty = true;
         }
@@ -225,7 +217,7 @@ namespace PlutoEditor {
                     sb = new StringBuilder ();
                     sb.append (cur.substring (0, cur.length - 1));
                 } else if (k >= 32 && k < 127) {
-                    sb.append (ch_str ((uint8) k));
+                    sb.append_c ((char) k);
                 }
             }
         }

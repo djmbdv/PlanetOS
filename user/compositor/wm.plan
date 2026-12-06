@@ -1763,6 +1763,10 @@ namespace Wm {
                 resize_id = 0;
             if (drag_src == w.id)
                 drag_src = 0;
+            w.gtk_root = null;
+            w.pcm4_state = null;
+            w.term = null;
+            destroy_win_vk_tex (w);
             wins.remove_index (idx);
         }
 
@@ -2514,6 +2518,22 @@ namespace Wm {
             return false;
         }
 
+        private void destroy_win_vk_tex (Win w) {
+            if (w.vk_img_id <= 0 && w.vk_view_id <= 0 && w.vk_sampler_id <= 0)
+                return;
+            if (gsk_renderer is VulkanRenderer) {
+                var vr = (VulkanRenderer) gsk_renderer;
+                if (vr.vk != null && vr.vk.using_hw_venus)
+                    vr.vk.destroy_texture_2d (w.vk_img_id, w.vk_view_id, w.vk_sampler_id);
+            }
+            w.vk_img_id = 0;
+            w.vk_view_id = 0;
+            w.vk_sampler_id = 0;
+            w.vk_tex_w = 0;
+            w.vk_tex_h = 0;
+            w.vk_uploaded_seq = -1;
+        }
+
         public void upload_ext_textures () {
             if (backend_id != BACKEND_VULKAN || !(gsk_renderer is VulkanRenderer))
                 return;
@@ -2526,6 +2546,7 @@ namespace Wm {
                     continue;
                 var s = (!) w.ext_shm_surf;
                 if (w.vk_img_id <= 0 || w.vk_tex_w != s.width || w.vk_tex_h != s.height) {
+                    destroy_win_vk_tex (w);
                     int vid = 0;
                     int sid = 0;
                     w.vk_img_id = vr.vk.create_texture_2d (s.width, s.height, out vid, out sid);

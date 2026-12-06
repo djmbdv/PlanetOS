@@ -37,29 +37,16 @@ namespace GLib {
     private extern int __cpu_has_avx2 ();
 
     [AsmBody(@"
-        # __mem_copy_scalar(dst in rdi, src in rsi, n in rdx)
+        # __mem_copy_scalar(dst in rdi, src in rsi, n in rdx): cld + rep movsq + rep movsb
         test %rdx, %rdx
         jz _cs_done
-        cmp $8, %rdx
-        jb _cs_tail
-    _cs_qword:
-        mov (%rsi), %rax
-        mov %rax, (%rdi)
-        add $8, %rsi
-        add $8, %rdi
-        sub $8, %rdx
-        cmp $8, %rdx
-        jae _cs_qword
-    _cs_tail:
-        test %rdx, %rdx
-        jz _cs_done
-    _cs_byte:
-        mov (%rsi), %al
-        mov %al, (%rdi)
-        inc %rsi
-        inc %rdi
-        dec %rdx
-        jnz _cs_byte
+        .byte 0xfc
+        mov %rdx, %rcx
+        shr $3, %rcx
+        .byte 0xf3, 0x48, 0xa5
+        mov %rdx, %rcx
+        and $7, %rcx
+        .byte 0xf3, 0xa4
     _cs_done:
         ret
     ")]
@@ -263,6 +250,57 @@ namespace GLib {
     private extern int __mem_cmp (int s1, int s2, size_t n);
 
     [AsmBody(@"
+        # __mem_cmp_scalar(s1 in rdi, s2 in rsi, n in rdx) -> rax
+        xor %eax, %eax
+        test %rdx, %rdx
+        jz _mcs_done
+    _mcs_loop:
+        .byte 0x0f, 0xb6, 0x07
+        .byte 0x0f, 0xb6, 0x0e
+        cmp %ecx, %eax
+        jne _mcs_diff
+        inc %rdi
+        inc %rsi
+        dec %rdx
+        jnz _mcs_loop
+        xor %eax, %eax
+        ret
+    _mcs_diff:
+        sub %rcx, %rax
+    _mcs_done:
+        ret
+    ")]
+    private extern int __mem_cmp_scalar (int s1, int s2, size_t n);
+
+    [AsmBody(@"
+        add $16, %rdi
+        mov %rdi, %rax
+        ret
+    ")]
+    private extern int __mem_str_data (string s);
+
+    [AsmBody(@"
+        add $16, %rdi
+        mov %rdi, %rax
+        ret
+    ")]
+    private extern int __mem_byte_arr_data (uint8[] a);
+
+    [AsmBody(@"
+        add $16, %rdi
+        mov %rdi, %rax
+        ret
+    ")]
+    private extern int __mem_int_arr_data (int[] a);
+
+    [AsmBody(@"
+        add $16, %rdi
+        mov %rdi, %rax
+        ret
+    ")]
+    private extern int __mem_double_arr_data (double[] a);
+
+    [AsmBody(@"
         # __mem_poke64(addr in rdi, val in rsi)
         mov %rsi, (%rdi)
         ret
@@ -341,13 +379,33 @@ namespace GLib {
             return avx2_state == 1;
         }
 
+        public static int str_addr (string s) {
+            return __mem_str_data (s);
+        }
+
+        public static int byte_arr_addr (uint8[] a) {
+            return __mem_byte_arr_data (a);
+        }
+
+        public static int int_arr_addr (int[] a) {
+            return __mem_int_arr_data (a);
+        }
+
+        public static int double_arr_addr (double[] a) {
+            return __mem_double_arr_data (a);
+        }
+
 #if PLANC
         [NoAlloc]
 #endif
         public static void copy (int dest, int src, size_t n) {
             if (dest == 0 || src == 0 || n == 0 || dest == src)
                 return;
+#if KERNEL
+            __mem_copy_scalar (dest, src, n);
+#else
             __mem_copy_avx2 (dest, src, n);
+#endif
         }
 
 #if PLANC
@@ -357,10 +415,17 @@ namespace GLib {
             if (dest == 0 || src == 0 || n == 0 || dest == src)
                 return;
             bool up = dest > src && (uint64) dest < (uint64) src + (uint64) n;
+#if KERNEL
+            if (up)
+                __mem_copy_back_scalar (dest, src, n);
+            else
+                __mem_copy_scalar (dest, src, n);
+#else
             if (up)
                 __mem_copy_back (dest, src, n);
             else
                 __mem_copy_avx2 (dest, src, n);
+#endif
         }
 
         // Raw 64-bit helpers used by Aligned and other allocators.
@@ -387,7 +452,11 @@ namespace GLib {
         public static void set (int dest, int val, size_t n) {
             if (dest == 0 || n == 0)
                 return;
+#if KERNEL
+            __mem_set_scalar (dest, val, n);
+#else
             __mem_set_avx2 (dest, val, n);
+#endif
         }
 
 #if PLANC
@@ -400,7 +469,11 @@ namespace GLib {
                 return -1;
             if (s2 == 0)
                 return 1;
+#if KERNEL
+            return __mem_cmp_scalar (s1, s2, n);
+#else
             return __mem_cmp (s1, s2, n);
+#endif
         }
 
         public static int malloc (size_t n_bytes) {
@@ -489,7 +562,11 @@ namespace GLib {
             size_t count = clamp_span (dst.length, off, n);
             if (count == 0)
                 return;
-            __mem_set_avx2 (Sys.byte_arr_addr (dst) + (int) off, (int) val, count);
+#if KERNEL
+            __mem_set_scalar (byte_arr_addr (dst) + (int) off, (int) val, count);
+#else
+            __mem_set_avx2 (byte_arr_addr (dst) + (int) off, (int) val, count);
+#endif
         }
 
         public static void copy_bytes (uint8[]? dst, size_t dst_off, uint8[]? src, size_t src_off, size_t n) {
@@ -500,7 +577,7 @@ namespace GLib {
             size_t count = (d_avail < s_avail) ? d_avail : s_avail;
             if (count == 0)
                 return;
-            copy (Sys.byte_arr_addr (dst) + (int) dst_off, Sys.byte_arr_addr (src) + (int) src_off, count);
+            copy (byte_arr_addr (dst) + (int) dst_off, byte_arr_addr (src) + (int) src_off, count);
         }
 
         public static void move_bytes (uint8[]? dst, size_t dst_off, uint8[]? src, size_t src_off, size_t n) {
@@ -511,7 +588,7 @@ namespace GLib {
             size_t count = (d_avail < s_avail) ? d_avail : s_avail;
             if (count == 0)
                 return;
-            move (Sys.byte_arr_addr (dst) + (int) dst_off, Sys.byte_arr_addr (src) + (int) src_off, count);
+            move (byte_arr_addr (dst) + (int) dst_off, byte_arr_addr (src) + (int) src_off, count);
         }
 
         public static int cmp_bytes (uint8[]? a, size_t a_off, uint8[]? b, size_t b_off, size_t n) {
@@ -521,8 +598,8 @@ namespace GLib {
             size_t b_avail = (b == null) ? 0 : clamp_span (b.length, b_off, n);
             size_t count = (a_avail < b_avail) ? a_avail : b_avail;
             if (count > 0) {
-                int c = cmp (Sys.byte_arr_addr ((!) a) + (int) a_off,
-                             Sys.byte_arr_addr ((!) b) + (int) b_off, count);
+                int c = cmp (byte_arr_addr ((!) a) + (int) a_off,
+                             byte_arr_addr ((!) b) + (int) b_off, count);
                 if (c != 0)
                     return c;
             }
@@ -545,8 +622,8 @@ namespace GLib {
             size_t lb = c_strlen (b, b_off);
             size_t min_l = (la < lb) ? la : lb;
             if (min_l > 0) {
-                int c = cmp (Sys.byte_arr_addr ((!) a) + (int) a_off,
-                             Sys.byte_arr_addr ((!) b) + (int) b_off, min_l);
+                int c = cmp (byte_arr_addr ((!) a) + (int) a_off,
+                             byte_arr_addr ((!) b) + (int) b_off, min_l);
                 if (c != 0)
                     return c;
             }
@@ -564,8 +641,8 @@ namespace GLib {
             if (lb > n) lb = n;
             size_t min_l = (la < lb) ? la : lb;
             if (min_l > 0) {
-                int c = cmp (Sys.byte_arr_addr ((!) a) + (int) a_off,
-                             Sys.byte_arr_addr ((!) b) + (int) b_off, min_l);
+                int c = cmp (byte_arr_addr ((!) a) + (int) a_off,
+                             byte_arr_addr ((!) b) + (int) b_off, min_l);
                 if (c != 0)
                     return c;
             }
@@ -597,7 +674,7 @@ namespace GLib {
             int n = (b.length - (int) off) / 2;
             var res = new int16[n];
             if (n > 0)
-                copy (__mem_i16_arr_data (res), Sys.byte_arr_addr (b) + (int) off, (size_t) (n * 2));
+                copy (__mem_i16_arr_data (res), byte_arr_addr (b) + (int) off, (size_t) (n * 2));
             return res;
         }
 
@@ -608,7 +685,7 @@ namespace GLib {
             int n = (b.length - (int) off) / 2;
             var res = new uint16[n];
             if (n > 0)
-                copy (__mem_u16_arr_data (res), Sys.byte_arr_addr (b) + (int) off, (size_t) (n * 2));
+                copy (__mem_u16_arr_data (res), byte_arr_addr (b) + (int) off, (size_t) (n * 2));
             return res;
         }
 
@@ -619,7 +696,7 @@ namespace GLib {
             int n = (b.length - (int) off) / 4;
             var res = new int[n];
             if (n > 0)
-                copy (Sys.int_arr_addr (res), Sys.byte_arr_addr (b) + (int) off, (size_t) (n * 4));
+                copy (int_arr_addr (res), byte_arr_addr (b) + (int) off, (size_t) (n * 4));
             return res;
         }
 
@@ -630,7 +707,7 @@ namespace GLib {
             int n = (b.length - (int) off) / 4;
             var res = new uint32[n];
             if (n > 0)
-                copy (__mem_u32_arr_data (res), Sys.byte_arr_addr (b) + (int) off, (size_t) (n * 4));
+                copy (__mem_u32_arr_data (res), byte_arr_addr (b) + (int) off, (size_t) (n * 4));
             return res;
         }
 
@@ -641,7 +718,7 @@ namespace GLib {
             int n = (b.length - (int) off) / 8;
             var res = new int64[n];
             if (n > 0)
-                copy (__mem_i64_arr_data (res), Sys.byte_arr_addr (b) + (int) off, (size_t) (n * 8));
+                copy (__mem_i64_arr_data (res), byte_arr_addr (b) + (int) off, (size_t) (n * 8));
             return res;
         }
 
@@ -652,7 +729,7 @@ namespace GLib {
             int n = (b.length - (int) off) / 8;
             var res = new uint64[n];
             if (n > 0)
-                copy (__mem_u64_arr_data (res), Sys.byte_arr_addr (b) + (int) off, (size_t) (n * 8));
+                copy (__mem_u64_arr_data (res), byte_arr_addr (b) + (int) off, (size_t) (n * 8));
             return res;
         }
 
@@ -663,7 +740,7 @@ namespace GLib {
             int n = (b.length - (int) off) / 4;
             var res = new float[n];
             if (n > 0)
-                copy (__mem_f32_arr_data (res), Sys.byte_arr_addr (b) + (int) off, (size_t) (n * 4));
+                copy (__mem_f32_arr_data (res), byte_arr_addr (b) + (int) off, (size_t) (n * 4));
             return res;
         }
 
@@ -674,7 +751,7 @@ namespace GLib {
             int n = (b.length - (int) off) / 8;
             var res = new double[n];
             if (n > 0)
-                copy (Sys.double_arr_addr (res), Sys.byte_arr_addr (b) + (int) off, (size_t) (n * 8));
+                copy (double_arr_addr (res), byte_arr_addr (b) + (int) off, (size_t) (n * 8));
             return res;
         }
 
@@ -683,7 +760,7 @@ namespace GLib {
             int16[] av = (!) a;
             var res = new uint8[av.length * 2];
             if (av.length > 0)
-                copy (Sys.byte_arr_addr (res), __mem_i16_arr_data (av), (size_t) (av.length * 2));
+                copy (byte_arr_addr (res), __mem_i16_arr_data (av), (size_t) (av.length * 2));
             return res;
         }
 
@@ -692,7 +769,7 @@ namespace GLib {
             uint16[] av = (!) a;
             var res = new uint8[av.length * 2];
             if (av.length > 0)
-                copy (Sys.byte_arr_addr (res), __mem_u16_arr_data (av), (size_t) (av.length * 2));
+                copy (byte_arr_addr (res), __mem_u16_arr_data (av), (size_t) (av.length * 2));
             return res;
         }
 
@@ -701,7 +778,7 @@ namespace GLib {
             int[] av = (!) a;
             var res = new uint8[av.length * 4];
             if (av.length > 0)
-                copy (Sys.byte_arr_addr (res), Sys.int_arr_addr (av), (size_t) (av.length * 4));
+                copy (byte_arr_addr (res), int_arr_addr (av), (size_t) (av.length * 4));
             return res;
         }
 
@@ -710,7 +787,7 @@ namespace GLib {
             uint32[] av = (!) a;
             var res = new uint8[av.length * 4];
             if (av.length > 0)
-                copy (Sys.byte_arr_addr (res), __mem_u32_arr_data (av), (size_t) (av.length * 4));
+                copy (byte_arr_addr (res), __mem_u32_arr_data (av), (size_t) (av.length * 4));
             return res;
         }
 
@@ -719,7 +796,7 @@ namespace GLib {
             int64[] av = (!) a;
             var res = new uint8[av.length * 8];
             if (av.length > 0)
-                copy (Sys.byte_arr_addr (res), __mem_i64_arr_data (av), (size_t) (av.length * 8));
+                copy (byte_arr_addr (res), __mem_i64_arr_data (av), (size_t) (av.length * 8));
             return res;
         }
 
@@ -728,7 +805,7 @@ namespace GLib {
             uint64[] av = (!) a;
             var res = new uint8[av.length * 8];
             if (av.length > 0)
-                copy (Sys.byte_arr_addr (res), __mem_u64_arr_data (av), (size_t) (av.length * 8));
+                copy (byte_arr_addr (res), __mem_u64_arr_data (av), (size_t) (av.length * 8));
             return res;
         }
 
@@ -737,7 +814,7 @@ namespace GLib {
             float[] av = (!) a;
             var res = new uint8[av.length * 4];
             if (av.length > 0)
-                copy (Sys.byte_arr_addr (res), __mem_f32_arr_data (av), (size_t) (av.length * 4));
+                copy (byte_arr_addr (res), __mem_f32_arr_data (av), (size_t) (av.length * 4));
             return res;
         }
 
@@ -746,7 +823,7 @@ namespace GLib {
             double[] av = (!) a;
             var res = new uint8[av.length * 8];
             if (av.length > 0)
-                copy (Sys.byte_arr_addr (res), Sys.double_arr_addr (av), (size_t) (av.length * 8));
+                copy (byte_arr_addr (res), double_arr_addr (av), (size_t) (av.length * 8));
             return res;
         }
     }

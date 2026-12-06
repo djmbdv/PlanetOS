@@ -41,7 +41,7 @@ namespace GLib {
             if (cls < 0)
                 return Memory.malloc (block_size);
             var fl = ensure_freelists ();
-            int slot_addr = Sys.byte_arr_addr (fl) + cls * 8;
+            int slot_addr = Memory.byte_arr_addr (fl) + cls * 8;
             loop {
                 int head = AtomicPointer.get (slot_addr);
                 if (head == 0) {
@@ -91,7 +91,12 @@ namespace GLib {
             if (mem_block < 0x100000 || (mem_block & 0xF) != 0)
                 return;
             var fl = ensure_freelists ();
-            int slot_addr = Sys.byte_arr_addr (fl) + cls * 8;
+            int slot_addr = Memory.byte_arr_addr (fl) + cls * 8;
+#if KERNEL
+            int stride = (cls + 1) * 16;
+            if (stride > 8)
+                Memory.set (mem_block + 8, 0xAA, (size_t) (stride - 8));
+#endif
             loop {
                 int head = AtomicPointer.get (slot_addr);
                 if (head == mem_block)

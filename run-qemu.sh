@@ -156,39 +156,48 @@ run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS \
     "$ROOT/planc/src/codegen.vala" \
     "$ROOT/planc/src/main.vala" \
     -o "$OUT/planc.elf"
-run_job "$PLANC" $OPT --freestanding \
+run_job "$PLANC" $OPT -D KERNEL --strict-ownership --freestanding \
     "$ROOT/planetrt/boot_mb2.vala" \
     "$ROOT/planetrt/serial.vala" \
     "$ROOT/stdlib/glib/str_rt.plan" \
-    "$ROOT/kernel/layout.vala" \
-    "$ROOT/kernel/klog.vala" \
-    "$ROOT/kernel/cpu.vala" \
-    "$ROOT/kernel/vga.vala" \
-    "$ROOT/kernel/fb.vala" \
-    "$ROOT/kernel/pmm.vala" \
-    "$ROOT/kernel/vmm.vala" \
-    "$ROOT/kernel/acpi.vala" \
-    "$ROOT/kernel/pci.vala" \
-    "$ROOT/kernel/memmap.vala" \
-    "$ROOT/kernel/dmap.vala" \
-    "$ROOT/kernel/fbcon.vala" \
-    "$ROOT/kernel/console_font.vala" \
-    "$ROOT/kernel/virtio_gpu.vala" \
-    "$ROOT/kernel/virtio_blk.vala" \
-    "$ROOT/kernel/virtio_net.vala" \
-    "$ROOT/kernel/env.vala" \
+    "$ROOT/stdlib/glib/float_rt.plan" \
+    "$ROOT/stdlib/glib/bit.plan" \
+    "$ROOT/stdlib/glib/simd.plan" \
+    "$ROOT/stdlib/glib/arena.plan" \
+    "$ROOT/stdlib/glib/hashtable.vala" \
+    "$ROOT/stdlib/glib/memory.plan" \
+    "$ROOT/stdlib/glib/atomic.vala" \
+    "$ROOT/stdlib/glib/slice.plan" \
+    "$ROOT/kernel/kernel_sys.plan" \
+    "$ROOT/kernel/layout.plan" \
+    "$ROOT/kernel/klog.plan" \
+    "$ROOT/kernel/cpu.plan" \
+    "$ROOT/kernel/vga.plan" \
+    "$ROOT/kernel/fb.plan" \
+    "$ROOT/kernel/pmm.plan" \
+    "$ROOT/kernel/vmm.plan" \
+    "$ROOT/kernel/acpi.plan" \
+    "$ROOT/kernel/pci.plan" \
+    "$ROOT/kernel/memmap.plan" \
+    "$ROOT/kernel/dmap.plan" \
+    "$ROOT/kernel/fbcon.plan" \
+    "$ROOT/kernel/console_font.plan" \
+    "$ROOT/kernel/virtio_gpu.plan" \
+    "$ROOT/kernel/virtio_blk.plan" \
+    "$ROOT/kernel/virtio_net.plan" \
+    "$ROOT/kernel/env.plan" \
     "$ROOT/kernel/ramfs.plan" \
-    "$ROOT/kernel/keyboard.vala" \
-    "$ROOT/kernel/rtc.vala" \
-    "$ROOT/kernel/mouse.vala" \
-    "$ROOT/kernel/blockdev.vala" \
-    "$ROOT/kernel/ata.vala" \
-    "$ROOT/kernel/xfs.vala" \
+    "$ROOT/kernel/keyboard.plan" \
+    "$ROOT/kernel/rtc.plan" \
+    "$ROOT/kernel/mouse.plan" \
+    "$ROOT/kernel/blockdev.plan" \
+    "$ROOT/kernel/ata.plan" \
+    "$ROOT/kernel/xfs.plan" \
     "$ROOT/kernel/vfs.plan" \
-    "$ROOT/kernel/syscall.vala" \
-    "$ROOT/kernel/elf_loader.vala" \
-    "$ROOT/kernel/sched.vala" \
-    "$ROOT/kernel/main.vala" \
+    "$ROOT/kernel/syscall.plan" \
+    "$ROOT/kernel/elf_loader.plan" \
+    "$ROOT/kernel/sched.plan" \
+    "$ROOT/kernel/main.plan" \
     -o "$OUT/planet-kernel"
 wait_wave
 

@@ -57,6 +57,7 @@ namespace Planet.Kernel {
 
         // Page tables live wherever the loader put them: usually RAM above 1 GiB
         // under Limine, so they are reached through the HHDM when there is one.
+        [AlwaysInline]
         private static uint64 at (uint64 pa) {
             if (pa >= IDENT_LIMIT && dmap_hhdm != 0)
                 return dmap_hhdm + pa;
@@ -66,18 +67,22 @@ namespace Planet.Kernel {
         // Read/write a physical address the way page tables have to be touched.
         // Public because Vmm walks tables the bootloader owns when it clones the
         // kernel's PML4 entries into a user address space.
+        [AlwaysInline]
         public static uint64 read_phys (uint64 pa) {
             return dmap_rd64 (at (pa));
         }
 
+        [AlwaysInline]
         public static void write_phys (uint64 pa, uint64 value) {
             dmap_wr64 (at (pa), value);
         }
 
+        [AlwaysInline]
         private static uint64 rd_table (uint64 pa) {
             return read_phys (pa);
         }
 
+        [AlwaysInline]
         private static void wr_table (uint64 pa, uint64 value) {
             write_phys (pa, value);
         }

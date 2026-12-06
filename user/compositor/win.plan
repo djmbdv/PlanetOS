@@ -207,7 +207,10 @@ namespace Wm {
 
                 b_up.clicked.connect ((sender) => { pst.refresh ("/"); });
                 b_ref.clicked.connect ((sender) => { pst.refresh (pst.cwd); });
-                ent.activate.connect ((sender) => { pst.refresh (ent.get_text ()); });
+                ent.activate.connect ((sender) => {
+                    if (pst.path_entry != null)
+                        pst.refresh (pst.path_entry.get_text ());
+                });
                 lv.selection_changed.connect ((sender, idx) => {
                     if (idx >= 0 && idx < pst.names.length) {
                         pst.selected = pst.names[idx];

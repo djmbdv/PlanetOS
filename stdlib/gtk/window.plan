@@ -59,14 +59,14 @@ namespace Gtk {
         private int cur_my = -1
         private bool frame_full = true
         private bool prev_full = true
-        private int[] dmg_xs = new int[4]
-        private int[] dmg_ys = new int[4]
-        private int[] dmg_ws = new int[4]
-        private int[] dmg_hs = new int[4]
-        private int[] prev_xs = new int[4]
-        private int[] prev_ys = new int[4]
-        private int[] prev_ws = new int[4]
-        private int[] prev_hs = new int[4]
+        private int[4] dmg_xs
+        private int[4] dmg_ys
+        private int[4] dmg_ws
+        private int[4] dmg_hs
+        private int[4] prev_xs
+        private int[4] prev_ys
+        private int[4] prev_ws
+        private int[4] prev_hs
         private int prev_n = 0
 
         public signal bool close_request ();

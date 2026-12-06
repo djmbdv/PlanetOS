@@ -479,6 +479,23 @@ namespace Plan2Vala {
                     continue;
                 }
 
+                // Lower `span<T>` parameter type to `T[]` for stage-0 valac.
+                if (in_param_list && t.kind == TokenKind.IDENTIFIER && !t.is_escaped && t.text == "span"
+                    && i + 1 < to && toks[i + 1].kind == TokenKind.LT) {
+                    int gt = find_matching (i + 1, TokenKind.LT, TokenKind.GT);
+                    emit_range (sb, i + 2, gt);
+                    sb.append ("[] ");
+                    i = gt + 1;
+                    continue;
+                }
+
+                // Strip `readonly` field modifier at type/struct level for stage-0 valac.
+                if (fn_depth == 0 && t.kind == TokenKind.IDENTIFIER && !t.is_escaped && t.text == "readonly"
+                    && (i == from || toks[i - 1].kind != TokenKind.DOT)) {
+                    i++;
+                    continue;
+                }
+
                 // Lower `.plan` local `const` extensions for stage-0 valac:
                 // - `const var ...` -> `var ...`
                 // - local `const T x = expr` inside a code block (`fn_depth > 0`) -> `T x = expr`

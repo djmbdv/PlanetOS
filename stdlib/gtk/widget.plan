@@ -154,10 +154,10 @@ namespace Gtk {
         private int measured_h = 0
         private int measured_scale = -1
 
-        // Single flat buffer [x, y, w, h] * 4 saves 3 heap allocations per Widget.
+        // Inline fixed buffer [x, y, w, h] * 4 avoids all heap allocations per Widget.
         private const int DMG_MAX = 4
         private int dmg_n = 0
-        private int[] dmg_rects = new int[16]
+        private int[16] dmg_rects
 
         [NoAlloc]
         protected void damage_box (int bx, int by, int bw, int bh) {

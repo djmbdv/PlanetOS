@@ -135,6 +135,7 @@ namespace Planc {
         // work but stays off by default.
         public bool asm_anywhere { get; set; default = false; }
         public bool strict_ownership { get; set; default = false; }
+        public bool strict_narrowing { get; set; default = false; }
 
         private static bool asm_file_allowed (string file) {
             // `.hlib` files are prebuilt library headers: their asm was already
@@ -243,6 +244,7 @@ namespace Planc {
         private GenericArray<int> local_view_len_slots;
         private GenericArray<bool> local_is_view;
         private GenericArray<bool> local_is_const;
+        private GenericArray<bool> local_is_in;
         private GenericArray<int> local_pinned;
         private const int BORROW_TEMP = -2;
         private GenericArray<string> cg_bce_arrs = new GenericArray<string> ();
@@ -254,6 +256,8 @@ namespace Planc {
         private int next_var_slot;
         private GenericArray<Expr> pending_struct_exprs;
         private GenericArray<int> pending_struct_rel_slots;
+        private GenericArray<Expr> pending_span_calls;
+        private GenericArray<int> pending_span_arg_idx;
         private GenericArray<Expr> pending_ref_exprs;
         private int cur_struct_temp_start;
         private int cur_ref_temp_start;
@@ -392,6 +396,7 @@ namespace Planc {
             local_view_len_slots = new GenericArray<int> ();
             local_is_view = new GenericArray<bool> ();
             local_is_const = new GenericArray<bool> ();
+            local_is_in = new GenericArray<bool> ();
             local_pinned = new GenericArray<int> ();
             break_labels = new GenericArray<Label> ();
             continue_labels = new GenericArray<Label> ();
@@ -2728,6 +2733,18 @@ namespace Planc {
             return cd.is_compact ? 8 : 16;
         }
 
+        private int field_slots_of (ValaType ft, string ftn, int fixed_len) {
+            if (fixed_len > 0) {
+                ValaType et = ValaType.INT;
+                string etn = "";
+                parse_array_elem (ftn, out et, out etn);
+                int stride = elem_stride_bytes (et, etn);
+                int s = (fixed_len * stride + 7) / 8;
+                return (s > 0) ? s : 1;
+            }
+            return type_slots (ft, ftn);
+        }
+
         private int class_total_field_slots (ClassDecl cd) {
             int n = has_weak_slot (cd) ? 1 : 0; // slot 0 on root class is reserved for __planc_weak_box
             if (cd.base_name != "") {
@@ -2737,7 +2754,7 @@ namespace Planc {
             }
             foreach (var fld in cd.fields)
                 if (!fld.is_static)
-                    n += type_slots (fld.field_type, fld.type_name);
+                    n += field_slots_of (fld.field_type, fld.type_name, fld.fixed_len);
             return n;
         }
 
@@ -2760,7 +2777,7 @@ namespace Planc {
                     found = fld;
                     return off;
                 }
-                off += type_slots (fld.field_type, fld.type_name);
+                off += field_slots_of (fld.field_type, fld.type_name, fld.fixed_len);
             }
             found = null;
             return -1;
@@ -3008,8 +3025,17 @@ namespace Planc {
                     emitter.emit_rt_trace_alloc (trace_prefix, 15, freestanding, target_planetos);
                     symbols.add (new Symbol ("__planc_trace_alloc", start_trace, emitter.here () - start_trace));
                 }
+                bool has_kernel_alloc = false;
+                if (freestanding) {
+                    foreach (var fn in program.functions) {
+                        if (fn.name == "__planc_kernel_alloc_pages") {
+                            has_kernel_alloc = true;
+                            break;
+                        }
+                    }
+                }
                 var start_alloc = emitter.here ();
-                emitter.emit_rt_alloc (alloc_bss_offset, mem_panic_label, freestanding_heap_off, target_planetos, oom_panic_label);
+                emitter.emit_rt_alloc (alloc_bss_offset, mem_panic_label, freestanding_heap_off, target_planetos, oom_panic_label, has_kernel_alloc);
                 symbols.add (new Symbol ("__planc_alloc", start_alloc, emitter.here () - start_alloc));
 
                 var start_ref = emitter.here ();
@@ -3394,6 +3420,7 @@ namespace Planc {
             local_view_len_slots = new GenericArray<int> ();
             local_is_view = new GenericArray<bool> ();
             local_is_const = new GenericArray<bool> ();
+            local_is_in = new GenericArray<bool> ();
             local_pinned = new GenericArray<int> ();
             local_unmanaged = new GenericArray<bool> ();
             local_by_ref = new GenericArray<bool> ();
@@ -4241,6 +4268,7 @@ namespace Planc {
             local_view_len_slots.add (-1);
             local_is_view.add (false);
             local_is_const.add (false);
+            local_is_in.add (false);
             local_pinned.add (0);
         }
 
@@ -4254,7 +4282,47 @@ namespace Planc {
             return -1;
         }
 
+        private int fixed_len_of_expr (Expr e) {
+            if (e is MemberAccessExpr) {
+                var ma = (MemberAccessExpr) e;
+                string ttn = "";
+                try {
+                    var tt = expr_type_full (ma.target, out ttn);
+                    if (tt == ValaType.CLASS) {
+                        unowned var cd = program.find_class (strip_null (ttn));
+                        unowned ClassField? cf = null;
+                        if (cd != null && class_field_offset_slots (cd, ma.member, out cf) >= 0 && cf != null && cf.fixed_len > 0)
+                            return cf.fixed_len;
+                    } else if (tt == ValaType.STRUCT) {
+                        unowned var sd = program.find_struct (ttn);
+                        unowned StructField? sf = null;
+                        if (sd != null && struct_field_offset_slots (sd, ma.member, out sf) >= 0 && sf != null && sf.fixed_len > 0)
+                            return sf.fixed_len;
+                    }
+                } catch (SemanticError err) {
+                    return -1;
+                }
+            } else if (e is VarRef) {
+                var vr = (VarRef) e;
+                if (lookup (vr.name) < 0) {
+                    if (current_class != null) {
+                        unowned ClassField? cf = null;
+                        if (class_field_offset_slots (current_class, vr.name, out cf) >= 0 && cf != null && cf.fixed_len > 0)
+                            return cf.fixed_len;
+                    }
+                    if (current_struct != null) {
+                        unowned StructField? sf = null;
+                        if (struct_field_offset_slots (current_struct, vr.name, out sf) >= 0 && sf != null && sf.fixed_len > 0)
+                            return sf.fixed_len;
+                    }
+                }
+            }
+            return -1;
+        }
+
         private bool is_view_array_expr (Expr e) {
+            if (fixed_len_of_expr (e) >= 0)
+                return true;
             if (!(e is VarRef))
                 return false;
             string name = ((VarRef) e).name;
@@ -4263,6 +4331,15 @@ namespace Planc {
         }
 
         private void emit_bounds_check_target (Expr target, int line, int col) {
+            int fl = fixed_len_of_expr (target);
+            if (fl >= 0) {
+                emitter.push_rax ();
+                emitter.mov_rax_imm (fl);
+                emitter.cmp_rax_rcx ();
+                emitter.pop_rax ();
+                emit_bounds_branch_at (BranchKind.JA, line, col);
+                return;
+            }
             int vls = view_len_slot_of (target);
             if (vls >= 0) {
                 emitter.push_rax ();
@@ -6135,13 +6212,31 @@ namespace Planc {
         }
 
         private void check_target_not_const (Expr target, int line, int col) throws SemanticError {
-            if (target is VarRef) {
-                var vr = (VarRef) target;
+            Expr cur = target;
+            while (cur is MemberAccessExpr || cur is IndexExpr) {
+                if (cur is MemberAccessExpr) {
+                    var ma = (MemberAccessExpr) cur;
+                    if (ma.target is VarRef) {
+                        var owner = ((VarRef) ma.target).name;
+                        if (program.find_const (owner, ma.member) != null)
+                            throw new SemanticError.TYPE_MISMATCH (
+                                @"cannot mutate const '$owner.$(ma.member)' at $line:$col");
+                    }
+                    cur = ma.target;
+                } else {
+                    cur = ((IndexExpr) cur).target;
+                }
+            }
+            if (cur is VarRef) {
+                var vr = (VarRef) cur;
                 int idx = lookup (vr.name);
                 if (idx >= 0) {
                     if (local_is_const[idx])
                         throw new SemanticError.TYPE_MISMATCH (
                             @"cannot mutate const variable '$(vr.name)' at $line:$col");
+                    if (local_is_in[idx] && current != null && current.from_plan)
+                        throw new SemanticError.TYPE_MISMATCH (
+                            @"cannot mutate read-only 'in' parameter '$(vr.name)' at $line:$col");
                     return;
                 }
                 if (program.find_const ("", vr.name) != null
@@ -6149,14 +6244,6 @@ namespace Planc {
                     || (current_struct != null && program.find_const (current_struct.name, vr.name) != null)) {
                     throw new SemanticError.TYPE_MISMATCH (
                         @"cannot mutate const '$(vr.name)' at $line:$col");
-                }
-            } else if (target is MemberAccessExpr) {
-                var ma = (MemberAccessExpr) target;
-                if (ma.target is VarRef) {
-                    var owner = ((VarRef) ma.target).name;
-                    if (program.find_const (owner, ma.member) != null)
-                        throw new SemanticError.TYPE_MISMATCH (
-                            @"cannot mutate const '$owner.$(ma.member)' at $line:$col");
                 }
             }
         }
@@ -6262,6 +6349,8 @@ namespace Planc {
                 check_domain_exists (d, f.line, f.column);
             pending_struct_exprs = new GenericArray<Expr> ();
             pending_struct_rel_slots = new GenericArray<int> ();
+            pending_span_calls = new GenericArray<Expr> ();
+            pending_span_arg_idx = new GenericArray<int> ();
             pending_ref_exprs = new GenericArray<Expr> ();
             active_catch_domains = new GenericArray<string> ();
             non_null_vars = new GenericArray<string> ();
@@ -6278,6 +6367,12 @@ namespace Planc {
                     var n = type_slots (ValaType.STRUCT, p.type_name);
                     var_slot = next_var_slot;
                     next_var_slot += n;
+                } else if (p.is_span) {
+                    var span_len_slot = next_var_slot++;
+                    push_local (p.name, p.param_type, p.type_name, var_slot, true, false);
+                    local_is_view[local_is_view.length - 1] = true;
+                    local_view_len_slots[local_view_len_slots.length - 1] = span_len_slot;
+                    continue;
                 }
                 if (!by_ref && p.param_type != ValaType.STRUCT && !p.unmanaged && is_boxed_name (p.name)) {
                     var box_slot = next_var_slot++;
@@ -6300,8 +6395,9 @@ namespace Planc {
                                     lam.captured_type_names[ci], cslot, true, true);
                     } else {
                         var cslot = next_var_slot++;
+                        bool cap_weak = (ci < lam.captured_is_weak.length && lam.captured_is_weak[ci]);
                         push_local (lam.captured_names[ci], lam.captured_types[ci],
-                                    lam.captured_type_names[ci], cslot, false);
+                                    lam.captured_type_names[ci], cslot, false, false, cap_weak);
                     }
                 }
             }
@@ -6350,6 +6446,17 @@ namespace Planc {
                 else if (se is CoalesceExpr) ((CoalesceExpr) se).temp_slot = slot;
                 else if (se is IndexExpr) ((IndexExpr) se).temp_slot = slot;
                 else if (se is TypeCheckExpr) ((TypeCheckExpr) se).bind_slot = slot;
+            }
+            for (int k = 0; k < pending_span_calls.length; k++) {
+                var sc = pending_span_calls[k];
+                int idx = pending_span_arg_idx[k];
+                if (sc is CallExpr) {
+                    var ce_s = (CallExpr) sc;
+                    ce_s.span_slots[idx] = var_end + ce_s.span_slots[idx];
+                } else if (sc is MethodCallExpr) {
+                    var mc_s = (MethodCallExpr) sc;
+                    mc_s.span_slots[idx] = var_end + mc_s.span_slots[idx];
+                }
             }
 
             ref_temp_start = var_end + struct_temp_slots;
@@ -6853,6 +6960,34 @@ namespace Planc {
             } else if (s is DeferStatement) {
                 var ds = (DeferStatement) s;
                 prepare_stmt (ds.body, ref struct_temps, ref ref_temps);
+            }
+        }
+
+        private void prepare_span_call_args (Expr call_expr, GenericArray<int> span_slots,
+                                             Function fn, int param_off, GenericArray<Expr> args,
+                                             ref int struct_temps, ref int ref_temps)
+                throws SemanticError {
+            while (span_slots.length > 0)
+                span_slots.remove_index (span_slots.length - 1);
+            for (int ai = 0; ai < args.length; ai++) {
+                bool arg_is_span = (param_off + ai < fn.params.length && fn.params[param_off + ai].is_span);
+                if (arg_is_span) {
+                    span_slots.add (struct_temps);
+                    pending_span_calls.add (call_expr);
+                    pending_span_arg_idx.add (ai);
+                    struct_temps += 2;
+                    if (args[ai] is SliceExpr) {
+                        var sl = (SliceExpr) args[ai];
+                        prepare_expr (sl.target, ref struct_temps, ref ref_temps);
+                        prepare_expr (sl.start, ref struct_temps, ref ref_temps);
+                        prepare_expr (sl.end, ref struct_temps, ref ref_temps);
+                    } else {
+                        prepare_expr (args[ai], ref struct_temps, ref ref_temps);
+                    }
+                } else {
+                    span_slots.add (-1);
+                    prepare_expr (args[ai], ref struct_temps, ref ref_temps);
+                }
             }
         }
 
@@ -7386,9 +7521,11 @@ namespace Planc {
                                     ref_temps++;
                                 }
                             }
+                            prepare_span_call_args (mc, mc.span_slots, m, param_off, mc.args, ref struct_temps, ref ref_temps);
+                        } else {
+                            foreach (var a in mc.args)
+                                prepare_expr (a, ref struct_temps, ref ref_temps);
                         }
-                        foreach (var a in mc.args)
-                            prepare_expr (a, ref struct_temps, ref ref_temps);
                     }
                 }
             } else if (e is YieldExpr) {
@@ -7491,9 +7628,14 @@ namespace Planc {
                                     ref_temps++;
                                 }
                             }
+                            prepare_span_call_args (ce, ce.span_slots, f, param_off, ce.args, ref struct_temps, ref ref_temps);
+                            if (false) {
+                                // args already prepared above
+                            }
+                        } else {
+                            foreach (var a in ce.args)
+                                prepare_expr (a, ref struct_temps, ref ref_temps);
                         }
-                        foreach (var a in ce.args)
-                            prepare_expr (a, ref struct_temps, ref ref_temps);
                     }
                 }
             } else if (e is IncDecExpr) {
@@ -7521,6 +7663,7 @@ namespace Planc {
                     var ref_types = new GenericArray<ValaType> ();
                     var ref_tnames = new GenericArray<string> ();
                     var ref_is_box = new GenericArray<bool> ();
+                    var ref_is_weak = new GenericArray<bool> ();
                     var val_names = new GenericArray<string> ();
                     var val_types = new GenericArray<ValaType> ();
                     var val_tnames = new GenericArray<string> ();
@@ -7532,6 +7675,7 @@ namespace Planc {
                             ref_types.add (ValaType.CLASS);
                             ref_tnames.add (current_class.name);
                             ref_is_box.add (false);
+                            ref_is_weak.add (false);
                             continue;
                         }
                         var lslot = lookup (fv);
@@ -7552,11 +7696,13 @@ namespace Planc {
                             ref_types.add (ct);
                             ref_tnames.add (ctn);
                             ref_is_box.add (true);
+                            ref_is_weak.add (local_is_weak[lslot]);
                         } else if (is_ref_type (ct)) {
                             ref_names.add (fv);
                             ref_types.add (ct);
                             ref_tnames.add (ctn);
                             ref_is_box.add (false);
+                            ref_is_weak.add (local_is_weak[lslot]);
                         } else {
                             ensure_not_written_after_capture (fv, lam);
                             val_names.add (fv);
@@ -7570,12 +7716,14 @@ namespace Planc {
                         lam.captured_types.add (ref_types[ri]);
                         lam.captured_type_names.add (ref_tnames[ri]);
                         lam.captured_is_box.add (ref_is_box[ri]);
+                        lam.captured_is_weak.add (ref_is_weak[ri]);
                     }
                     for (int vi = 0; vi < val_names.length; vi++) {
                         lam.captured_names.add (val_names[vi]);
                         lam.captured_types.add (val_types[vi]);
                         lam.captured_type_names.add (val_tnames[vi]);
                         lam.captured_is_box.add (false);
+                        lam.captured_is_weak.add (false);
                     }
 
                     lam.synth_func_name = (mt_extra_funcs != null)
@@ -8512,6 +8660,9 @@ namespace Planc {
 
             var param_raw_slots = new int[f.params.length];
             var param_final_slots = new int[f.params.length];
+            var param_span_len_slots = new int[f.params.length];
+            for (int i = 0; i < f.params.length; i++)
+                param_span_len_slots[i] = -1;
             int gpr_idx = 0;
             int xmm_idx = 0;
             int stack_idx = 0;
@@ -8534,6 +8685,9 @@ namespace Planc {
                     var n = type_slots (ValaType.STRUCT, f.params[i].type_name);
                     param_final_slots[i] = next_var_slot;
                     next_var_slot += n;
+                } else if (f.params[i].is_span) {
+                    param_final_slots[i] = raw_slot;
+                    param_span_len_slots[i] = next_var_slot++;
                 } else {
                     param_final_slots[i] = raw_slot;
                 }
@@ -8589,7 +8743,7 @@ namespace Planc {
                         if (sd != null && struct_has_string (sd))
                             ref_struct_at_rcx (sd, 0);
                     }
-                } else if (program_uses_heap && !p.unmanaged && !borrowed_this && is_ref_type (p.param_type)) {
+                } else if (program_uses_heap && !p.unmanaged && !p.is_span && !borrowed_this && is_ref_type (p.param_type)) {
                     emitter.load_local (param_final_slots[i]);
                     emitter.mov_rdi_rax ();
                     emitter.call_rel32 ("__planc_ref");
@@ -8601,8 +8755,22 @@ namespace Planc {
                     emitter.store_local (param_final_slots[i]);
                     push_local ("#box_" + p.name, ValaType.ARRAY, "int[]", box_slot, false, false);
                     push_local (p.name, p.param_type, p.type_name, param_final_slots[i], true, true);
+                } else if (p.is_span) {
+                    emitter.load_local (param_final_slots[i]);
+                    emitter.load_rax_disp (8);
+                    emitter.store_local (param_span_len_slots[i]);
+                    emitter.load_local (param_final_slots[i]);
+                    emitter.load_rax_disp (0);
+                    emitter.store_local (param_final_slots[i]);
+                    push_local (p.name, p.param_type, p.type_name, param_final_slots[i], true, false);
+                    local_is_view[local_is_view.length - 1] = true;
+                    local_view_len_slots[local_view_len_slots.length - 1] = param_span_len_slots[i];
+                    if (p.is_in && f.from_plan)
+                        local_is_in[local_is_in.length - 1] = true;
                 } else {
                     push_local (p.name, p.param_type, p.type_name, param_final_slots[i], p.unmanaged || by_ref || borrowed_this, by_ref);
+                    if (p.is_in && f.from_plan)
+                        local_is_in[local_is_in.length - 1] = true;
                 }
             }
 
@@ -8635,7 +8803,8 @@ namespace Planc {
                             emitter.mov_rdi_rax ();
                             call_aligned ("__planc_ref");
                         }
-                        push_local (lam.captured_names[ci], ct, ctn, cslot, false);
+                        bool cap_weak = (ci < lam.captured_is_weak.length && lam.captured_is_weak[ci]);
+                        push_local (lam.captured_names[ci], ct, ctn, cslot, false, false, cap_weak);
                     }
                 }
             }
@@ -8786,7 +8955,7 @@ namespace Planc {
                 if (slot_off < 0)
                     continue;
                 int byte_off = class_field_base (current_class) + 8 * slot_off;
-                if (is_ref_type (fld.field_type) && !is_compact_type (fld.field_type, fld.type_name)) {
+                if (fld.fixed_len <= 0 && is_ref_type (fld.field_type) && !is_compact_type (fld.field_type, fld.type_name)) {
                     emitter.load_local (0);
                     emitter.load_rax_disp (byte_off);
                     emitter.mov_rdi_rax ();
@@ -8822,7 +8991,7 @@ namespace Planc {
                 unowned ClassField? dummy = null;
                 var slot_off = class_field_offset_slots (current_class, fld.name, out dummy);
                 int byte_off = class_field_base (current_class) + 8 * slot_off;
-                if (is_ref_type (fld.field_type) && !is_compact_type (fld.field_type, fld.type_name)) {
+                if (fld.fixed_len <= 0 && is_ref_type (fld.field_type) && !is_compact_type (fld.field_type, fld.type_name)) {
                     emitter.load_local (0);
                     emitter.load_rax_disp (byte_off);
                     emitter.mov_rdi_rax ();
@@ -9811,6 +9980,124 @@ namespace Planc {
                     @"'$member' is $what in '$(owner)' and is not accessible here at $line:$column");
             if (strict_visibility)
                 Host.eprintln (@"planc: warning: '$member' is $what in '$(owner)' and is not accessible here at $line:$column");
+        }
+
+        private static int int_type_bits (string tn) {
+            if (tn == "int8" || tn == "uint8" || tn == "uchar" || tn == "char") return 8;
+            if (tn == "int16" || tn == "uint16" || tn == "short" || tn == "ushort") return 16;
+            if (tn == "int32" || tn == "uint32" || tn == "uint" || tn == "unichar") return 32;
+            return 64;
+        }
+
+        private static bool const_fits_int_type (int64 v, string tn) {
+            int bits = int_type_bits (tn);
+            bool uns = is_unsigned_int_type (tn);
+            if (bits == 8) return uns ? (v >= 0 && v <= 255) : (v >= -128 && v <= 127);
+            if (bits == 16) return uns ? (v >= 0 && v <= 65535) : (v >= -32768 && v <= 32767);
+            if (bits == 32) return uns ? (v >= 0 && v <= 4294967295) : (v >= -2147483648 && v <= 2147483647);
+            if (uns) return v >= 0;
+            return true;
+        }
+
+        private int effective_int_bits (Expr? e, string act_name, out bool uns, string target_tn = "") throws SemanticError {
+            if (e is IntLiteral) {
+                int64 iv = ((IntLiteral) e).value;
+                uns = ((IntLiteral) e).is_unsigned && iv < 0;
+                if (target_tn != "" && const_fits_int_type (iv, target_tn)) {
+                    uns = is_unsigned_int_type (target_tn);
+                    return int_type_bits (target_tn);
+                }
+                if (iv >= -128 && iv <= 127) return 8;
+                if (iv >= -32768 && iv <= 32767) return 16;
+                if (iv >= -2147483648 && iv <= 2147483647) return 32;
+                return 64;
+            }
+            if (e is IndexExpr && expr_type (((IndexExpr) e).target) == ValaType.STRING) {
+                uns = false;
+                return 8;
+            }
+            if (e is UnaryExpr) {
+                var u = (UnaryExpr) e;
+                string un = "";
+                if (expr_type_full (u.operand, out un) == ValaType.INT)
+                    return effective_int_bits (u.operand, un, out uns, target_tn);
+            }
+            if (e is BinaryExpr) {
+                var b = (BinaryExpr) e;
+                string ln = "";
+                string rn = "";
+                if (expr_type_full (b.left, out ln) == ValaType.INT
+                    && expr_type_full (b.right, out rn) == ValaType.INT) {
+                    if (b.op == "<<" || b.op == ">>")
+                        return effective_int_bits (b.left, ln, out uns, target_tn);
+                    bool lu = false;
+                    bool ru = false;
+                    int lb = effective_int_bits (b.left, ln, out lu, target_tn);
+                    int rb = effective_int_bits (b.right, rn, out ru, target_tn);
+                    if (lb > rb) {
+                        uns = lu;
+                        return lb;
+                    }
+                    if (rb > lb) {
+                        uns = ru;
+                        return rb;
+                    }
+                    uns = lu || ru;
+                    return lb;
+                }
+            }
+            if (e is TernaryExpr) {
+                var ce = (TernaryExpr) e;
+                string tn = "";
+                string fn = "";
+                var tt = expr_type_full (ce.then_expr, out tn);
+                var ft = expr_type_full (ce.else_expr, out fn);
+                if (tt == ValaType.INT && ft == ValaType.INT) {
+                    bool tu = false;
+                    bool fu = false;
+                    int tb = effective_int_bits (ce.then_expr, tn, out tu, target_tn);
+                    int fb = effective_int_bits (ce.else_expr, fn, out fu, target_tn);
+                    uns = tu || fu;
+                    return (tb > fb) ? tb : fb;
+                }
+            }
+            uns = is_unsigned_int_type (act_name);
+            return int_type_bits (act_name);
+        }
+
+        private void report_narrowing (string msg, int line, int col) throws SemanticError {
+            if (strict_narrowing)
+                throw new SemanticError.TYPE_MISMATCH (@"$msg at $line:$col");
+            string loc = current_file != "" ? @"$current_file:$line:$col" : @"$line:$col";
+            Host.eprintln (@"planc: warning: $msg at $loc");
+        }
+
+        private void check_narrowing (ValaType expected, string exp_name,
+                                      ValaType actual, string act_name,
+                                      Expr? val_expr, int line, int col) throws SemanticError {
+            if (current == null || !current.from_plan)
+                return;
+            if (expected == ValaType.FLOAT && actual == ValaType.DOUBLE) {
+                if (val_expr is FloatLiteral)
+                    return;
+                report_narrowing ("implicit narrowing from 'double' to 'float' requires an explicit cast", line, col);
+                return;
+            }
+            if (expected == ValaType.INT && actual == ValaType.INT) {
+                int eb = int_type_bits (exp_name);
+                bool e_uns = is_unsigned_int_type (exp_name);
+                bool a_uns = false;
+                int ab = effective_int_bits (val_expr, act_name, out a_uns, exp_name);
+                bool is_narrow = (eb < ab) || (eb == ab && a_uns && !e_uns);
+                if (!is_narrow)
+                    return;
+                int64 cv = 0;
+                if (val_expr != null && eval_const_int_expr (val_expr, out cv) && const_fits_int_type (cv, exp_name))
+                    return;
+                string act_lbl = (act_name != "") ? act_name : type_label (actual, act_name);
+                string exp_lbl = (exp_name != "") ? exp_name : type_label (expected, exp_name);
+                report_narrowing (@"implicit narrowing from '$act_lbl' to '$exp_lbl' requires an explicit cast", line, col);
+            }
         }
 
         private bool type_compatible (ValaType expected, string exp_name,
@@ -12334,8 +12621,12 @@ namespace Planc {
                 return type_of_binary ((BinaryExpr) e, out tname);
             if (e is CallExpr) {
                 var ce = (CallExpr) e;
+                var span_f = resolve_call_target (ce.callee, ce);
+                int span_poff = (span_f != null && span_f.owner_class != "" && !span_f.name.has_prefix ("__planc_init_") && !span_f.is_static) ? 1 : 0;
                 for (int i = 0; i < ce.args.length; i++) {
                     if (i == 0 && ce.callee == "__planc_host_bytes_to_str")
+                        continue;
+                    if (span_f != null && (span_poff + i) < span_f.params.length && span_f.params[span_poff + i].is_span)
                         continue;
                     reject_if_view_array_arg (ce.args[i], ce.args[i].line, ce.args[i].column);
                 }
@@ -13061,6 +13352,9 @@ namespace Planc {
                     if (local_is_const[idx])
                         throw new SemanticError.TYPE_MISMATCH (
                             @"cannot mutate or take mutable address of const variable '$(vr.name)' at $(e.line):$(e.column)");
+                    if (local_is_in[idx] && current != null && current.from_plan)
+                        throw new SemanticError.TYPE_MISMATCH (
+                            @"cannot mutate or take mutable address of read-only 'in' parameter '$(vr.name)' at $(e.line):$(e.column)");
                     ltype = local_types[idx];
                     ltname = is_non_null_narrowed (vr.name)
                         ? strip_null (local_type_names[idx])
@@ -13830,6 +14124,7 @@ namespace Planc {
                     if (!type_compatible (vtype, vtname, init_t, init_tname))
                         throw new SemanticError.TYPE_MISMATCH (
                             @"cannot initialize $(type_label (vtype, vtname)) variable '$(d.name)' with $(type_label (init_t, init_tname))$(compact_to_object_hint (init_t, init_tname)) at $(d.init.line):$(d.init.column)");
+                    check_narrowing (vtype, vtname, init_t, init_tname, d.init, d.init.line, d.init.column);
                 } else if (d.init == null && da_needs_tracking (vtype, vtname)) {
                     // Approved by the definite-assignment pass; the slot is
                     // zeroed (null) below and never read before assignment.
@@ -14007,6 +14302,9 @@ namespace Planc {
                 if (idx >= 0 && local_is_const[idx])
                     throw new SemanticError.TYPE_MISMATCH (
                         @"cannot reassign const variable '$(a.name)' at $(a.line):$(a.column)");
+                if (idx >= 0 && local_is_in[idx] && current != null && current.from_plan)
+                    throw new SemanticError.TYPE_MISMATCH (
+                        @"cannot reassign read-only 'in' parameter '$(a.name)' at $(a.line):$(a.column)");
                 if (idx >= 0 && local_is_view[idx])
                     throw new SemanticError.TYPE_MISMATCH (
                         @"cannot reassign '@' view '$(a.name)' at $(a.line):$(a.column)");
@@ -14022,6 +14320,7 @@ namespace Planc {
                     if (!type_compatible (local_types[idx], local_type_names[idx], vt, vt_name))
                         throw new SemanticError.TYPE_MISMATCH (
                             @"cannot assign $(type_label (vt, vt_name)) to $(type_label (local_types[idx], local_type_names[idx])) variable '$(a.name)' at $(a.line):$(a.column)");
+                    check_narrowing (local_types[idx], local_type_names[idx], vt, vt_name, a.value, a.line, a.column);
                     if (local_by_ref[idx]) {
                         emitter.load_local (local_slots[idx]);
                         emit_field_store (local_types[idx], local_type_names[idx], "=", a.value);
@@ -14317,6 +14616,13 @@ namespace Planc {
                         throw new SemanticError.UNKNOWN_MEMBER (
                             @"$(type_label (peek_t, peek_name)) has no field '$(fa.field_name)' at $(fa.line):$(fa.column)");
                     }
+                    if (cf.is_readonly && current != null && current.from_plan
+                        && !(current.is_ctor && current_class != null && cd == current_class))
+                        throw new SemanticError.TYPE_MISMATCH (
+                            @"cannot assign to readonly field '$(cname).$(fa.field_name)' outside constructor at $(fa.line):$(fa.column)");
+                    if (cf.fixed_len > 0)
+                        throw new SemanticError.TYPE_MISMATCH (
+                            @"cannot reassign fixed-size inline array field '$(cname).$(fa.field_name)' at $(fa.line):$(fa.column)");
                     ft = cf.field_type;
                     ft_name = cf.type_name;
                     fa_is_weak = cf.is_weak;
@@ -14330,6 +14636,7 @@ namespace Planc {
                         if (!type_compatible (ft, ft_name, vt, vt_name))
                             throw new SemanticError.TYPE_MISMATCH (
                                 @"cannot assign $(type_label (vt, vt_name)) to field '$(owner_label).$(fa.field_name)' ($(type_label (ft, ft_name))) at $(fa.line):$(fa.column)");
+                        check_narrowing (ft, ft_name, vt, vt_name, fa.value, fa.line, fa.column);
                     } else if (is_fp_type (ft)) {
                         if (!is_numeric_type (vt) || (fa.op != "+" && fa.op != "-" && fa.op != "*" && fa.op != "/"))
                             throw new SemanticError.TYPE_MISMATCH (
@@ -14396,6 +14703,7 @@ namespace Planc {
                         if (!type_compatible (ft, ft_name, vt, vt_name))
                             throw new SemanticError.TYPE_MISMATCH (
                                 @"cannot assign $(type_label (vt, vt_name)) to field '$(owner_label).$(fa.field_name)' ($(type_label (ft, ft_name))) at $(fa.line):$(fa.column)");
+                        check_narrowing (ft, ft_name, vt, vt_name, fa.value, fa.line, fa.column);
                     } else if (is_fp_type (ft)) {
                         if (!is_numeric_type (vt) || (fa.op != "+" && fa.op != "-" && fa.op != "*" && fa.op != "/"))
                             throw new SemanticError.TYPE_MISMATCH (
@@ -15286,6 +15594,9 @@ namespace Planc {
                                 }
                             }
                             if (!covered) {
+                                if (current != null && current.from_plan)
+                                    throw new SemanticError.TYPE_MISMATCH (
+                                        @"non-exhaustive switch on enum '$(ed.name)', missing '$mname' at $(sw.line):$(sw.column)");
                                 string loc = current_file != "" ? @"$current_file:$(sw.line):$(sw.column)" : @"$(sw.line):$(sw.column)";
                                 Host.eprintln (@"planc: warning: non-exhaustive switch on enum '$(ed.name)', missing '$mname' at $loc");
                             }
@@ -17061,6 +17372,11 @@ namespace Planc {
                         emitter.load_local (vls);
                         return;
                     }
+                    int fl_len = fixed_len_of_expr (m.target);
+                    if (fl_len >= 0) {
+                        emitter.mov_rax_imm (fl_len);
+                        return;
+                    }
                     gen_expr (m.target);
                     emit_null_check_if_nullable_at (tt, tt_name, m.line, m.column);
                     emitter.load_rax_disp (8);
@@ -17116,7 +17432,7 @@ namespace Planc {
                     }
                     gen_expr (m.target);
                     emit_null_check_if_nullable_at (tt, tt_name, m.line, m.column);
-                    if (cf.field_type == ValaType.STRUCT)
+                    if (cf.field_type == ValaType.STRUCT || cf.fixed_len > 0)
                         emitter.add_rax_imm (class_field_base (cd) + 8 * fslot);
                     else
                         emitter.load_rax_disp (class_field_base (cd) + 8 * fslot);
@@ -17185,7 +17501,7 @@ namespace Planc {
                 gen_expr (m.target);
                 int byte_off = (sd != null && sd.is_packed)
                     ? struct_field_byte_offset (sd, m.member, out fld) : 8 * off_slots;
-                if (fld.field_type == ValaType.STRUCT) {
+                if (fld.field_type == ValaType.STRUCT || fld.fixed_len > 0) {
                     emitter.add_rax_imm (byte_off);
                 } else if (sd != null && sd.is_packed) {
                     if (byte_off != 0)
@@ -17745,7 +18061,7 @@ namespace Planc {
                             var fslot = class_field_offset_slots (current_class, v.name, out cf);
                             if (fslot >= 0 && cf != null) {
                                 load_this_slot ();
-                                if (cf.field_type == ValaType.STRUCT)
+                                if (cf.field_type == ValaType.STRUCT || cf.fixed_len > 0)
                                     emitter.add_rax_imm (class_field_base (current_class) + 8 * fslot);
                                 else
                                     emitter.load_rax_disp (class_field_base (current_class) + 8 * fslot);
@@ -17780,7 +18096,7 @@ namespace Planc {
                             if (fslot >= 0 && sf != null) {
                                 var n = type_slots (ValaType.STRUCT, current_struct.name);
                                 emitter.lea_rax_rbp_disp (struct_base_disp (local_slots[0], n));
-                                if (sf.field_type == ValaType.STRUCT)
+                                if (sf.field_type == ValaType.STRUCT || sf.fixed_len > 0)
                                     emitter.add_rax_imm (8 * fslot);
                                 else
                                     emitter.load_rax_disp (8 * fslot);
@@ -19917,8 +20233,6 @@ namespace Planc {
         }
 
         private void gen_method_call (MethodCallExpr mc) throws SemanticError {
-            for (int i = 0; i < mc.args.length; i++)
-                reject_if_view_array_arg (mc.args[i], mc.args[i].line, mc.args[i].column);
             if (mc.is_null_cond) {
                 gen_null_cond_access (mc, (!) mc.target, mc.nc_slot);
                 return;
@@ -20006,12 +20320,18 @@ namespace Planc {
                 Host.panic (@"unchecked method '$(mc.method_name)'");
                 return;
             }
+            int m_poff = m.is_static ? 0 : 1;
+            for (int i = 0; i < mc.args.length; i++) {
+                if ((m_poff + i) < m.params.length && m.params[m_poff + i].is_span)
+                    continue;
+                reject_if_view_array_arg (mc.args[i], mc.args[i].line, mc.args[i].column);
+            }
             if (m.is_static) {
-                emit_static_call (m, mc.args, mc.temp_slot, mc.ref_temp_slot);
+                emit_static_call (m, mc.args, mc.temp_slot, mc.ref_temp_slot, mc.span_slots);
                 return;
             }
             emit_instance_call (mc.target, mc.is_base_call, mc.is_base_call,
-                                m, mc.args, mc.temp_slot, mc.ref_temp_slot);
+                                m, mc.args, mc.temp_slot, mc.ref_temp_slot, mc.span_slots);
         }
 
         private bool is_narrow_packed_struct_field (Expr arg, ValaType lt, string lt_name) throws SemanticError {
@@ -20038,7 +20358,102 @@ namespace Planc {
             return false;
         }
 
-        private void emit_call_arg_param (Param p, Expr arg) throws SemanticError {
+        private void emit_call_arg_param (Param p, Expr arg, int span_slot = -1) throws SemanticError {
+            if (p.is_span && span_slot >= 0) {
+                int base_disp = struct_base_disp (span_slot, 2);
+                ValaType et = ValaType.INT;
+                string etn = "";
+                parse_array_elem (p.type_name, out et, out etn);
+                int stride = elem_stride_bytes (et, etn);
+                if (arg is SliceExpr) {
+                    var sl = (SliceExpr) arg;
+                    string stn = "";
+                    var st = expr_type_full (sl.target, out stn);
+                    gen_expr (sl.target);
+                    emit_null_check_if_nullable_at (st, stn, sl.line, sl.column);
+                    emitter.push_rax ();
+                    push_depth++;
+                    gen_expr (sl.start);
+                    emitter.push_rax ();
+                    push_depth++;
+                    gen_expr (sl.end);
+                    // rax = end, [rsp] = start, [rsp+8] = target
+                    emitter.mov_rcx_rax (); // rcx = end
+                    emitter.pop_rax (); // rax = start
+                    push_depth--;
+                    need_bounds_panic = true;
+                    emitter.test_rax_rax ();
+                    emitter.branch (BranchKind.JL, bounds_panic_label);
+                    emitter.cmp_rax_rcx ();
+                    emitter.branch (BranchKind.JG, bounds_panic_label);
+                    // len = end - start
+                    emitter.mov_rdx_rax (); // rdx = start
+                    emitter.mov_rax_rcx ();
+                    emitter.sub_rax_rdx (); // rax = end - start
+                    emitter.store_rbp_disp (base_disp + 8);
+                    // Check end <= target.length
+                    emitter.pop_rax (); // rax = target
+                    push_depth--;
+                    int vls = view_len_slot_of (sl.target);
+                    int fl = fixed_len_of_expr (sl.target);
+                    emitter.push_rax ();
+                    push_depth++;
+                    if (vls >= 0) {
+                        emitter.load_local (vls);
+                    } else if (fl >= 0) {
+                        emitter.mov_rax_imm (fl);
+                    } else {
+                        emitter.load_rax_disp (8);
+                    }
+                    emitter.cmp_rax_rcx ();
+                    emitter.branch (BranchKind.JB, bounds_panic_label);
+                    emitter.pop_rax (); // rax = target
+                    push_depth--;
+                    if (vls < 0 && fl < 0)
+                        emitter.add_rax_imm (16);
+                    // rdx = start, multiply by stride
+                    emitter.push_rax ();
+                    emitter.mov_rax_rdx ();
+                    if (stride != 1)
+                        emitter.imul_rax_imm ((int32) stride);
+                    emitter.mov_rcx_rax ();
+                    emitter.pop_rax ();
+                    emitter.add_rax_rcx ();
+                    emitter.store_rbp_disp (base_disp);
+                    emitter.lea_rax_rbp_disp (base_disp);
+                    return;
+                }
+                int vls_arg = view_len_slot_of (arg);
+                int fl_arg = fixed_len_of_expr (arg);
+                if (vls_arg >= 0) {
+                    emitter.load_local (local_slots[lookup (((VarRef) arg).name)]);
+                    emitter.store_rbp_disp (base_disp);
+                    emitter.load_local (vls_arg);
+                    emitter.store_rbp_disp (base_disp + 8);
+                    emitter.lea_rax_rbp_disp (base_disp);
+                    return;
+                }
+                if (fl_arg >= 0) {
+                    gen_expr (arg);
+                    emitter.store_rbp_disp (base_disp);
+                    emitter.mov_rax_imm (fl_arg);
+                    emitter.store_rbp_disp (base_disp + 8);
+                    emitter.lea_rax_rbp_disp (base_disp);
+                    return;
+                }
+                string atn = "";
+                var at = expr_type_full (arg, out atn);
+                gen_expr (arg);
+                emit_null_check_if_nullable_at (at, atn, arg.line, arg.column);
+                emitter.push_rax ();
+                emitter.add_rax_imm (16);
+                emitter.store_rbp_disp (base_disp);
+                emitter.pop_rax ();
+                emitter.load_rax_disp (8);
+                emitter.store_rbp_disp (base_disp + 8);
+                emitter.lea_rax_rbp_disp (base_disp);
+                return;
+            }
             if (p.is_ref || p.is_out) {
                 ValaType lt;
                 string lt_name;
@@ -20062,8 +20477,8 @@ namespace Planc {
             }
         }
 
-        private void emit_call_arg (Function fn, int param_idx, Expr arg) throws SemanticError {
-            emit_call_arg_param (fn.params[param_idx], arg);
+        private void emit_call_arg (Function fn, int param_idx, Expr arg, int span_slot = -1) throws SemanticError {
+            emit_call_arg_param (fn.params[param_idx], arg, span_slot);
         }
 
         private void plan_call_abi (GenericArray<Param> plist, bool has_extra_gpr0, int total_args,
@@ -20134,7 +20549,8 @@ namespace Planc {
             return false;
         }
 
-        private void emit_instance_call_from_slot (int obj_slot, Function m, GenericArray<Expr> args)
+        private void emit_instance_call_from_slot (int obj_slot, Function m, GenericArray<Expr> args,
+                                                   GenericArray<int>? span_slots = null)
                 throws SemanticError {
             var total_args = 1 + args.length;
             bool[] is_reg;
@@ -20157,7 +20573,8 @@ namespace Planc {
             int pushed_regs = 1;
             for (int i = 0; i < args.length; i++) {
                 int idx = i + 1;
-                emit_call_arg (m, i + 1, args[i]);
+                int sp_slot = (span_slots != null && i < span_slots.length) ? span_slots[i] : -1;
+                emit_call_arg (m, i + 1, args[i], sp_slot);
                 if (is_reg[idx]) {
                     emitter.push_rax ();
                     push_depth++;
@@ -20190,7 +20607,8 @@ namespace Planc {
 
         private void emit_instance_call (Expr? target_expr, bool is_base, bool target_is_this,
                                          Function m, GenericArray<Expr> args,
-                                         int struct_temp_slot, int ref_temp_slot)
+                                         int struct_temp_slot, int ref_temp_slot,
+                                         GenericArray<int>? span_slots = null)
                 throws SemanticError {
             var total_args = 1 + args.length;
             bool[] is_reg;
@@ -20227,7 +20645,8 @@ namespace Planc {
 
             for (int i = 0; i < args.length; i++) {
                 int idx = i + 1;
-                emit_call_arg (m, i + 1, args[i]);
+                int sp_slot = (span_slots != null && i < span_slots.length) ? span_slots[i] : -1;
+                emit_call_arg (m, i + 1, args[i], sp_slot);
                 if (is_reg[idx]) {
                     emitter.push_rax ();
                     push_depth++;
@@ -20429,8 +20848,12 @@ namespace Planc {
         }
 
         private void gen_call (CallExpr e) throws SemanticError {
+            var span_f = resolve_call_target (e.callee, e);
+            int span_poff = (span_f != null && span_f.owner_class != "" && !span_f.name.has_prefix ("__planc_init_") && !span_f.is_static) ? 1 : 0;
             for (int i = 0; i < e.args.length; i++) {
                 if (i == 0 && e.callee == "__planc_host_bytes_to_str")
+                    continue;
+                if (span_f != null && (span_poff + i) < span_f.params.length && span_f.params[span_poff + i].is_span)
                     continue;
                 reject_if_view_array_arg (e.args[i], e.args[i].line, e.args[i].column);
             }
@@ -20464,7 +20887,7 @@ namespace Planc {
                 emit_instance_call (null, false, true, f, e.args, e.temp_slot, e.ref_temp_slot);
                 return;
             }
-            emit_static_call (f, e.args, e.temp_slot, e.ref_temp_slot);
+            emit_static_call (f, e.args, e.temp_slot, e.ref_temp_slot, e.span_slots);
         }
 
         private void emit_delegate_call (Expr del_expr, DelegateDecl dd, GenericArray<Expr> args,
@@ -20546,7 +20969,8 @@ namespace Planc {
         }
 
         private void emit_static_call (Function f, GenericArray<Expr> args,
-                                       int struct_temp_slot, int ref_temp_slot)
+                                       int struct_temp_slot, int ref_temp_slot,
+                                       GenericArray<int>? span_slots = null)
                 throws SemanticError {
             var n = args.length;
             bool[] is_reg;
@@ -20565,7 +20989,8 @@ namespace Planc {
 
             int pushed_regs = 0;
             for (int i = 0; i < n; i++) {
-                emit_call_arg (f, i, args[i]);
+                int sp_slot = (span_slots != null && i < span_slots.length) ? span_slots[i] : -1;
+                emit_call_arg (f, i, args[i], sp_slot);
                 if (is_reg[i]) {
                     emitter.push_rax ();
                     push_depth++;

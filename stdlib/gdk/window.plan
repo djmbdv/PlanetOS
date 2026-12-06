@@ -693,7 +693,7 @@ namespace Gdk {
             end_frame ()
         }
 
-        private void publish_shared_rects (int[] xs, int[] ys, int[] ws, int[] hs, int n) {
+        private void publish_shared_rects (in span<int> xs, in span<int> ys, in span<int> ws, in span<int> hs, int n) {
             if (comp_shm == 0) {
                 end_frame ()
                 return
@@ -761,7 +761,7 @@ namespace Gdk {
             end_frame ()
         }
 
-        public void present_rects (int[] xs, int[] ys, int[] ws, int[] hs, int n) {
+        public void present_rects (in span<int> xs, in span<int> ys, in span<int> ws, in span<int> hs, int n) {
             if (!is_valid ())
                 return
             if (comp_shm != 0) {
@@ -871,8 +871,8 @@ namespace Gdk {
                 ev.keyval = p1
                 ev.state = (uint8) p2
             } else if (etype == SharedSurface.EV_PRESS) {
-                p1 = p1 * scale
-                p2 = p2 * scale
+                p1 = (int32) (p1 * scale)
+                p2 = (int32) (p2 * scale)
                 ev.type = EventType.BUTTON_PRESS
                 ev.x = p1
                 ev.y = p2
@@ -882,8 +882,8 @@ namespace Gdk {
                 cur_y = (int) p2
                 cur_mask = (int) p3
             } else if (etype == SharedSurface.EV_RELEASE) {
-                p1 = p1 * scale
-                p2 = p2 * scale
+                p1 = (int32) (p1 * scale)
+                p2 = (int32) (p2 * scale)
                 ev.type = EventType.BUTTON_RELEASE
                 ev.x = p1
                 ev.y = p2
@@ -893,8 +893,8 @@ namespace Gdk {
                 cur_y = (int) p2
                 cur_mask = 0
             } else if (etype == SharedSurface.EV_MOTION) {
-                p1 = p1 * scale
-                p2 = p2 * scale
+                p1 = (int32) (p1 * scale)
+                p2 = (int32) (p2 * scale)
                 ev.type = EventType.MOTION_NOTIFY
                 ev.x = p1
                 ev.y = p2
@@ -902,8 +902,8 @@ namespace Gdk {
                 cur_x = (int) p1
                 cur_y = (int) p2
             } else if (etype == SharedSurface.EV_SCROLL) {
-                p1 = p1 * scale
-                p2 = p2 * scale
+                p1 = (int32) (p1 * scale)
+                p2 = (int32) (p2 * scale)
                 int packed = (int) p3
                 int dx = (packed >> 16) & 0xFFFF
                 int dy = packed & 0xFFFF
@@ -917,15 +917,15 @@ namespace Gdk {
                 ev.button = (int8) ((dy < 0) ? 4 : 5)
                 ev.state = (uint8) cur_mask
             } else if (etype == SharedSurface.EV_ENTER) {
-                p1 = p1 * scale
-                p2 = p2 * scale
+                p1 = (int32) (p1 * scale)
+                p2 = (int32) (p2 * scale)
                 ev.type = EventType.ENTER_NOTIFY
                 ev.x = p1
                 ev.y = p2
                 ev.state = (uint8) cur_mask
             } else if (etype == SharedSurface.EV_LEAVE) {
-                p1 = p1 * scale
-                p2 = p2 * scale
+                p1 = (int32) (p1 * scale)
+                p2 = (int32) (p2 * scale)
                 ev.type = EventType.LEAVE_NOTIFY
                 ev.x = p1
                 ev.y = p2
@@ -938,8 +938,8 @@ namespace Gdk {
                 ev.type = EventType.DELETE_EVENT
                 close_requested = true
             } else if (etype == SharedSurface.EV_DROP) {
-                p1 = p1 * scale
-                p2 = p2 * scale
+                p1 = (int32) (p1 * scale)
+                p2 = (int32) (p2 * scale)
                 ev.type = EventType.DROP
                 ev.x = p1
                 ev.y = p2
@@ -1013,14 +1013,14 @@ namespace Gdk {
             int key = Sys.read_key ()
             if (key <= -0x100) {
                 ev.type = EventType.KEY_RELEASE
-                ev.keyval = -key - 0x100
-                ev.state = cur_mask
+                ev.keyval = (int32) (-key - 0x100)
+                ev.state = (uint8) cur_mask
                 return ev
             }
             if (key > 0) {
                 ev.type = EventType.KEY_PRESS
-                ev.keyval = key
-                ev.state = cur_mask
+                ev.keyval = (int32) key
+                ev.state = (uint8) cur_mask
                 return ev
             }
             refresh_pointer ()
@@ -1032,10 +1032,10 @@ namespace Gdk {
                 last_mx = mx
                 last_my = my
                 ev.type = EventType.BUTTON_PRESS
-                ev.x = mx
-                ev.y = my
-                ev.button = mb
-                ev.state = mb
+                ev.x = (int32) mx
+                ev.y = (int32) my
+                ev.button = (int8) mb
+                ev.state = (uint8) mb
                 return ev
             }
             if (mb == 0 && last_mb != 0) {
@@ -1044,9 +1044,9 @@ namespace Gdk {
                 last_mx = mx
                 last_my = my
                 ev.type = EventType.BUTTON_RELEASE
-                ev.x = mx
-                ev.y = my
-                ev.button = rel_btn
+                ev.x = (int32) mx
+                ev.y = (int32) my
+                ev.button = (int8) rel_btn
                 ev.state = 0
                 return ev
             }
@@ -1055,21 +1055,21 @@ namespace Gdk {
                 int dw = cur_wheel - last_wheel
                 last_wheel = cur_wheel
                 ev.type = EventType.SCROLL
-                ev.x = mx
-                ev.y = my
+                ev.x = (int32) mx
+                ev.y = (int32) my
                 ev.scroll_dx = 0
-                ev.scroll_dy = dw
-                ev.button = (dw < 0) ? 4 : 5
-                ev.state = mb
+                ev.scroll_dy = (int16) dw
+                ev.button = (int8) ((dw < 0) ? 4 : 5)
+                ev.state = (uint8) mb
                 return ev
             }
             if (mx != last_mx || my != last_my) {
                 last_mx = mx
                 last_my = my
                 ev.type = EventType.MOTION_NOTIFY
-                ev.x = mx
-                ev.y = my
-                ev.state = mb
+                ev.x = (int32) mx
+                ev.y = (int32) my
+                ev.state = (uint8) mb
                 return ev
             }
             return ev

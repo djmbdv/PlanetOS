@@ -2110,7 +2110,6 @@ namespace Planet.Kernel {
             Vga.write_byte ((int) msg[i]);
         fault_depth = 0;
         if (Sched.current_tid () > 0) {
-            cpu_sti ();
             Sched.exit_current (128 + vec);
         }
         if (ElfLoader.exec_depth > 0) {

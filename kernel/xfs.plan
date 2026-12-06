@@ -4,27 +4,6 @@
 
 namespace Planet.Kernel {
 
-    // Fast non-overlapping kernel memcpy (dst in rdi, src in rsi, len in rdx).
-    // Precondition: dst and src do not overlap; cld ensures ascending copy.
-    // Uses .byte opcodes for cld (0xfc), rep movsq (0xf3 0x48 0xa5), and
-    // rep movsb (0xf3 0xa4) because planc's inline assembler does not emit them.
-    // Clobbers: rdi, rsi, rdx, rcx (all SysV caller-saved).
-    [AsmBody(@"
-        # xfs_memcpy(dst in rdi, src in rsi, len in rdx): cld + 8-byte rep movsq + tail rep movsb
-        test %rdx, %rdx
-        jle _xm_done
-        .byte 0xfc
-        mov %rdx, %rcx
-        shr $3, %rcx
-        .byte 0xf3, 0x48, 0xa5
-        mov %rdx, %rcx
-        and $7, %rcx
-        .byte 0xf3, 0xa4
-    _xm_done:
-        ret
-    ")]
-    public extern void xfs_memcpy (int dst, int src, int len);
-
     public sealed class Xfs : Object {
         private static BlockDev? xfs_dev;
         private static bool xfs_mounted = false;
@@ -621,7 +600,7 @@ namespace Planet.Kernel {
                         if (!xfs_dev.read_sector ((uint64) (lba + s), tmp))
                             return written;
                     }
-                    xfs_memcpy (tmp + skip, src_buf + written, chunk);
+                    GLib.Memory.copy (tmp + skip, src_buf + written, (size_t) chunk);
                     if (!xfs_dev.write_sector ((uint64) (lba + s), tmp))
                         return written;
                     written += chunk;
@@ -725,7 +704,7 @@ namespace Planet.Kernel {
                     int chunk = batch * 512 - skip;
                     if (chunk > rem_bytes)
                         chunk = rem_bytes;
-                    xfs_memcpy (dst_buf + copied, src_ptr + skip, chunk);
+                    GLib.Memory.copy (dst_buf + copied, src_ptr + skip, (size_t) chunk);
                     copied = copied + chunk;
                     skip = 0;
                     s += batch;
