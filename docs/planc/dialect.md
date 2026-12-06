@@ -263,7 +263,7 @@ planc <fuentes.vala>… -o <salida> [flags]
 | `--debug-memory` | UAF: sin reciclado, relleno `0xDD`, `__planc_check_ref` |
 | `--trace-alloc[=N]` | escribe `planc: alloc 0x<16 hex>` en stderr por cada reserva de N bytes o más (por defecto 1): localiza fugas y *churn* por tamaños |
 | `--strict-ownership` | reglas de préstamos de la sección 6 |
-| `--strict-null`, `--strict-unused`, `--no-warn-unused` | rigor de nulos y de variables sin usar |
+| `--strict-null`, `--strict-unused`, `--no-warn-unused` | rigor de nulos y de variables sin usar (las variables locales que empiezan por `_` y el descarte `_` quedan exentos) |
 | `--strict-visibility`, `--enforce-visibility` | aplican `private`/`internal`/`protected` |
 | `--allow-asm-anywhere`, `--no-asm` | excepción de asm / rechazo total de asm |
 | `--dump-text` | volcado del texto generado |

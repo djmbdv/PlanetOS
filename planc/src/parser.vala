@@ -4666,6 +4666,7 @@ namespace Planc {
                         column = c
                     });
                     for (int vi = 0; vi < vnames.length; vi++) {
+                        if (vnames[vi] == "_") continue;
                         grp.statements.add (new VarDeclStatement () {
                             infer_type = true,
                             name = vnames[vi],
@@ -4701,6 +4702,9 @@ namespace Planc {
                 if (current.kind == TokenKind.ASSIGN) {
                     advance ();
                     init = parse_expr ();
+                }
+                if (vname == "_" && init != null && current.kind != TokenKind.COMMA) {
+                    return new ExprStatement () { expr = (!) init, line = l, column = c };
                 }
                 var decl = new VarDeclStatement () {
                     decl_type = dt,
@@ -4812,6 +4816,9 @@ namespace Planc {
                 string a_op = "";
                 if (match_assign_op (out a_op)) {
                     Expr rhs = parse_expr ();
+                    if (name == "_" && a_op == "=") {
+                        return new ExprStatement () { expr = rhs, line = l, column = c };
+                    }
                     if (a_op != "=") {
                         var vref = new VarRef () { name = name };
                         vref.line = l;

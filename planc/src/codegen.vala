@@ -3436,6 +3436,7 @@ namespace Planc {
                 // the AST (folded to a constant, inlined, or inside a loop it
                 // proved dead). Only report a local the source never read.
                 if (in_check_pass && local_active[i] && local_is_user[i] && !local_used[i]
+                    && !locals[i].has_prefix ("_")
                     && !Effects.holds (current.source_reads, locals[i])) {
                     string loc = (current_file != "")
                         ? @"$current_file:$(local_decl_line[i]):$(local_decl_col[i])"

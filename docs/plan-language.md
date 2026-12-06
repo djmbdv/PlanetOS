@@ -183,12 +183,15 @@ while (lo < hi) {
 `planc` lowers each swap to a block of declarations and assignments, so every backend and optimization pass already handles it. The stage-0 translator (`plan2vala`) lowers it to the same single-temporary shape and accepts optional semicolons, but does not freeze address parts; code shared with stage 0 should therefore avoid overlapping swap operands and side-effectful address expressions.
 
 ### Tuples & Destructuring
-Functions can return tuples `(T1, T2, ...)` and callers can unpack them with `var (a, b) = ...`:
+Functions can return tuples `(T1, T2, ...)` and callers can unpack them with `var (a, b) = ...`. Use `_` as a blank identifier (Go-style) to discard unwanted tuple fields or expression results (`_ = expr` / `var _ = expr`). Local variables whose name starts with `_` are also exempt from unused-variable warnings and `--strict-unused`:
 ```plan
 (int, string) pair_fn (int x) {
     return (x * 2, "ok")
 }
 var (dv, ds) = pair_fn (21)
+var (_, only_str) = pair_fn (21)
+_ = pair_fn (21)
+int _unused_ok = 0
 ```
 
 ### `view<T>` & Zero-Copy Slices
