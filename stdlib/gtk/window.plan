@@ -350,36 +350,42 @@ namespace Gtk {
             int my_tid = Sys.sys (62, 0, 0, 0)
             if (my_tid <= 0)
                 return false
-            try {
-                var sc = new SocketClient ()
-                var conn = sc.connect_to_host (disp, 0)
-                string req = @"OPEN $(my_tid) $(width) $(height)\n"
-                int wr = 0
-                conn.get_output_stream ().write_all (req.data, out wr)
-                conn.get_output_stream ().flush ()
-                var dis = new DataInputStream (conn.get_input_stream ())
-                int rlen = 0
-                string? line = dis.read_line (out rlen)
-                try { conn.close () } catch (IOError ce) {}
-                if (line != null && ((!) line).has_prefix ("OK ")) {
-                    var parts = ((!) line).strip ().split (" ")
-                    if (parts.length >= 6) {
-                        Sys.setenv ("PLANET_WIN_SHM", parts[1])
-                        Sys.setenv ("PLANET_WIN_W", parts[2])
-                        Sys.setenv ("PLANET_WIN_H", parts[3])
-                        Sys.setenv ("PLANET_WIN_SCALE", parts[4])
-                        Sys.setenv ("PLANET_WIN_PLANES", parts[5])
-                        width = int.parse (parts[2])
-                        height = int.parse (parts[3])
-                        if (parts.length >= 7) {
-                            int clip_shm = int.parse (parts[6])
-                            if (clip_shm > 0)
-                                Gdk.Clipboard.publish (clip_shm)
+            string tmp_req = @"$(disp)/rtmp.$(my_tid)"
+            string req_path = @"$(disp)/req.$(my_tid)"
+            string ack_path = @"$(disp)/ack.$(my_tid)"
+            Sys.unlink (ack_path)
+            string req = @"OPEN $(my_tid) $(width) $(height)\n"
+            if (!FileUtils.set_contents (tmp_req, req))
+                return false
+            Sys.rename (tmp_req, req_path)
+            for (int wait_it = 0; wait_it < 200; wait_it++) {
+                string line = ""
+                if (FileUtils.get_contents (ack_path, out line)) {
+                    Sys.unlink (ack_path)
+                    string s = line.strip ()
+                    if (s.has_prefix ("OK ")) {
+                        var parts = s.split (" ")
+                        if (parts.length >= 6) {
+                            Sys.setenv ("PLANET_WIN_SHM", parts[1])
+                            Sys.setenv ("PLANET_WIN_W", parts[2])
+                            Sys.setenv ("PLANET_WIN_H", parts[3])
+                            Sys.setenv ("PLANET_WIN_SCALE", parts[4])
+                            Sys.setenv ("PLANET_WIN_PLANES", parts[5])
+                            width = int.parse (parts[2])
+                            height = int.parse (parts[3])
+                            if (parts.length >= 7) {
+                                int clip_shm = int.parse (parts[6])
+                                if (clip_shm > 0)
+                                    Gdk.Clipboard.publish (clip_shm)
+                            }
+                            return true
                         }
-                        return true
                     }
+                    return false
                 }
-            } catch (Error e) {}
+                Sys.sleep_ms (10)
+            }
+            Sys.unlink (req_path)
             return false
         }
 

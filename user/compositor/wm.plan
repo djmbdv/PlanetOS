@@ -120,8 +120,7 @@ namespace Wm {
         // nothing.
         private static int sel_addr = 0;
         private static int sel_grant = 0;
-        private SocketListener? display_srv = null;
-        private uint16 display_port = 0;
+        private string display_dir = "";
         // Toast currently on screen: text and the tick it disappears at.
         private string toast_text = "";
         private int toast_until = 0;
@@ -1882,78 +1881,78 @@ namespace Wm {
         // Polls every client surface once; the frame loop and the self-test share
         // this entry point so both observe exactly the same protocol.
         private void ensure_display_server () {
-            if (display_srv != null)
+            if (display_dir.length > 0)
                 return;
-            try {
-                var lis = new SocketListener ();
-                uint16 p = lis.add_any_inet_port ();
-                if (p > 0) {
-                    display_srv = lis;
-                    display_port = p;
-                    string ep = @"127.0.0.1:$(p)";
-                    Sys.setenv ("PLANET_DISPLAY", ep);
-                    Sys.mkdir ("/tmp");
-                    FileUtils.set_contents ("/tmp/.planet_display", ep);
-                }
-            } catch (Error e) {}
+            Sys.mkdir ("/tmp");
+            Sys.mkdir ("/tmp/.pdisp");
+            display_dir = "/tmp/.pdisp";
+            Sys.setenv ("PLANET_DISPLAY", display_dir);
+            FileUtils.set_contents ("/tmp/.planet_display", display_dir);
         }
 
         private void poll_display_requests () {
-            if (display_srv == null)
+            if (display_dir.length == 0)
                 return;
-            var lis = (!) display_srv;
-            for (int tries = 0; tries < 8; tries++) {
-                SocketConnection? conn = null;
-                try {
-                    Object? obj = null;
-                    conn = lis.accept (out obj);
-                } catch (IOError e) {
-                    break;
-                }
-                if (conn == null)
-                    break;
-                try {
-                    var dis = new DataInputStream (((!) conn).get_input_stream ());
-                    int rlen = 0;
-                    string? line = dis.read_line (out rlen);
-                    if (line != null && ((!) line).has_prefix ("OPEN ")) {
-                        var parts = ((!) line).strip ().split (" ");
-                        if (parts.length >= 4) {
-                            int tid = int.parse (parts[1]);
-                            int rw = int.parse (parts[2]);
-                            int rh = int.parse (parts[3]);
-                            if (rw < 120) rw = 120;
-                            if (rh < 80) rh = 80;
-                            int id = add ("PlanetOS", 110, 84, rw, rh, Kind.EXT);
-                            var win = find (id);
-                            if (win != null) {
-                                var w = (!) win;
-                                w.ext_seq = 0;
-                                int cw = content_w (w);
-                                int ch = content_h (w);
-                                if (cw < 64) cw = 64;
-                                if (ch < 64) ch = 64;
-                                int sc = effective_scale (cw, ch);
-                                if (attach_shared_surface (id, cw, ch)) {
-                                    w.ext_tid = tid;
-                                    if (tid > 0 && w.ext_grant > 0)
-                                        Sys.grant_share (w.ext_grant, tid);
-                                    if (tid > 0 && sel_grant > 0)
-                                        Sys.grant_share (sel_grant, tid);
-                                    string resp = @"OK $(w.ext_shm) $(cw) $(ch) $(sc) $(w.ext_planes) $(sel_addr)\n";
-                                    int wr = 0;
-                                    ((!) conn).get_output_stream ().write_all (resp.data, out wr);
-                                    ((!) conn).get_output_stream ().flush ();
-                                    focus (id);
-                                    damage_window (id);
-                                } else {
-                                    w.alive = false;
+            var buf = new uint8[2048];
+            int n = Sys.readdir_path ("tmp/.pdisp", buf, 2048);
+            if (n <= 0)
+                return;
+            int start = 0;
+            for (int i = 0; i <= n; i++) {
+                if (i == n || buf[i] == 0 || buf[i] == '\n') {
+                    if (i > start) {
+                        var sb = new StringBuilder ();
+                        for (int k = start; k < i; k++)
+                            sb.append_c ((char) buf[k]);
+                        string fname = sb.str.strip ();
+                        if (fname.has_prefix ("req.")) {
+                            string rpath = @"$(display_dir)/$(fname)";
+                            string content = "";
+                            if (FileUtils.get_contents (rpath, out content)) {
+                                Sys.unlink (rpath);
+                                string line = content.strip ();
+                                if (line.has_prefix ("OPEN ")) {
+                                    var parts = line.split (" ");
+                                    if (parts.length >= 4) {
+                                        int tid = int.parse (parts[1]);
+                                        int rw = int.parse (parts[2]);
+                                        int rh = int.parse (parts[3]);
+                                        if (rw < 120) rw = 120;
+                                        if (rh < 80) rh = 80;
+                                        int id = add ("PlanetOS", 110, 84, rw, rh, Kind.EXT);
+                                        var win = find (id);
+                                        if (win != null) {
+                                            var w = (!) win;
+                                            w.ext_seq = 0;
+                                            int cw = content_w (w);
+                                            int ch = content_h (w);
+                                            if (cw < 64) cw = 64;
+                                            if (ch < 64) ch = 64;
+                                            int sc = effective_scale (cw, ch);
+                                            if (attach_shared_surface (id, cw, ch)) {
+                                                w.ext_tid = tid;
+                                                if (tid > 0 && w.ext_grant > 0)
+                                                    Sys.grant_share (w.ext_grant, tid);
+                                                if (tid > 0 && sel_grant > 0)
+                                                    Sys.grant_share (sel_grant, tid);
+                                                string resp = @"OK $(w.ext_shm) $(cw) $(ch) $(sc) $(w.ext_planes) $(sel_addr)\n";
+                                                string apath_tmp = @"$(display_dir)/atmp.$(tid)";
+                                                string apath = @"$(display_dir)/ack.$(tid)";
+                                                FileUtils.set_contents (apath_tmp, resp);
+                                                Sys.rename (apath_tmp, apath);
+                                                focus (id);
+                                                damage_window (id);
+                                            } else {
+                                                w.alive = false;
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
-                } catch (Error e) {}
-                try { ((!) conn).close (); } catch (IOError e) {}
+                    start = i + 1;
+                }
             }
         }
 
