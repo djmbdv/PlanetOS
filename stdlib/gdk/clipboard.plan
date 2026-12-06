@@ -114,7 +114,6 @@ namespace Gdk {
             return addr > 0 && Unsafe.peek32 (addr + SharedSelection.OFF_MAGIC) == SharedSelection.MAGIC
         }
 
-        [NoAlloc]
         public void refresh () {
             if (addr <= 0)
                 return
@@ -124,20 +123,17 @@ namespace Gdk {
         }
 
         /** Serial bumped on every write; a paste poller can compare it. */
-        [NoAlloc]
         public int serial () {
             refresh ()
             return seq
         }
 
         /** Window id that put the current text on the clipboard, 0 = nobody. */
-        [NoAlloc]
         public int selection_owner () {
             refresh ()
             return owner
         }
 
-        [NoAlloc]
         public int text_length () {
             refresh ()
             return len
