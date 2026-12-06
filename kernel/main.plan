@@ -251,6 +251,8 @@ int main () {
                 invoke_syscall (8, efd, 0, 0);
                 if (got == esz) {
                     Sched.init ();
+                    Smp.init ();
+                    print (@"smp:cpus=$(Smp.online_cpus ())/$(Smp.cpu_count ())\n");
                     // The mirror window is not part of the kernel image, so its
                     // bitmaps have to be cleared explicitly before any task can
                     // ask for a shared mapping.

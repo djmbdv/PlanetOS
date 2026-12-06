@@ -203,6 +203,7 @@ run_job "$PLANC" $OPT -D KERNEL --strict-ownership --freestanding \
     "$ROOT/kernel/syscall.plan" \
     "$ROOT/kernel/elf_loader.plan" \
     "$ROOT/kernel/sched.plan" \
+    "$ROOT/kernel/smp.plan" \
     "$ROOT/kernel/main.plan" \
     -o "$OUT/planet-kernel"
 wait_wave

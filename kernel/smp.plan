@@ -1,0 +1,320 @@
+// SMP (Symmetric Multiprocessing) AP boot and per-CPU state for PlanetOS.
+// Enumerates enabled Local APICs from ACPI MADT, installs a 16->32->64-bit
+// trampoline at physical 0x8000, sends INIT + SIPI to each AP, sets up per-CPU
+// GDT/TSS/stack/LAPIC Timer (vector 48), and feeds ap_sched_tick in Sched.
+
+namespace Planet.Kernel {
+
+    [AsmBody(@"
+        lea smp_ap_entry(%rip), %rax
+        ret
+    ")]
+    private extern uint64 addr_smp_ap_entry ();
+
+    [AsmBody(@"
+        .byte 0xf3, 0x90
+        ret
+    ")]
+    private extern void smp_pause ();
+
+    [AsmBody(@"
+        # Reload CS=0x08 (kcode) and DS/ES/SS=0x10 (kdata) after switching from trampoline GDT
+        push $0x08
+        lea _srk_next(%rip), %rax
+        push %rax
+        .byte 0x48, 0xCB
+    _srk_next:
+        mov $0x10, %ax
+        mov %ax, %ds
+        mov %ax, %es
+        mov %ax, %ss
+        ret
+    ")]
+    private extern void smp_reload_ksegs ();
+
+    [AsmBody(@"
+        sti
+    _smp_idle:
+        hlt
+        jmp _smp_idle
+    ")]
+    private extern void smp_idle_loop ();
+
+    public sealed class Smp : Object {
+        public const int MAX_CPUS = 16;
+        private const uint64 TRAMP_BASE = 0x8000;
+        private const uint64 TRAMP_PM   = 0x8040;
+        private const uint64 TRAMP_LM   = 0x8080;
+        private const uint64 TRAMP_GDTR = 0x8100;
+        private const uint64 TRAMP_GDT  = 0x8110;
+        private const uint64 TRAMP_CR3  = 0x8180;
+        private const uint64 TRAMP_RSP  = 0x8188;
+        private const uint64 TRAMP_ENT  = 0x8190;
+        private const uint64 TRAMP_CIDX = 0x8198;
+
+        private static bool smp_ready = false;
+        private static int smp_total = 1;
+        private static int smp_online = 1;
+        private static int ap_boot_ack = 0;
+
+        private static int[]? apic_to_cpu;
+        private static int[]? ap_cur_tid;
+        private static int[]? ap_last_tid_arr;
+        private static int[]? ap_idle_rsp_arr;
+        private static uint64[]? ap_gdt_tss_pa;
+        private static uint64[]? ap_stack_top_arr;
+
+        private static void wr8 (uint64 addr, uint8 v) {
+            mmio_write8 ((int) addr, (int) v);
+        }
+
+        private static void wr_bytes (uint64 addr, uint8[] data) {
+            for (int i = 0; i < data.length; i++)
+                wr8 (addr + (uint64) i, data[i]);
+        }
+
+        private static void delay_cycles (int count) {
+            for (int i = 0; i < count; i++)
+                smp_pause ();
+        }
+
+        private static void install_trampoline (uint64 cr3, uint64 entry_addr) {
+            // Zero 0x8000..0x8200
+            GLib.Memory.set ((int) TRAMP_BASE, 0, 512);
+
+            // 16-bit Real Mode (0x8000): cli; cld; zero segs; lgdt [0x8100]; cr0|=1; ljmp 0x08:0x8040
+            uint8[] rm = {
+                0xFA,                   // cli
+                0xFC,                   // cld
+                0x31, 0xC0,             // xor ax, ax
+                0x8E, 0xD8,             // mov ds, ax
+                0x8E, 0xC0,             // mov es, ax
+                0x8E, 0xD0,             // mov ss, ax
+                0x0F, 0x01, 0x16, 0x00, 0x81, // lgdt [0x8100]
+                0x0F, 0x20, 0xC0,       // mov eax, cr0
+                0x66, 0x83, 0xC8, 0x01, // or eax, 1
+                0x0F, 0x22, 0xC0,       // mov cr0, eax
+                0x66, 0xEA, 0x40, 0x80, 0x00, 0x00, 0x08, 0x00 // ljmp 0x08:0x8040
+            };
+            wr_bytes (TRAMP_BASE, rm);
+
+            // 32-bit Protected Mode (0x8040): load 0x10 segs; PAE; CR3; EFER.LME; PG; jmp 0x18:0x8080
+            uint8[] pm = {
+                0xB8, 0x10, 0x00, 0x00, 0x00, // mov eax, 0x10
+                0x8E, 0xD8,             // mov ds, ax
+                0x8E, 0xC0,             // mov es, ax
+                0x8E, 0xD0,             // mov ss, ax
+                0x0F, 0x20, 0xE0,       // mov eax, cr4
+                0x83, 0xC8, 0x20,       // or eax, 0x20 (PAE)
+                0x0F, 0x22, 0xE0,       // mov cr4, eax
+                0xA1, 0x80, 0x81, 0x00, 0x00, // mov eax, [0x8180] (PML4)
+                0x0F, 0x22, 0xD8,       // mov cr3, eax
+                0xB9, 0x80, 0x00, 0x00, 0xC0, // mov ecx, 0xC0000080 (EFER)
+                0x0F, 0x32,             // rdmsr
+                0x0D, 0x00, 0x01, 0x00, 0x00, // or eax, 0x100 (LME)
+                0x0F, 0x30,             // wrmsr
+                0x0F, 0x20, 0xC0,       // mov eax, cr0
+                0x0D, 0x00, 0x00, 0x00, 0x80, // or eax, 0x80000000 (PG)
+                0x0F, 0x22, 0xC0,       // mov cr0, eax
+                0xEA, 0x80, 0x80, 0x00, 0x00, 0x18, 0x00 // ljmp 0x18:0x8080
+            };
+            wr_bytes (TRAMP_PM, pm);
+
+            // 64-bit Long Mode (0x8080): load 0x20 segs; rsp=[0x8188]; rdi=[0x8198]; rax=[0x8190]; call rax
+            uint8[] lm = {
+                0xB8, 0x20, 0x00, 0x00, 0x00, // mov eax, 0x20
+                0x8E, 0xD8,             // mov ds, ax
+                0x8E, 0xC0,             // mov es, ax
+                0x8E, 0xD0,             // mov ss, ax
+                0x31, 0xC0,             // xor eax, eax
+                0x8E, 0xE0,             // mov fs, ax
+                0x8E, 0xE8,             // mov gs, ax
+                0x48, 0x8B, 0x24, 0x25, 0x88, 0x81, 0x00, 0x00, // mov rsp, [0x8188]
+                0x48, 0x8B, 0x3C, 0x25, 0x98, 0x81, 0x00, 0x00, // mov rdi, [0x8198]
+                0x48, 0x8B, 0x04, 0x25, 0x90, 0x81, 0x00, 0x00, // mov rax, [0x8190]
+                0xFF, 0xD0,             // call rax
+                0xFA, 0xF4, 0xEB, 0xFD  // cli; hlt; jmp -3
+            };
+            wr_bytes (TRAMP_LM, lm);
+
+            // Temporary GDT + GDTR at 0x8100
+            mmio_write16 ((int) TRAMP_GDTR + 0, 0x27);
+            mmio_write64 ((int) TRAMP_GDTR + 2, (int) TRAMP_GDT);
+            mmio_write64 ((int) TRAMP_GDT + 0x00, 0);
+            mmio_write64 ((int) TRAMP_GDT + 0x08, (int) 0x00CF9A000000FFFFu); // 32-bit code
+            mmio_write64 ((int) TRAMP_GDT + 0x10, (int) 0x00CF92000000FFFFu); // 32-bit data
+            mmio_write64 ((int) TRAMP_GDT + 0x18, (int) 0x00AF9A000000FFFFu); // 64-bit code
+            mmio_write64 ((int) TRAMP_GDT + 0x20, (int) 0x00AF92000000FFFFu); // 64-bit data
+
+            mmio_write64 ((int) TRAMP_CR3, (int) cr3);
+            mmio_write64 ((int) TRAMP_ENT, (int) entry_addr);
+        }
+
+        private static void setup_ap_gdt_tss (int cpu_idx) {
+            if (ap_gdt_tss_pa == null || ap_stack_top_arr == null)
+                return;
+            uint64 base_pa = ((!) ap_gdt_tss_pa)[cpu_idx];
+            uint64 stack_top = ((!) ap_stack_top_arr)[cpu_idx];
+            int gdt = (int) base_pa;
+            int gdtr = (int) (base_pa + 0x50);
+            int tss = (int) (base_pa + 0x100);
+
+            mmio_write64 (gdt + 0x00, 0);
+            mmio_write64 (gdt + 0x08, (int) 0x00AF9A000000FFFFu); // kcode
+            mmio_write64 (gdt + 0x10, (int) 0x00AF92000000FFFFu); // kdata
+            mmio_write64 (gdt + 0x18, (int) 0x00AFF2000000FFFFu); // udata
+            mmio_write64 (gdt + 0x20, (int) 0x00AFFA000000FFFFu); // ucode
+            mmio_write64 (gdt + 0x28, (int) 0x00AF9A000000FFFFu);
+            mmio_write64 (gdt + 0x30, (int) 0x00AF92000000FFFFu);
+
+            mmio_write64 (tss + 4, (int) stack_top);
+            mmio_write16 (tss + 102, 104);
+
+            mmio_write16 (gdt + 0x38, 103);
+            mmio_write16 (gdt + 0x3A, tss & 0xFFFF);
+            mmio_write8 (gdt + 0x3C, (tss >> 16) & 0xFF);
+            mmio_write8 (gdt + 0x3D, 0x89);
+            mmio_write8 (gdt + 0x3E, 0x00);
+            mmio_write8 (gdt + 0x3F, (tss >> 24) & 0xFF);
+            mmio_write64 (gdt + 0x40, 0);
+
+            mmio_write16 (gdtr + 0, 0x4F);
+            mmio_write64 (gdtr + 2, gdt);
+            load_gdt_tss (gdtr, 0x38);
+            smp_reload_ksegs ();
+        }
+
+        public static void init () {
+            if (smp_ready)
+                return;
+            apic_to_cpu = new int[256];
+            for (int i = 0; i < 256; i++)
+                ((!) apic_to_cpu)[i] = -1;
+            ap_cur_tid = new int[MAX_CPUS];
+            ap_last_tid_arr = new int[MAX_CPUS];
+            ap_idle_rsp_arr = new int[MAX_CPUS];
+            ap_gdt_tss_pa = new uint64[MAX_CPUS];
+            ap_stack_top_arr = new uint64[MAX_CPUS];
+            for (int i = 0; i < MAX_CPUS; i++) {
+                ((!) ap_cur_tid)[i] = -1;
+                ((!) ap_last_tid_arr)[i] = 1;
+            }
+
+            int bsp_id = Hal.lapic_id ();
+            ((!) apic_to_cpu)[bsp_id & 0xFF] = 0;
+            smp_total = Acpi.cpu_count ();
+            if (smp_total > MAX_CPUS)
+                smp_total = MAX_CPUS;
+            smp_online = 1;
+            smp_ready = true;
+
+            if (smp_total <= 1 || Hal.lapic_base_addr () == 0)
+                return;
+
+            int kcr3 = Vmm.kernel_cr3 ();
+            if (kcr3 == 0)
+                kcr3 = vmm_read_cr3 ();
+            install_trampoline ((uint64) kcr3, addr_smp_ap_entry ());
+
+            int next_cpu = 1;
+            for (int i = 0; i < smp_total; i++) {
+                int apic_id = Acpi.cpu_apic_id (i);
+                if (apic_id == bsp_id)
+                    continue;
+                int cidx = next_cpu;
+                next_cpu = next_cpu + 1;
+                if (cidx >= MAX_CPUS)
+                    break;
+
+                int gt_f = Pmm.alloc_frame ();
+                int st_f = Pmm.alloc_contiguous (4); // 16 KiB kernel stack
+                if (gt_f == 0 || st_f == 0)
+                    continue;
+                ((!) ap_gdt_tss_pa)[cidx] = (uint64) gt_f;
+                uint64 stop = (uint64) st_f + 16384;
+                ((!) ap_stack_top_arr)[cidx] = stop;
+                ((!) apic_to_cpu)[apic_id & 0xFF] = cidx;
+
+                mmio_write64 ((int) TRAMP_RSP, (int) stop);
+                mmio_write64 ((int) TRAMP_CIDX, cidx);
+                ap_boot_ack = 0;
+
+                // Send INIT IPI (delivery mode 5 = INIT, level assert)
+                Hal.lapic_send_ipi (apic_id, 0x00004500);
+                delay_cycles (200000);
+                // Send SIPI (delivery mode 6 = Startup, vector 0x08 -> 0x8000)
+                Hal.lapic_send_ipi (apic_id, 0x00004608);
+                for (int w = 0; w < 2000000 && ap_boot_ack == 0; w++)
+                    smp_pause ();
+                if (ap_boot_ack == 0) {
+                    Hal.lapic_send_ipi (apic_id, 0x00004608);
+                    for (int w = 0; w < 4000000 && ap_boot_ack == 0; w++)
+                        smp_pause ();
+                }
+            }
+        }
+
+        public static void on_ap_boot (int cpu_idx) {
+            setup_ap_gdt_tss (cpu_idx);
+            cpu_lidt (KernelLayout.IDTR);
+            cpu_enable_sse ();
+            Hal.lapic_init_ap ();
+            Hal.lapic_timer_init (48, 3, 200000);
+            smp_online = smp_online + 1;
+            ap_boot_ack = 1;
+            smp_idle_loop ();
+        }
+
+        [NoAlloc]
+        public static int current_cpu () {
+            if (!smp_ready || smp_online <= 1 || apic_to_cpu == null)
+                return 0;
+            int id = Hal.lapic_id () & 0xFF;
+            int c = ((!) apic_to_cpu)[id];
+            return (c >= 0) ? c : 0;
+        }
+
+        public static int cpu_count () { return smp_total; }
+        public static int online_cpus () { return smp_online; }
+
+        [NoAlloc]
+        public static int ap_tid (int c) {
+            if (ap_cur_tid == null || c <= 0 || c >= MAX_CPUS) return -1;
+            return ((!) ap_cur_tid)[c];
+        }
+
+        [NoAlloc]
+        public static void set_ap_tid (int c, int tid) {
+            if (ap_cur_tid != null && c > 0 && c < MAX_CPUS)
+                ((!) ap_cur_tid)[c] = tid;
+        }
+
+        [NoAlloc]
+        public static int ap_last_tid (int c) {
+            if (ap_last_tid_arr == null || c <= 0 || c >= MAX_CPUS) return 1;
+            return ((!) ap_last_tid_arr)[c];
+        }
+
+        [NoAlloc]
+        public static void set_ap_last_tid (int c, int tid) {
+            if (ap_last_tid_arr != null && c > 0 && c < MAX_CPUS)
+                ((!) ap_last_tid_arr)[c] = tid;
+        }
+
+        [NoAlloc]
+        public static int ap_idle_rsp (int c) {
+            if (ap_idle_rsp_arr == null || c <= 0 || c >= MAX_CPUS) return 0;
+            return ((!) ap_idle_rsp_arr)[c];
+        }
+
+        [NoAlloc]
+        public static void set_ap_idle_rsp (int c, int rsp) {
+            if (ap_idle_rsp_arr != null && c > 0 && c < MAX_CPUS)
+                ((!) ap_idle_rsp_arr)[c] = rsp;
+        }
+    }
+}
+
+public void smp_ap_entry (int cpu_idx) {
+    Planet.Kernel.Smp.on_ap_boot (cpu_idx);
+}

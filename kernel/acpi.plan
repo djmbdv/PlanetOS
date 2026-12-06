@@ -99,6 +99,10 @@ namespace Planet.Kernel {
         private static int acpi_slp_typb = 0;
         private static bool acpi_s5_ok = false;
         private static bool acpi_skipped = false;
+        private const int MAX_ACPI_CPUS = 16;
+        private static int acpi_cpu_count = 0;
+        private static int[]? acpi_cpu_ids;
+
         private static bool acpi_via_hhdm = false;
 
         // The firmware's own RSDP address (Limine RSDP request). UEFI has no
@@ -316,12 +320,23 @@ namespace Planet.Kernel {
         private static void parse_madt (uint64 t, int len) {
             acpi_madt = 1;
             acpi_lapic = rd32 (t + 36);
+            if (acpi_cpu_ids == null)
+                acpi_cpu_ids = new int[MAX_ACPI_CPUS];
+            acpi_cpu_count = 0;
             int pos = 44;
             while (pos + 2 <= len) {
                 int type = rd8 (t + (uint64) pos) & 0xFF;
                 int elen = rd8 (t + (uint64) pos + 1) & 0xFF;
                 if (elen < 2)
                     return;
+                if (type == 0 && elen >= 8 && pos + 8 <= len) {
+                    int apic_id = rd8 (t + (uint64) pos + 3) & 0xFF;
+                    int flags = rd32 (t + (uint64) pos + 4);
+                    if ((flags & 3) != 0 && acpi_cpu_count < MAX_ACPI_CPUS && acpi_cpu_ids != null) {
+                        ((!) acpi_cpu_ids)[acpi_cpu_count] = apic_id;
+                        acpi_cpu_count = acpi_cpu_count + 1;
+                    }
+                }
                 if (type == 1)
                     acpi_ioapics = acpi_ioapics + 1;
                 if (type == 2)
@@ -440,6 +455,13 @@ namespace Planet.Kernel {
             acpi_out8 (0xCF9, 0x06);
             acpi_out8 (0x64, 0xFE);
             acpi_halt ();
+        }
+
+        public static int cpu_count () { return (acpi_cpu_count > 0) ? acpi_cpu_count : 1; }
+        public static int cpu_apic_id (int idx) {
+            if (acpi_cpu_ids == null || idx < 0 || idx >= acpi_cpu_count)
+                return 0;
+            return ((!) acpi_cpu_ids)[idx];
         }
 
         private static void report (int ok) {

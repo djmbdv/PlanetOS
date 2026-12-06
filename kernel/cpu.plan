@@ -128,6 +128,12 @@ namespace Planet.Kernel {
     public extern void cpu_hlt ();
 
     [AsmBody(@"
+        lidt (%rdi)
+        ret
+    ")]
+    public extern void cpu_lidt (int idtr_addr);
+
+    [AsmBody(@"
         # Habilita SSE/SSE2 en x86-64 (requerido para float/double en userland y kernel):
         # - CR0.EM (bit 2) = 0: desactiva emulacion x87 para permitir instrucciones SSE
         # - CR0.MP (bit 1) = 1: monitor coprocessor
@@ -780,6 +786,40 @@ namespace Planet.Kernel {
             mmio_write32 (lapic_base + 0xF0, 0x1FF);
             mmio_write32 (lapic_base + 0x80, 0);
             return (mmio_read32 (lapic_base + 0xF0) & 0x100) != 0;
+        }
+
+        public static int lapic_base_addr () {
+            return lapic_base;
+        }
+
+        public static bool lapic_init_ap () {
+            if (lapic_base == 0)
+                return false;
+            int apic_base = rdmsr64 (0x1B);
+            int wanted = (apic_base | 0x800) & ~0x400;
+            wrmsr64 (0x1B, wanted);
+            mmio_write32 (lapic_base + 0xF0, 0x1FF);
+            mmio_write32 (lapic_base + 0x80, 0);
+            return (mmio_read32 (lapic_base + 0xF0) & 0x100) != 0;
+        }
+
+        public static void lapic_send_ipi (int apic_id, int icr_lo) {
+            if (lapic_base == 0)
+                return;
+            mmio_write32 (lapic_base + 0x310, (apic_id & 0xFF) << 24);
+            mmio_write32 (lapic_base + 0x300, icr_lo);
+            for (int i = 0; i < 100000; i++) {
+                if ((mmio_read32 (lapic_base + 0x300) & 0x1000) == 0)
+                    return;
+            }
+        }
+
+        public static void lapic_timer_init (int vec, int divide, int initial_count) {
+            if (lapic_base == 0)
+                return;
+            mmio_write32 (lapic_base + 0x3E0, divide);
+            mmio_write32 (lapic_base + 0x320, (vec & 0xFF) | 0x20000); // periodic
+            mmio_write32 (lapic_base + 0x380, initial_count);
         }
 
         public static int lapic_id () {

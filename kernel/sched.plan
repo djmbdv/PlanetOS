@@ -66,9 +66,32 @@ namespace Planet.Kernel {
     // +112: stdio_in_fd (8B)
     // +120: stdio_out_fd (8B)
 
+    [AsmBody(@"
+        # sched_spin_lock(addr in rdi)
+    _ssl_try:
+        mov $1, %eax
+        .byte 0x87, 0x07
+        test %eax, %eax
+        jz _ssl_ok
+        .byte 0xf3, 0x90
+        jmp _ssl_try
+    _ssl_ok:
+        ret
+    ")]
+    private extern void sched_spin_lock (int addr);
+
+    [AsmBody(@"
+        movl $0, (%rdi)
+        ret
+    ")]
+    private extern void sched_spin_unlock (int addr);
+
     private int sched_switch (int cur_rsp, bool is_tick) {
         if (mmio_read64 (KernelLayout.SCHED_ENABLED) == 0)
             return cur_rsp;
+
+        sched_spin_lock (KernelLayout.TICK + 0x38);
+        defer sched_spin_unlock (KernelLayout.TICK + 0x38);
 
         int cur = mmio_read64 (KernelLayout.SCHED_CUR);
         int cur_tcb = KernelLayout.TCB_TABLE + cur * TCB_SIZE;
@@ -133,6 +156,100 @@ namespace Planet.Kernel {
         mmio_write64 (KernelLayout.TICK, t + 1);
         return sched_switch (cur_rsp, true);
     }
+
+    public int ap_sched_tick (int cur_rsp) {
+        Hal.lapic_eoi ();
+        if (mmio_read64 (KernelLayout.SCHED_ENABLED) == 0)
+            return cur_rsp;
+        int c = Smp.current_cpu ();
+        if (c <= 0)
+            return cur_rsp;
+
+        sched_spin_lock (KernelLayout.TICK + 0x38);
+        defer sched_spin_unlock (KernelLayout.TICK + 0x38);
+
+        int cur = Smp.ap_tid (c);
+        if (cur >= 0 && cur < MAX_TASKS) {
+            int cur_tcb = KernelLayout.TCB_TABLE + cur * TCB_SIZE;
+            mmio_write64 (cur_tcb + 8, cur_rsp);
+            if (mmio_read64 (cur_tcb) == TASK_RUNNING)
+                mmio_write64 (cur_tcb, TASK_READY);
+        } else {
+            Smp.set_ap_idle_rsp (c, cur_rsp);
+        }
+
+        int start = Smp.ap_last_tid (c);
+        if (start < 1 || start >= MAX_TASKS)
+            start = 1;
+        int next = -1;
+        for (int off = 0; off < MAX_TASKS - 1; off++) {
+            int cand = 1 + ((start - 1 + off) % (MAX_TASKS - 1));
+            int ctcb = KernelLayout.TCB_TABLE + cand * TCB_SIZE;
+            if (mmio_read64 (ctcb) == TASK_READY && mmio_read64 (ctcb + 88) == 0) {
+                next = cand;
+                break;
+            }
+        }
+
+        if (next < 0) {
+            Smp.set_ap_tid (c, -1);
+            return Smp.ap_idle_rsp (c);
+        }
+
+        int next_tcb = KernelLayout.TCB_TABLE + next * TCB_SIZE;
+        mmio_write64 (next_tcb, TASK_RUNNING);
+        Smp.set_ap_tid (c, next);
+        Smp.set_ap_last_tid (c, (next + 1 < MAX_TASKS) ? (next + 1) : 1);
+        int kcr3 = Vmm.kernel_cr3 ();
+        if (kcr3 != 0 && vmm_read_cr3 () != kcr3)
+            vmm_write_cr3 (kcr3);
+        return mmio_read64 (next_tcb + 8);
+    }
+
+    [AsmBody(@"
+        cld
+        push %rax
+        push %rbx
+        push %rcx
+        push %rdx
+        push %rsi
+        push %rdi
+        push %rbp
+        push %r8
+        push %r9
+        push %r10
+        push %r11
+        push %r12
+        push %r13
+        push %r14
+        push %r15
+        mov %rsp, %rdi
+        call ap_sched_tick
+        mov %rax, %rsp
+        pop %r15
+        pop %r14
+        pop %r13
+        pop %r12
+        pop %r11
+        pop %r10
+        pop %r9
+        pop %r8
+        pop %rbp
+        pop %rdi
+        pop %rsi
+        pop %rdx
+        pop %rcx
+        pop %rbx
+        pop %rax
+        iretq
+    ")]
+    public extern void isr_ap_timer ();
+
+    [AsmBody(@"
+        lea isr_ap_timer(%rip), %rax
+        ret
+    ")]
+    public extern int addr_isr_ap_timer ();
 
     public int sched_resched (int cur_rsp) {
         return sched_switch (cur_rsp, false);
@@ -274,9 +391,11 @@ namespace Planet.Kernel {
             mmio_write64 (KernelLayout.TCB_TABLE + 112, 0);
             mmio_write64 (KernelLayout.TCB_TABLE + 120, 1);
 
+            mmio_write64 (KernelLayout.TICK + 0x38, 0);
             mmio_write64 (KernelLayout.SCHED_CUR, 0);
             mmio_write64 (KernelLayout.SCHED_ENABLED, 1);
             Hal.set_idt_gate_dpl (32, addr_isr_sched_irq0 (), 0);
+            Hal.set_idt_gate_dpl (48, addr_isr_ap_timer (), 0);
             Hal.set_idt_gate_dpl (0x81, addr_isr_sched_yield (), 0);
         }
 
@@ -294,6 +413,11 @@ namespace Planet.Kernel {
         }
 
         public static int current_tid () {
+            int c = Smp.current_cpu ();
+            if (c > 0) {
+                int t = Smp.ap_tid (c);
+                return (t >= 0) ? t : 0;
+            }
             if (mmio_read64 (KernelLayout.SCHED_ENABLED) == 0)
                 return 0;
             int tid = mmio_read64 (KernelLayout.SCHED_CUR);

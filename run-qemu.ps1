@@ -605,6 +605,7 @@ if (-not $NoBuild) {
         (Join-Path $KernelDir 'syscall.plan'),
         (Join-Path $KernelDir 'elf_loader.plan'),
         (Join-Path $KernelDir 'sched.plan'),
+        (Join-Path $KernelDir 'smp.plan'),
         (Join-Path $KernelDir 'main.plan'),
         '-o', (Out-Path 'planet-kernel')
     )
