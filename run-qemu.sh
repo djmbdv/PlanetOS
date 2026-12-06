@@ -193,9 +193,11 @@ run_job "$PLANC" $OPT -D KERNEL --strict-ownership --freestanding \
     "$ROOT/kernel/keyboard.plan" \
     "$ROOT/kernel/rtc.plan" \
     "$ROOT/kernel/mouse.plan" \
+    "$ROOT/kernel/xhci.plan" \
     "$ROOT/kernel/blockdev.plan" \
     "$ROOT/kernel/ata.plan" \
     "$ROOT/kernel/nvme.plan" \
+    "$ROOT/kernel/ahci.plan" \
     "$ROOT/kernel/xfs.plan" \
     "$ROOT/kernel/vfs.plan" \
     "$ROOT/kernel/syscall.plan" \

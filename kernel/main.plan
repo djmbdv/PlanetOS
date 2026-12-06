@@ -148,6 +148,14 @@ int main () {
     if (nvme_ok && Nvme.is_present ())
         print (@"nvme:sectors=$(Nvme.capacity_sectors ()) lba=$(Nvme.lba_bytes ())\n");
 
+    bool ahci_ok = Ahci.init ();
+    if (ahci_ok && Ahci.is_present ())
+        print (@"ahci:sectors=$(Ahci.capacity_sectors ())\n");
+
+    bool xhci_ok = Xhci.init ();
+    if (xhci_ok && Xhci.is_present ())
+        print (@"xhci:hid=$(Xhci.hid_devices ()) kbd=$(Xhci.has_keyboard () ? 1 : 0) mouse=$(Xhci.has_mouse () ? 1 : 0)\n");
+
     // C2: the virtio-blk path is the IRQ-driven one; ATA stays as the fallback
     // for images that do not expose the device.
     bool blk_ok = VirtioBlk.init ();

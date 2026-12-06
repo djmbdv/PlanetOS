@@ -1,0 +1,317 @@
+// AHCI (Serial ATA) PCIe storage controller driver for PlanetOS.
+// Discovers PCI class 01:06:01 via ECAM/PCI, maps BAR5 (ABAR) uncacheable
+// via Vmm, initializes the first active SATA port, identifies capacity via
+// ATA IDENTIFY DEVICE, and exposes a 64-bit LBA BlockDev.
+
+namespace Planet.Kernel {
+
+    [AsmBody(@"
+        mov (%rdi), %eax
+        ret
+    ")]
+    private extern uint32 ahci_rd32 (uint64 addr);
+
+    [AsmBody(@"
+        mov %esi, (%rdi)
+        ret
+    ")]
+    private extern void ahci_wr32 (uint64 addr, uint32 val);
+
+    [AsmBody(@"
+        mov (%rdi), %rax
+        ret
+    ")]
+    private extern uint64 ahci_rd64 (uint64 addr);
+
+    [AsmBody(@"
+        mov %rsi, (%rdi)
+        ret
+    ")]
+    private extern void ahci_wr64 (uint64 addr, uint64 val);
+
+    [AsmBody(@"
+        .byte 0xf3, 0x90
+        ret
+    ")]
+    private extern void ahci_pause ();
+
+    public sealed class Ahci : Object {
+        // HBA Generic Host Control registers
+        private const uint64 HBA_CAP  = 0x00;
+        private const uint64 HBA_GHC  = 0x04;
+        private const uint64 HBA_IS   = 0x08;
+        private const uint64 HBA_PI   = 0x0C;
+
+        // Port register offsets (base = mmio + 0x100 + port * 0x80)
+        private const uint64 PORT_CLB  = 0x00;
+        private const uint64 PORT_CLBU = 0x04;
+        private const uint64 PORT_FB   = 0x08;
+        private const uint64 PORT_FBU  = 0x0C;
+        private const uint64 PORT_IS   = 0x10;
+        private const uint64 PORT_IE   = 0x14;
+        private const uint64 PORT_CMD  = 0x18;
+        private const uint64 PORT_TFD  = 0x20;
+        private const uint64 PORT_SIG  = 0x24;
+        private const uint64 PORT_SSTS = 0x28;
+        private const uint64 PORT_SERR = 0x30;
+        private const uint64 PORT_CI   = 0x38;
+
+        private const uint32 SATA_SIG_ATA = 0x00000101u;
+        private const int POLL_ITERS = 10000000;
+
+        // ATA commands
+        private const uint32 ATA_CMD_IDENTIFY       = 0xECu;
+        private const uint32 ATA_CMD_READ_DMA_EXT   = 0x25u;
+        private const uint32 ATA_CMD_WRITE_DMA_EXT  = 0x35u;
+        private const uint32 ATA_CMD_FLUSH_EXT      = 0xEAu;
+
+        private static bool ahci_present = false;
+        private static uint64 mmio_base = 0;
+        private static uint64 port_base = 0;
+        private static int cl_fb_pa = 0;     // +0: Command List (1 KiB), +1024: Received FIS (256 B)
+        private static int cmd_tbl_pa = 0;   // Command Table 0 (CFIS + ACMD + PRDT)
+        private static int bounce_pa = 0;    // 4 KiB DMA bounce buffer
+        private static uint64 total_sectors = 0;
+        private static AhciBlockDev? ahci_blk_dev;
+
+        [AlwaysInline]
+        private static uint32 prd (uint64 off) {
+            return ahci_rd32 (port_base + off);
+        }
+
+        [AlwaysInline]
+        private static void pwr (uint64 off, uint32 val) {
+            ahci_wr32 (port_base + off, val);
+        }
+
+        private static bool stop_port () {
+            uint32 cmd = prd (PORT_CMD);
+            cmd = cmd & ~0x00000011u; // clear ST (bit 0) and FRE (bit 4)
+            pwr (PORT_CMD, cmd);
+            for (int i = 0; i < POLL_ITERS; i++) {
+                uint32 c = prd (PORT_CMD);
+                if ((c & 0x0000C000u) == 0) // FR (bit 14) and CR (bit 15) cleared
+                    return true;
+                ahci_pause ();
+            }
+            return false;
+        }
+
+        private static void start_port () {
+            for (int i = 0; i < POLL_ITERS; i++) {
+                if ((prd (PORT_CMD) & 0x00008000u) == 0) // wait CR == 0
+                    break;
+                ahci_pause ();
+            }
+            uint32 cmd = prd (PORT_CMD);
+            cmd = cmd | 0x00000010u; // FRE
+            pwr (PORT_CMD, cmd);
+            cmd = cmd | 0x00000001u; // ST
+            pwr (PORT_CMD, cmd);
+        }
+
+        private static bool issue_cmd (uint32 ata_cmd, uint64 lba, int sector_count, int dma_pa, bool is_write) {
+            // Wait until BSY (bit 7) and DRQ (bit 3) are clear
+            for (int i = 0; i < POLL_ITERS; i++) {
+                if ((prd (PORT_TFD) & 0x88u) == 0)
+                    break;
+                if (i == POLL_ITERS - 1)
+                    return false;
+                ahci_pause ();
+            }
+
+            // Clear pending port interrupts
+            pwr (PORT_IS, 0xFFFFFFFFu);
+
+            // Command Header 0 at cl_fb_pa
+            uint64 hdr = (uint64) cl_fb_pa;
+            GLib.Memory.set ((int) hdr, 0, 32);
+            // CFL = 5 dwords (20 bytes for H2D FIS); W (bit 6) if write; PRDTL = 1 (bits 31:16)
+            uint32 flags = 5u | (is_write ? 0x40u : 0u);
+            uint32 prdtl = (sector_count > 0) ? (1u << 16) : 0u;
+            ahci_wr32 (hdr + 0, flags | prdtl);
+            ahci_wr32 (hdr + 4, 0u); // PRDBC
+            ahci_wr64 (hdr + 8, (uint64) cmd_tbl_pa);
+
+            // Command Table 0: CFIS (64B) + PRDT[0] at +0x80
+            uint64 tbl = (uint64) cmd_tbl_pa;
+            GLib.Memory.set ((int) tbl, 0, 256);
+            if (sector_count > 0) {
+                uint64 prdt = tbl + 0x80;
+                ahci_wr64 (prdt + 0, (uint64) dma_pa);
+                ahci_wr32 (prdt + 12, (uint32) (sector_count * 512 - 1) | 0x80000000u);
+            }
+
+            // Build Register H2D FIS (type = 0x27, C = 1)
+            uint32 dw0 = 0x00008027u | ((ata_cmd & 0xFFu) << 16);
+            uint32 dw1 = (uint32) (lba & (uint64) 0xFFFFFF) | (0x40u << 24); // LBA mode
+            uint32 dw2 = (uint32) ((lba >> 24) & (uint64) 0xFFFFFF);
+            uint32 dw3 = (uint32) (sector_count & 0xFFFF);
+            ahci_wr32 (tbl + 0, dw0);
+            ahci_wr32 (tbl + 4, dw1);
+            ahci_wr32 (tbl + 8, dw2);
+            ahci_wr32 (tbl + 12, dw3);
+
+            // Issue slot 0
+            pwr (PORT_CI, 1u);
+
+            for (int i = 0; i < POLL_ITERS; i++) {
+                uint32 ci = prd (PORT_CI);
+                if ((ci & 1u) == 0) {
+                    if ((prd (PORT_IS) & 0x40000000u) != 0) // TFES (Task File Error)
+                        return false;
+                    if ((prd (PORT_TFD) & 0x01u) != 0) // ERR bit
+                        return false;
+                    return true;
+                }
+                if ((prd (PORT_IS) & 0x40000000u) != 0)
+                    return false;
+                ahci_pause ();
+            }
+            return false;
+        }
+
+        public static bool init () {
+            if (ahci_present)
+                return true;
+            int idx = Pci.find_by_class (0x01, 0x06, 0x01);
+            if (idx < 0)
+                return false;
+
+            Pci.enable_bus_master (idx);
+            uint64 abar = Pci.read_bar64 (idx, 5);
+            if (abar == 0)
+                return false;
+
+            uint64 va = Vmm.map_mmio_region (abar, 0x2000);
+            if (va == 0)
+                return false;
+            mmio_base = va;
+
+            // Enable AHCI mode (GHC.AE = 1)
+            uint32 ghc = ahci_rd32 (mmio_base + HBA_GHC);
+            ahci_wr32 (mmio_base + HBA_GHC, ghc | 0x80000000u);
+
+            uint32 pi = ahci_rd32 (mmio_base + HBA_PI);
+            int found_port = -1;
+            for (int p = 0; p < 32; p++) {
+                if ((pi & (1u << p)) == 0)
+                    continue;
+                uint64 pb = mmio_base + 0x100 + (uint64) (p * 0x80);
+                uint32 ssts = ahci_rd32 (pb + PORT_SSTS);
+                uint32 det = ssts & 0x0Fu;
+                uint32 ipm = (ssts >> 8) & 0x0Fu;
+                if (det != 3u || ipm != 1u)
+                    continue;
+                uint32 sig = ahci_rd32 (pb + PORT_SIG);
+                if (sig == SATA_SIG_ATA) {
+                    found_port = p;
+                    port_base = pb;
+                    break;
+                }
+            }
+            if (found_port < 0)
+                return false;
+
+            cl_fb_pa = Pmm.alloc_frame ();
+            cmd_tbl_pa = Pmm.alloc_frame ();
+            bounce_pa = Pmm.alloc_frame ();
+            if (cl_fb_pa == 0 || cmd_tbl_pa == 0 || bounce_pa == 0)
+                return false;
+
+            if (!stop_port ())
+                return false;
+
+            pwr (PORT_CLB, (uint32) ((uint64) cl_fb_pa & (uint64) 0xFFFFFFFF));
+            pwr (PORT_CLBU, (uint32) (((uint64) cl_fb_pa >> 32) & (uint64) 0xFFFFFFFF));
+            uint64 fb_pa = (uint64) cl_fb_pa + 1024;
+            pwr (PORT_FB, (uint32) (fb_pa & (uint64) 0xFFFFFFFF));
+            pwr (PORT_FBU, (uint32) ((fb_pa >> 32) & (uint64) 0xFFFFFFFF));
+            pwr (PORT_SERR, 0xFFFFFFFFu);
+            pwr (PORT_IS, 0xFFFFFFFFu);
+            pwr (PORT_IE, 0u);
+
+            start_port ();
+
+            GLib.Memory.set (bounce_pa, 0, 512);
+            if (!issue_cmd (ATA_CMD_IDENTIFY, 0u, 1, bounce_pa, false))
+                return false;
+
+            // Parse LBA48 capacity (words 100..103) or LBA28 (words 60..61)
+            uint64 lba48 = ahci_rd64 ((uint64) bounce_pa + 200);
+            uint32 lba28 = ahci_rd32 ((uint64) bounce_pa + 120);
+            total_sectors = (lba48 > 0) ? lba48 : (uint64) lba28;
+            if (total_sectors == 0)
+                return false;
+
+            ahci_present = true;
+            ahci_blk_dev = new AhciBlockDev (total_sectors);
+            return true;
+        }
+
+        public static bool is_present () { return ahci_present; }
+        public static uint64 capacity_sectors () { return total_sectors; }
+        public static BlockDev? as_block_dev () { return ahci_blk_dev; }
+
+        public static bool read_sectors (uint64 lba, int count, int buf_addr) {
+            if (!ahci_present || count <= 0 || buf_addr == 0)
+                return false;
+            if (lba + (uint64) count > total_sectors)
+                return false;
+            int done = 0;
+            while (done < count) {
+                int chunk = count - done;
+                if (chunk > 8)
+                    chunk = 8;
+                if (!issue_cmd (ATA_CMD_READ_DMA_EXT, lba + (uint64) done, chunk, bounce_pa, false))
+                    return false;
+                GLib.Memory.copy (buf_addr + done * 512, bounce_pa, (size_t) (chunk * 512));
+                done = done + chunk;
+            }
+            return true;
+        }
+
+        public static bool write_sectors (uint64 lba, int count, int buf_addr) {
+            if (!ahci_present || count <= 0 || buf_addr == 0)
+                return false;
+            if (lba + (uint64) count > total_sectors)
+                return false;
+            int done = 0;
+            while (done < count) {
+                int chunk = count - done;
+                if (chunk > 8)
+                    chunk = 8;
+                GLib.Memory.copy (bounce_pa, buf_addr + done * 512, (size_t) (chunk * 512));
+                if (!issue_cmd (ATA_CMD_WRITE_DMA_EXT, lba + (uint64) done, chunk, bounce_pa, true))
+                    return false;
+                done = done + chunk;
+            }
+            return true;
+        }
+
+        public static bool flush () {
+            if (!ahci_present)
+                return true;
+            return issue_cmd (ATA_CMD_FLUSH_EXT, 0u, 0, 0, false);
+        }
+    }
+
+    public sealed class AhciBlockDev : BlockDev {
+        public AhciBlockDev (uint64 sectors) {
+            this.sector_count = sectors;
+            this.dev_id = "sda";
+        }
+
+        public override bool read_sectors (uint64 lba, int count, int buf_addr) {
+            return Ahci.read_sectors (lba, count, buf_addr);
+        }
+
+        public override bool write_sectors (uint64 lba, int count, int buf_addr) {
+            return Ahci.write_sectors (lba, count, buf_addr);
+        }
+
+        public override bool flush () {
+            return Ahci.flush ();
+        }
+    }
+}

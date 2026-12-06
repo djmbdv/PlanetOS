@@ -1,0 +1,714 @@
+// xHCI (USB 3.x / 2.0 / 1.1) host controller and USB HID Boot driver.
+// Discovers PCI class 0C:03:30, performs BIOS-to-OS handoff if present,
+// initializes DCBAA, Command Ring, Event Ring, enumerates connected ports,
+// configures USB HID Boot keyboards & mice, and injects events into
+// Keyboard / Mouse rings via non-blocking Event Ring polling.
+
+namespace Planet.Kernel {
+
+    [AsmBody(@"
+        mov (%rdi), %eax
+        ret
+    ")]
+    private extern uint32 xhci_rd32 (uint64 addr);
+
+    [AsmBody(@"
+        mov %esi, (%rdi)
+        ret
+    ")]
+    private extern void xhci_wr32 (uint64 addr, uint32 val);
+
+    [AsmBody(@"
+        mov (%rdi), %rax
+        ret
+    ")]
+    private extern uint64 xhci_rd64 (uint64 addr);
+
+    [AsmBody(@"
+        mov %rsi, (%rdi)
+        ret
+    ")]
+    private extern void xhci_wr64 (uint64 addr, uint64 val);
+
+    [AsmBody(@"
+        movzbl (%rdi), %eax
+        ret
+    ")]
+    private extern uint32 xhci_rd8 (uint64 addr);
+
+    [AsmBody(@"
+        .byte 0xf3, 0x90
+        ret
+    ")]
+    private extern void xhci_pause ();
+
+    public sealed class Xhci : Object {
+        private const int RING_TRBS = 256;
+        private const int POLL_ITERS = 5000000;
+        private const int MAX_HID_DEVS = 8;
+
+        // TRB types
+        private const uint32 TRB_NORMAL          = 1u;
+        private const uint32 TRB_SETUP_STAGE     = 2u;
+        private const uint32 TRB_DATA_STAGE      = 3u;
+        private const uint32 TRB_STATUS_STAGE    = 4u;
+        private const uint32 TRB_LINK            = 6u;
+        private const uint32 TRB_ENABLE_SLOT     = 9u;
+        private const uint32 TRB_ADDRESS_DEV     = 11u;
+        private const uint32 TRB_CONFIG_EP       = 12u;
+        private const uint32 TRB_TRANSFER_EVENT  = 32u;
+        private const uint32 TRB_CMD_COMPLETION  = 33u;
+
+        // HID protocols
+        private const int HID_NONE  = 0;
+        private const int HID_KBD   = 1;
+        private const int HID_MOUSE = 2;
+
+        private static bool xhci_present = false;
+        private static uint64 mmio_base = 0;
+        private static uint64 op_base = 0;
+        private static uint64 rt_base = 0;
+        private static uint64 db_base = 0;
+        private static int max_slots = 0;
+        private static int max_ports = 0;
+        private static int ctx_sz = 32;
+
+        private static uint64 dcbaa_pa = 0;
+        private static uint64 cmd_ring_pa = 0;
+        private static int cmd_enq = 0;
+        private static uint32 cmd_cycle = 1u;
+
+        private static uint64 ev_ring_pa = 0;
+        private static uint64 erst_pa = 0;
+        private static int ev_deq = 0;
+        private static uint32 ev_cycle = 1u;
+
+        // Per-slot EP0 state (slots 1..32)
+        private static uint64[]? ep0_ring_pa;
+        private static int[]? ep0_enq;
+        private static uint32[]? ep0_cycle;
+        private static uint64[]? dev_ctx_pa;
+
+        // Registered HID Interrupt IN endpoints
+        private static int hid_count = 0;
+        private static int[]? hid_slot;
+        private static int[]? hid_dci;
+        private static int[]? hid_proto; // 1=kbd, 2=mouse
+        private static uint64[]? hid_ring_pa;
+        private static int[]? hid_enq;
+        private static uint32[]? hid_cycle;
+        private static uint64[]? hid_buf_pa;
+        private static uint8[]? prev_kbd_report;
+        private static bool kbd_found = false;
+        private static bool mouse_found = false;
+
+        // USB HID Usage ID (0x00..0x52) -> PS/2 Set 1 scancode
+        private static int hid_usage_to_scancode (int usage) {
+            switch (usage) {
+                case 0x04: return 0x1E; // A
+                case 0x05: return 0x30; // B
+                case 0x06: return 0x2E; // C
+                case 0x07: return 0x20; // D
+                case 0x08: return 0x12; // E
+                case 0x09: return 0x21; // F
+                case 0x0A: return 0x22; // G
+                case 0x0B: return 0x23; // H
+                case 0x0C: return 0x17; // I
+                case 0x0D: return 0x24; // J
+                case 0x0E: return 0x25; // K
+                case 0x0F: return 0x26; // L
+                case 0x10: return 0x32; // M
+                case 0x11: return 0x31; // N
+                case 0x12: return 0x18; // O
+                case 0x13: return 0x19; // P
+                case 0x14: return 0x10; // Q
+                case 0x15: return 0x13; // R
+                case 0x16: return 0x1F; // S
+                case 0x17: return 0x14; // T
+                case 0x18: return 0x16; // U
+                case 0x19: return 0x2F; // V
+                case 0x1A: return 0x11; // W
+                case 0x1B: return 0x2D; // X
+                case 0x1C: return 0x15; // Y
+                case 0x1D: return 0x2C; // Z
+                case 0x1E: return 0x02; // 1
+                case 0x1F: return 0x03; // 2
+                case 0x20: return 0x04; // 3
+                case 0x21: return 0x05; // 4
+                case 0x22: return 0x06; // 5
+                case 0x23: return 0x07; // 6
+                case 0x24: return 0x08; // 7
+                case 0x25: return 0x09; // 8
+                case 0x26: return 0x0A; // 9
+                case 0x27: return 0x0B; // 0
+                case 0x28: return 0x1C; // Enter
+                case 0x29: return 0x01; // Esc
+                case 0x2A: return 0x0E; // Backspace
+                case 0x2B: return 0x0F; // Tab
+                case 0x2C: return 0x39; // Space
+                case 0x2D: return 0x0C; // -
+                case 0x2E: return 0x0D; // =
+                case 0x2F: return 0x1A; // [
+                case 0x30: return 0x1B; // ]
+                case 0x31: return 0x2B; // \
+                case 0x33: return 0x27; // ;
+                case 0x34: return 0x28; // '
+                case 0x35: return 0x29; // `
+                case 0x36: return 0x33; // ,
+                case 0x37: return 0x34; // .
+                case 0x38: return 0x35; // /
+                case 0x39: return 0x3A; // CapsLock
+                case 0x3A: return 0x3B; // F1
+                case 0x3B: return 0x3C; // F2
+                case 0x3C: return 0x3D; // F3
+                case 0x3D: return 0x3E; // F4
+                case 0x3E: return 0x3F; // F5
+                case 0x3F: return 0x40; // F6
+                case 0x40: return 0x41; // F7
+                case 0x41: return 0x42; // F8
+                case 0x42: return 0x43; // F9
+                case 0x43: return 0x44; // F10
+                case 0x44: return 0x57; // F11
+                case 0x45: return 0x58; // F12
+                case 0x4F: return 0x4D; // Right (extended)
+                case 0x50: return 0x4B; // Left (extended)
+                case 0x51: return 0x50; // Down (extended)
+                case 0x52: return 0x48; // Up (extended)
+                default:   return 0;
+            }
+        }
+
+        private static bool is_extended_usage (int usage) {
+            return usage >= 0x4F && usage <= 0x52;
+        }
+
+        private static void push_hid_scancode (int usage, bool pressed) {
+            int sc = hid_usage_to_scancode (usage);
+            if (sc == 0)
+                return;
+            if (is_extended_usage (usage))
+                Keyboard.push_scancode (0xE0);
+            Keyboard.push_scancode (pressed ? sc : (sc | 0x80));
+        }
+
+        private static void ring_db (int slot, uint32 target) {
+            xhci_wr32 (db_base + (uint64) (slot * 4), target);
+        }
+
+        private static void put_trb (uint64 ring_pa, ref int enq, ref uint32 cycle,
+                                     uint64 param, uint32 status, uint32 ctrl) {
+            // Reserve last slot (255) for Link TRB
+            if (enq >= RING_TRBS - 1) {
+                uint64 laddr = ring_pa + (uint64) ((RING_TRBS - 1) * 16);
+                xhci_wr64 (laddr + 0, ring_pa);
+                xhci_wr32 (laddr + 8, 0u);
+                // Link TRB: TC (Toggle Cycle, bit 1) | Cycle
+                xhci_wr32 (laddr + 12, (TRB_LINK << 10) | 2u | cycle);
+                enq = 0;
+                cycle = cycle ^ 1u;
+            }
+            uint64 addr = ring_pa + (uint64) (enq * 16);
+            xhci_wr64 (addr + 0, param);
+            xhci_wr32 (addr + 8, status);
+            xhci_wr32 (addr + 12, (ctrl & ~1u) | cycle);
+            enq = enq + 1;
+        }
+
+        private static void advance_ev_deq () {
+            ev_deq = ev_deq + 1;
+            if (ev_deq >= RING_TRBS) {
+                ev_deq = 0;
+                ev_cycle = ev_cycle ^ 1u;
+            }
+            uint64 erdp = ev_ring_pa + (uint64) (ev_deq * 16);
+            xhci_wr64 (rt_base + 0x38, erdp | (uint64) 8); // clear EHB (bit 3)
+        }
+
+        private static bool wait_event (uint32 want_type, out uint64 out_param, out uint32 out_status, out uint32 out_ctrl) {
+            out_param = 0;
+            out_status = 0;
+            out_ctrl = 0;
+            for (int i = 0; i < POLL_ITERS; i++) {
+                uint64 ev = ev_ring_pa + (uint64) (ev_deq * 16);
+                uint32 ctrl = xhci_rd32 (ev + 12);
+                if ((ctrl & 1u) == ev_cycle) {
+                    uint64 param = xhci_rd64 (ev + 0);
+                    uint32 status = xhci_rd32 (ev + 8);
+                    uint32 etype = (ctrl >> 10) & 0x3Fu;
+                    advance_ev_deq ();
+                    if (etype == want_type) {
+                        out_param = param;
+                        out_status = status;
+                        out_ctrl = ctrl;
+                        return true;
+                    }
+                    continue;
+                }
+                xhci_pause ();
+            }
+            return false;
+        }
+
+        private static bool send_cmd (uint64 param, uint32 status, uint32 ctrl, out int out_slot, out uint32 out_cc) {
+            out_slot = 0;
+            out_cc = 0;
+            put_trb (cmd_ring_pa, ref cmd_enq, ref cmd_cycle, param, status, ctrl);
+            ring_db (0, 0u);
+            uint64 ep = 0;
+            uint32 es = 0;
+            uint32 ec = 0;
+            if (!wait_event (TRB_CMD_COMPLETION, out ep, out es, out ec))
+                return false;
+            out_cc = (es >> 24) & 0xFFu;
+            out_slot = (int) ((ec >> 24) & 0xFFu);
+            return out_cc == 1u; // Success
+        }
+
+        private static bool ep0_control (int slot, uint64 setup_pkt, int data_len, uint64 data_pa, bool dir_in) {
+            if (ep0_ring_pa == null || ep0_enq == null || ep0_cycle == null)
+                return false;
+            uint64 rpa = ep0_ring_pa[slot];
+            int enq = ep0_enq[slot];
+            uint32 cyc = ep0_cycle[slot];
+
+            uint32 trt = (data_len == 0) ? 0u : (dir_in ? 3u : 2u);
+            // Setup Stage TRB: IDT (bit 6) | TRT (bits 17:16)
+            put_trb (rpa, ref enq, ref cyc, setup_pkt, 8u, (TRB_SETUP_STAGE << 10) | (1u << 6) | (trt << 16));
+
+            if (data_len > 0) {
+                uint32 dir_bit = dir_in ? (1u << 16) : 0u;
+                put_trb (rpa, ref enq, ref cyc, data_pa, (uint32) data_len, (TRB_DATA_STAGE << 10) | dir_bit);
+            }
+
+            // Status Stage TRB: IOC (bit 5); DIR = 1 if no data or OUT data, 0 if IN data
+            uint32 st_dir = (data_len == 0 || !dir_in) ? (1u << 16) : 0u;
+            put_trb (rpa, ref enq, ref cyc, 0u, 0u, (TRB_STATUS_STAGE << 10) | (1u << 5) | st_dir);
+
+            ep0_enq[slot] = enq;
+            ep0_cycle[slot] = cyc;
+            ring_db (slot, 1u);
+
+            uint64 ep = 0;
+            uint32 es = 0;
+            uint32 ec = 0;
+            if (!wait_event (TRB_TRANSFER_EVENT, out ep, out es, out ec))
+                return false;
+            uint32 cc = (es >> 24) & 0xFFu;
+            return cc == 1u || cc == 13u; // Success or Short Packet
+        }
+
+        private static uint64 make_setup (uint8 bmReq, uint8 bReq, uint16 wVal, uint16 wIdx, uint16 wLen) {
+            uint64 v = (uint64) bmReq
+                     | ((uint64) bReq << 8)
+                     | ((uint64) wVal << 16)
+                     | ((uint64) wIdx << 32)
+                     | ((uint64) wLen << 48);
+            return v;
+        }
+
+        private static void arm_hid_intr (int hidx) {
+            if (hid_ring_pa == null || hid_enq == null || hid_cycle == null || hid_buf_pa == null || hid_slot == null || hid_dci == null)
+                return;
+            uint64 rpa = hid_ring_pa[hidx];
+            int enq = hid_enq[hidx];
+            uint32 cyc = hid_cycle[hidx];
+            uint64 bpa = hid_buf_pa[hidx];
+            // Normal TRB: len=8, IOC=1 (bit 5), ISP=1 (bit 2)
+            put_trb (rpa, ref enq, ref cyc, bpa, 8u, (TRB_NORMAL << 10) | (1u << 5) | (1u << 2));
+            hid_enq[hidx] = enq;
+            hid_cycle[hidx] = cyc;
+            ring_db (hid_slot[hidx], (uint32) hid_dci[hidx]);
+        }
+
+        private static void probe_port (int port_idx) {
+            uint64 psc_addr = op_base + 0x400 + (uint64) (port_idx * 0x10);
+            uint32 psc = xhci_rd32 (psc_addr);
+            if ((psc & 1u) == 0)
+                return; // No device connected
+
+            // Reset port if not enabled
+            if ((psc & 2u) == 0) {
+                xhci_wr32 (psc_addr, (psc & 0x0E00C3E0u) | (1u << 4)); // PR
+                bool reset_ok = false;
+                for (int i = 0; i < POLL_ITERS; i++) {
+                    uint32 p2 = xhci_rd32 (psc_addr);
+                    if ((p2 & (1u << 21)) != 0 || (p2 & 2u) != 0) {
+                        xhci_wr32 (psc_addr, (p2 & 0x0E00C3E0u) | (1u << 21)); // clear PRC
+                        reset_ok = (p2 & 2u) != 0;
+                        break;
+                    }
+                    xhci_pause ();
+                }
+                if (!reset_ok)
+                    return;
+                psc = xhci_rd32 (psc_addr);
+            }
+
+            int speed = (int) ((psc >> 10) & 0x0Fu);
+            int ep0_mps = 64;
+            if (speed == 2) ep0_mps = 8;       // Low Speed
+            else if (speed == 4) ep0_mps = 512; // SuperSpeed
+
+            int slot = 0;
+            uint32 cc = 0;
+            if (!send_cmd (0u, 0u, (TRB_ENABLE_SLOT << 10), out slot, out cc))
+                return;
+            if (slot <= 0 || slot > max_slots)
+                return;
+
+            int dctx = Pmm.alloc_frame ();
+            int ictx = Pmm.alloc_frame ();
+            int erng = Pmm.alloc_frame ();
+            int tmp_buf = Pmm.alloc_frame ();
+            if (dctx == 0 || ictx == 0 || erng == 0 || tmp_buf == 0)
+                return;
+            defer Pmm.free_frame (ictx);
+            defer Pmm.free_frame (tmp_buf);
+
+            xhci_wr64 (dcbaa_pa + (uint64) (slot * 8), (uint64) dctx);
+            if (dev_ctx_pa != null && ep0_ring_pa != null && ep0_enq != null && ep0_cycle != null) {
+                dev_ctx_pa[slot] = (uint64) dctx;
+                ep0_ring_pa[slot] = (uint64) erng;
+                ep0_enq[slot] = 0;
+                ep0_cycle[slot] = 1u;
+            }
+
+            // Input Control Context: Add Slot (bit 0) + EP0 (bit 1) = 0x3
+            xhci_wr32 ((uint64) ictx + 4, 0x3u);
+            // Slot Context at +ctx_sz
+            uint64 sctx = (uint64) ictx + (uint64) ctx_sz;
+            // Route=0, Speed=(speed<<20), Context Entries=1 (bits 31:27)
+            xhci_wr32 (sctx + 0, ((uint32) speed << 20) | (1u << 27));
+            // Root Hub Port Number (bits 23:16)
+            xhci_wr32 (sctx + 4, (uint32) (port_idx + 1) << 16);
+
+            // EP0 Context at +2*ctx_sz
+            uint64 e0ctx = (uint64) ictx + (uint64) (2 * ctx_sz);
+            // CErr=3 (bits 2:1), EP Type=4 Control (bits 5:3), MPS (bits 31:16)
+            xhci_wr32 (e0ctx + 4, (3u << 1) | (4u << 3) | ((uint32) ep0_mps << 16));
+            xhci_wr64 (e0ctx + 8, (uint64) erng | 1u);
+            xhci_wr32 (e0ctx + 16, 8u); // Average TRB Length
+
+            int dummy = 0;
+            if (!send_cmd ((uint64) ictx, 0u, (TRB_ADDRESS_DEV << 10) | ((uint32) slot << 24), out dummy, out cc))
+                return;
+
+            // GET_DESCRIPTOR Configuration (255 bytes)
+            GLib.Memory.set (tmp_buf, 0, 256);
+            uint64 setup_cfg = make_setup (0x80, 6, 0x0200, 0, 255);
+            if (!ep0_control (slot, setup_cfg, 255, (uint64) tmp_buf, true))
+                return;
+
+            int cfg_val = (int) xhci_rd8 ((uint64) tmp_buf + 5);
+            int total_len = (int) (xhci_rd8 ((uint64) tmp_buf + 2) | (xhci_rd8 ((uint64) tmp_buf + 3) << 8));
+            if (total_len > 255)
+                total_len = 255;
+
+            // Parse Configuration Descriptor for HID Boot Keyboard (3:1:1) or Mouse (3:1:2)
+            int cur_proto = HID_NONE;
+            int cur_iface = 0;
+            int found_ep = 0;
+            int found_mps = 8;
+            int found_iv = 10;
+            int off = 0;
+            while (off + 2 <= total_len) {
+                int dlen = (int) xhci_rd8 ((uint64) tmp_buf + (uint64) off);
+                int dtype = (int) xhci_rd8 ((uint64) tmp_buf + (uint64) off + 1);
+                if (dlen < 2 || off + dlen > total_len)
+                    break;
+                if (dtype == 4 && dlen >= 9) { // Interface Descriptor
+                    int icls = (int) xhci_rd8 ((uint64) tmp_buf + (uint64) off + 5);
+                    int isub = (int) xhci_rd8 ((uint64) tmp_buf + (uint64) off + 6);
+                    int ipro = (int) xhci_rd8 ((uint64) tmp_buf + (uint64) off + 7);
+                    if (icls == 3 && isub == 1 && (ipro == 1 || ipro == 2)) {
+                        cur_proto = ipro;
+                        cur_iface = (int) xhci_rd8 ((uint64) tmp_buf + (uint64) off + 2);
+                    } else {
+                        cur_proto = HID_NONE;
+                    }
+                } else if (dtype == 5 && dlen >= 7 && cur_proto != HID_NONE) { // Endpoint Descriptor
+                    int ep_addr = (int) xhci_rd8 ((uint64) tmp_buf + (uint64) off + 2);
+                    int ep_attr = (int) xhci_rd8 ((uint64) tmp_buf + (uint64) off + 3);
+                    if ((ep_addr & 0x80) != 0 && (ep_attr & 0x03) == 3) { // Interrupt IN
+                        found_ep = ep_addr & 0x0F;
+                        found_mps = (int) (xhci_rd8 ((uint64) tmp_buf + (uint64) off + 4) | (xhci_rd8 ((uint64) tmp_buf + (uint64) off + 5) << 8));
+                        if (found_mps <= 0) found_mps = 8;
+                        found_iv = (int) xhci_rd8 ((uint64) tmp_buf + (uint64) off + 6);
+                        break;
+                    }
+                }
+                off = off + dlen;
+            }
+            if (cur_proto == HID_NONE || found_ep == 0 || hid_count >= MAX_HID_DEVS)
+                return;
+
+            int dci = found_ep * 2 + 1;
+            int intr_ring = Pmm.alloc_frame ();
+            int intr_buf = Pmm.alloc_frame ();
+            if (intr_ring == 0 || intr_buf == 0)
+                return;
+
+            // Configure Endpoint
+            GLib.Memory.set (ictx, 0, 4096);
+            xhci_wr32 ((uint64) ictx + 4, 1u | (1u << dci)); // Add Slot + DCI
+            uint64 sctx2 = (uint64) ictx + (uint64) ctx_sz;
+            xhci_wr32 (sctx2 + 0, ((uint32) speed << 20) | ((uint32) dci << 27));
+            xhci_wr32 (sctx2 + 4, (uint32) (port_idx + 1) << 16);
+
+            uint64 epctx = (uint64) ictx + (uint64) ((1 + dci) * ctx_sz);
+            int iv_val = (speed >= 3) ? 6 : 6; // ~8 ms polling interval
+            if (found_iv > 0 && found_iv < 16 && speed >= 3)
+                iv_val = found_iv;
+            xhci_wr32 (epctx + 0, (uint32) iv_val << 16);
+            // CErr=3, EP Type=7 (Interrupt IN), MPS
+            xhci_wr32 (epctx + 4, (3u << 1) | (7u << 3) | ((uint32) found_mps << 16));
+            xhci_wr64 (epctx + 8, (uint64) intr_ring | 1u);
+            xhci_wr32 (epctx + 16, 8u | ((uint32) found_mps << 16)); // Avg TRB len + Max ESIT
+
+            if (!send_cmd ((uint64) ictx, 0u, (TRB_CONFIG_EP << 10) | ((uint32) slot << 24), out dummy, out cc))
+                return;
+
+            // SET_CONFIGURATION(cfg_val)
+            ep0_control (slot, make_setup (0x00, 9, (uint16) cfg_val, 0, 0), 0, 0u, false);
+            // SET_PROTOCOL(0 = Boot Protocol) on HID interface
+            ep0_control (slot, make_setup (0x21, 11, 0, (uint16) cur_iface, 0), 0, 0u, false);
+
+            int hidx = hid_count;
+            hid_count = hid_count + 1;
+            if (hid_slot != null && hid_dci != null && hid_proto != null &&
+                hid_ring_pa != null && hid_enq != null && hid_cycle != null && hid_buf_pa != null) {
+                hid_slot[hidx] = slot;
+                hid_dci[hidx] = dci;
+                hid_proto[hidx] = cur_proto;
+                hid_ring_pa[hidx] = (uint64) intr_ring;
+                hid_enq[hidx] = 0;
+                hid_cycle[hidx] = 1u;
+                hid_buf_pa[hidx] = (uint64) intr_buf;
+            }
+            if (cur_proto == HID_KBD) kbd_found = true;
+            if (cur_proto == HID_MOUSE) mouse_found = true;
+            arm_hid_intr (hidx);
+        }
+
+        private static void handle_kbd_report (uint64 buf_pa) {
+            if (prev_kbd_report == null)
+                return;
+            uint8 mods = (uint8) xhci_rd8 (buf_pa + 0);
+            uint8 old_mods = prev_kbd_report[0];
+            // Modifier keys: LCtrl(0x1D), LShift(0x2A), LAlt(0x38), LGui(E0 5B), RCtrl(E0 1D), RShift(0x36), RAlt(E0 38)
+            int[] mod_sc = { 0x1D, 0x2A, 0x38, 0x5B, 0x1D, 0x36, 0x38, 0x5C };
+            bool[] mod_ext = { false, false, false, true, true, false, true, true };
+            for (int b = 0; b < 8; b++) {
+                bool was = (old_mods & (1 << b)) != 0;
+                bool now = (mods & (1 << b)) != 0;
+                if (was != now) {
+                    if (mod_ext[b]) Keyboard.push_scancode (0xE0);
+                    Keyboard.push_scancode (now ? mod_sc[b] : (mod_sc[b] | 0x80));
+                }
+            }
+            prev_kbd_report[0] = mods;
+
+            // Check released keys (in prev[2..7] but not in new[2..7])
+            for (int i = 2; i < 8; i++) {
+                uint8 old_k = prev_kbd_report[i];
+                if (old_k < 4)
+                    continue;
+                bool still_down = false;
+                for (int j = 2; j < 8; j++) {
+                    if ((uint8) xhci_rd8 (buf_pa + (uint64) j) == old_k) {
+                        still_down = true;
+                        break;
+                    }
+                }
+                if (!still_down)
+                    push_hid_scancode ((int) old_k, false);
+            }
+
+            // Check newly pressed keys (in new[2..7] but not in prev[2..7])
+            for (int i = 2; i < 8; i++) {
+                uint8 new_k = (uint8) xhci_rd8 (buf_pa + (uint64) i);
+                if (new_k < 4)
+                    continue;
+                bool was_down = false;
+                for (int j = 2; j < 8; j++) {
+                    if (prev_kbd_report[j] == new_k) {
+                        was_down = true;
+                        break;
+                    }
+                }
+                if (!was_down)
+                    push_hid_scancode ((int) new_k, true);
+            }
+
+            for (int i = 2; i < 8; i++)
+                prev_kbd_report[i] = (uint8) xhci_rd8 (buf_pa + (uint64) i);
+        }
+
+        private static void handle_mouse_report (uint64 buf_pa) {
+            int btn = (int) (xhci_rd8 (buf_pa + 0) & 0x07u);
+            int dx = (int) xhci_rd8 (buf_pa + 1);
+            int dy = (int) xhci_rd8 (buf_pa + 2);
+            if (dx >= 128) dx = dx - 256;
+            if (dy >= 128) dy = dy - 256;
+            Mouse.inject_delta (dx, dy, btn, 0);
+        }
+
+        public static void poll () {
+            if (!xhci_present || hid_count == 0)
+                return;
+            // Drain up to 16 pending Transfer Events per poll
+            for (int n = 0; n < 16; n++) {
+                uint64 ev = ev_ring_pa + (uint64) (ev_deq * 16);
+                uint32 ctrl = xhci_rd32 (ev + 12);
+                if ((ctrl & 1u) != ev_cycle)
+                    break;
+                uint32 etype = (ctrl >> 10) & 0x3Fu;
+                int slot = (int) ((ctrl >> 24) & 0xFFu);
+                int dci = (int) ((ctrl >> 16) & 0x1Fu);
+                advance_ev_deq ();
+
+                if (etype != TRB_TRANSFER_EVENT)
+                    continue;
+                if (hid_slot == null || hid_dci == null || hid_proto == null || hid_buf_pa == null)
+                    continue;
+                for (int h = 0; h < hid_count; h++) {
+                    if (hid_slot[h] == slot && hid_dci[h] == dci) {
+                        if (hid_proto[h] == HID_KBD)
+                            handle_kbd_report (hid_buf_pa[h]);
+                        else if (hid_proto[h] == HID_MOUSE)
+                            handle_mouse_report (hid_buf_pa[h]);
+                        arm_hid_intr (h);
+                        break;
+                    }
+                }
+            }
+        }
+
+        public static bool init () {
+            if (xhci_present)
+                return true;
+            int idx = Pci.find_by_class (0x0C, 0x03, 0x30);
+            if (idx < 0)
+                return false;
+
+            Pci.enable_bus_master (idx);
+            uint64 bar0 = Pci.read_bar64 (idx, 0);
+            if (bar0 == 0)
+                return false;
+
+            uint64 va = Vmm.map_mmio_region (bar0, 0x10000);
+            if (va == 0)
+                return false;
+            mmio_base = va;
+
+            uint32 cap_len = xhci_rd8 (mmio_base + 0x00);
+            uint32 hcsparams1 = xhci_rd32 (mmio_base + 0x04);
+            uint32 hccparams1 = xhci_rd32 (mmio_base + 0x10);
+            uint32 dboff = xhci_rd32 (mmio_base + 0x14) & ~0x3u;
+            uint32 rtsoff = xhci_rd32 (mmio_base + 0x18) & ~0x1Fu;
+
+            op_base = mmio_base + (uint64) cap_len;
+            db_base = mmio_base + (uint64) dboff;
+            rt_base = mmio_base + (uint64) rtsoff;
+            max_slots = (int) (hcsparams1 & 0xFFu);
+            if (max_slots > 32) max_slots = 32;
+            max_ports = (int) ((hcsparams1 >> 24) & 0xFFu);
+            ctx_sz = ((hccparams1 & 4u) != 0) ? 64 : 32;
+
+            // BIOS-to-OS USB Legacy Support handoff (xECP cap ID = 1)
+            uint32 xecp = (hccparams1 >> 16) << 2;
+            uint64 cap_off = (uint64) xecp;
+            for (int k = 0; k < 32 && cap_off != 0; k++) {
+                uint32 cval = xhci_rd32 (mmio_base + cap_off);
+                if ((cval & 0xFFu) == 1u) {
+                    if ((cval & (1u << 16)) != 0) {
+                        xhci_wr32 (mmio_base + cap_off, cval | (1u << 24));
+                        for (int w = 0; w < 100000; w++) {
+                            if ((xhci_rd32 (mmio_base + cap_off) & (1u << 16)) == 0)
+                                break;
+                            xhci_pause ();
+                        }
+                    }
+                    break;
+                }
+                uint32 next = (cval >> 8) & 0xFFu;
+                cap_off = (next != 0) ? (cap_off + (uint64) (next << 2)) : 0;
+            }
+
+            // Halt controller and reset
+            uint32 cmd = xhci_rd32 (op_base + 0x00);
+            xhci_wr32 (op_base + 0x00, cmd & ~1u);
+            for (int i = 0; i < POLL_ITERS; i++) {
+                if ((xhci_rd32 (op_base + 0x04) & 1u) != 0)
+                    break;
+                xhci_pause ();
+            }
+            xhci_wr32 (op_base + 0x00, 2u); // HCRST
+            for (int i = 0; i < POLL_ITERS; i++) {
+                uint32 c = xhci_rd32 (op_base + 0x00);
+                uint32 s = xhci_rd32 (op_base + 0x04);
+                if ((c & 2u) == 0 && (s & (1u << 11)) == 0)
+                    break;
+                xhci_pause ();
+            }
+
+            int dcbaa_f = Pmm.alloc_frame ();
+            int cmd_f = Pmm.alloc_frame ();
+            int ev_f = Pmm.alloc_frame ();
+            int erst_f = Pmm.alloc_frame ();
+            if (dcbaa_f == 0 || cmd_f == 0 || ev_f == 0 || erst_f == 0)
+                return false;
+
+            dcbaa_pa = (uint64) dcbaa_f;
+            cmd_ring_pa = (uint64) cmd_f;
+            ev_ring_pa = (uint64) ev_f;
+            erst_pa = (uint64) erst_f;
+            cmd_enq = 0;
+            cmd_cycle = 1u;
+            ev_deq = 0;
+            ev_cycle = 1u;
+
+            ep0_ring_pa = new uint64[33];
+            ep0_enq = new int[33];
+            ep0_cycle = new uint32[33];
+            dev_ctx_pa = new uint64[33];
+            hid_slot = new int[MAX_HID_DEVS];
+            hid_dci = new int[MAX_HID_DEVS];
+            hid_proto = new int[MAX_HID_DEVS];
+            hid_ring_pa = new uint64[MAX_HID_DEVS];
+            hid_enq = new int[MAX_HID_DEVS];
+            hid_cycle = new uint32[MAX_HID_DEVS];
+            hid_buf_pa = new uint64[MAX_HID_DEVS];
+            prev_kbd_report = new uint8[8];
+
+            xhci_wr32 (op_base + 0x38, (uint32) max_slots); // CONFIG
+            xhci_wr64 (op_base + 0x30, dcbaa_pa);           // DCBAAP
+            xhci_wr64 (op_base + 0x18, cmd_ring_pa | 1u);   // CRCR (RCS=1)
+
+            // ERST entry 0: base + size
+            xhci_wr64 (erst_pa + 0, ev_ring_pa);
+            xhci_wr32 (erst_pa + 8, (uint32) RING_TRBS);
+            xhci_wr32 (rt_base + 0x28, 1u);                 // ERSTSZ = 1
+            xhci_wr64 (rt_base + 0x38, ev_ring_pa);         // ERDP
+            xhci_wr64 (rt_base + 0x30, erst_pa);            // ERSTBA
+
+            // Start controller (USBCMD.RS = 1)
+            xhci_wr32 (op_base + 0x00, 1u);
+            for (int i = 0; i < POLL_ITERS; i++) {
+                if ((xhci_rd32 (op_base + 0x04) & 1u) == 0)
+                    break;
+                xhci_pause ();
+            }
+
+            xhci_present = true;
+            for (int p = 0; p < max_ports; p++)
+                probe_port (p);
+            return true;
+        }
+
+        public static bool is_present () { return xhci_present; }
+        public static int hid_devices () { return hid_count; }
+        public static bool has_keyboard () { return kbd_found; }
+        public static bool has_mouse () { return mouse_found; }
+    }
+}

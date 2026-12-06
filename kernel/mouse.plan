@@ -189,7 +189,22 @@ namespace Planet.Kernel {
                 Klog.debug (Klog.CAT_INPUT, @"x=$(mouse_x) y=$(mouse_y) btn=$(mouse_btn) w=$(mouse_wheel)");
         }
 
+        public static void inject_delta (int dx, int dy, int btn, int dz) {
+            int max_x = (Fb.width () > 0) ? (Fb.width () - 1) : 799;
+            int max_y = (Fb.height () > 0) ? (Fb.height () - 1) : 599;
+            mouse_x = mouse_x + dx;
+            mouse_y = mouse_y + dy;
+            if (mouse_x < 0) mouse_x = 0;
+            if (mouse_x > max_x) mouse_x = max_x;
+            if (mouse_y < 0) mouse_y = 0;
+            if (mouse_y > max_y) mouse_y = max_y;
+            mouse_btn = btn & 0x07;
+            mouse_wheel = mouse_wheel + dz;
+            mouse_packets = mouse_packets + 1;
+        }
+
         public static void poll_state (int out_buf) {
+            Xhci.poll ();
             while (true) {
                 int b = poll_byte ();
                 if (b < 0)

@@ -63,7 +63,20 @@ namespace Planet.Kernel {
             Hal.set_idt_gate_dpl (33, addr_isr_irq1 (), 0);
         }
 
+        public static void push_scancode (int sc) {
+            uint64 irq = cpu_irq_save ();
+            defer cpu_irq_restore (irq);
+            int head = mmio_read32 (KernelLayout.KB_HEAD) & 63;
+            int tail = mmio_read32 (KernelLayout.KB_TAIL) & 63;
+            int next = (head + 1) & 63;
+            if (next == tail)
+                return;
+            mmio_write8 (KernelLayout.KB_RING + head, sc & 0xFF);
+            mmio_write32 (KernelLayout.KB_HEAD, next);
+        }
+
         public static int poll_scancode () {
+            Xhci.poll ();
             int head = mmio_read32 (KernelLayout.KB_HEAD);
             int tail = mmio_read32 (KernelLayout.KB_TAIL);
             if (head == tail)

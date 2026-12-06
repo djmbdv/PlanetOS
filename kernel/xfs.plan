@@ -124,6 +124,8 @@ namespace Planet.Kernel {
             if (dev == null)
                 dev = Nvme.as_block_dev ();
             if (dev == null)
+                dev = Ahci.as_block_dev ();
+            if (dev == null)
                 return false;
             return mount_dev ((!) dev);
         }
