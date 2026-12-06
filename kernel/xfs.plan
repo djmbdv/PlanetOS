@@ -95,15 +95,16 @@ namespace Planet.Kernel {
             return linear_blk * (xfs_blocksize / 512);
         }
 
-        private static int inode_lba (int ino, out int off) {
+        private static (int, int) inode_lba (int ino) {
             int ag = ino >> (xfs_agblklog + xfs_inopblog);
             int rel = ino & ((1 << (xfs_agblklog + xfs_inopblog)) - 1);
             int agbno = rel >> xfs_inopblog;
             int idx = rel & ((1 << xfs_inopblog) - 1);
             int linear_blk = ag * xfs_agblocks + agbno;
             int byte_off = idx * xfs_inodesize;
-            off = byte_off & 511;
-            return linear_blk * (xfs_blocksize / 512) + (byte_off / 512);
+            int off = byte_off & 511;
+            int lba = linear_blk * (xfs_blocksize / 512) + (byte_off / 512);
+            return (lba, off);
         }
 
         public static void invalidate_cache () {
@@ -175,8 +176,7 @@ namespace Planet.Kernel {
                 return false;
             if (xfs_cached_ino == ino && buf == xfs_sec_buf)
                 return true;
-            int off = 0;
-            int lba = inode_lba (ino, out off);
+            var (lba, off) = inode_lba (ino);
             if (xfs_dev == null || !xfs_dev.read_sectors ((uint64) lba, 4, buf)) {
                 xfs_cached_ino = -1;
                 return false;
@@ -213,16 +213,13 @@ namespace Planet.Kernel {
             int tmp = Pmm.alloc_frame ();
             if (tmp == 0)
                 return;
-            if (!load_inode (dir_ino, tmp)) {
-                Pmm.free_frame (tmp);
+            defer Pmm.free_frame (tmp);
+            if (!load_inode (dir_ino, tmp))
                 return;
-            }
             int off = inode_off (dir_ino);
             int dbase = tmp + off;
-            if (read_u8 (dbase + 5) != 1) {
-                Pmm.free_frame (tmp);
+            if (read_u8 (dbase + 5) != 1)
                 return;
-            }
             int ver = read_u8 (dbase + 4);
             int df = dbase + ((ver >= 3) ? 176 : 100);
             int count = read_u8 (df);
@@ -264,7 +261,6 @@ namespace Planet.Kernel {
                 }
                 cur = ino_addr + ino_sz;
             }
-            Pmm.free_frame (tmp);
         }
 
         private static void scan_alloc_state () {
@@ -405,8 +401,7 @@ namespace Planet.Kernel {
             scan_alloc_state ();
             int existing = lookup_root (name_ptr, name_len);
             if (existing > 0) {
-                int eoff = 0;
-                int elba = inode_lba (existing, out eoff);
+                var (elba, eoff) = inode_lba (existing);
                 if (xfs_dev == null || !xfs_dev.read_sector ((uint64) elba, xfs_sec_buf))
                     return -1;
                 int eb = xfs_sec_buf + eoff;
@@ -424,8 +419,7 @@ namespace Planet.Kernel {
             xfs_next_ino++;
 
             // Initialize new XFS v2 extent-based file inode on disk
-            int ioff = 0;
-            int ilba = inode_lba (new_ino, out ioff);
+            var (ilba, ioff) = inode_lba (new_ino);
             if (xfs_dev == null || !xfs_dev.read_sector ((uint64) ilba, xfs_sec_buf))
                 return -1;
             int ib = xfs_sec_buf + ioff;
@@ -439,8 +433,7 @@ namespace Planet.Kernel {
                 return -1;
 
             // Append entry to root shortform directory (4 sectors of root inode)
-            int roff = 0;
-            int rlba = inode_lba (xfs_rootino, out roff);
+            var (rlba, roff) = inode_lba (xfs_rootino);
             if (!xfs_dev.read_sectors ((uint64) rlba, 4, xfs_sec_buf))
                 return -1;
             int rbase = xfs_sec_buf + roff;
@@ -477,8 +470,7 @@ namespace Planet.Kernel {
         public static int unlink_root (int name_ptr, int name_len) {
             if (!xfs_mounted || name_ptr == 0 || name_len <= 0 || name_len > 255)
                 return -1;
-            int roff = 0;
-            int rlba = inode_lba (xfs_rootino, out roff);
+            var (rlba, roff) = inode_lba (xfs_rootino);
             if (xfs_dev == null || !xfs_dev.read_sectors ((uint64) rlba, 4, xfs_sec_buf))
                 return -1;
             int rbase = xfs_sec_buf + roff;
@@ -519,8 +511,7 @@ namespace Planet.Kernel {
             if (!xfs_mounted || ino <= 0 || src_buf == 0 || offset < 0 || len <= 0)
                 return 0;
             scan_alloc_state ();
-            int ioff = 0;
-            int ilba = inode_lba (ino, out ioff);
+            var (ilba, ioff) = inode_lba (ino);
             if (xfs_dev == null || !xfs_dev.read_sector ((uint64) ilba, xfs_sec_buf))
                 return -1;
             int ib = xfs_sec_buf + ioff;

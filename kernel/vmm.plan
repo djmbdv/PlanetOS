@@ -73,47 +73,44 @@ namespace Planet.Kernel {
 #if PLANC
         [NoAlloc]
 #endif
-        private static bool ensure_pt_in_pd (int pd_base, int addr, bool user_dir, out int pt_base) {
-            pt_base = 0;
+        private static (bool, int) ensure_pt_in_pd (int pd_base, int addr, bool user_dir) {
             if (addr < 0 || addr >= MAX_SPLIT_ADDR)
-                return false;
+                return (false, 0);
             int pd_idx = addr >> 21;
             int pde_addr = pd_base + pd_idx * 8;
             uint64 pde = (uint64) mmio_read64 (pde_addr);
             if ((pde & PTE_PRESENT) == 0) {
                 if (!user_dir)
-                    return false;
+                    return (false, 0);
                 int new_pt = Pmm.alloc_frame ();
                 if (new_pt == 0)
-                    return false;
+                    return (false, 0);
                 for (int i = 0; i < 512; i++)
                     mmio_write64 (new_pt + i * 8, 0);
                 mmio_write64 (pde_addr, (int) ((uint64) new_pt | PTE_USER_RW));
-                pt_base = new_pt;
-                return true;
+                return (true, new_pt);
             }
             // Already split into a 4 KiB PT (PS bit 7 == 0)
             if ((pde & PTE_PS) == 0) {
                 if (user_dir && (pde & PTE_USER) == 0)
                     mmio_write64 (pde_addr, (int) (pde | PTE_USER_RW));
-                pt_base = (int) (pde & PTE_ADDR_MASK);
-                return true;
+                return (true, (int) (pde & PTE_ADDR_MASK));
             }
             // Split 2 MiB page into 512 x 4 KiB pages (supervisor-only by default)
             int pt = Pmm.alloc_frame ();
             if (pt == 0)
-                return false;
+                return (false, 0);
             uint64 region_base = (uint64) (pd_idx << 21);
             for (int i = 0; i < 512; i++) {
                 mmio_write64 (pt + i * 8, (int) ((region_base + (uint64) (i * 4096)) | PTE_SUP_RW));
             }
             mmio_write64 (pde_addr, (int) ((uint64) pt | (user_dir ? PTE_USER_RW : PTE_SUP_RW)));
-            pt_base = pt;
-            return true;
+            return (true, pt);
         }
 
-        private static bool ensure_pt (int addr, out int pt_base) {
-            return ensure_pt_in_pd (KernelLayout.PD, addr, false, out pt_base);
+        [NoAlloc]
+        private static (bool, int) ensure_pt (int addr) {
+            return ensure_pt_in_pd (KernelLayout.PD, addr, false);
         }
 
         // A user address space is the low window plus the kernel's own high
@@ -279,8 +276,7 @@ namespace Planet.Kernel {
                     vmm_write_cr3 (vmm_kernel_cr3);
                 uint64 pdpt0 = Dmap.read_phys ((uint64) cr3) & ~(uint64) 0xFFF;
                 uint64 pd0 = Dmap.read_phys (pdpt0) & ~(uint64) 0xFFF;
-                int pt_base = 0;
-                bool ok = ensure_pt_in_pd ((int) pd0, (int) va, true, out pt_base);
+                var (ok, pt_base) = ensure_pt_in_pd ((int) pd0, (int) va, true);
                 if (ok) {
                     int pt_idx0 = (int) ((va >> 12) & 0x1FF);
                     Dmap.write_phys ((uint64) pt_base + (uint64) (pt_idx0 * 8), pa | pf);
@@ -394,8 +390,8 @@ namespace Planet.Kernel {
             uint64 pf = (flags == 0x05) ? PTE_USER_RO : ((flags == 0x03) ? PTE_SUP_RW : PTE_USER_RW);
             int pdpt = mmio_read64 (cr3) & ~0xFFF;
             int pd = mmio_read64 (pdpt) & ~0xFFF;
-            int pt_base = 0;
-            if (!ensure_pt_in_pd (pd, va, true, out pt_base))
+            var (ok, pt_base) = ensure_pt_in_pd (pd, va, true);
+            if (!ok)
                 return;
             int pt_idx = (va >> 12) & 0x1FF;
             mmio_write64 (pt_base + pt_idx * 8, (int) ((uint64) pa | pf));
@@ -453,8 +449,8 @@ namespace Planet.Kernel {
             }
             int pdpt = mmio_read64 (cr3) & ~0xFFF;
             int pd = mmio_read64 (pdpt) & ~0xFFF;
-            int pt_base = 0;
-            if (!ensure_pt_in_pd (pd, aligned, true, out pt_base))
+            var (ok, pt_base) = ensure_pt_in_pd (pd, aligned, true);
+            if (!ok)
                 return;
             int pt_idx = (aligned >> 12) & 0x1FF;
             // Revoke user access while keeping the kernel's supervisor identity map
@@ -551,8 +547,8 @@ namespace Planet.Kernel {
             int aligned = addr & ~0xFFF;
             int pdpt = mmio_read64 (cr3) & ~0xFFF;
             int pd = mmio_read64 (pdpt) & ~0xFFF;
-            int pt_base = 0;
-            if (!ensure_pt_in_pd (pd, aligned, true, out pt_base))
+            var (ok, pt_base) = ensure_pt_in_pd (pd, aligned, true);
+            if (!ok)
                 return false;
             int pt_idx = (aligned >> 12) & 0x1FF;
             mmio_write64 (pt_base + pt_idx * 8, aligned | 0x07);
@@ -563,8 +559,8 @@ namespace Planet.Kernel {
 
         public static void unmap_4k (int addr) {
             int aligned = addr & ~0xFFF;
-            int pt_base = 0;
-            if (!ensure_pt (aligned, out pt_base))
+            var (ok, pt_base) = ensure_pt (aligned);
+            if (!ok)
                 return;
             int pt_idx = (aligned >> 12) & 0x1FF;
             mmio_write64 (pt_base + pt_idx * 8, 0);
@@ -573,8 +569,8 @@ namespace Planet.Kernel {
 
         public static void map_4k (int addr) {
             int aligned = addr & ~0xFFF;
-            int pt_base = 0;
-            if (!ensure_pt (aligned, out pt_base))
+            var (ok, pt_base) = ensure_pt (aligned);
+            if (!ok)
                 return;
             int pt_idx = (aligned >> 12) & 0x1FF;
             mmio_write64 (pt_base + pt_idx * 8, aligned | 0x03);

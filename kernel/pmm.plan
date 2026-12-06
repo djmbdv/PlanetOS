@@ -649,15 +649,13 @@ namespace Planet.Kernel {
         [NoAlloc]
         public static int alloc_frame () {
             uint64 irq = cpu_irq_save ();
+            defer cpu_irq_restore (irq);
             int frame = alloc_zone_pages (ZONE_LOW, 1);
-            if (frame == 0) {
-                cpu_irq_restore (irq);
+            if (frame == 0)
                 return 0;
-            }
             int saved = kernel_cr3_enter ();
+            defer kernel_cr3_leave (saved);
             zero_page_4k (frame * PAGE_SIZE);
-            kernel_cr3_leave (saved);
-            cpu_irq_restore (irq);
             return frame * PAGE_SIZE;
         }
 
@@ -681,11 +679,11 @@ namespace Planet.Kernel {
                 return;
             }
             uint64 irq = cpu_irq_save ();
+            defer cpu_irq_restore (irq);
             int m = read_meta (frame);
             if (meta_is_free (m)) {
                 pmm_double_free_count = pmm_double_free_count + 1;
                 print ("pmm:double_free\n");
-                cpu_irq_restore (irq);
                 return;
             }
             poison_frame_u64 (phys);
@@ -739,7 +737,6 @@ namespace Planet.Kernel {
                 }
             }
             list_insert (frame, order, is_root, lbc);
-            cpu_irq_restore (irq);
         }
 
         private static int alloc_zone_pages (int zone, int num_pages) {
