@@ -446,7 +446,7 @@ namespace PWeb {
                 } catch {}
                 return;
             }
-            int workers = (tasks.length < 4) ? tasks.length : 4;
+            int workers = 1;
             var threads = new GenericArray<Thread> ();
             for (int w = 0; w < workers; w++) {
                 int wid = w;
@@ -704,7 +704,7 @@ namespace PWeb {
             if (batch.tasks.length == 1) {
                 WebView.fetch_image_task (batch, 0, session);
             } else {
-                int workers = (batch.tasks.length < 4) ? batch.tasks.length : 4;
+                int workers = 1;
                 var threads = new GenericArray<Thread> ();
                 for (int w = 0; w < workers; w++) {
                     int wid = w;

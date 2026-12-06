@@ -256,7 +256,7 @@ namespace PWebApp {
 
             int total_imgs = img_batch.total_tasks ();
             if (total_imgs > 0) {
-                int workers = (total_imgs < 4) ? total_imgs : 4;
+                int workers = 1;
                 var threads = new GenericArray<Thread> ();
                 var cancellable = nav_cancellable;
                 for (int w = 0; w < workers; w++) {
