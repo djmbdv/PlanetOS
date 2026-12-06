@@ -129,6 +129,7 @@ namespace PWebApp {
             nav_stage = 0;
             if (active_img_batch != null) {
                 ((!) active_img_batch).cancelled = true;
+                active_img_batch = null;
             }
             if (fetch_thread != null) {
                 retired_threads.add ((!) fetch_thread);

@@ -45,6 +45,14 @@ namespace PJS {
             this.catch_pcs = new int[16];
             this.catch_sps = new int[16];
         }
+
+        public void clear_refs () {
+            closure_refs = null;
+            this_val = JSValue.undefined ();
+            args = new JSVarRef[0];
+            locals = new JSVarRef[0];
+            stack = new JSValue[0];
+        }
     }
 
     public sealed class JSJobItem : Object {
@@ -633,6 +641,10 @@ namespace PJS {
                     obs[i].clear_refs ();
                 tracked = new GenericArray<JSObject> ();
             }
+            module_cache.remove_all ();
+            cjs_cache.remove_all ();
+            module_sources.remove_all ();
+            sym_registry.remove_all ();
             job_queue = new GenericArray<JSJobItem> ();
             timers = new GenericArray<JSTimerItem> ();
             call_stack = new GenericArray<string> ();
@@ -682,6 +694,8 @@ namespace PJS {
             buffer_proto.clear_refs ();
             module_cache.remove_all ();
             cjs_cache.remove_all ();
+            module_sources.remove_all ();
+            sym_registry.remove_all ();
             builtin_modules.remove_all ();
             job_queue = new GenericArray<JSJobItem> ();
             timers = new GenericArray<JSTimerItem> ();

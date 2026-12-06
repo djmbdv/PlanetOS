@@ -569,12 +569,7 @@ namespace Wm {
                 return false;
             if (key == 3) { // Ctrl+C
                 if (child_tid > 0) {
-                    Sys.kill (child_tid);
-                    child_tid = -1;
-                    if (out_file.length > 0) {
-                        Sys.unlink (out_file);
-                        out_file = "";
-                    }
+                    cancel_proc ();
                     push_line ("^C");
                 } else {
                     input = "";

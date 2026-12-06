@@ -202,6 +202,10 @@ namespace PWeb {
             if (js_ready) js.reset_page ();
         }
 
+        ~WebView () {
+            if (js_ready) dispose ();
+        }
+
         public void dispose () {
             reset_for_load ();
             if (js_ready) {
@@ -727,7 +731,12 @@ namespace PWeb {
                 var dn = (!) cur;
                 for (int i = 0; i < click_listeners.length; i++) {
                     if (click_listeners[i].node == dn) {
-                        VM.call_value (js.ctx, click_listeners[i].handler, JSValue.from_object (wrap_element (dn)), new JSValue[0]);
+                        js.begin_page ();
+                        try {
+                            VM.call_value (js.ctx, click_listeners[i].handler, JSValue.from_object (wrap_element (dn)), new JSValue[0]);
+                        } finally {
+                            js.end_page ();
+                        }
                         handled = true;
                     }
                 }

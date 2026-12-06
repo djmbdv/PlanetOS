@@ -132,12 +132,25 @@ namespace PWeb {
             return sb.str;
         }
 
+        private void invalidate_root_id_index () {
+            DomNode? cur = this;
+            while (cur != null) {
+                var cv = (!) cur;
+                if (cv.node_type == NodeType.DOCUMENT) {
+                    cv.id_index = null;
+                    return;
+                }
+                cur = cv.parent;
+            }
+        }
+
         public void set_text_content (string txt) {
             if (node_type == NodeType.TEXT) {
                 text_content = txt;
                 return;
             }
             children = new GenericArray<DomNode> ();
+            invalidate_root_id_index ();
             if (txt.length > 0) {
                 var tn = new DomNode (NodeType.TEXT);
                 tn.text_content = txt;

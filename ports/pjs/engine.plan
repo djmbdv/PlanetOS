@@ -143,11 +143,24 @@ namespace PJS {
         public JSValue eval_file (string path) {
             string abs_path = NodeExt.path_resolve_pair (ctx.cwd, path);
             if (node_enabled) {
-                var res = NodeExt.js_require (ctx, JSValue.undefined (), new JSValue[] { JSValue.from_string (abs_path) });
-                if (!res.is_exception ()) {
-                    ctx.drain_jobs ();
+                var prev_rec = JSObject.rec;
+                var prev_persist = JSObject.rec_persist;
+                if (arena) {
+                    JSObject.rec = ctx;
+                    JSObject.rec_persist = false;
                 }
-                return res;
+                try {
+                    var res = NodeExt.js_require (ctx, JSValue.undefined (), new JSValue[] { JSValue.from_string (abs_path) });
+                    if (!res.is_exception ()) {
+                        ctx.drain_jobs ();
+                    }
+                    return res;
+                } finally {
+                    if (arena) {
+                        JSObject.rec = prev_rec;
+                        JSObject.rec_persist = prev_persist;
+                    }
+                }
             }
             string contents;
             if (!FileUtils.get_contents (abs_path, out contents)) {

@@ -533,7 +533,10 @@ namespace PJS {
             bool yielded = false;
             var res = run_state (ctx, st, out yielded, is_throw ? send_val : JSValue.undefined (), is_throw);
             is_done = !yielded;
-            if (!yielded) st.done = true;
+            if (!yielded) {
+                st.done = true;
+                st.clear_refs ();
+            }
             return res;
         }
 
@@ -1621,6 +1624,7 @@ namespace PJS {
                     case OpCode.YIELD:
                         {
                             var yval = stack[--sp];
+                            stack[sp] = JSValue.undefined ();
                             st.sp = sp;
                             st.pc = pc;
                             st.catch_sp = catch_sp;

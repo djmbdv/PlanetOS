@@ -805,8 +805,10 @@ namespace PJS {
             if (obj == null) return JSValue.exception ();
             var arr = (!) obj;
             if (arr.elem_count == 0) return JSValue.undefined ();
-            var v = arr.get_element (arr.elem_count - 1);
-            arr.elem_count--;
+            int last = arr.elem_count - 1;
+            var v = arr.get_element (last);
+            if (arr.elements != null) ((!) arr.elements)[last] = JSValue.undefined ();
+            arr.elem_count = last;
             return v;
         }
 
@@ -819,7 +821,9 @@ namespace PJS {
             for (int i = 1; i < arr.elem_count; i++) {
                 arr.set_element (i - 1, arr.get_element (i));
             }
-            arr.elem_count--;
+            int last = arr.elem_count - 1;
+            if (arr.elements != null) ((!) arr.elements)[last] = JSValue.undefined ();
+            arr.elem_count = last;
             return first;
         }
 
@@ -1125,7 +1129,12 @@ namespace PJS {
             int tail_len = len - (start + del_cnt);
             if (ins_cnt < del_cnt) {
                 for (int i = 0; i < tail_len; i++) arr.set_element (start + ins_cnt + i, arr.get_element (start + del_cnt + i));
-                arr.elem_count = len - del_cnt + ins_cnt;
+                int new_len = len - del_cnt + ins_cnt;
+                if (arr.elements != null) {
+                    var elems = (!) arr.elements;
+                    for (int i = new_len; i < len; i++) elems[i] = JSValue.undefined ();
+                }
+                arr.elem_count = new_len;
             } else if (ins_cnt > del_cnt) {
                 for (int i = tail_len - 1; i >= 0; i--) arr.set_element (start + ins_cnt + i, arr.get_element (start + del_cnt + i));
             }
@@ -1996,6 +2005,8 @@ namespace PJS {
                         raw[j - 1] = raw[j];
                     }
                     m.map_count--;
+                    keys[m.map_count] = "";
+                    raw[m.map_count] = JSValue.undefined ();
                     break;
                 }
             }
@@ -3132,8 +3143,11 @@ namespace PJS {
 
         private static JSValue js_clear_timeout (JSContext ctx, JSValue this_val, JSValue[] args) {
             int id = arg_at (args, 0).to_int32 ();
-            for (int i = 0; i < ctx.timers.length; i++) {
-                if (ctx.timers[i].id == id) ctx.timers[i].cancelled = true;
+            for (int i = ctx.timers.length - 1; i >= 0; i--) {
+                if (ctx.timers[i].id == id) {
+                    ctx.timers[i].cancelled = true;
+                    ctx.timers.remove_index (i);
+                }
             }
             return JSValue.undefined ();
         }

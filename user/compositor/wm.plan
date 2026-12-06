@@ -604,13 +604,11 @@ namespace Wm {
         public void shutdown () {
             for (int i = 0; i < wins.length; i++) {
                 var w = wins[i];
-                if (w.alive && w.kind == Kind.TERMINAL && w.term != null)
+                if (w.kind == Kind.TERMINAL && w.term != null)
                     w.term.cancel_proc ();
-                if (w.alive && w.kind == Kind.EXT) {
-                    if (w.ext_tid > 0) {
-                        Sys.kill (w.ext_tid);
-                        w.ext_tid = -1;
-                    }
+                if (w.kind == Kind.EXT && w.ext_tid > 0) {
+                    Sys.kill (w.ext_tid);
+                    w.ext_tid = -1;
                 }
                 release_shared (w);
             }
@@ -1172,6 +1170,21 @@ namespace Wm {
             raise (id);
         }
 
+        private void begin_close_win (Win w) {
+            if (w.kind == Kind.TERMINAL && w.term != null)
+                w.term.cancel_proc ();
+            if (w.kind == Kind.EXT && !w.closing) {
+                // Ask the client first so it can run its own close path (flush
+                // files, fire close_request). The reaper kills it if it is still
+                // around after CLOSE_GRACE frames, because a client may still be
+                // mapping the block.
+                w.closing = true;
+                w.close_deadline = frames + CLOSE_GRACE;
+                w.push_ext_event (SharedSurface.EV_CLOSE, 0, 0, 0);
+            }
+            w.alive = false;
+        }
+
         public void close_win (int id) {
             var w = find (id);
             if (w == null)
@@ -1179,20 +1192,7 @@ namespace Wm {
             // A window owns its transients: closing it closes its dialogs, so a
             // modal cannot outlive the button that opened it.
             close_children (id);
-            if (w.kind == Kind.TERMINAL && w.term != null)
-                w.term.cancel_proc ();
-            if (w.kind == Kind.EXT) {
-                // Ask the client first so it can run its own close path (flush
-                // files, fire close_request). The reaper kills it if it is still
-                // around after CLOSE_GRACE frames, because a client may still be
-                // mapping the block.
-                if (!w.closing) {
-                    w.closing = true;
-                    w.close_deadline = frames + CLOSE_GRACE;
-                    w.push_ext_event (SharedSurface.EV_CLOSE, 0, 0, 0);
-                }
-            }
-            w.alive = false;
+            begin_close_win ((!) w);
             if (focused_id == id) {
                 focused_id = 0;
                 var t = top_win ();
@@ -1208,7 +1208,7 @@ namespace Wm {
                 if (!c.alive || c.parent_id != parent || c.id == parent)
                     continue;
                 close_children (c.id);
-                c.alive = false;
+                begin_close_win (c);
                 c.modal = false;
             }
         }
