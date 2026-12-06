@@ -707,9 +707,24 @@ namespace Wm {
             int t_blit0 = Sys.ticks ();
             if (was_full) {
                 screen.present ();
-            } else {
-                for (int i = 0; i < last_n; i++)
-                    screen.present_rect (last[i * 4 + 0], last[i * 4 + 1], last[i * 4 + 2], last[i * 4 + 3]);
+            } else if (last_n == 1) {
+                screen.present_rect (last[0], last[1], last[2], last[3]);
+            } else if (last_n > 1) {
+                int ux0 = last[0];
+                int uy0 = last[1];
+                int ux1 = last[0] + last[2];
+                int uy1 = last[1] + last[3];
+                for (int i = 1; i < last_n; i++) {
+                    int rx = last[i * 4 + 0];
+                    int ry = last[i * 4 + 1];
+                    int rw = last[i * 4 + 2];
+                    int rh = last[i * 4 + 3];
+                    if (rx < ux0) ux0 = rx;
+                    if (ry < uy0) uy0 = ry;
+                    if (rx + rw > ux1) ux1 = rx + rw;
+                    if (ry + rh > uy1) uy1 = ry + rh;
+                }
+                screen.present_rect (ux0, uy0, ux1 - ux0, uy1 - uy0);
             }
             blit_ticks = blit_ticks + (Sys.ticks () - t_blit0);
             // The pixels of the frames sampled this pass are now on screen, so

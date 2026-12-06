@@ -957,7 +957,7 @@ private int interactive (Compositor comp, string ext_path = "", int max_frames =
     // Module scope, not a local: a lambda captures locals by value, so a flag
     // set inside it would reset every frame and re-inject the whole burst.
     st_keys_done = false;
-    timeout_add (16, () => {
+    timeout_add (10, () => {
         if (!comp.frame ()) {
             loop.quit ();
             return false;
