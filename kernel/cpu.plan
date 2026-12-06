@@ -134,6 +134,61 @@ namespace Planet.Kernel {
     public extern void cpu_lidt (int idtr_addr);
 
     [AsmBody(@"
+        .byte 0xf3, 0x90
+        ret
+    ")]
+    public extern void cpu_pause ();
+
+    [AsmBody(@"
+    _ksl_try:
+        mov $1, %eax
+        .byte 0x87, 0x07
+        test %eax, %eax
+        jz _ksl_ok
+        .byte 0xf3, 0x90
+        jmp _ksl_try
+    _ksl_ok:
+        ret
+    ")]
+    public extern void spin_lock (int addr);
+
+    [AsmBody(@"
+        movl $0, (%rdi)
+        ret
+    ")]
+    public extern void spin_unlock (int addr);
+
+    [AsmBody(@"
+        movzbl (%rdi), %eax
+        ret
+    ")]
+    public extern uint32 u64_rd8 (uint64 addr);
+
+    [AsmBody(@"
+        mov (%rdi), %eax
+        ret
+    ")]
+    public extern uint32 u64_rd32 (uint64 addr);
+
+    [AsmBody(@"
+        mov %esi, (%rdi)
+        ret
+    ")]
+    public extern void u64_wr32 (uint64 addr, uint32 val);
+
+    [AsmBody(@"
+        mov (%rdi), %rax
+        ret
+    ")]
+    public extern uint64 u64_rd64 (uint64 addr);
+
+    [AsmBody(@"
+        mov %rsi, (%rdi)
+        ret
+    ")]
+    public extern void u64_wr64 (uint64 addr, uint64 val);
+
+    [AsmBody(@"
         # Habilita SSE/SSE2 en x86-64 (requerido para float/double en userland y kernel):
         # - CR0.EM (bit 2) = 0: desactiva emulacion x87 para permitir instrucciones SSE
         # - CR0.MP (bit 1) = 1: monitor coprocessor

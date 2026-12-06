@@ -6,42 +6,6 @@
 
 namespace Planet.Kernel {
 
-    [AsmBody(@"
-        mov (%rdi), %eax
-        ret
-    ")]
-    private extern uint32 xhci_rd32 (uint64 addr);
-
-    [AsmBody(@"
-        mov %esi, (%rdi)
-        ret
-    ")]
-    private extern void xhci_wr32 (uint64 addr, uint32 val);
-
-    [AsmBody(@"
-        mov (%rdi), %rax
-        ret
-    ")]
-    private extern uint64 xhci_rd64 (uint64 addr);
-
-    [AsmBody(@"
-        mov %rsi, (%rdi)
-        ret
-    ")]
-    private extern void xhci_wr64 (uint64 addr, uint64 val);
-
-    [AsmBody(@"
-        movzbl (%rdi), %eax
-        ret
-    ")]
-    private extern uint32 xhci_rd8 (uint64 addr);
-
-    [AsmBody(@"
-        .byte 0xf3, 0x90
-        ret
-    ")]
-    private extern void xhci_pause ();
-
     public sealed class Xhci : Object {
         private const int RING_TRBS = 256;
         private const int POLL_ITERS = 5000000;
@@ -192,7 +156,7 @@ namespace Planet.Kernel {
         }
 
         private static void ring_db (int slot, uint32 target) {
-            xhci_wr32 (db_base + (uint64) (slot * 4), target);
+            u64_wr32 (db_base + (uint64) (slot * 4), target);
         }
 
         private static void put_trb (uint64 ring_pa, ref int enq, ref uint32 cycle,
@@ -200,17 +164,17 @@ namespace Planet.Kernel {
             // Reserve last slot (255) for Link TRB
             if (enq >= RING_TRBS - 1) {
                 uint64 laddr = ring_pa + (uint64) ((RING_TRBS - 1) * 16);
-                xhci_wr64 (laddr + 0, ring_pa);
-                xhci_wr32 (laddr + 8, 0u);
+                u64_wr64 (laddr + 0, ring_pa);
+                u64_wr32 (laddr + 8, 0u);
                 // Link TRB: TC (Toggle Cycle, bit 1) | Cycle
-                xhci_wr32 (laddr + 12, (TRB_LINK << 10) | 2u | cycle);
+                u64_wr32 (laddr + 12, (TRB_LINK << 10) | 2u | cycle);
                 enq = 0;
                 cycle = cycle ^ 1u;
             }
             uint64 addr = ring_pa + (uint64) (enq * 16);
-            xhci_wr64 (addr + 0, param);
-            xhci_wr32 (addr + 8, status);
-            xhci_wr32 (addr + 12, (ctrl & ~1u) | cycle);
+            u64_wr64 (addr + 0, param);
+            u64_wr32 (addr + 8, status);
+            u64_wr32 (addr + 12, (ctrl & ~1u) | cycle);
             enq = enq + 1;
         }
 
@@ -221,23 +185,23 @@ namespace Planet.Kernel {
                 ev_cycle = ev_cycle ^ 1u;
             }
             uint64 erdp = ev_ring_pa + (uint64) (ev_deq * 16);
-            xhci_wr64 (rt_base + 0x38, erdp | (uint64) 8); // clear EHB (bit 3)
+            u64_wr64 (rt_base + 0x38, erdp | (uint64) 8); // clear EHB (bit 3)
         }
 
         private static (uint64, uint32, uint32) wait_event! (uint32 want_type) {
             for (int i = 0; i < POLL_ITERS; i++) {
                 uint64 ev = ev_ring_pa + (uint64) (ev_deq * 16);
-                uint32 ctrl = xhci_rd32 (ev + 12);
+                uint32 ctrl = u64_rd32 (ev + 12);
                 if ((ctrl & 1u) == ev_cycle) {
-                    uint64 param = xhci_rd64 (ev + 0);
-                    uint32 status = xhci_rd32 (ev + 8);
+                    uint64 param = u64_rd64 (ev + 0);
+                    uint32 status = u64_rd32 (ev + 8);
                     uint32 etype = (ctrl >> 10) & 0x3Fu;
                     advance_ev_deq ();
                     if (etype == want_type)
                         return (param, status, ctrl);
                     continue;
                 }
-                xhci_pause ();
+                cpu_pause ();
             }
             throws -1;
         }
@@ -311,26 +275,26 @@ namespace Planet.Kernel {
 
         private static void probe_port! (int port_idx) {
             uint64 psc_addr = op_base + 0x400 + (uint64) (port_idx * 0x10);
-            uint32 psc = xhci_rd32 (psc_addr);
+            uint32 psc = u64_rd32 (psc_addr);
             if ((psc & 1u) == 0)
                 return; // No device connected
 
             // Reset port if not enabled
             if ((psc & 2u) == 0) {
-                xhci_wr32 (psc_addr, (psc & 0x0E00C3E0u) | (1u << 4)); // PR
+                u64_wr32 (psc_addr, (psc & 0x0E00C3E0u) | (1u << 4)); // PR
                 bool reset_ok = false;
                 for (int i = 0; i < POLL_ITERS; i++) {
-                    uint32 p2 = xhci_rd32 (psc_addr);
+                    uint32 p2 = u64_rd32 (psc_addr);
                     if ((p2 & (1u << 21)) != 0 || (p2 & 2u) != 0) {
-                        xhci_wr32 (psc_addr, (p2 & 0x0E00C3E0u) | (1u << 21)); // clear PRC
+                        u64_wr32 (psc_addr, (p2 & 0x0E00C3E0u) | (1u << 21)); // clear PRC
                         reset_ok = (p2 & 2u) != 0;
                         break;
                     }
-                    xhci_pause ();
+                    cpu_pause ();
                 }
                 if (!reset_ok)
                     throws -1;
-                psc = xhci_rd32 (psc_addr);
+                psc = u64_rd32 (psc_addr);
             }
 
             int speed = (int) ((psc >> 10) & 0x0Fu);
@@ -358,7 +322,7 @@ namespace Planet.Kernel {
             if (tmp_buf == 0) throws -1;
             defer Pmm.free_frame (tmp_buf);
 
-            xhci_wr64 (dcbaa_pa + (uint64) (slot * 8), (uint64) dctx);
+            u64_wr64 (dcbaa_pa + (uint64) (slot * 8), (uint64) dctx);
             if (dev_ctx_pa != null && ep0_ring_pa != null && ep0_enq != null && ep0_cycle != null) {
                 dev_ctx_pa[slot] = (uint64) dctx;
                 ep0_ring_pa[slot] = (uint64) erng;
@@ -367,20 +331,20 @@ namespace Planet.Kernel {
             }
 
             // Input Control Context: Add Slot (bit 0) + EP0 (bit 1) = 0x3
-            xhci_wr32 ((uint64) ictx + 4, 0x3u);
+            u64_wr32 ((uint64) ictx + 4, 0x3u);
             // Slot Context at +ctx_sz
             uint64 sctx = (uint64) ictx + (uint64) ctx_sz;
             // Route=0, Speed=(speed<<20), Context Entries=1 (bits 31:27)
-            xhci_wr32 (sctx + 0, ((uint32) speed << 20) | (1u << 27));
+            u64_wr32 (sctx + 0, ((uint32) speed << 20) | (1u << 27));
             // Root Hub Port Number (bits 23:16)
-            xhci_wr32 (sctx + 4, (uint32) (port_idx + 1) << 16);
+            u64_wr32 (sctx + 4, (uint32) (port_idx + 1) << 16);
 
             // EP0 Context at +2*ctx_sz
             uint64 e0ctx = (uint64) ictx + (uint64) (2 * ctx_sz);
             // CErr=3 (bits 2:1), EP Type=4 Control (bits 5:3), MPS (bits 31:16)
-            xhci_wr32 (e0ctx + 4, (3u << 1) | (4u << 3) | ((uint32) ep0_mps << 16));
-            xhci_wr64 (e0ctx + 8, (uint64) erng | 1u);
-            xhci_wr32 (e0ctx + 16, 8u); // Average TRB Length
+            u64_wr32 (e0ctx + 4, (3u << 1) | (4u << 3) | ((uint32) ep0_mps << 16));
+            u64_wr64 (e0ctx + 8, (uint64) erng | 1u);
+            u64_wr32 (e0ctx + 16, 8u); // Average TRB Length
 
             send_cmd! ((uint64) ictx, 0u, (TRB_ADDRESS_DEV << 10) | ((uint32) slot << 24));
 
@@ -390,8 +354,8 @@ namespace Planet.Kernel {
             if (!ep0_control (slot, setup_cfg, 255, (uint64) tmp_buf, true))
                 throws -1;
 
-            int cfg_val = (int) xhci_rd8 ((uint64) tmp_buf + 5);
-            int total_len = (int) (xhci_rd8 ((uint64) tmp_buf + 2) | (xhci_rd8 ((uint64) tmp_buf + 3) << 8));
+            int cfg_val = (int) u64_rd8 ((uint64) tmp_buf + 5);
+            int total_len = (int) (u64_rd8 ((uint64) tmp_buf + 2) | (u64_rd8 ((uint64) tmp_buf + 3) << 8));
             if (total_len > 255)
                 total_len = 255;
 
@@ -403,28 +367,28 @@ namespace Planet.Kernel {
             int found_iv = 10;
             int off = 0;
             while (off + 2 <= total_len) {
-                int dlen = (int) xhci_rd8 ((uint64) tmp_buf + (uint64) off);
-                int dtype = (int) xhci_rd8 ((uint64) tmp_buf + (uint64) off + 1);
+                int dlen = (int) u64_rd8 ((uint64) tmp_buf + (uint64) off);
+                int dtype = (int) u64_rd8 ((uint64) tmp_buf + (uint64) off + 1);
                 if (dlen < 2 || off + dlen > total_len)
                     break;
                 if (dtype == 4 && dlen >= 9) { // Interface Descriptor
-                    int icls = (int) xhci_rd8 ((uint64) tmp_buf + (uint64) off + 5);
-                    int isub = (int) xhci_rd8 ((uint64) tmp_buf + (uint64) off + 6);
-                    int ipro = (int) xhci_rd8 ((uint64) tmp_buf + (uint64) off + 7);
+                    int icls = (int) u64_rd8 ((uint64) tmp_buf + (uint64) off + 5);
+                    int isub = (int) u64_rd8 ((uint64) tmp_buf + (uint64) off + 6);
+                    int ipro = (int) u64_rd8 ((uint64) tmp_buf + (uint64) off + 7);
                     if (icls == 3 && isub == 1 && (ipro == 1 || ipro == 2)) {
                         cur_proto = ipro;
-                        cur_iface = (int) xhci_rd8 ((uint64) tmp_buf + (uint64) off + 2);
+                        cur_iface = (int) u64_rd8 ((uint64) tmp_buf + (uint64) off + 2);
                     } else {
                         cur_proto = HID_NONE;
                     }
                 } else if (dtype == 5 && dlen >= 7 && cur_proto != HID_NONE) { // Endpoint Descriptor
-                    int ep_addr = (int) xhci_rd8 ((uint64) tmp_buf + (uint64) off + 2);
-                    int ep_attr = (int) xhci_rd8 ((uint64) tmp_buf + (uint64) off + 3);
+                    int ep_addr = (int) u64_rd8 ((uint64) tmp_buf + (uint64) off + 2);
+                    int ep_attr = (int) u64_rd8 ((uint64) tmp_buf + (uint64) off + 3);
                     if ((ep_addr & 0x80) != 0 && (ep_attr & 0x03) == 3) { // Interrupt IN
                         found_ep = ep_addr & 0x0F;
-                        found_mps = (int) (xhci_rd8 ((uint64) tmp_buf + (uint64) off + 4) | (xhci_rd8 ((uint64) tmp_buf + (uint64) off + 5) << 8));
+                        found_mps = (int) (u64_rd8 ((uint64) tmp_buf + (uint64) off + 4) | (u64_rd8 ((uint64) tmp_buf + (uint64) off + 5) << 8));
                         if (found_mps <= 0) found_mps = 8;
-                        found_iv = (int) xhci_rd8 ((uint64) tmp_buf + (uint64) off + 6);
+                        found_iv = (int) u64_rd8 ((uint64) tmp_buf + (uint64) off + 6);
                         break;
                     }
                 }
@@ -444,20 +408,20 @@ namespace Planet.Kernel {
 
             // Configure Endpoint
             GLib.Memory.set (ictx, 0, 4096);
-            xhci_wr32 ((uint64) ictx + 4, 1u | (1u << dci)); // Add Slot + DCI
+            u64_wr32 ((uint64) ictx + 4, 1u | (1u << dci)); // Add Slot + DCI
             uint64 sctx2 = (uint64) ictx + (uint64) ctx_sz;
-            xhci_wr32 (sctx2 + 0, ((uint32) speed << 20) | ((uint32) dci << 27));
-            xhci_wr32 (sctx2 + 4, (uint32) (port_idx + 1) << 16);
+            u64_wr32 (sctx2 + 0, ((uint32) speed << 20) | ((uint32) dci << 27));
+            u64_wr32 (sctx2 + 4, (uint32) (port_idx + 1) << 16);
 
             uint64 epctx = (uint64) ictx + (uint64) ((1 + dci) * ctx_sz);
             int iv_val = 6; // ~8 ms polling interval
             if (found_iv > 0 && found_iv < 16 && speed >= 3)
                 iv_val = found_iv;
-            xhci_wr32 (epctx + 0, (uint32) iv_val << 16);
+            u64_wr32 (epctx + 0, (uint32) iv_val << 16);
             // CErr=3, EP Type=7 (Interrupt IN), MPS
-            xhci_wr32 (epctx + 4, (3u << 1) | (7u << 3) | ((uint32) found_mps << 16));
-            xhci_wr64 (epctx + 8, (uint64) intr_ring | 1u);
-            xhci_wr32 (epctx + 16, 8u | ((uint32) found_mps << 16)); // Avg TRB len + Max ESIT
+            u64_wr32 (epctx + 4, (3u << 1) | (7u << 3) | ((uint32) found_mps << 16));
+            u64_wr64 (epctx + 8, (uint64) intr_ring | 1u);
+            u64_wr32 (epctx + 16, 8u | ((uint32) found_mps << 16)); // Avg TRB len + Max ESIT
 
             send_cmd! ((uint64) ictx, 0u, (TRB_CONFIG_EP << 10) | ((uint32) slot << 24));
 
@@ -489,7 +453,7 @@ namespace Planet.Kernel {
             var prev = (!) prev_kbd_report;
             if (GLib.Memory.cmp ((int) buf_pa, GLib.Memory.byte_arr_addr (prev), 8) == 0)
                 return;
-            uint8 mods = (uint8) xhci_rd8 (buf_pa + 0);
+            uint8 mods = (uint8) u64_rd8 (buf_pa + 0);
             uint8 old_mods = prev_kbd_report[0];
             // Modifier keys: LCtrl(0x1D), LShift(0x2A), LAlt(0x38), LGui(E0 5B), RCtrl(E0 1D), RShift(0x36), RAlt(E0 38)
             int[] mod_sc = { 0x1D, 0x2A, 0x38, 0x5B, 0x1D, 0x36, 0x38, 0x5C };
@@ -511,7 +475,7 @@ namespace Planet.Kernel {
                     continue;
                 bool still_down = false;
                 for (int j = 2; j < 8; j++) {
-                    if ((uint8) xhci_rd8 (buf_pa + (uint64) j) == old_k) {
+                    if ((uint8) u64_rd8 (buf_pa + (uint64) j) == old_k) {
                         still_down = true;
                         break;
                     }
@@ -522,7 +486,7 @@ namespace Planet.Kernel {
 
             // Check newly pressed keys (in new[2..7] but not in prev[2..7])
             for (int i = 2; i < 8; i++) {
-                uint8 new_k = (uint8) xhci_rd8 (buf_pa + (uint64) i);
+                uint8 new_k = (uint8) u64_rd8 (buf_pa + (uint64) i);
                 if (new_k < 4)
                     continue;
                 bool was_down = false;
@@ -537,13 +501,13 @@ namespace Planet.Kernel {
             }
 
             for (int i = 2; i < 8; i++)
-                prev_kbd_report[i] = (uint8) xhci_rd8 (buf_pa + (uint64) i);
+                prev_kbd_report[i] = (uint8) u64_rd8 (buf_pa + (uint64) i);
         }
 
         private static void handle_mouse_report (uint64 buf_pa) {
-            int btn = (int) (xhci_rd8 (buf_pa + 0) & 0x07u);
-            int dx = (int) xhci_rd8 (buf_pa + 1);
-            int dy = (int) xhci_rd8 (buf_pa + 2);
+            int btn = (int) (u64_rd8 (buf_pa + 0) & 0x07u);
+            int dx = (int) u64_rd8 (buf_pa + 1);
+            int dy = (int) u64_rd8 (buf_pa + 2);
             if (dx >= 128) dx = dx - 256;
             if (dy >= 128) dy = dy - 256;
             Mouse.inject_delta (dx, dy, btn, 0);
@@ -555,7 +519,7 @@ namespace Planet.Kernel {
             // Drain up to 16 pending Transfer Events per poll
             for (int n = 0; n < 16; n++) {
                 uint64 ev = ev_ring_pa + (uint64) (ev_deq * 16);
-                uint32 ctrl = xhci_rd32 (ev + 12);
+                uint32 ctrl = u64_rd32 (ev + 12);
                 if ((ctrl & 1u) != ev_cycle)
                     break;
                 uint32 etype = (ctrl >> 10) & 0x3Fu;
@@ -597,11 +561,11 @@ namespace Planet.Kernel {
                 return false;
             mmio_base = va;
 
-            uint32 cap_len = xhci_rd8 (mmio_base + 0x00);
-            uint32 hcsparams1 = xhci_rd32 (mmio_base + 0x04);
-            uint32 hccparams1 = xhci_rd32 (mmio_base + 0x10);
-            uint32 dboff = xhci_rd32 (mmio_base + 0x14) & ~0x3u;
-            uint32 rtsoff = xhci_rd32 (mmio_base + 0x18) & ~0x1Fu;
+            uint32 cap_len = u64_rd8 (mmio_base + 0x00);
+            uint32 hcsparams1 = u64_rd32 (mmio_base + 0x04);
+            uint32 hccparams1 = u64_rd32 (mmio_base + 0x10);
+            uint32 dboff = u64_rd32 (mmio_base + 0x14) & ~0x3u;
+            uint32 rtsoff = u64_rd32 (mmio_base + 0x18) & ~0x1Fu;
 
             op_base = mmio_base + (uint64) cap_len;
             db_base = mmio_base + (uint64) dboff;
@@ -615,14 +579,14 @@ namespace Planet.Kernel {
             uint32 xecp = (hccparams1 >> 16) << 2;
             uint64 cap_off = (uint64) xecp;
             for (int k = 0; k < 32 && cap_off != 0; k++) {
-                uint32 cval = xhci_rd32 (mmio_base + cap_off);
+                uint32 cval = u64_rd32 (mmio_base + cap_off);
                 if ((cval & 0xFFu) == 1u) {
                     if ((cval & (1u << 16)) != 0) {
-                        xhci_wr32 (mmio_base + cap_off, cval | (1u << 24));
+                        u64_wr32 (mmio_base + cap_off, cval | (1u << 24));
                         for (int w = 0; w < 100000; w++) {
-                            if ((xhci_rd32 (mmio_base + cap_off) & (1u << 16)) == 0)
+                            if ((u64_rd32 (mmio_base + cap_off) & (1u << 16)) == 0)
                                 break;
-                            xhci_pause ();
+                            cpu_pause ();
                         }
                     }
                     break;
@@ -632,20 +596,20 @@ namespace Planet.Kernel {
             }
 
             // Halt controller and reset
-            uint32 cmd = xhci_rd32 (op_base + 0x00);
-            xhci_wr32 (op_base + 0x00, cmd & ~1u);
+            uint32 cmd = u64_rd32 (op_base + 0x00);
+            u64_wr32 (op_base + 0x00, cmd & ~1u);
             for (int i = 0; i < POLL_ITERS; i++) {
-                if ((xhci_rd32 (op_base + 0x04) & 1u) != 0)
+                if ((u64_rd32 (op_base + 0x04) & 1u) != 0)
                     break;
-                xhci_pause ();
+                cpu_pause ();
             }
-            xhci_wr32 (op_base + 0x00, 2u); // HCRST
+            u64_wr32 (op_base + 0x00, 2u); // HCRST
             for (int i = 0; i < POLL_ITERS; i++) {
-                uint32 c = xhci_rd32 (op_base + 0x00);
-                uint32 s = xhci_rd32 (op_base + 0x04);
+                uint32 c = u64_rd32 (op_base + 0x00);
+                uint32 s = u64_rd32 (op_base + 0x04);
                 if ((c & 2u) == 0 && (s & (1u << 11)) == 0)
                     break;
-                xhci_pause ();
+                cpu_pause ();
             }
 
             int dcbaa_f = Pmm.alloc_frame ();
@@ -677,23 +641,23 @@ namespace Planet.Kernel {
             hid_buf_pa = new uint64[MAX_HID_DEVS];
             prev_kbd_report = new uint8[8];
 
-            xhci_wr32 (op_base + 0x38, (uint32) max_slots); // CONFIG
-            xhci_wr64 (op_base + 0x30, dcbaa_pa);           // DCBAAP
-            xhci_wr64 (op_base + 0x18, cmd_ring_pa | 1u);   // CRCR (RCS=1)
+            u64_wr32 (op_base + 0x38, (uint32) max_slots); // CONFIG
+            u64_wr64 (op_base + 0x30, dcbaa_pa);           // DCBAAP
+            u64_wr64 (op_base + 0x18, cmd_ring_pa | 1u);   // CRCR (RCS=1)
 
             // ERST entry 0: base + size
-            xhci_wr64 (erst_pa + 0, ev_ring_pa);
-            xhci_wr32 (erst_pa + 8, (uint32) RING_TRBS);
-            xhci_wr32 (rt_base + 0x28, 1u);                 // ERSTSZ = 1
-            xhci_wr64 (rt_base + 0x38, ev_ring_pa);         // ERDP
-            xhci_wr64 (rt_base + 0x30, erst_pa);            // ERSTBA
+            u64_wr64 (erst_pa + 0, ev_ring_pa);
+            u64_wr32 (erst_pa + 8, (uint32) RING_TRBS);
+            u64_wr32 (rt_base + 0x28, 1u);                 // ERSTSZ = 1
+            u64_wr64 (rt_base + 0x38, ev_ring_pa);         // ERDP
+            u64_wr64 (rt_base + 0x30, erst_pa);            // ERSTBA
 
             // Start controller (USBCMD.RS = 1)
-            xhci_wr32 (op_base + 0x00, 1u);
+            u64_wr32 (op_base + 0x00, 1u);
             for (int i = 0; i < POLL_ITERS; i++) {
-                if ((xhci_rd32 (op_base + 0x04) & 1u) == 0)
+                if ((u64_rd32 (op_base + 0x04) & 1u) == 0)
                     break;
-                xhci_pause ();
+                cpu_pause ();
             }
 
             xhci_present = true;

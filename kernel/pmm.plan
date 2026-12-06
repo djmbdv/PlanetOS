@@ -84,27 +84,6 @@ namespace Planet.Kernel {
     ")]
     private extern void poison_page_4k_u64 (uint64 phys_addr);
 
-    [AsmBody(@"
-        # pmm_spin_lock(addr in rdi)
-    _psl_try:
-        mov $1, %eax
-        .byte 0x87, 0x07
-        test %eax, %eax
-        jz _psl_ok
-        .byte 0xf3, 0x90
-        jmp _psl_try
-    _psl_ok:
-        ret
-    ")]
-    private extern void pmm_spin_lock (int addr);
-
-    [AsmBody(@"
-        # pmm_spin_unlock(addr in rdi)
-        movl $0, (%rdi)
-        ret
-    ")]
-    private extern void pmm_spin_unlock (int addr);
-
     public sealed class Pmm : Object {
         private static int pmm_total_frames = 0;
         private static int pmm_free_count = 0;
@@ -671,8 +650,8 @@ namespace Planet.Kernel {
         public static int alloc_frame () {
             uint64 irq = cpu_irq_save ();
             defer cpu_irq_restore (irq);
-            pmm_spin_lock (KernelLayout.TICK + 0x30);
-            defer pmm_spin_unlock (KernelLayout.TICK + 0x30);
+            spin_lock (KernelLayout.TICK + 0x30);
+            defer spin_unlock (KernelLayout.TICK + 0x30);
             int frame = alloc_zone_pages (ZONE_LOW, 1);
             if (frame == 0)
                 return 0;
@@ -698,15 +677,15 @@ namespace Planet.Kernel {
             if (in_arena (frame)) {
                 uint64 saved_irq = cpu_irq_save ();
                 defer cpu_irq_restore (saved_irq);
-                pmm_spin_lock (KernelLayout.TICK + 0x30);
-                defer pmm_spin_unlock (KernelLayout.TICK + 0x30);
+                spin_lock (KernelLayout.TICK + 0x30);
+                defer spin_unlock (KernelLayout.TICK + 0x30);
                 arena_free (frame);
                 return;
             }
             uint64 irq = cpu_irq_save ();
             defer cpu_irq_restore (irq);
-            pmm_spin_lock (KernelLayout.TICK + 0x30);
-            defer pmm_spin_unlock (KernelLayout.TICK + 0x30);
+            spin_lock (KernelLayout.TICK + 0x30);
+            defer spin_unlock (KernelLayout.TICK + 0x30);
             int m = read_meta (frame);
             if (meta_is_free (m)) {
                 pmm_double_free_count = pmm_double_free_count + 1;
@@ -795,8 +774,8 @@ namespace Planet.Kernel {
         public static uint64 alloc_frame64 () {
             uint64 irq = cpu_irq_save ();
             defer cpu_irq_restore (irq);
-            pmm_spin_lock (KernelLayout.TICK + 0x30);
-            defer pmm_spin_unlock (KernelLayout.TICK + 0x30);
+            spin_lock (KernelLayout.TICK + 0x30);
+            defer spin_unlock (KernelLayout.TICK + 0x30);
             int frame = alloc_zone_pages (ZONE_HIGH, 1);
             if (frame == 0)
                 frame = alloc_zone_pages (ZONE_LOW, 1);
@@ -814,10 +793,10 @@ namespace Planet.Kernel {
                 return 0;
 
             uint64 irq = cpu_irq_save ();
-            pmm_spin_lock (KernelLayout.TICK + 0x30);
+            spin_lock (KernelLayout.TICK + 0x30);
             int frame = alloc_zone_pages (ZONE_LOW, num_pages);
             if (frame == 0) {
-                pmm_spin_unlock (KernelLayout.TICK + 0x30);
+                spin_unlock (KernelLayout.TICK + 0x30);
                 cpu_irq_restore (irq);
                 // No single free block that big: the contiguous arena is exactly
                 // for this case (a surface larger than the largest free extent).
@@ -832,7 +811,7 @@ namespace Planet.Kernel {
             for (int k = 0; k < num_pages; k++)
                 zero_page_4k ((frame + k) * PAGE_SIZE);
             kernel_cr3_leave (saved);
-            pmm_spin_unlock (KernelLayout.TICK + 0x30);
+            spin_unlock (KernelLayout.TICK + 0x30);
             cpu_irq_restore (irq);
             return frame * PAGE_SIZE;
         }

@@ -5,36 +5,6 @@
 
 namespace Planet.Kernel {
 
-    [AsmBody(@"
-        mov (%rdi), %eax
-        ret
-    ")]
-    private extern uint32 nvme_rd32 (uint64 addr);
-
-    [AsmBody(@"
-        mov %esi, (%rdi)
-        ret
-    ")]
-    private extern void nvme_wr32 (uint64 addr, uint32 val);
-
-    [AsmBody(@"
-        mov (%rdi), %rax
-        ret
-    ")]
-    private extern uint64 nvme_rd64 (uint64 addr);
-
-    [AsmBody(@"
-        mov %rsi, (%rdi)
-        ret
-    ")]
-    private extern void nvme_wr64 (uint64 addr, uint64 val);
-
-    [AsmBody(@"
-        .byte 0xf3, 0x90
-        ret
-    ")]
-    private extern void nvme_pause ();
-
     public sealed class Nvme : Object {
         // NVMe controller register offsets
         private const uint64 REG_CAP  = 0x00;
@@ -87,23 +57,23 @@ namespace Planet.Kernel {
         [AlwaysInline]
         private static void ring_sq_doorbell (int qid, int tail) {
             uint64 off = (uint64) 0x1000 + (uint64) (qid * 2) * (uint64) dstrd_bytes;
-            nvme_wr32 (mmio_base + off, (uint32) tail);
+            u64_wr32 (mmio_base + off, (uint32) tail);
         }
 
         [AlwaysInline]
         private static void ring_cq_doorbell (int qid, int head) {
             uint64 off = (uint64) 0x1000 + (uint64) (qid * 2 + 1) * (uint64) dstrd_bytes;
-            nvme_wr32 (mmio_base + off, (uint32) head);
+            u64_wr32 (mmio_base + off, (uint32) head);
         }
 
         private static bool wait_csts_rdy (uint32 want) {
             for (int i = 0; i < POLL_ITERS; i++) {
-                uint32 csts = nvme_rd32 (mmio_base + REG_CSTS);
+                uint32 csts = u64_rd32 (mmio_base + REG_CSTS);
                 if ((csts & 2u) != 0)
                     return false; // CSTS.CFS (Controller Fatal Status)
                 if ((csts & 1u) == want)
                     return true;
-                nvme_pause ();
+                cpu_pause ();
             }
             return false;
         }
@@ -114,13 +84,13 @@ namespace Planet.Kernel {
                                        uint32 cdw10, uint32 cdw11, uint32 cdw12) {
             uint64 entry = sq_pa + (uint64) (idx * 64);
             GLib.Memory.set ((int) entry, 0, 64);
-            nvme_wr32 (entry + 0, cdw0);
-            nvme_wr32 (entry + 4, nsid);
-            nvme_wr64 (entry + 24, prp1);
-            nvme_wr64 (entry + 32, prp2);
-            nvme_wr32 (entry + 40, cdw10);
-            nvme_wr32 (entry + 44, cdw11);
-            nvme_wr32 (entry + 48, cdw12);
+            u64_wr32 (entry + 0, cdw0);
+            u64_wr32 (entry + 4, nsid);
+            u64_wr64 (entry + 24, prp1);
+            u64_wr64 (entry + 32, prp2);
+            u64_wr32 (entry + 40, cdw10);
+            u64_wr32 (entry + 44, cdw11);
+            u64_wr32 (entry + 48, cdw12);
         }
 
         private static bool submit_cmd (uint64 sq_pa, uint64 cq_pa, int qid,
@@ -142,12 +112,12 @@ namespace Planet.Kernel {
             bool done = false;
             uint32 dw3 = 0;
             for (int i = 0; i < POLL_ITERS; i++) {
-                dw3 = nvme_rd32 (cqe + 12);
+                dw3 = u64_rd32 (cqe + 12);
                 if (((dw3 >> 16) & 1u) == cq_phase) {
                     done = true;
                     break;
                 }
-                nvme_pause ();
+                cpu_pause ();
             }
             if (!done)
                 return false;
@@ -185,7 +155,7 @@ namespace Planet.Kernel {
                 throws -1;
             mmio_base = va;
 
-            uint64 cap = nvme_rd64 (mmio_base + REG_CAP);
+            uint64 cap = u64_rd64 (mmio_base + REG_CAP);
             int mqes = (int) (cap & (uint64) 0xFFFF) + 1;
             int dstrd = (int) ((cap >> 32) & (uint64) 0x0F);
             dstrd_bytes = 4 << dstrd;
@@ -194,7 +164,7 @@ namespace Planet.Kernel {
                 throws -1;
 
             // Reset controller (CC.EN = 0) and wait for CSTS.RDY = 0
-            nvme_wr32 (mmio_base + REG_CC, 0u);
+            u64_wr32 (mmio_base + REG_CC, 0u);
             if (!wait_csts_rdy (0u))
                 throws -1;
 
@@ -235,13 +205,13 @@ namespace Planet.Kernel {
             io_cq_phase = 1u;
 
             uint32 aqa = (uint32) (((q_depth - 1) << 16) | (q_depth - 1));
-            nvme_wr32 (mmio_base + REG_AQA, aqa);
-            nvme_wr64 (mmio_base + REG_ASQ, asq_pa);
-            nvme_wr64 (mmio_base + REG_ACQ, acq_pa);
+            u64_wr32 (mmio_base + REG_AQA, aqa);
+            u64_wr64 (mmio_base + REG_ASQ, asq_pa);
+            u64_wr64 (mmio_base + REG_ACQ, acq_pa);
 
             // CC: EN=1, CSS=0 (NVM), MPS=0 (4 KiB), IOSQES=6 (64B), IOCQES=4 (16B)
             uint32 cc = 1u | (6u << 16) | (4u << 20);
-            nvme_wr32 (mmio_base + REG_CC, cc);
+            u64_wr32 (mmio_base + REG_CC, cc);
             if (!wait_csts_rdy (1u))
                 throws -1;
 
@@ -254,10 +224,10 @@ namespace Planet.Kernel {
             if (!submit_admin (ADM_IDENTIFY, 1u, (uint64) id_buf, 0u, 0u, 0u, 0u))
                 throws -1;
 
-            ns_blocks = nvme_rd64 ((uint64) id_buf + 0);
-            uint32 flbas = nvme_rd32 ((uint64) id_buf + 24) >> 16;
+            ns_blocks = u64_rd64 ((uint64) id_buf + 0);
+            uint32 flbas = u64_rd32 ((uint64) id_buf + 24) >> 16;
             int lba_idx = (int) (flbas & 0x0Fu);
-            uint32 lbaf = nvme_rd32 ((uint64) id_buf + 128 + (uint64) (lba_idx * 4));
+            uint32 lbaf = u64_rd32 ((uint64) id_buf + 128 + (uint64) (lba_idx * 4));
             int lbads = (int) ((lbaf >> 16) & 0xFFu);
             ns_lba_bytes = (lbads >= 9 && lbads <= 12) ? (1 << lbads) : 512;
             total_sectors_512 = ns_blocks * (uint64) (ns_lba_bytes / 512);

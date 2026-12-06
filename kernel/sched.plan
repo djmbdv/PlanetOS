@@ -66,32 +66,12 @@ namespace Planet.Kernel {
     // +112: stdio_in_fd (8B)
     // +120: stdio_out_fd (8B)
 
-    [AsmBody(@"
-        # sched_spin_lock(addr in rdi)
-    _ssl_try:
-        mov $1, %eax
-        .byte 0x87, 0x07
-        test %eax, %eax
-        jz _ssl_ok
-        .byte 0xf3, 0x90
-        jmp _ssl_try
-    _ssl_ok:
-        ret
-    ")]
-    private extern void sched_spin_lock (int addr);
-
-    [AsmBody(@"
-        movl $0, (%rdi)
-        ret
-    ")]
-    private extern void sched_spin_unlock (int addr);
-
     private int sched_switch (int cur_rsp, bool is_tick) {
         if (mmio_read64 (KernelLayout.SCHED_ENABLED) == 0)
             return cur_rsp;
 
-        sched_spin_lock (KernelLayout.TICK + 0x38);
-        defer sched_spin_unlock (KernelLayout.TICK + 0x38);
+        spin_lock (KernelLayout.TICK + 0x38);
+        defer spin_unlock (KernelLayout.TICK + 0x38);
 
         int cur = mmio_read64 (KernelLayout.SCHED_CUR);
         int cur_tcb = KernelLayout.TCB_TABLE + cur * TCB_SIZE;
@@ -165,8 +145,8 @@ namespace Planet.Kernel {
         if (c <= 0)
             return cur_rsp;
 
-        sched_spin_lock (KernelLayout.TICK + 0x38);
-        defer sched_spin_unlock (KernelLayout.TICK + 0x38);
+        spin_lock (KernelLayout.TICK + 0x38);
+        defer spin_unlock (KernelLayout.TICK + 0x38);
 
         int cur = Smp.ap_tid (c);
         if (cur >= 0 && cur < MAX_TASKS) {

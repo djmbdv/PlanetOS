@@ -4,22 +4,6 @@
 
 namespace Planet.Kernel {
 
-    [AsmBody(@"
-        # memblk_copy(dst in rdi, src in rsi, len in rdx)
-        test %rdx, %rdx
-        jle _mbc_done
-        .byte 0xfc
-        mov %rdx, %rcx
-        shr $3, %rcx
-        .byte 0xf3, 0x48, 0xa5
-        mov %rdx, %rcx
-        and $7, %rcx
-        .byte 0xf3, 0xa4
-    _mbc_done:
-        ret
-    ")]
-    private extern void memblk_copy (uint64 dst, uint64 src, uint64 len);
-
     public class BlockDev : Object {
         public uint64 sector_count = 0;
         public string dev_id = "blk";
@@ -128,7 +112,7 @@ namespace Planet.Kernel {
                 return false;
             uint64 src = base_addr + lba * 512;
             uint64 dst = (uint64) buf_addr & (uint64) 0xFFFFFFFF;
-            memblk_copy (dst, src, (uint64) count * 512);
+            GLib.Memory.copy ((int) dst, (int) src, (size_t) (count * 512));
             return true;
         }
 
@@ -139,7 +123,7 @@ namespace Planet.Kernel {
                 return false;
             uint64 dst = base_addr + lba * 512;
             uint64 src = (uint64) buf_addr & (uint64) 0xFFFFFFFF;
-            memblk_copy (dst, src, (uint64) count * 512);
+            GLib.Memory.copy ((int) dst, (int) src, (size_t) (count * 512));
             return true;
         }
     }
