@@ -604,9 +604,7 @@ namespace Wm {
         public void shutdown () {
             for (int i = 0; i < wins.length; i++) {
                 var w = wins[i];
-                if (!w.alive)
-                    continue;
-                if (w.kind == Kind.TERMINAL && w.term != null)
+                if (w.alive && w.kind == Kind.TERMINAL && w.term != null)
                     w.term.cancel_proc ();
                 if (w.kind == Kind.EXT) {
                     if (w.ext_tid > 0) {

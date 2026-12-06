@@ -1561,6 +1561,9 @@ namespace Planet.Kernel {
                     ok ();
                     return 0;
                 }
+                int key57 = (int) Vmm.virt_to_phys64 (Sched.current_cr3 (), (uint64) a0);
+                if (key57 == 0)
+                    key57 = a0;
                 int deadline57 = 0;
                 if (a2 > 0)
                     deadline57 = (int) (mmio_read64 (KernelLayout.TICK) + (a2 + 9) / 10);
@@ -1571,7 +1574,7 @@ namespace Planet.Kernel {
                         ok ();
                         return 0;
                     }
-                    Sched.block_on (a0, deadline57);
+                    Sched.block_on (key57, deadline57);
                     cpu_sti ();
                     cpu_hlt ();
                     Sched.unblock_self ();
@@ -1583,7 +1586,10 @@ namespace Planet.Kernel {
                         return fail (E_TIMEDOUT);
                 }
             case 58: // SYS_WAKE_ADDR(addr, count) -> tasks woken
-                return Sched.wake_word (a0, (a1 > 0) ? a1 : 1);
+                int key58 = (int) Vmm.virt_to_phys64 (Sched.current_cr3 (), (uint64) a0);
+                if (key58 == 0)
+                    key58 = a0;
+                return Sched.wake_word (key58, (a1 > 0) ? a1 : 1);
             case 59: // SYS_POLL(fds_ptr, nfds, timeout_ms) -> ready bitmask
                 if (a1 <= 0 || a1 > 30 || !user_ok (a0, a1 * 4))
                     return fail (E_INVAL);
