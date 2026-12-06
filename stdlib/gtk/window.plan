@@ -476,7 +476,17 @@ namespace Gtk {
                 prev_hs[i] = dmg_hs[i]
             }
             prev_n = n
-            gdk_win.present_rects (dmg_xs, dmg_ys, dmg_ws, dmg_hs, n)
+            int ux0 = dmg_xs[0]
+            int uy0 = dmg_ys[0]
+            int ux1 = dmg_xs[0] + dmg_ws[0]
+            int uy1 = dmg_ys[0] + dmg_hs[0]
+            for (int i = 1; i < n; i++) {
+                if (dmg_xs[i] < ux0) ux0 = dmg_xs[i]
+                if (dmg_ys[i] < uy0) uy0 = dmg_ys[i]
+                if (dmg_xs[i] + dmg_ws[i] > ux1) ux1 = dmg_xs[i] + dmg_ws[i]
+                if (dmg_ys[i] + dmg_hs[i] > uy1) uy1 = dmg_ys[i] + dmg_hs[i]
+            }
+            gdk_win.present_rect (ux0, uy0, ux1 - ux0, uy1 - uy0)
         }
 
         public void redraw_area (int dx, int dy, int dw, int dh) {

@@ -764,11 +764,16 @@ namespace Gdk {
         public void present_rects (in span<int> xs, in span<int> ys, in span<int> ws, in span<int> hs, int n) {
             if (!is_valid ())
                 return
+            int cnt = n
+            if (cnt > xs.length) cnt = xs.length
+            if (cnt > ys.length) cnt = ys.length
+            if (cnt > ws.length) cnt = ws.length
+            if (cnt > hs.length) cnt = hs.length
             if (comp_shm != 0) {
-                publish_shared_rects (xs, ys, ws, hs, n)
+                publish_shared_rects (xs, ys, ws, hs, cnt)
                 return
             }
-            for (int i = 0; i < n; i++)
+            for (int i = 0; i < cnt; i++)
                 present_rect (xs[i], ys[i], ws[i], hs[i])
         }
 
