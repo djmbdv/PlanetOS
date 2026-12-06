@@ -224,10 +224,7 @@ namespace Planet.Kernel {
             xhci_wr64 (rt_base + 0x38, erdp | (uint64) 8); // clear EHB (bit 3)
         }
 
-        private static bool wait_event (uint32 want_type, out uint64 out_param, out uint32 out_status, out uint32 out_ctrl) {
-            out_param = 0;
-            out_status = 0;
-            out_ctrl = 0;
+        private static (uint64, uint32, uint32) wait_event! (uint32 want_type) {
             for (int i = 0; i < POLL_ITERS; i++) {
                 uint64 ev = ev_ring_pa + (uint64) (ev_deq * 16);
                 uint32 ctrl = xhci_rd32 (ev + 12);
@@ -236,32 +233,24 @@ namespace Planet.Kernel {
                     uint32 status = xhci_rd32 (ev + 8);
                     uint32 etype = (ctrl >> 10) & 0x3Fu;
                     advance_ev_deq ();
-                    if (etype == want_type) {
-                        out_param = param;
-                        out_status = status;
-                        out_ctrl = ctrl;
-                        return true;
-                    }
+                    if (etype == want_type)
+                        return (param, status, ctrl);
                     continue;
                 }
                 xhci_pause ();
             }
-            return false;
+            throws -1;
         }
 
-        private static bool send_cmd (uint64 param, uint32 status, uint32 ctrl, out int out_slot, out uint32 out_cc) {
-            out_slot = 0;
-            out_cc = 0;
+        private static (int, uint32) send_cmd! (uint64 param, uint32 status, uint32 ctrl) {
             put_trb (cmd_ring_pa, ref cmd_enq, ref cmd_cycle, param, status, ctrl);
             ring_db (0, 0u);
-            uint64 ep = 0;
-            uint32 es = 0;
-            uint32 ec = 0;
-            if (!wait_event (TRB_CMD_COMPLETION, out ep, out es, out ec))
-                return false;
-            out_cc = (es >> 24) & 0xFFu;
-            out_slot = (int) ((ec >> 24) & 0xFFu);
-            return out_cc == 1u; // Success
+            var (ep, es, ec) = wait_event! (TRB_CMD_COMPLETION);
+            uint32 cc = (es >> 24) & 0xFFu;
+            int slot = (int) ((ec >> 24) & 0xFFu);
+            if (cc != 1u)
+                throws -1;
+            return (slot, cc);
         }
 
         private static bool ep0_control (int slot, uint64 setup_pkt, int data_len, uint64 data_pa, bool dir_in) {
@@ -288,13 +277,13 @@ namespace Planet.Kernel {
             ep0_cycle[slot] = cyc;
             ring_db (slot, 1u);
 
-            uint64 ep = 0;
-            uint32 es = 0;
-            uint32 ec = 0;
-            if (!wait_event (TRB_TRANSFER_EVENT, out ep, out es, out ec))
+            try {
+                var (ep, es, ec) = wait_event! (TRB_TRANSFER_EVENT);
+                uint32 cc = (es >> 24) & 0xFFu;
+                return cc == 1u || cc == 13u; // Success or Short Packet
+            } catch {
                 return false;
-            uint32 cc = (es >> 24) & 0xFFu;
-            return cc == 1u || cc == 13u; // Success or Short Packet
+            }
         }
 
         private static uint64 make_setup (uint8 bmReq, uint8 bReq, uint16 wVal, uint16 wIdx, uint16 wLen) {
@@ -320,7 +309,7 @@ namespace Planet.Kernel {
             ring_db (hid_slot[hidx], (uint32) hid_dci[hidx]);
         }
 
-        private static void probe_port (int port_idx) {
+        private static void probe_port! (int port_idx) {
             uint64 psc_addr = op_base + 0x400 + (uint64) (port_idx * 0x10);
             uint32 psc = xhci_rd32 (psc_addr);
             if ((psc & 1u) == 0)
@@ -340,7 +329,7 @@ namespace Planet.Kernel {
                     xhci_pause ();
                 }
                 if (!reset_ok)
-                    return;
+                    throws -1;
                 psc = xhci_rd32 (psc_addr);
             }
 
@@ -349,20 +338,24 @@ namespace Planet.Kernel {
             if (speed == 2) ep0_mps = 8;       // Low Speed
             else if (speed == 4) ep0_mps = 512; // SuperSpeed
 
-            int slot = 0;
-            uint32 cc = 0;
-            if (!send_cmd (0u, 0u, (TRB_ENABLE_SLOT << 10), out slot, out cc))
-                return;
+            var (slot, cc) = send_cmd! (0u, 0u, (TRB_ENABLE_SLOT << 10));
             if (slot <= 0 || slot > max_slots)
-                return;
+                throws -1;
 
             int dctx = Pmm.alloc_frame ();
-            int ictx = Pmm.alloc_frame ();
+            if (dctx == 0) throws -1;
+            errdefer Pmm.free_frame (dctx);
+
             int erng = Pmm.alloc_frame ();
-            int tmp_buf = Pmm.alloc_frame ();
-            if (dctx == 0 || ictx == 0 || erng == 0 || tmp_buf == 0)
-                return;
+            if (erng == 0) throws -1;
+            errdefer Pmm.free_frame (erng);
+
+            int ictx = Pmm.alloc_frame ();
+            if (ictx == 0) throws -1;
             defer Pmm.free_frame (ictx);
+
+            int tmp_buf = Pmm.alloc_frame ();
+            if (tmp_buf == 0) throws -1;
             defer Pmm.free_frame (tmp_buf);
 
             xhci_wr64 (dcbaa_pa + (uint64) (slot * 8), (uint64) dctx);
@@ -389,15 +382,13 @@ namespace Planet.Kernel {
             xhci_wr64 (e0ctx + 8, (uint64) erng | 1u);
             xhci_wr32 (e0ctx + 16, 8u); // Average TRB Length
 
-            int dummy = 0;
-            if (!send_cmd ((uint64) ictx, 0u, (TRB_ADDRESS_DEV << 10) | ((uint32) slot << 24), out dummy, out cc))
-                return;
+            send_cmd! ((uint64) ictx, 0u, (TRB_ADDRESS_DEV << 10) | ((uint32) slot << 24));
 
             // GET_DESCRIPTOR Configuration (255 bytes)
             GLib.Memory.set (tmp_buf, 0, 256);
             uint64 setup_cfg = make_setup (0x80, 6, 0x0200, 0, 255);
             if (!ep0_control (slot, setup_cfg, 255, (uint64) tmp_buf, true))
-                return;
+                throws -1;
 
             int cfg_val = (int) xhci_rd8 ((uint64) tmp_buf + 5);
             int total_len = (int) (xhci_rd8 ((uint64) tmp_buf + 2) | (xhci_rd8 ((uint64) tmp_buf + 3) << 8));
@@ -440,13 +431,16 @@ namespace Planet.Kernel {
                 off = off + dlen;
             }
             if (cur_proto == HID_NONE || found_ep == 0 || hid_count >= MAX_HID_DEVS)
-                return;
+                throws -1;
 
             int dci = found_ep * 2 + 1;
             int intr_ring = Pmm.alloc_frame ();
+            if (intr_ring == 0) throws -1;
+            errdefer Pmm.free_frame (intr_ring);
+
             int intr_buf = Pmm.alloc_frame ();
-            if (intr_ring == 0 || intr_buf == 0)
-                return;
+            if (intr_buf == 0) throws -1;
+            errdefer Pmm.free_frame (intr_buf);
 
             // Configure Endpoint
             GLib.Memory.set (ictx, 0, 4096);
@@ -456,7 +450,7 @@ namespace Planet.Kernel {
             xhci_wr32 (sctx2 + 4, (uint32) (port_idx + 1) << 16);
 
             uint64 epctx = (uint64) ictx + (uint64) ((1 + dci) * ctx_sz);
-            int iv_val = (speed >= 3) ? 6 : 6; // ~8 ms polling interval
+            int iv_val = 6; // ~8 ms polling interval
             if (found_iv > 0 && found_iv < 16 && speed >= 3)
                 iv_val = found_iv;
             xhci_wr32 (epctx + 0, (uint32) iv_val << 16);
@@ -465,8 +459,7 @@ namespace Planet.Kernel {
             xhci_wr64 (epctx + 8, (uint64) intr_ring | 1u);
             xhci_wr32 (epctx + 16, 8u | ((uint32) found_mps << 16)); // Avg TRB len + Max ESIT
 
-            if (!send_cmd ((uint64) ictx, 0u, (TRB_CONFIG_EP << 10) | ((uint32) slot << 24), out dummy, out cc))
-                return;
+            send_cmd! ((uint64) ictx, 0u, (TRB_CONFIG_EP << 10) | ((uint32) slot << 24));
 
             // SET_CONFIGURATION(cfg_val)
             ep0_control (slot, make_setup (0x00, 9, (uint16) cfg_val, 0, 0), 0, 0u, false);
@@ -492,6 +485,9 @@ namespace Planet.Kernel {
 
         private static void handle_kbd_report (uint64 buf_pa) {
             if (prev_kbd_report == null)
+                return;
+            var prev = (!) prev_kbd_report;
+            if (GLib.Memory.cmp ((int) buf_pa, GLib.Memory.byte_arr_addr (prev), 8) == 0)
                 return;
             uint8 mods = (uint8) xhci_rd8 (buf_pa + 0);
             uint8 old_mods = prev_kbd_report[0];
@@ -701,8 +697,11 @@ namespace Planet.Kernel {
             }
 
             xhci_present = true;
-            for (int p = 0; p < max_ports; p++)
-                probe_port (p);
+            for (int p = 0; p < max_ports; p++) {
+                try {
+                    probe_port! (p);
+                } catch {}
+            }
             return true;
         }
 

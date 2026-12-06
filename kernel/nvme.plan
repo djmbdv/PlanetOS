@@ -170,21 +170,19 @@ namespace Planet.Kernel {
                                opcode, nsid, prp1, prp2, cdw10, cdw11, cdw12);
         }
 
-        public static bool init () {
-            if (nvme_present)
-                return true;
+        private static void init_hw! () {
             int idx = Pci.find_by_class (0x01, 0x08, 0x02);
             if (idx < 0)
-                return false;
+                throws -1;
 
             Pci.enable_bus_master (idx);
             uint64 bar0 = Pci.read_bar64 (idx, 0);
             if (bar0 == 0)
-                return false;
+                throws -1;
 
             uint64 va = Vmm.map_mmio_region (bar0, 0x4000);
             if (va == 0)
-                return false;
+                throws -1;
             mmio_base = va;
 
             uint64 cap = nvme_rd64 (mmio_base + REG_CAP);
@@ -193,27 +191,42 @@ namespace Planet.Kernel {
             dstrd_bytes = 4 << dstrd;
             q_depth = (mqes < Q_DEPTH) ? mqes : Q_DEPTH;
             if (q_depth < 2)
-                return false;
+                throws -1;
 
             // Reset controller (CC.EN = 0) and wait for CSTS.RDY = 0
             nvme_wr32 (mmio_base + REG_CC, 0u);
             if (!wait_csts_rdy (0u))
-                return false;
+                throws -1;
 
             int asq_f = Pmm.alloc_frame ();
+            if (asq_f == 0) throws -1;
+            errdefer Pmm.free_frame (asq_f);
+
             int acq_f = Pmm.alloc_frame ();
-            int id_buf = Pmm.alloc_frame ();
+            if (acq_f == 0) throws -1;
+            errdefer Pmm.free_frame (acq_f);
+
             int iosq_f = Pmm.alloc_frame ();
+            if (iosq_f == 0) throws -1;
+            errdefer Pmm.free_frame (iosq_f);
+
             int iocq_f = Pmm.alloc_frame ();
-            io_bounce_pa = Pmm.alloc_frame ();
-            if (asq_f == 0 || acq_f == 0 || id_buf == 0 || iosq_f == 0 || iocq_f == 0 || io_bounce_pa == 0)
-                return false;
+            if (iocq_f == 0) throws -1;
+            errdefer Pmm.free_frame (iocq_f);
+
+            int bounce_f = Pmm.alloc_frame ();
+            if (bounce_f == 0) throws -1;
+            errdefer Pmm.free_frame (bounce_f);
+
+            int id_buf = Pmm.alloc_frame ();
+            if (id_buf == 0) throws -1;
             defer Pmm.free_frame (id_buf);
 
             asq_pa = (uint64) asq_f;
             acq_pa = (uint64) acq_f;
             io_sq_pa = (uint64) iosq_f;
             io_cq_pa = (uint64) iocq_f;
+            io_bounce_pa = bounce_f;
             asq_tail = 0;
             acq_head = 0;
             acq_phase = 1u;
@@ -230,16 +243,16 @@ namespace Planet.Kernel {
             uint32 cc = 1u | (6u << 16) | (4u << 20);
             nvme_wr32 (mmio_base + REG_CC, cc);
             if (!wait_csts_rdy (1u))
-                return false;
+                throws -1;
 
             // Identify Controller (CNS = 1)
             if (!submit_admin (ADM_IDENTIFY, 0u, (uint64) id_buf, 0u, 1u, 0u, 0u))
-                return false;
+                throws -1;
 
             // Identify Namespace 1 (CNS = 0)
             GLib.Memory.set (id_buf, 0, 4096);
             if (!submit_admin (ADM_IDENTIFY, 1u, (uint64) id_buf, 0u, 0u, 0u, 0u))
-                return false;
+                throws -1;
 
             ns_blocks = nvme_rd64 ((uint64) id_buf + 0);
             uint32 flbas = nvme_rd32 ((uint64) id_buf + 24) >> 16;
@@ -252,17 +265,28 @@ namespace Planet.Kernel {
             // Create I/O Completion Queue 1 (PC = 1)
             uint32 cq_cdw10 = 1u | ((uint32) (q_depth - 1) << 16);
             if (!submit_admin (ADM_CREATE_CQ, 0u, io_cq_pa, 0u, cq_cdw10, 1u, 0u))
-                return false;
+                throws -1;
 
             // Create I/O Submission Queue 1 (PC = 1, CQID = 1)
             uint32 sq_cdw10 = 1u | ((uint32) (q_depth - 1) << 16);
             uint32 sq_cdw11 = 1u | (1u << 16);
             if (!submit_admin (ADM_CREATE_SQ, 0u, io_sq_pa, 0u, sq_cdw10, sq_cdw11, 0u))
-                return false;
+                throws -1;
 
             nvme_present = true;
             nvme_blk_dev = new NvmeBlockDev (total_sectors_512);
-            return true;
+        }
+
+        public static bool init () {
+            if (nvme_present)
+                return true;
+            try {
+                init_hw! ();
+                return true;
+            } catch {
+                io_bounce_pa = 0;
+                return false;
+            }
         }
 
         public static bool is_present () { return nvme_present; }

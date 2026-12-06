@@ -171,21 +171,19 @@ namespace Planet.Kernel {
             return false;
         }
 
-        public static bool init () {
-            if (ahci_present)
-                return true;
+        private static void init_hw! () {
             int idx = Pci.find_by_class (0x01, 0x06, 0x01);
             if (idx < 0)
-                return false;
+                throws -1;
 
             Pci.enable_bus_master (idx);
             uint64 abar = Pci.read_bar64 (idx, 5);
             if (abar == 0)
-                return false;
+                throws -1;
 
             uint64 va = Vmm.map_mmio_region (abar, 0x2000);
             if (va == 0)
-                return false;
+                throws -1;
             mmio_base = va;
 
             // Enable AHCI mode (GHC.AE = 1)
@@ -194,33 +192,43 @@ namespace Planet.Kernel {
 
             uint32 pi = ahci_rd32 (mmio_base + HBA_PI);
             int found_port = -1;
-            for (int p = 0; p < 32; p++) {
-                if ((pi & (1u << p)) == 0)
-                    continue;
+            int p = GLib.Bit.nth_lsf ((ulong) pi, -1);
+            while (p >= 0 && p < 32) {
                 uint64 pb = mmio_base + 0x100 + (uint64) (p * 0x80);
                 uint32 ssts = ahci_rd32 (pb + PORT_SSTS);
                 uint32 det = ssts & 0x0Fu;
                 uint32 ipm = (ssts >> 8) & 0x0Fu;
-                if (det != 3u || ipm != 1u)
-                    continue;
-                uint32 sig = ahci_rd32 (pb + PORT_SIG);
-                if (sig == SATA_SIG_ATA) {
-                    found_port = p;
-                    port_base = pb;
-                    break;
+                if (det == 3u && ipm == 1u) {
+                    uint32 sig = ahci_rd32 (pb + PORT_SIG);
+                    if (sig == SATA_SIG_ATA) {
+                        found_port = p;
+                        port_base = pb;
+                        break;
+                    }
                 }
+                p = GLib.Bit.nth_lsf ((ulong) pi, p);
             }
             if (found_port < 0)
-                return false;
+                throws -1;
 
-            cl_fb_pa = Pmm.alloc_frame ();
-            cmd_tbl_pa = Pmm.alloc_frame ();
-            bounce_pa = Pmm.alloc_frame ();
-            if (cl_fb_pa == 0 || cmd_tbl_pa == 0 || bounce_pa == 0)
-                return false;
+            int cl_f = Pmm.alloc_frame ();
+            if (cl_f == 0) throws -1;
+            errdefer Pmm.free_frame (cl_f);
+
+            int tbl_f = Pmm.alloc_frame ();
+            if (tbl_f == 0) throws -1;
+            errdefer Pmm.free_frame (tbl_f);
+
+            int bnc_f = Pmm.alloc_frame ();
+            if (bnc_f == 0) throws -1;
+            errdefer Pmm.free_frame (bnc_f);
+
+            cl_fb_pa = cl_f;
+            cmd_tbl_pa = tbl_f;
+            bounce_pa = bnc_f;
 
             if (!stop_port ())
-                return false;
+                throws -1;
 
             pwr (PORT_CLB, (uint32) ((uint64) cl_fb_pa & (uint64) 0xFFFFFFFF));
             pwr (PORT_CLBU, (uint32) (((uint64) cl_fb_pa >> 32) & (uint64) 0xFFFFFFFF));
@@ -235,18 +243,31 @@ namespace Planet.Kernel {
 
             GLib.Memory.set (bounce_pa, 0, 512);
             if (!issue_cmd (ATA_CMD_IDENTIFY, 0u, 1, bounce_pa, false))
-                return false;
+                throws -1;
 
             // Parse LBA48 capacity (words 100..103) or LBA28 (words 60..61)
             uint64 lba48 = ahci_rd64 ((uint64) bounce_pa + 200);
             uint32 lba28 = ahci_rd32 ((uint64) bounce_pa + 120);
             total_sectors = (lba48 > 0) ? lba48 : (uint64) lba28;
             if (total_sectors == 0)
-                return false;
+                throws -1;
 
             ahci_present = true;
             ahci_blk_dev = new AhciBlockDev (total_sectors);
-            return true;
+        }
+
+        public static bool init () {
+            if (ahci_present)
+                return true;
+            try {
+                init_hw! ();
+                return true;
+            } catch {
+                cl_fb_pa = 0;
+                cmd_tbl_pa = 0;
+                bounce_pa = 0;
+                return false;
+            }
         }
 
         public static bool is_present () { return ahci_present; }
