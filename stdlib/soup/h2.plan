@@ -225,6 +225,19 @@ namespace Soup {
             return s;
         }
 
+        private const uint8[] HPACK_M5 = { '0', '1', '2', 'a', 'c', 'e', 'i', 'o', 's', 't' };
+        private const uint8[] HPACK_M6 = {
+            ' ', '%', '-', '.', '/', '3', '4', '5', '6', '7',
+            '8', '9', '=', 'A', '_', 'b', 'd', 'f', 'g', 'h',
+            'l', 'm', 'n', 'p'
+        };
+        private const uint8[] HPACK_M7 = {
+            'r', 'u', ':', 'B', 'C', 'D', 'E', 'F', 'G', 'H',
+            'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R',
+            'S', 'T', 'U', 'V', 'W', 'Y', 'j', 'k', 'q', 'v'
+        };
+        private const uint8[] HPACK_M8 = { 'w', 'x', 'y', 'z', '&', '*', ',', ';', 'X', 'Z', '!', '"' };
+
         // RFC 7541 Appendix B Huffman decoder (covers ASCII printable + common HTTP header chars)
         private static string decode_huffman (uint8[] data, int off, int len) throws IOError {
             // Minimal prefix table for RFC 7541 Huffman codes (5..8 bits cover all standard ASCII header chars)
@@ -240,34 +253,22 @@ namespace Soup {
                     // 5-bit codes: '0'(0x00)..'2'(0x02), 'a'(0x03), 'c'(0x04), 'e'(0x05), 'i'(0x06), 'o'(0x07), 's'(0x08), 't'(0x09)
                     uint32 p5 = (acc >> (bits - 5)) & 0x1F;
                     if (p5 <= 0x09) {
-                        uint8[] m5 = { '0', '1', '2', 'a', 'c', 'e', 'i', 'o', 's', 't' };
-                        sym = m5[p5];
+                        sym = HPACK_M5[p5];
                         used = 5;
                     } else if (bits >= 6) {
                         uint32 p6 = (acc >> (bits - 6)) & 0x3F;
                         if (p6 >= 0x14 && p6 <= 0x2B) {
-                            uint8[] m6 = {
-                                ' ', '%', '-', '.', '/', '3', '4', '5', '6', '7',
-                                '8', '9', '=', 'A', '_', 'b', 'd', 'f', 'g', 'h',
-                                'l', 'm', 'n', 'p'
-                            };
-                            sym = m6[p6 - 0x14];
+                            sym = HPACK_M6[p6 - 0x14];
                             used = 6;
                         } else if (bits >= 7) {
                             uint32 p7 = (acc >> (bits - 7)) & 0x7F;
                             if (p7 >= 0x58 && p7 <= 0x75) {
-                                uint8[] m7 = {
-                                    'r', 'u', ':', 'B', 'C', 'D', 'E', 'F', 'G', 'H',
-                                    'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R',
-                                    'S', 'T', 'U', 'V', 'W', 'Y', 'j', 'k', 'q', 'v'
-                                };
-                                sym = m7[p7 - 0x58];
+                                sym = HPACK_M7[p7 - 0x58];
                                 used = 7;
                             } else if (bits >= 8) {
                                 uint32 p8 = (acc >> (bits - 8)) & 0xFF;
                                 if (p8 >= 0xEC && p8 <= 0xF7) {
-                                    uint8[] m8 = { 'w', 'x', 'y', 'z', '&', '*', ',', ';', 'X', 'Z', '!', '"' };
-                                    sym = m8[p8 - 0xEC];
+                                    sym = HPACK_M8[p8 - 0xEC];
                                     used = 8;
                                 }
                             }

@@ -261,6 +261,41 @@ uint8[] buf = new uint8[16]
 - **Compile-time safety:** Source and target must be POD (no reference types, `string`, structs containing strings/classes, or 2D arrays). Views cannot escape their `@(...)` scope (e.g. via `return` or outer assignment), and the source variable is pinned against reassignment while a view is active.
 - **`plan2vala` lowering:** [tools/plan2vala/translator.vala](../tools/plan2vala/translator.vala) lowers `@(Type name = src[, off])` to `unowned` slices (for `T[]`) or `Type*` pointers with `.` -> `->` rewriting (for POD `struct`) for `valac`.
 
+### Extended `const` Support (`.plan` Only)
+When compiling `.plan` sources (`Parser.is_plan = true`), `planc` extends `const` beyond `.vala` scalars while preserving full `.vala` compatibility:
+- **`.rodata` `const` arrays & structs (namespace, `class`, `struct` scope):**
+  ```plan
+  struct Pair { public int a; public int b; }
+
+  const int[] TABLE = { 10, 20, 30, 40 }
+  const uint8[] BYTES = { 1, 2, 3 }
+  const string[] NAMES = { "uno", "dos" }
+  const Pair ORIGIN = Pair () { a = 7, b = 9 }
+  ```
+  `codegen.vala` materializes `const` arrays (with the 16-byte ABI header and immortal `refcount = 0`, using packed element widths for `uint8`/`int8`/`uint16`/`int16`/`uint32`/`int32`) and `const` structs directly in `.rodata` (loaded via `lea rax, [rip + disp32]`) with zero heap allocation and zero runtime initialization.
+- **Local `const` & `const var` (function scope):**
+  ```plan
+  const int limit = compute_limit ()
+  const var label = "ok"
+  ```
+  Local `const` declarations require an initializer and are tracked via `local_is_const` in `codegen.vala`.
+- **Compile-time immutability:** Reassigning a `const` local, taking a mutable address/`ref`/`out` (`gen_lvalue_addr`), or mutating elements/fields of any `const` array or `const` struct (`check_target_not_const`) is rejected as a semantic error.
+- **`plan2vala` lowering:** Top-level/member `const` arrays/structs/scalars are preserved as `const` for `valac`, while local `const` and `const var` strip the `const` keyword in stage-0 output.
+
+### Optional Semicolons & ASI Rules (`.plan` Only)
+In `.plan` files, trailing `;` may be omitted at the end of a line (`expect_semi`), with newline-aware Automatic Semicolon Insertion (ASI) rules in `parser.vala` (and aligned in `plan2vala`):
+- `return` and `yield` followed by a newline terminate as void `return;` / `yield;` instead of consuming the next line as an expression.
+- Outside parentheses/brackets (`paren_depth == 0`), a newline before `(`, `[`, `++`, `--`, `+`, `-`, or `*` does not merge the next line into the previous expression; fluent `.member` and `?.member` chaining continues across newlines.
+
+### Array Fill & Empty Literal Syntax (`.plan` Only / `.fill`)
+- **Fill-initialized allocation (`new T[n] (val)`):** Allocates an array of length `n` and initializes every element to `val` (supports packed integer widths and refcounted types):
+  ```plan
+  var dist = new uchar[32] (5)
+  var grid = new int[256] (-1)
+  ```
+- **In-place `.fill (val[, start, end])`:** Fills the entire array (`arr.fill (val)`) or the half-open slice `[start, end)` (`arr.fill (val, start, end)`) with bounds checking (`0 <= start <= end <= arr.length`) and `const` protection.
+- **Empty array literal (`new T[] {}`):** In `.plan` mode, `new T[] {}` is accepted as shorthand for `new T[0]`.
+
 ---
 
 ## 5. `c2plan` Integration (C -> Plan)

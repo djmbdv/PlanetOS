@@ -3118,6 +3118,8 @@ namespace Wm {
             }
         }
 
+        private const string[] CAL_DAY_LABELS = { "Mo", "Tu", "We", "Th", "Fr", "Sa", "Su" };
+
         // Month grid for the window's month (GLib.Date) plus the current
         // date/time in the configured zone (GLib.TimeZone + GLib.DateTime).
         private void draw_calendar (Context cr, Win w, int cx, int cy, int cw, int ch) {
@@ -3145,14 +3147,13 @@ namespace Wm {
             cr.set_source_rgb (0.600, 0.600, 0.615);
             TextHelper.draw_mono (cr, @"$(zone.get_identifier ()) $(zone.offset_string (now_s))", cx + 12, cy + 30, 13.0);
 
-            string[] labels = { "Mo", "Tu", "We", "Th", "Fr", "Sa", "Su" };
             int grid_x = cx + 12;
             int grid_y = cy + 56;
             int cell_w = (cw - 24) / 7;
             // Stratosphere Line (#26323F)
             cr.set_source_rgb (0.210, 0.210, 0.218);
             for (int i = 0; i < 7; i++)
-                TextHelper.draw_mono (cr, labels[i], grid_x + i * cell_w + 4, grid_y, 12.0);
+                TextHelper.draw_mono (cr, CAL_DAY_LABELS[i], grid_x + i * cell_w + 4, grid_y, 12.0);
 
             var first = Date.dmy (1, mon, year);
             int offset = ((int) first.get_weekday ()) - 1;

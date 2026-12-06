@@ -53,7 +53,10 @@ namespace GLib {
      */
     public class Uuid : Object {
         private static uint8[]? seed_state;
-        private static uint8[]? hex_lut;
+        private const uint8[] HEX_LUT = {
+            '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
+            '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'
+        };
 
         private static uint8[] ensure_seed () {
             var cur = seed_state;
@@ -69,21 +72,6 @@ namespace GLib {
             return st;
         }
 
-        private static uint8[] ensure_lut () {
-            var cur = hex_lut;
-            if (cur != null)
-                return cur;
-            var lut = new uint8[32];
-            string hex = "0123456789abcdef";
-            for (int i = 0; i < 16; i++) {
-                uint8 c = (uint8) hex[i];
-                lut[i] = c;
-                lut[i + 16] = c;
-            }
-            hex_lut = lut;
-            return lut;
-        }
-
         [NoAlloc]
         [AlwaysInline]
         private static bool is_hex_byte (uint8 c) {
@@ -95,7 +83,7 @@ namespace GLib {
          */
         public static string string_random () {
             var st = ensure_seed ();
-            var lut = ensure_lut ();
+            var lut = HEX_LUT;
             int sa = Sys.byte_arr_addr (st);
             uint64 step = 0xa0761d6478bd642fUL;
             uint64 s1 = (uint64) AtomicPointer.add (sa, (int) step) + step;

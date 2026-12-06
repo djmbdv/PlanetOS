@@ -453,6 +453,7 @@ namespace Planc {
                 int ps = program.structs.length;
                 int pc = program.classes.length;
                 var parser = new Parser.with_program (sources[i], program);
+                parser.is_plan = source_paths[i].has_suffix (".plan") || source_paths[i].has_suffix (".hlib");
                 parser.recover = error_recovery;
                 parser.parse_unit ();
                 for (int k = pf; k < program.functions.length; k++)

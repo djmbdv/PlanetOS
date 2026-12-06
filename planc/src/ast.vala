@@ -114,6 +114,10 @@ namespace Planc {
         public ValaType elem_type { get; set; }
         public string elem_type_name { get; set; default = ""; }
         public Expr length_expr { get; set; }
+        public Expr? fill_expr { get; set; default = null; }
+        public int fill_arr_slot { get; set; default = -1; }
+        public int fill_val_slot { get; set; default = -1; }
+        public int fill_idx_slot { get; set; default = -1; }
     }
 
     // `new T[rows, cols]`, lowered to a jagged array of rows. Each row is an
@@ -351,6 +355,7 @@ namespace Planc {
         public bool is_weak { get; set; default = false; }
         public bool is_unowned { get; set; default = false; }
         public bool stack_alloc { get; set; default = false; }
+        public bool is_const { get; set; default = false; }
         public string name { get; set; }
         public Expr? init { get; set; }     // null: zero/empty-initialized
     }
@@ -535,6 +540,7 @@ namespace Planc {
         public bool is_weak { get; set; default = false; }
         public bool is_unowned { get; set; default = false; }
         public bool stack_alloc { get; set; default = false; }
+        public bool is_const { get; set; default = false; }
         public string name { get; set; }
         public int line { get; set; }
         public int column { get; set; }
@@ -584,6 +590,7 @@ namespace Planc {
         public bool is_weak { get; set; default = false; }
         public bool is_unowned { get; set; default = false; }
         public bool stack_alloc { get; set; default = false; }
+        public bool is_const { get; set; default = false; }
         public string name { get; set; }
         public bool unmanaged { get; set; default = false; }
         public bool is_ref { get; set; default = false; }
@@ -784,10 +791,13 @@ namespace Planc {
         public bool is_weak { get; set; default = false; }
         public bool is_unowned { get; set; default = false; }
         public bool stack_alloc { get; set; default = false; }
+        public bool is_const { get; set; default = false; }
         public string name { get; set; }
         public string owner_type { get; set; default = ""; }
         public int64 int_value { get; set; }
         public string str_value { get; set; default = ""; }
+        public Expr? init_expr { get; set; default = null; }
+        public int rodata_offset { get; set; default = -1; }
         public int line { get; set; }
         public int column { get; set; }
     }

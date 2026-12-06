@@ -242,6 +242,7 @@ namespace Planc {
         private GenericArray<bool> local_borrow_dead;
         private GenericArray<int> local_view_len_slots;
         private GenericArray<bool> local_is_view;
+        private GenericArray<bool> local_is_const;
         private GenericArray<int> local_pinned;
         private const int BORROW_TEMP = -2;
         private GenericArray<string> cg_bce_arrs = new GenericArray<string> ();
@@ -390,6 +391,7 @@ namespace Planc {
             local_borrow_dead = new GenericArray<bool> ();
             local_view_len_slots = new GenericArray<int> ();
             local_is_view = new GenericArray<bool> ();
+            local_is_const = new GenericArray<bool> ();
             local_pinned = new GenericArray<int> ();
             break_labels = new GenericArray<Label> ();
             continue_labels = new GenericArray<Label> ();
@@ -3391,6 +3393,7 @@ namespace Planc {
             local_borrow_dead = new GenericArray<bool> ();
             local_view_len_slots = new GenericArray<int> ();
             local_is_view = new GenericArray<bool> ();
+            local_is_const = new GenericArray<bool> ();
             local_pinned = new GenericArray<int> ();
             local_unmanaged = new GenericArray<bool> ();
             local_by_ref = new GenericArray<bool> ();
@@ -4237,6 +4240,7 @@ namespace Planc {
             local_borrow_dead.add (false);
             local_view_len_slots.add (-1);
             local_is_view.add (false);
+            local_is_const.add (false);
             local_pinned.add (0);
         }
 
@@ -5073,7 +5077,11 @@ namespace Planc {
             else if (e is ClassNewExpr) {
                 foreach (var a in ((ClassNewExpr) e).args)
                     collect_unbound_names_expr (a, bound, out_names);
-            } else if (e is ArrayNewExpr) { collect_unbound_names_expr (((ArrayNewExpr) e).length_expr, bound, out_names); }
+            } else if (e is ArrayNewExpr) {
+                var an_u = (ArrayNewExpr) e;
+                collect_unbound_names_expr (an_u.length_expr, bound, out_names);
+                if (an_u.fill_expr != null) collect_unbound_names_expr (an_u.fill_expr, bound, out_names);
+            }
             else if (e is ArrayNew2Expr) {
                 var an2 = (ArrayNew2Expr) e;
                 collect_unbound_names_expr (an2.dim0, bound, out_names);
@@ -5276,7 +5284,11 @@ namespace Planc {
             else if (e is ClassNewExpr) {
                 foreach (var a in ((ClassNewExpr) e).args)
                     collect_lambda_caps_expr (a, caps);
-            } else if (e is ArrayNewExpr) { collect_lambda_caps_expr (((ArrayNewExpr) e).length_expr, caps); }
+            } else if (e is ArrayNewExpr) {
+                var an_c = (ArrayNewExpr) e;
+                collect_lambda_caps_expr (an_c.length_expr, caps);
+                if (an_c.fill_expr != null) collect_lambda_caps_expr (an_c.fill_expr, caps);
+            }
             else if (e is ArrayLiteralExpr) {
                 foreach (var el in ((ArrayLiteralExpr) e).elements)
                     collect_lambda_caps_expr (el, caps);
@@ -5922,6 +5934,233 @@ namespace Planc {
             return false;
         }
 
+        private bool eval_const_slot (Expr? e, ValaType expected_t, string expected_tn,
+                                      out uint64 bits, out int str_off, out bool is_str) throws SemanticError {
+            bits = 0;
+            str_off = -1;
+            is_str = false;
+            if (e == null) return false;
+            if (e is TypeCheckExpr && ((TypeCheckExpr) e).op == "cast")
+                return eval_const_slot (((TypeCheckExpr) e).operand, expected_t, expected_tn, out bits, out str_off, out is_str);
+            if (expected_t == ValaType.STRING) {
+                if (e is StringLiteral) {
+                    str_off = emitter.add_string (((StringLiteral) e).value);
+                    is_str = true;
+                    return true;
+                }
+                if (e is VarRef) {
+                    unowned var vr = (VarRef) e;
+                    unowned ConstDecl? cd = (current_class != null) ? program.find_const (current_class.name, vr.name) : null;
+                    if (cd == null && current_struct != null) cd = program.find_const (current_struct.name, vr.name);
+                    if (cd == null) cd = program.find_const ("", vr.name);
+                    if (cd != null && cd.const_type == ValaType.STRING) {
+                        str_off = emitter.add_string (cd.str_value);
+                        is_str = true;
+                        return true;
+                    }
+                }
+                return false;
+            }
+            if (expected_t == ValaType.BOOL) {
+                if (e is BoolLiteral) {
+                    bits = ((BoolLiteral) e).value ? 1 : 0;
+                    return true;
+                }
+                return false;
+            }
+            if (expected_t == ValaType.FLOAT || expected_t == ValaType.DOUBLE) {
+                if (e is FloatLiteral) {
+                    bits = ((FloatLiteral) e).bits;
+                    return true;
+                }
+                if (e is UnaryExpr && ((UnaryExpr) e).op == "-") {
+                    var u = (UnaryExpr) e;
+                    if (u.operand is FloatLiteral) {
+                        uint64 b = ((FloatLiteral) u.operand).bits;
+                        bits = (expected_t == ValaType.FLOAT) ? (b ^ (uint64) 0x80000000) : (b ^ 0x8000000000000000);
+                        return true;
+                    }
+                }
+                return false;
+            }
+            int64 iv = 0;
+            if (eval_const_int_expr (e, out iv)) {
+                bits = (uint64) iv;
+                return true;
+            }
+            if (e is VarRef) {
+                unowned var vr = (VarRef) e;
+                unowned ConstDecl? cd = (current_class != null) ? program.find_const (current_class.name, vr.name) : null;
+                if (cd == null && current_struct != null) cd = program.find_const (current_struct.name, vr.name);
+                if (cd == null) cd = program.find_const ("", vr.name);
+                if (cd != null && (cd.const_type == ValaType.INT || cd.const_type == ValaType.ENUM || cd.const_type == ValaType.BOOL)) {
+                    bits = (uint64) cd.int_value;
+                    return true;
+                }
+            }
+            if (e is MemberAccessExpr) {
+                var ma = (MemberAccessExpr) e;
+                if (ma.target is VarRef) {
+                    string owner = ((VarRef) ma.target).name;
+                    unowned ConstDecl? cd = program.find_const (owner, ma.member);
+                    if (cd != null && (cd.const_type == ValaType.INT || cd.const_type == ValaType.ENUM || cd.const_type == ValaType.BOOL)) {
+                        bits = (uint64) cd.int_value;
+                        return true;
+                    }
+                    unowned var ed = program.find_enum (owner);
+                    if (ed != null) {
+                        unowned var mem = ed.find_member (ma.member);
+                        if (mem != null) {
+                            bits = (uint64) mem.value;
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
+        private void emit_const_array_rodata (ConstDecl cd) throws SemanticError {
+            if (cd.rodata_offset >= 0)
+                return;
+            if (!(cd.init_expr is ArrayLiteralExpr))
+                throw new SemanticError.TYPE_MISMATCH (
+                    @"const array '$(cd.name)' initializer must be an array literal '{ ... }' at $(cd.line):$(cd.column)");
+            var arr = (ArrayLiteralExpr) cd.init_expr;
+            ValaType et = ValaType.INT;
+            string etn = "";
+            parse_array_elem (cd.type_name, out et, out etn);
+            int n = arr.elements.length;
+            var slots = new uint64[n];
+            var str_offs = new int[n];
+            var is_str = new bool[n];
+            for (int i = 0; i < n; i++) {
+                uint64 b = 0;
+                int so = -1;
+                bool s = false;
+                if (!eval_const_slot (arr.elements[i], et, etn, out b, out so, out s))
+                    throw new SemanticError.TYPE_MISMATCH (
+                        @"const array '$(cd.name)' element $i must be a compile-time constant at $(arr.elements[i].line):$(arr.elements[i].column)");
+                slots[i] = b;
+                str_offs[i] = so;
+                is_str[i] = s;
+            }
+            int lit_kind = (et == ValaType.INT) ? packed_kind (etn) : ElemLayout.SLOT;
+            cd.rodata_offset = emitter.align_rodata_8 ();
+            emitter.data.u32le (0);
+            emitter.data.u32le (0);
+            emitter.data.u64le ((uint64) n);
+            for (int i = 0; i < n; i++) {
+                if (is_str[i]) {
+                    emitter.add_rodata_rodata_ptr (str_offs[i]);
+                } else if (lit_kind == ElemLayout.U8 || lit_kind == ElemLayout.I8) {
+                    emitter.data.u8 ((uint8) (slots[i] & 0xFF));
+                } else if (lit_kind == ElemLayout.U16 || lit_kind == ElemLayout.I16) {
+                    emitter.data.u16le ((uint16) (slots[i] & 0xFFFF));
+                } else if (lit_kind == ElemLayout.U32 || lit_kind == ElemLayout.I32) {
+                    emitter.data.u32le ((uint32) (slots[i] & 0xFFFFFFFF));
+                } else {
+                    emitter.data.u64le (slots[i]);
+                }
+            }
+        }
+
+        private void emit_const_struct_rodata (ConstDecl cd) throws SemanticError {
+            if (cd.rodata_offset >= 0)
+                return;
+            if (!(cd.init_expr is StructLiteral))
+                throw new SemanticError.TYPE_MISMATCH (
+                    @"const struct '$(cd.name)' initializer must be a struct literal at $(cd.line):$(cd.column)");
+            var sl = (StructLiteral) cd.init_expr;
+            if (sl.struct_name != cd.type_name)
+                throw new SemanticError.TYPE_MISMATCH (
+                    @"cannot initialize const $(cd.type_name) '$(cd.name)' with $(sl.struct_name) at $(cd.line):$(cd.column)");
+            unowned var sd = program.find_struct (cd.type_name);
+            if (sd == null)
+                throw new SemanticError.TYPE_MISMATCH (
+                    @"unknown struct '$(cd.type_name)' at $(cd.line):$(cd.column)");
+            int nf = sd.fields.length;
+            var slots = new uint64[nf];
+            var str_offs = new int[nf];
+            var is_str = new bool[nf];
+            for (int fi = 0; fi < sl.field_names.length; fi++) {
+                string fname = sl.field_names[fi];
+                int target_slot = -1;
+                ValaType ft = ValaType.INT;
+                string ftn = "";
+                for (int k = 0; k < nf; k++) {
+                    if (sd.fields[k].name == fname) {
+                        target_slot = k;
+                        ft = sd.fields[k].field_type;
+                        ftn = sd.fields[k].type_name;
+                        break;
+                    }
+                }
+                if (target_slot < 0)
+                    throw new SemanticError.UNKNOWN_MEMBER (
+                        @"struct '$(sd.name)' has no field '$fname' at $(sl.line):$(sl.column)");
+                uint64 b = 0;
+                int so = -1;
+                bool s = false;
+                if (!eval_const_slot (sl.field_values[fi], ft, ftn, out b, out so, out s))
+                    throw new SemanticError.TYPE_MISMATCH (
+                        @"const struct '$(cd.name)' field '$fname' must be a compile-time constant at $(sl.field_values[fi].line):$(sl.field_values[fi].column)");
+                slots[target_slot] = b;
+                str_offs[target_slot] = so;
+                is_str[target_slot] = s;
+            }
+            cd.rodata_offset = emitter.align_rodata_8 ();
+            for (int k = 0; k < nf; k++) {
+                if (is_str[k])
+                    emitter.add_rodata_rodata_ptr (str_offs[k]);
+                else
+                    emitter.add_rodata_u64 (slots[k]);
+            }
+        }
+
+        private void emit_const_decl (ConstDecl cd) throws SemanticError {
+            if (cd.const_type == ValaType.STRING) {
+                emitter.lea_rax_rip (emitter.add_string (cd.str_value));
+            } else if (cd.const_type == ValaType.ARRAY) {
+                emit_const_array_rodata (cd);
+                emitter.lea_rax_rip (cd.rodata_offset);
+            } else if (cd.const_type == ValaType.STRUCT) {
+                emit_const_struct_rodata (cd);
+                emitter.lea_rax_rip (cd.rodata_offset);
+            } else {
+                emitter.mov_rax_imm (cd.int_value);
+                if (is_fp_type (cd.const_type))
+                    emitter.movq_xmm_rax (0);
+            }
+        }
+
+        private void check_target_not_const (Expr target, int line, int col) throws SemanticError {
+            if (target is VarRef) {
+                var vr = (VarRef) target;
+                int idx = lookup (vr.name);
+                if (idx >= 0) {
+                    if (local_is_const[idx])
+                        throw new SemanticError.TYPE_MISMATCH (
+                            @"cannot mutate const variable '$(vr.name)' at $line:$col");
+                    return;
+                }
+                if (program.find_const ("", vr.name) != null
+                    || (current_class != null && program.find_const (current_class.name, vr.name) != null)
+                    || (current_struct != null && program.find_const (current_struct.name, vr.name) != null)) {
+                    throw new SemanticError.TYPE_MISMATCH (
+                        @"cannot mutate const '$(vr.name)' at $line:$col");
+                }
+            } else if (target is MemberAccessExpr) {
+                var ma = (MemberAccessExpr) target;
+                if (ma.target is VarRef) {
+                    var owner = ((VarRef) ma.target).name;
+                    if (program.find_const (owner, ma.member) != null)
+                        throw new SemanticError.TYPE_MISMATCH (
+                            @"cannot mutate const '$owner.$(ma.member)' at $line:$col");
+                }
+            }
+        }
+
         private static int stack_array_slots (ArrayNewExpr an, int64 len) {
             bool byte_arr = (an.elem_type == ValaType.INT)
                 && (an.elem_type_name == "uint8" || an.elem_type_name == "int8");
@@ -5933,6 +6172,8 @@ namespace Planc {
                 return false;
             if (d.init is ArrayNewExpr) {
                 var an = (ArrayNewExpr) d.init;
+                if (an.fill_expr != null)
+                    return false;
                 int64 len = 0;
                 if (!eval_const_int_expr (an.length_expr, out len))
                     return false;
@@ -6849,7 +7090,14 @@ namespace Planc {
                     struct_temps += type_slots (ValaType.STRUCT, strip_null (itn_s));
                 }
             } else if (e is ArrayNewExpr) {
-                prepare_expr (((ArrayNewExpr) e).length_expr, ref struct_temps, ref ref_temps);
+                var an_p = (ArrayNewExpr) e;
+                prepare_expr (an_p.length_expr, ref struct_temps, ref ref_temps);
+                if (an_p.fill_expr != null) {
+                    prepare_expr (an_p.fill_expr, ref struct_temps, ref ref_temps);
+                    an_p.fill_arr_slot = next_var_slot++;
+                    an_p.fill_val_slot = next_var_slot++;
+                    an_p.fill_idx_slot = next_var_slot++;
+                }
             } else if (e is ArrayNew2Expr) {
                 var an2 = (ArrayNew2Expr) e;
                 prepare_expr (an2.dim0, ref struct_temps, ref ref_temps);
@@ -6982,6 +7230,12 @@ namespace Planc {
                         mc.bi_slot5 = next_var_slot++; // copy count
                         mc.bi_slot6 = next_var_slot++; // index
                         mc.bi_slot7 = next_var_slot++; // element
+                    } else if (bi_kind == "arr_fill") {
+                        mc.bi_slot1 = next_var_slot++; // array header
+                        mc.bi_slot2 = next_var_slot++; // start
+                        mc.bi_slot3 = next_var_slot++; // end
+                        mc.bi_slot4 = next_var_slot++; // index
+                        mc.bi_slot5 = next_var_slot++; // value
                     } else if (bi_kind == "arr_move") {
                         mc.bi_slot1 = next_var_slot++; // array header
                         mc.bi_slot2 = next_var_slot++; // src
@@ -9215,6 +9469,11 @@ namespace Planc {
                     ret_t = ValaType.VOID;
                     return true;
                 }
+                if (mc.method_name == "fill") {
+                    kind = "arr_fill";
+                    ret_t = ValaType.VOID;
+                    return true;
+                }
             }
             if (tt == ValaType.CLASS && tt_name == "Mutex") {
                 if (mc.method_name == "lock") {
@@ -10534,6 +10793,40 @@ namespace Planc {
                 if (!is_int_like (at))
                     throw new SemanticError.TYPE_MISMATCH (
                         @"argument 1 of 'resize' expects integer, got $(type_label (at, an)) at $(mc.args[0].line):$(mc.args[0].column)");
+                return;
+            }
+            if (kind == "arr_fill") {
+                if (mc.target == null)
+                    throw new SemanticError.TYPE_MISMATCH (
+                        @"'fill()' requires an array receiver at $(mc.line):$(mc.column)");
+                if (mc.args.length != 1 && mc.args.length != 3)
+                    throw new SemanticError.WRONG_ARG_COUNT (
+                        @"fill expects 1 or 3 argument(s), got $(mc.args.length) at $(mc.line):$(mc.column)");
+                check_target_not_const ((!) mc.target, mc.line, mc.column);
+                string ttn = "";
+                expr_type_full (mc.target, out ttn);
+                ValaType et = ValaType.INT;
+                string etn = "";
+                parse_array_elem (ttn, out et, out etn);
+                if (is_struct_elem (et, etn))
+                    throw new SemanticError.TYPE_MISMATCH (
+                        @"fill is not supported on arrays of struct '$(etn)' at $(mc.line):$(mc.column)");
+                if (et == ValaType.INT)
+                    coerce_byte_array_literal (mc.args[0], et, etn);
+                string vn = "";
+                var vt = expr_type_full (mc.args[0], out vn);
+                if (!type_compatible (et, etn, vt, vn))
+                    throw new SemanticError.TYPE_MISMATCH (
+                        @"cannot fill $(type_label (et, etn))[] with $(type_label (vt, vn)) at $(mc.args[0].line):$(mc.args[0].column)");
+                if (mc.args.length == 3) {
+                    for (int ai = 1; ai <= 2; ai++) {
+                        string an = "";
+                        var at = expr_type_full (mc.args[ai], out an);
+                        if (!is_int_like (at))
+                            throw new SemanticError.TYPE_MISMATCH (
+                                @"argument $(ai + 1) of 'fill' expects integer, got $(type_label (at, an)) at $(mc.args[ai].line):$(mc.args[ai].column)");
+                    }
+                }
                 return;
             }
             if (kind == "arr_move") {
@@ -12765,6 +13058,9 @@ namespace Planc {
                 var vr = (VarRef) e;
                 var idx = lookup (vr.name);
                 if (idx >= 0) {
+                    if (local_is_const[idx])
+                        throw new SemanticError.TYPE_MISMATCH (
+                            @"cannot mutate or take mutable address of const variable '$(vr.name)' at $(e.line):$(e.column)");
                     ltype = local_types[idx];
                     ltname = is_non_null_narrowed (vr.name)
                         ? strip_null (local_type_names[idx])
@@ -13578,6 +13874,7 @@ namespace Planc {
                     for (int ci = 0; ci < cn_s.args.length; ci++)
                         cleanup_expr_temps (cn_s.args[ci]);
                     push_local (d.name, vtype, vtname, slot, true, false, d.is_weak);
+                    if (d.is_const) local_is_const[local_is_const.length - 1] = true;
                 } else if (d.stack_alloc && d.init is ArrayNewExpr) {
                     var an_s = (ArrayNewExpr) d.init;
                     int64 len_s = 0;
@@ -13595,6 +13892,7 @@ namespace Planc {
                     emitter.lea_rax_rbp_disp (base_disp);
                     emitter.store_local (slot);
                     push_local (d.name, vtype, vtname, slot, true, false, d.is_weak);
+                    if (d.is_const) local_is_const[local_is_const.length - 1] = true;
                 } else if (vtype == ValaType.STRUCT) {
                     var base_disp = struct_base_disp (slot, nslots);
                     unowned var sd = program.find_struct (vtname);
@@ -13683,6 +13981,11 @@ namespace Planc {
                 }
                 if (!d.stack_alloc && !is_boxed_var)
                     push_local (d.name, vtype, vtname, slot, d.is_unowned, false, d.is_weak);
+                if (d.is_const) {
+                    int c_idx = lookup (d.name);
+                    if (c_idx >= 0)
+                        local_is_const[c_idx] = true;
+                }
                 if (d.init is MemberAccessExpr) {
                     var ma_l = (MemberAccessExpr) d.init;
                     if (ma_l.member == "length" && ma_l.target is VarRef) {
@@ -13701,6 +14004,9 @@ namespace Planc {
                 var a = (AssignStatement) s;
                 var idx = lookup (a.name);
                 reject_if_view_escape (a.value, a.line, a.column);
+                if (idx >= 0 && local_is_const[idx])
+                    throw new SemanticError.TYPE_MISMATCH (
+                        @"cannot reassign const variable '$(a.name)' at $(a.line):$(a.column)");
                 if (idx >= 0 && local_is_view[idx])
                     throw new SemanticError.TYPE_MISMATCH (
                         @"cannot reassign '@' view '$(a.name)' at $(a.line):$(a.column)");
@@ -13911,6 +14217,7 @@ namespace Planc {
                 }
             } else if (s is FieldAssignStatement) {
                 var fa = (FieldAssignStatement) s;
+                check_target_not_const (fa.target, fa.line, fa.column);
                 reject_if_view_escape (fa.value, fa.line, fa.column);
                 check_borrow_escape (fa.value, fa.line, fa.column, @"field '$(fa.field_name)'");
                 if (fa.target is VarRef) {
@@ -14149,6 +14456,7 @@ namespace Planc {
                 cleanup_expr_temps (da.value);
             } else if (s is IndexAssignStatement) {
                 var ia = (IndexAssignStatement) s;
+                check_target_not_const (ia.target, ia.line, ia.column);
                 string tt_name = "";
                 var tt = expr_type_full (ia.target, out tt_name);
                 if (tt == ValaType.STRING)
@@ -16428,6 +16736,72 @@ namespace Planc {
                 emitter.store_rax_8_rcx ();
                 if (an.elem_type == ValaType.STRING && !is_nullable_type (an.elem_type, an.elem_type_name))
                     emitter.emit_fill_empty_strings (emitter.add_string (""));
+                if (an.fill_expr != null) {
+                    if (is_struct_elem (an.elem_type, an.elem_type_name))
+                        throw new SemanticError.TYPE_MISMATCH (
+                            @"fill initializer is not supported on arrays of struct '$(an.elem_type_name)' at $(an.line):$(an.column)");
+                    emitter.store_local (an.fill_arr_slot);
+                    if (an.elem_type == ValaType.INT)
+                        coerce_byte_array_literal (an.fill_expr, an.elem_type, an.elem_type_name);
+                    string fvn = "";
+                    var fvt = expr_type_full (an.fill_expr, out fvn);
+                    if (!type_compatible (an.elem_type, an.elem_type_name, fvt, fvn))
+                        throw new SemanticError.TYPE_MISMATCH (
+                            @"cannot fill $(type_label (an.elem_type, an.elem_type_name))[] with $(type_label (fvt, fvn)) at $(an.fill_expr.line):$(an.fill_expr.column)");
+                    gen_expr (an.fill_expr);
+                    if (is_fp_type (an.elem_type)) {
+                        emit_fp_coerce (fvt, an.elem_type);
+                        emitter.movq_rax_xmm (0);
+                    } else if (an.elem_type == ValaType.INT) {
+                        emit_int_narrow (an.elem_type_name);
+                    }
+                    emitter.store_local (an.fill_val_slot);
+                    cleanup_expr_temps (an.fill_expr);
+                    int f_kind = (an.elem_type == ValaType.INT) ? packed_kind (an.elem_type_name) : ElemLayout.SLOT;
+                    emitter.zero_local (an.fill_idx_slot);
+                    var l_f_loop = emitter.new_label ();
+                    var l_f_done = emitter.new_label ();
+                    emitter.bind (l_f_loop);
+                    emitter.load_local (an.fill_arr_slot);
+                    emitter.load_rax_disp (8);
+                    emitter.mov_rcx_rax ();
+                    emitter.load_local (an.fill_idx_slot);
+                    emitter.cmp_rax_rcx ();
+                    emitter.branch (BranchKind.JGE, l_f_done);
+                    if (elem_ref && program_uses_heap) {
+                        emitter.load_local (an.fill_val_slot);
+                        emitter.test_rax_rax ();
+                        var l_no_ref = emitter.new_label ();
+                        emitter.branch (BranchKind.JE, l_no_ref);
+                        emitter.mov_rdi_rax ();
+                        call_aligned ("__planc_ref");
+                        emitter.bind (l_no_ref);
+                    }
+                    emitter.load_local (an.fill_arr_slot);
+                    emitter.load_local_to_rcx (an.fill_idx_slot);
+                    int f_stride = packed_stride (f_kind);
+                    if (f_stride == 8) emitter.shl_rcx_imm (3);
+                    else if (f_stride == 4) emitter.shl_rcx_imm (2);
+                    else if (f_stride == 2) emitter.shl_rcx_imm (1);
+                    emitter.add_rax_rcx ();
+                    emitter.add_rax_imm (16);
+                    emitter.mov_rcx_rax ();
+                    emitter.load_local (an.fill_val_slot);
+                    if (f_kind == ElemLayout.U8 || f_kind == ElemLayout.I8)
+                        emitter.store_rcx_disp_byte_al (0);
+                    else if (f_kind == ElemLayout.U16 || f_kind == ElemLayout.I16)
+                        emitter.store_rcx_disp_word_ax (0);
+                    else if (f_kind == ElemLayout.U32 || f_kind == ElemLayout.I32)
+                        emitter.store_rcx_disp_dword_eax (0);
+                    else
+                        emitter.store_rcx_disp_rax (0);
+                    emitter.load_local (an.fill_idx_slot);
+                    emitter.add_rax_imm (1);
+                    emitter.store_local (an.fill_idx_slot);
+                    emitter.branch (BranchKind.JMP, l_f_loop);
+                    emitter.bind (l_f_done);
+                    emitter.load_local (an.fill_arr_slot);
+                }
                 if (e.ref_temp_slot >= 0)
                     emitter.store_local (e.ref_temp_slot);
             } else if (e is ArrayNew2Expr) {
@@ -16599,13 +16973,7 @@ namespace Planc {
                         }
                         unowned var cd_const = program.find_const (vr.name, m.member);
                         if (cd_const != null) {
-                            if (cd_const.const_type == ValaType.STRING) {
-                                emitter.lea_rax_rip (emitter.add_string (cd_const.str_value));
-                            } else {
-                                emitter.mov_rax_imm (cd_const.int_value);
-                                if (is_fp_type (cd_const.const_type))
-                                    emitter.movq_xmm_rax (0);
-                            }
+                            emit_const_decl (cd_const);
                             return;
                         }
                         unowned var err_d = program.find_error_domain (vr.name);
@@ -17369,13 +17737,7 @@ namespace Planc {
                     } else if (current_class != null) {
                         unowned var c_const = program.find_const (current_class.name, v.name);
                         if (c_const != null) {
-                            if (c_const.const_type == ValaType.STRING) {
-                                emitter.lea_rax_rip (emitter.add_string (c_const.str_value));
-                            } else {
-                                emitter.mov_rax_imm (c_const.int_value);
-                                if (is_fp_type (c_const.const_type))
-                                    emitter.movq_xmm_rax (0);
-                            }
+                            emit_const_decl (c_const);
                             return;
                         }
                         if (!current.is_static) {
@@ -17401,13 +17763,7 @@ namespace Planc {
                         }
                         unowned var gc1 = program.find_const ("", v.name);
                         if (gc1 != null) {
-                            if (gc1.const_type == ValaType.STRING) {
-                                emitter.lea_rax_rip (emitter.add_string (gc1.str_value));
-                            } else {
-                                emitter.mov_rax_imm (gc1.int_value);
-                                if (is_fp_type (gc1.const_type))
-                                    emitter.movq_xmm_rax (0);
-                            }
+                            emit_const_decl (gc1);
                             return;
                         }
                         throw new SemanticError.UNKNOWN_VARIABLE (
@@ -17415,13 +17771,7 @@ namespace Planc {
                     } else if (current_struct != null) {
                         unowned var s_const = program.find_const (current_struct.name, v.name);
                         if (s_const != null) {
-                            if (s_const.const_type == ValaType.STRING) {
-                                emitter.lea_rax_rip (emitter.add_string (s_const.str_value));
-                            } else {
-                                emitter.mov_rax_imm (s_const.int_value);
-                                if (is_fp_type (s_const.const_type))
-                                    emitter.movq_xmm_rax (0);
-                            }
+                            emit_const_decl (s_const);
                             return;
                         }
                         if (!current.is_static) {
@@ -17446,13 +17796,7 @@ namespace Planc {
                         }
                         unowned var gc2 = program.find_const ("", v.name);
                         if (gc2 != null) {
-                            if (gc2.const_type == ValaType.STRING) {
-                                emitter.lea_rax_rip (emitter.add_string (gc2.str_value));
-                            } else {
-                                emitter.mov_rax_imm (gc2.int_value);
-                                if (is_fp_type (gc2.const_type))
-                                    emitter.movq_xmm_rax (0);
-                            }
+                            emit_const_decl (gc2);
                             return;
                         }
                         throw new SemanticError.UNKNOWN_VARIABLE (
@@ -17460,13 +17804,7 @@ namespace Planc {
                     } else if (current_enum != null) {
                         unowned var e_const = program.find_const (current_enum.name, v.name);
                         if (e_const != null) {
-                            if (e_const.const_type == ValaType.STRING) {
-                                emitter.lea_rax_rip (emitter.add_string (e_const.str_value));
-                            } else {
-                                emitter.mov_rax_imm (e_const.int_value);
-                                if (is_fp_type (e_const.const_type))
-                                    emitter.movq_xmm_rax (0);
-                            }
+                            emit_const_decl (e_const);
                             return;
                         }
                         unowned var em = current_enum.find_member (v.name);
@@ -17476,13 +17814,7 @@ namespace Planc {
                         }
                         unowned var gc3 = program.find_const ("", v.name);
                         if (gc3 != null) {
-                            if (gc3.const_type == ValaType.STRING) {
-                                emitter.lea_rax_rip (emitter.add_string (gc3.str_value));
-                            } else {
-                                emitter.mov_rax_imm (gc3.int_value);
-                                if (is_fp_type (gc3.const_type))
-                                    emitter.movq_xmm_rax (0);
-                            }
+                            emit_const_decl (gc3);
                             return;
                         }
                         throw new SemanticError.UNKNOWN_VARIABLE (
@@ -17490,13 +17822,7 @@ namespace Planc {
                     } else {
                         unowned var g_const = program.find_const ("", v.name);
                         if (g_const != null) {
-                            if (g_const.const_type == ValaType.STRING) {
-                                emitter.lea_rax_rip (emitter.add_string (g_const.str_value));
-                            } else {
-                                emitter.mov_rax_imm (g_const.int_value);
-                                if (is_fp_type (g_const.const_type))
-                                    emitter.movq_xmm_rax (0);
-                            }
+                            emit_const_decl (g_const);
                             return;
                         }
                         throw new SemanticError.UNKNOWN_VARIABLE (
@@ -18200,6 +18526,110 @@ namespace Planc {
             emitter.xor_eax ();
         }
 
+        private void gen_arr_fill (MethodCallExpr mc) throws SemanticError {
+            string ttn = "";
+            var tt = expr_type_full ((!) mc.target, out ttn);
+            gen_expr ((!) mc.target);
+            emit_null_check_if_nullable (tt, ttn);
+            emitter.store_local (mc.bi_slot1);
+            int elem_kind = packed_kind (ttn);
+            ValaType et = ValaType.INT;
+            string etn = "";
+            parse_array_elem (ttn, out et, out etn);
+            bool elem_ref = is_ref_type (et);
+            if (mc.args.length == 3) {
+                need_bounds_panic = true;
+                for (int ai = 1; ai <= 2; ai++) {
+                    string an = "";
+                    var at = expr_type_full (mc.args[ai], out an);
+                    gen_expr (mc.args[ai]);
+                    if (at == ValaType.INT) emit_int_narrow (an);
+                    emitter.test_rax_rax ();
+                    emitter.branch (BranchKind.JL, bounds_panic_label);
+                    emitter.store_local (ai == 1 ? mc.bi_slot2 : mc.bi_slot3);
+                }
+                emitter.load_local (mc.bi_slot3);
+                emitter.load_local_to_rcx (mc.bi_slot2);
+                emitter.cmp_rax_rcx ();
+                emitter.branch (BranchKind.JL, bounds_panic_label);
+                emitter.load_local (mc.bi_slot1);
+                emitter.load_rax_disp (8);
+                emitter.load_local_to_rcx (mc.bi_slot3);
+                emitter.cmp_rax_rcx ();
+                emitter.branch (BranchKind.JB, bounds_panic_label);
+            } else {
+                emitter.zero_local (mc.bi_slot2);
+                emitter.load_local (mc.bi_slot1);
+                emitter.load_rax_disp (8);
+                emitter.store_local (mc.bi_slot3);
+            }
+            if (et == ValaType.INT)
+                coerce_byte_array_literal (mc.args[0], et, etn);
+            string vn = "";
+            var vt = expr_type_full (mc.args[0], out vn);
+            gen_expr (mc.args[0]);
+            if (is_fp_type (et)) {
+                emit_fp_coerce (vt, et);
+                emitter.movq_xmm_rax (0);
+            } else if (et == ValaType.INT) {
+                emit_int_narrow (etn);
+            }
+            emitter.store_local (mc.bi_slot5);
+            cleanup_expr_temps (mc.args[0]);
+            emitter.load_local (mc.bi_slot2);
+            emitter.store_local (mc.bi_slot4);
+            var l_loop = emitter.new_label ();
+            var l_done = emitter.new_label ();
+            emitter.bind (l_loop);
+            emitter.load_local (mc.bi_slot4);
+            emitter.load_local_to_rcx (mc.bi_slot3);
+            emitter.cmp_rax_rcx ();
+            emitter.branch (BranchKind.JGE, l_done);
+            if (elem_ref && program_uses_heap) {
+                emitter.load_local (mc.bi_slot1);
+                emitter.load_local_to_rcx (mc.bi_slot4);
+                emitter.shl_rcx_imm (3);
+                emitter.add_rax_rcx ();
+                emitter.load_rax_disp (16);
+                emitter.test_rax_rax ();
+                var l_no_unref = emitter.new_label ();
+                emitter.branch (BranchKind.JE, l_no_unref);
+                emitter.mov_rdi_rax ();
+                call_aligned ("__planc_unref");
+                emitter.bind (l_no_unref);
+                emitter.load_local (mc.bi_slot5);
+                emitter.test_rax_rax ();
+                var l_no_ref = emitter.new_label ();
+                emitter.branch (BranchKind.JE, l_no_ref);
+                emitter.mov_rdi_rax ();
+                call_aligned ("__planc_ref");
+                emitter.bind (l_no_ref);
+            }
+            emitter.load_local (mc.bi_slot1);
+            emitter.load_local_to_rcx (mc.bi_slot4);
+            int stride = packed_stride (elem_kind);
+            if (stride == 8) emitter.shl_rcx_imm (3);
+            else if (stride == 4) emitter.shl_rcx_imm (2);
+            else if (stride == 2) emitter.shl_rcx_imm (1);
+            emitter.add_rax_rcx ();
+            emitter.add_rax_imm (16);
+            emitter.mov_rcx_rax ();
+            emitter.load_local (mc.bi_slot5);
+            if (elem_kind == ElemLayout.U8 || elem_kind == ElemLayout.I8)
+                emitter.store_rcx_disp_byte_al (0);
+            else if (elem_kind == ElemLayout.U16 || elem_kind == ElemLayout.I16)
+                emitter.store_rcx_disp_word_ax (0);
+            else if (elem_kind == ElemLayout.U32 || elem_kind == ElemLayout.I32)
+                emitter.store_rcx_disp_dword_eax (0);
+            else
+                emitter.store_rcx_disp_rax (0);
+            emitter.load_local (mc.bi_slot4);
+            emitter.add_rax_imm (1);
+            emitter.store_local (mc.bi_slot4);
+            emitter.branch (BranchKind.JMP, l_loop);
+            emitter.bind (l_done);
+        }
+
         private void gen_arr_move (MethodCallExpr mc) throws SemanticError {
             string ttn = "";
             var tt = expr_type_full ((!) mc.target, out ttn);
@@ -18452,6 +18882,10 @@ namespace Planc {
         private void gen_builtin_method_call (MethodCallExpr mc, string kind) throws SemanticError {
             if (kind == "arr_resize") {
                 gen_arr_resize (mc);
+                return;
+            }
+            if (kind == "arr_fill") {
+                gen_arr_fill (mc);
                 return;
             }
             if (kind == "arr_move") {

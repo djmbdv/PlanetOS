@@ -48,6 +48,7 @@ namespace Planc {
 
     public sealed class Parser : Object {
 
+        public bool is_plan { get; set; default = false; }
         private Lexer lexer;
         private Token current;
         private Program program;
@@ -703,6 +704,7 @@ namespace Planc {
         }
 
         private int brace_depth = 0;
+        private int paren_depth = 0;
         private bool have_current = false;
         private int last_token_line = 1;
 
@@ -713,6 +715,10 @@ namespace Planc {
                     brace_depth++;
                 else if (current.kind == TokenKind.RBRACE && brace_depth > 0)
                     brace_depth--;
+                else if (current.kind == TokenKind.LPAREN || current.kind == TokenKind.LBRACKET)
+                    paren_depth++;
+                else if ((current.kind == TokenKind.RPAREN || current.kind == TokenKind.RBRACKET) && paren_depth > 0)
+                    paren_depth--;
             }
             current = lexer.next ();
             have_current = true;
@@ -723,6 +729,14 @@ namespace Planc {
                 throw new ParseError.UNEXPECTED_TOKEN (
                     @"expected $what at $(current.line):$(current.column)");
             advance ();
+        }
+
+        private bool newline_before_current () {
+            return is_plan && current.line > last_token_line;
+        }
+
+        private bool stmt_ends_before_current () {
+            return is_plan && paren_depth == 0 && current.line > last_token_line;
         }
 
         private void expect_semi () throws ParseError, LexError {
@@ -979,13 +993,25 @@ namespace Planc {
             advance (); // 'const'
             ValaType ct = ValaType.VOID;
             string ct_name = "";
-            if (current.kind != TokenKind.IDENTIFIER
-                || !parse_type (current.text, out ct, out ct_name, current.is_escaped)
-                || ct == ValaType.VOID || ct == ValaType.STRUCT || ct == ValaType.ARRAY || ct == ValaType.CLASS) {
-                throw new ParseError.UNEXPECTED_TOKEN (
-                    @"unsupported const type at $(current.line):$(current.column)");
+            if (is_plan) {
+                if (!parse_type_with_ns (out ct, out ct_name)) {
+                    throw new ParseError.UNEXPECTED_TOKEN (
+                        @"unsupported const type at $(current.line):$(current.column)");
+                }
+                parse_type_suffix (ref ct, ref ct_name);
+                if (ct == ValaType.VOID || ct == ValaType.CLASS) {
+                    throw new ParseError.UNEXPECTED_TOKEN (
+                        @"unsupported const type at $(current.line):$(current.column)");
+                }
+            } else {
+                if (current.kind != TokenKind.IDENTIFIER
+                    || !parse_type (current.text, out ct, out ct_name, current.is_escaped)
+                    || ct == ValaType.VOID || ct == ValaType.STRUCT || ct == ValaType.ARRAY || ct == ValaType.CLASS) {
+                    throw new ParseError.UNEXPECTED_TOKEN (
+                        @"unsupported const type at $(current.line):$(current.column)");
+                }
+                advance ();
             }
-            advance ();
             if (current.kind != TokenKind.IDENTIFIER)
                 throw new ParseError.UNEXPECTED_TOKEN (
                     @"expected constant name at $(current.line):$(current.column)");
@@ -1041,6 +1067,27 @@ namespace Planc {
                 if (mem == null)
                     throw new ParseError.UNEXPECTED_TOKEN (@"unknown enum member '$(ename).$(mname)' at $el:$ec");
                 cd.int_value = mem.value;
+            } else if (is_plan && ct == ValaType.ARRAY) {
+                if (current.kind == TokenKind.LBRACE) {
+                    var al_l = current.line;
+                    var al_c = current.column;
+                    advance (); // '{'
+                    var arr_lit = new ArrayLiteralExpr () { line = al_l, column = al_c };
+                    while (current.kind != TokenKind.RBRACE && current.kind != TokenKind.EOF) {
+                        arr_lit.elements.add (parse_expr ());
+                        if (current.kind == TokenKind.COMMA) {
+                            advance ();
+                            continue;
+                        }
+                        break;
+                    }
+                    expect (TokenKind.RBRACE, "'}'");
+                    cd.init_expr = arr_lit;
+                } else {
+                    cd.init_expr = parse_expr ();
+                }
+            } else if (is_plan && ct == ValaType.STRUCT) {
+                cd.init_expr = parse_expr ();
             }
             expect_semi ();
             if (program.find_const (owner_type, cname) != null
@@ -3938,7 +3985,10 @@ namespace Planc {
                 if (name == "return") {
                     advance ();
                     Expr? v = null;
-                    if (current.kind != TokenKind.SEMICOLON)
+                    if (current.kind != TokenKind.SEMICOLON
+                        && current.kind != TokenKind.RBRACE
+                        && current.kind != TokenKind.EOF
+                        && !newline_before_current ())
                         v = parse_expr ();
                     var s = new ReturnStatement () { value = v };
                     s.line = l;
@@ -3965,7 +4015,10 @@ namespace Planc {
                 if (name == "yield") {
                     advance ();
                     Expr? v = null;
-                    if (current.kind != TokenKind.SEMICOLON)
+                    if (current.kind != TokenKind.SEMICOLON
+                        && current.kind != TokenKind.RBRACE
+                        && current.kind != TokenKind.EOF
+                        && !newline_before_current ())
                         v = parse_expr ();
                     var ye = new YieldExpr () { value = v };
                     ye.line = l;
@@ -4437,6 +4490,19 @@ namespace Planc {
             var escaped = current.is_escaped;
             advance ();
 
+            bool var_is_const = false;
+            if (is_plan && !escaped && name == "const") {
+                var_is_const = true;
+                if (current.kind != TokenKind.IDENTIFIER)
+                    throw new ParseError.UNEXPECTED_TOKEN (
+                        @"expected type after 'const' at $(current.line):$(current.column)");
+                name = current.text;
+                escaped = current.is_escaped;
+                l = current.line;
+                c = current.column;
+                advance ();
+            }
+
             bool had_ownership = false;
             bool var_is_weak = false;
             bool var_is_unowned = false;
@@ -4566,6 +4632,9 @@ namespace Planc {
                 if (!escaped && name == "var" && current.kind != TokenKind.ASSIGN)
                     throw new ParseError.UNEXPECTED_TOKEN (
                         @"'var' declaration requires an initializer at $(current.line):$(current.column)");
+                if (var_is_const && current.kind != TokenKind.ASSIGN)
+                    throw new ParseError.UNEXPECTED_TOKEN (
+                        @"'const' declaration requires an initializer at $(current.line):$(current.column)");
                 Expr? init = null;
                 if (current.kind == TokenKind.ASSIGN) {
                     advance ();
@@ -4577,6 +4646,7 @@ namespace Planc {
                     infer_type = (!escaped && name == "var"),
                     is_weak = var_is_weak,
                     is_unowned = var_is_unowned,
+                    is_const = var_is_const,
                     name = vname,
                     init = init
                 };
@@ -5144,6 +5214,8 @@ namespace Planc {
             var left = parse_mul (seed);
             int chain = 0;
             while (current.kind == TokenKind.PLUS || current.kind == TokenKind.MINUS) {
+                if (stmt_ends_before_current ())
+                    break;
                 var l = left.line;
                 var c = left.column;
                 var op = current.text;
@@ -5162,6 +5234,8 @@ namespace Planc {
             int chain = 0;
             while (current.kind == TokenKind.STAR || current.kind == TokenKind.SLASH
                    || current.kind == TokenKind.PERCENT) {
+                if (current.kind == TokenKind.STAR && stmt_ends_before_current ())
+                    break;
                 var l = left.line;
                 var c = left.column;
                 var op = current.text;
@@ -5230,6 +5304,10 @@ namespace Planc {
                    || current.kind == TokenKind.LBRACKET
                    || current.kind == TokenKind.PLUSPLUS || current.kind == TokenKind.MINUSMINUS
                    || current.kind == TokenKind.LPAREN) {
+                if ((current.kind == TokenKind.LPAREN || current.kind == TokenKind.LBRACKET
+                     || current.kind == TokenKind.PLUSPLUS || current.kind == TokenKind.MINUSMINUS)
+                    && stmt_ends_before_current ())
+                    break;
                 chain_step (ref links, current.line, current.column);
                 var l = current.line;
                 var c = current.column;
@@ -5820,9 +5898,20 @@ namespace Planc {
                                 }
                                 break;
                             }
-                            if (arr.elements.length == 0)
+                            if (arr.elements.length == 0) {
+                                if (is_plan) {
+                                    expect (TokenKind.RBRACE, "'}'");
+                                    return new ArrayNewExpr () {
+                                        elem_type = et,
+                                        elem_type_name = et_name,
+                                        length_expr = new IntLiteral () { value = 0, line = l, column = c },
+                                        line = l,
+                                        column = c
+                                    };
+                                }
                                 throw new ParseError.UNEXPECTED_TOKEN (
                                     @"empty array literal '{}' is not supported; use 'new T[0]' at $l:$c");
+                            }
                             expect (TokenKind.RBRACE, "'}'");
                             return arr;
                         }
@@ -5854,10 +5943,17 @@ namespace Planc {
                             return an2;
                         }
                         expect (TokenKind.RBRACKET, "']'");
+                        Expr? fill_e = null;
+                        if (is_plan && current.kind == TokenKind.LPAREN) {
+                            advance ();
+                            fill_e = parse_expr ();
+                            expect (TokenKind.RPAREN, "')'");
+                        }
                         var an = new ArrayNewExpr () {
                             elem_type = et,
                             elem_type_name = et_name,
-                            length_expr = len_expr
+                            length_expr = len_expr,
+                            fill_expr = fill_e
                         };
                         an.line = l;
                         an.column = c;
@@ -6207,6 +6303,7 @@ namespace Planc {
                             @"empty interpolation in template string at $(tok.line):$(tok.column)");
                     try {
                         var sub = new Parser.with_program (inner, program);
+                        sub.is_plan = this.is_plan;
                         tpl.parts.add (sub.parse_standalone_expr (tok.line, tok.column));
                     } catch (LexError e) {
                         throw new LexError.UNEXPECTED_CHARACTER (
