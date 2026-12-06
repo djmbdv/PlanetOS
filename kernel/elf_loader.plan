@@ -715,6 +715,15 @@ namespace Planet.Kernel {
         }
 
         public static int exec_from_xfs (int name_ptr, int name_len, int cmdline_ptr) {
+            // Non-boot tasks (e.g. vte_sh.elf inside the compositor terminal)
+            // must not touch the global tid=0 EXEC_SLOTS stack; run the child
+            // as an isolated task and wait for it instead.
+            if (Sched.current_tid () > 0) {
+                int ctid = spawn_from_xfs (name_ptr, name_len, cmdline_ptr);
+                if (ctid < 0)
+                    return -1;
+                return Sched.wait_tid (ctid);
+            }
             int entry = 0;
             int child_stack = 0;
             int ptr_base = 0;

@@ -13521,8 +13521,12 @@ namespace Planc {
                 if (bounds_check) {
                     emit_bounds_check_target (ix.target, e.line, e.column);
                 }
-                emit_index_elem_addr (is_struct_elem (la_et, la_etn)
-                    ? elem_stride_bytes (la_et, la_etn) : 8);
+                int la_stride = is_struct_elem (la_et, la_etn)
+                    ? elem_stride_bytes (la_et, la_etn) : 8;
+                if (view_len_slot_of (ix.target) >= 0 || fixed_len_of_expr (ix.target) >= 0)
+                    emit_view_index_elem_addr (la_stride);
+                else
+                    emit_index_elem_addr (la_stride);
                 ltype = la_et;
                 ltname = la_etn;
                 return;
@@ -18265,7 +18269,10 @@ namespace Planc {
                             emit_bounds_check_target (ix.target, ix.line, ix.column);
                         }
                         int inc_stride = packed_stride (inc_kind);
-                        emit_index_elem_addr (inc_stride);
+                        if (view_len_slot_of (ix.target) >= 0 || fixed_len_of_expr (ix.target) >= 0)
+                            emit_view_index_elem_addr (inc_stride);
+                        else
+                            emit_index_elem_addr (inc_stride);
                         emitter.mov_rdx_rax ();
                         if (inc_stride == 4)
                             emitter.load_rdx_dword_to_zx_rax ();
@@ -20884,7 +20891,7 @@ namespace Planc {
             }
             bool is_synth_init = f.name.has_prefix ("__planc_init_");
             if (f.owner_class != "" && !is_synth_init && !f.is_static) {
-                emit_instance_call (null, false, true, f, e.args, e.temp_slot, e.ref_temp_slot);
+                emit_instance_call (null, false, true, f, e.args, e.temp_slot, e.ref_temp_slot, e.span_slots);
                 return;
             }
             emit_static_call (f, e.args, e.temp_slot, e.ref_temp_slot, e.span_slots);

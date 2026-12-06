@@ -1100,8 +1100,12 @@ namespace Planet.Kernel {
                     return fail (E_ACCES);
                 return mmio_read64 (handle_slot (a0) + 16);
             case 10: // SYS_YIELD()
-                cpu_sti ();
-                cpu_hlt ();
+                if (Sched.has_ready_other ()) {
+                    sched_yield_now ();
+                } else {
+                    cpu_sti ();
+                    cpu_hlt ();
+                }
                 return 0;
             case 11: // SYS_EXIT(code)
                 if (Sched.current_tid () > 0) {
@@ -1131,7 +1135,10 @@ namespace Planet.Kernel {
                     return fail (E_INVAL);
                 // The new image gets new page tables, so the old mirrors are
                 // gone with them; the slots have to come back for reuse.
-                mirror_reset_task (Sched.current_tid ());
+                // For tid > 0, exec_from_xfs spawns a child task so the caller
+                // keeps its own address space and mirrors.
+                if (Sched.current_tid () == 0)
+                    mirror_reset_task (0);
                 return ElfLoader.exec_from_xfs (kp13, a1, a2);
             case 14: // SYS_CREATE(path_ptr, path_len) -> fd
                 if (!path_ok (a0, a1))
@@ -1575,8 +1582,13 @@ namespace Planet.Kernel {
                         return 0;
                     }
                     Sched.block_on (key57, deadline57);
-                    cpu_sti ();
-                    cpu_hlt ();
+                    if (Sched.has_ready_other ()) {
+                        sched_yield_now ();
+                        cpu_sti ();
+                    } else {
+                        cpu_sti ();
+                        cpu_hlt ();
+                    }
                     Sched.unblock_self ();
                     if (mmio_read32 (a0) != a1) {
                         ok ();
@@ -1651,9 +1663,10 @@ namespace Planet.Kernel {
                 int deadline60 = (int) (mmio_read64 (KernelLayout.TICK) + (a0 + 9) / 10);
                 while ((int) mmio_read64 (KernelLayout.TICK) < deadline60) {
                     if (Sched.has_ready_other ()) {
+                        cpu_irq_save ();
                         Sched.block_on (1, deadline60);
+                        sched_yield_now ();
                         cpu_sti ();
-                        cpu_hlt ();
                         Sched.unblock_self ();
                     } else {
                         cpu_sti ();

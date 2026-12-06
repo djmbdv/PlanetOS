@@ -693,7 +693,7 @@ namespace Gdk {
             end_frame ()
         }
 
-        private void publish_shared_rects (int[] xs, int[] ys, int[] ws, int[] hs, int n) {
+        private void publish_shared_rects (in span<int> xs, in span<int> ys, in span<int> ws, in span<int> hs, int n) {
             if (comp_shm == 0) {
                 end_frame ()
                 return
@@ -761,7 +761,7 @@ namespace Gdk {
             end_frame ()
         }
 
-        public void present_rects (int[] xs, int[] ys, int[] ws, int[] hs, int n) {
+        public void present_rects (in span<int> xs, in span<int> ys, in span<int> ws, in span<int> hs, int n) {
             if (!is_valid ())
                 return
             if (comp_shm != 0) {

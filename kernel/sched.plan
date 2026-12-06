@@ -66,11 +66,7 @@ namespace Planet.Kernel {
     // +112: stdio_in_fd (8B)
     // +120: stdio_out_fd (8B)
 
-    public int sched_tick (int cur_rsp) {
-        // Increment the global system tick counter
-        int t = mmio_read64 (KernelLayout.TICK);
-        mmio_write64 (KernelLayout.TICK, t + 1);
-
+    private int sched_switch (int cur_rsp, bool is_tick) {
         if (mmio_read64 (KernelLayout.SCHED_ENABLED) == 0)
             return cur_rsp;
 
@@ -80,15 +76,18 @@ namespace Planet.Kernel {
         if (cur == 0) {
             mmio_write64 (cur_tcb + 104, Hal.get_tss_rsp0 ());
         }
-        int tt = mmio_read64 (cur_tcb + 40);
-        mmio_write64 (cur_tcb + 40, tt + 1);
+        if (is_tick) {
+            int tt = mmio_read64 (cur_tcb + 40);
+            mmio_write64 (cur_tcb + 40, tt + 1);
+        }
 
         if (mmio_read64 (cur_tcb) == TASK_RUNNING)
             mmio_write64 (cur_tcb, TASK_READY);
 
         // A blocked task is resumed on its deadline; the waker side
         // (SYS_WAKE_ADDR) clears it earlier when the futex word changes.
-        Sched.sweep_deadlines ();
+        if (is_tick)
+            Sched.sweep_deadlines ();
 
         int next = cur;
         for (int off = 1; off <= MAX_TASKS; off++) {
@@ -126,6 +125,17 @@ namespace Planet.Kernel {
                 fxrstor_from (KernelLayout.FXSAVE_AREA + next * XSAVE_STRIDE);
         }
         return mmio_read64 (next_tcb + 8);
+    }
+
+    public int sched_tick (int cur_rsp) {
+        // Increment the global system tick counter
+        int t = mmio_read64 (KernelLayout.TICK);
+        mmio_write64 (KernelLayout.TICK, t + 1);
+        return sched_switch (cur_rsp, true);
+    }
+
+    public int sched_resched (int cur_rsp) {
+        return sched_switch (cur_rsp, false);
     }
 
     // Preemptive timer IRQ0 handler (vector 32, interrupt gate -> IF=0 on entry).
@@ -180,6 +190,59 @@ namespace Planet.Kernel {
     ")]
     public extern int addr_isr_sched_irq0 ();
 
+    // Voluntary reschedule vector (0x81, DPL=0): switches immediately to another
+    // TASK_READY task without waiting for the 10 ms PIT IRQ0.
+    [AsmBody(@"
+        cld
+        push %rax
+        push %rbx
+        push %rcx
+        push %rdx
+        push %rsi
+        push %rdi
+        push %rbp
+        push %r8
+        push %r9
+        push %r10
+        push %r11
+        push %r12
+        push %r13
+        push %r14
+        push %r15
+        mov %rsp, %rdi
+        call sched_resched
+        mov %rax, %rsp
+        pop %r15
+        pop %r14
+        pop %r13
+        pop %r12
+        pop %r11
+        pop %r10
+        pop %r9
+        pop %r8
+        pop %rbp
+        pop %rdi
+        pop %rsi
+        pop %rdx
+        pop %rcx
+        pop %rbx
+        pop %rax
+        iretq
+    ")]
+    public extern void isr_sched_yield ();
+
+    [AsmBody(@"
+        lea isr_sched_yield(%rip), %rax
+        ret
+    ")]
+    public extern int addr_isr_sched_yield ();
+
+    [AsmBody(@"
+        int $0x81
+        ret
+    ")]
+    public extern void sched_yield_now ();
+
     public sealed class Sched : Object {
         // Per-task errno (SYS_ERRNO) and futex wait bookkeeping. Kept out of
         // the TCB because its 128 bytes are fully allocated.
@@ -214,6 +277,7 @@ namespace Planet.Kernel {
             mmio_write64 (KernelLayout.SCHED_CUR, 0);
             mmio_write64 (KernelLayout.SCHED_ENABLED, 1);
             Hal.set_idt_gate_dpl (32, addr_isr_sched_irq0 (), 0);
+            Hal.set_idt_gate_dpl (0x81, addr_isr_sched_yield (), 0);
         }
 
         public static void clear_boot_state () {
@@ -503,6 +567,8 @@ namespace Planet.Kernel {
             }
             mmio_write64 (tcb + 0, TASK_ZOMBIE);
             Sched.wake_word (tcb, 16);
+            if (Sched.has_ready_other ())
+                sched_yield_now ();
             cpu_sti ();
             while (true) {
                 cpu_hlt ();
@@ -680,8 +746,13 @@ namespace Planet.Kernel {
                     break;
                 }
                 Sched.block_on (tcb, 0);
-                cpu_sti ();
-                cpu_hlt ();
+                if (Sched.has_ready_other ()) {
+                    sched_yield_now ();
+                    cpu_sti ();
+                } else {
+                    cpu_sti ();
+                    cpu_hlt ();
+                }
                 Sched.unblock_self ();
             }
             return reap_zombie (tid);

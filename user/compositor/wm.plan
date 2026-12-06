@@ -629,7 +629,7 @@ namespace Wm {
             bool had_motion = false;
             int mot_x = 0;
             int mot_y = 0;
-            loop (32) {
+            loop (256) {
                 var ev = screen.poll_event ();
                 if (ev.type == EventType.NONE)
                     break;
