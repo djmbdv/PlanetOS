@@ -482,6 +482,8 @@ namespace PWebApp {
     public static int main (string[] args) {
         bool once = false;
         string start_url = "about:home";
+        string env_url = Sys.getenv ("PWEB_URL");
+        if (env_url.length > 0) start_url = env_url;
         for (int i = 1; i < args.length; i++) {
             if (args[i] == "--once") once = true;
             else if (!args[i].has_prefix ("-")) start_url = args[i];
@@ -549,28 +551,38 @@ namespace PWebApp {
 
         canvas.set_draw_func ((area, cr, w, h) => {
             if (w <= 0 || h <= 0) return;
+            int ox = area.get_origin_x ();
+            int oy = area.get_origin_y ();
             if (bs.page_cache == null || bs.cache_w != w || bs.cache_h != h) {
                 if (bs.page_cache != null) ((!) bs.page_cache).destroy ();
                 bs.page_cache = new ImageSurface (Format.ARGB32, w, h);
-                bs.cache_cr = new Context ((!) bs.page_cache);
+                bs.cache_cr = (((!) bs.page_cache).is_valid ()) ? new Context ((!) bs.page_cache) : null;
                 bs.cache_w = w;
                 bs.cache_h = h;
                 bs.cache_dirty = true;
+                wv.append_debug (@"[ui] resize $(w)x$(h) cache_valid=$((((!) bs.page_cache).is_valid ()))");
             }
-            if (bs.cache_dirty || bs.cache_scroll_y != wv.scroll_y) {
-                if (bs.cache_cr == null) bs.cache_cr = new Context ((!) bs.page_cache);
-                var ccr = (!) bs.cache_cr;
-                ccr.set_source_rgba (1.0, 1.0, 1.0, 1.0);
-                ccr.rectangle (0.0, 0.0, (double) w, (double) h);
-                ccr.fill ();
-                wv.render_to_context (ccr, 0, 0, w, h);
+            if (bs.page_cache != null && ((!) bs.page_cache).is_valid ()) {
+                if (bs.cache_dirty || bs.cache_scroll_y != wv.scroll_y) {
+                    if (bs.cache_cr == null) bs.cache_cr = new Context ((!) bs.page_cache);
+                    var ccr = (!) bs.cache_cr;
+                    ccr.set_source_rgba (1.0, 1.0, 1.0, 1.0);
+                    ccr.rectangle (0.0, 0.0, (double) w, (double) h);
+                    ccr.fill ();
+                    wv.render_to_context (ccr, 0, 0, w, h);
+                    bs.cache_dirty = false;
+                    bs.cache_scroll_y = wv.scroll_y;
+                }
+                cr.blit_surface ((!) bs.page_cache, ox, oy, w, h);
+            } else {
+                // Direct fallback if offscreen page_cache allocation fails on large resizes
+                cr.set_source_rgba (1.0, 1.0, 1.0, 1.0);
+                cr.rectangle ((double) ox, (double) oy, (double) w, (double) h);
+                cr.fill ();
+                wv.render_to_context (cr, ox, oy, w, h);
                 bs.cache_dirty = false;
                 bs.cache_scroll_y = wv.scroll_y;
             }
-            int ox = area.get_origin_x ();
-            int oy = area.get_origin_y ();
-            if (bs.page_cache != null && ((!) bs.page_cache).is_valid ())
-                cr.blit_surface ((!) bs.page_cache, ox, oy, w, h);
             if (bs.is_loading) {
                 // Animated loading progress bar at top of viewport
                 cr.set_source_rgba (0.90, 0.93, 0.96, 1.0);
