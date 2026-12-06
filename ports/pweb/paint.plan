@@ -38,16 +38,20 @@ namespace PWeb {
 
         public static void paint (LayoutBox root, Cairo.Context cr, double width, double height,
                                   double scroll_y = 0.0, double offset_x = 0.0, double offset_y = 0.0) {
-            // Page background (from html/body background-color, or white default)
+            // Always start from opaque white so transparent body/html or
+            // freshly allocated ImageSurfaces never show through as black.
+            cr.set_source_rgba (1.0, 1.0, 1.0, 1.0);
+            cr.rectangle (offset_x, offset_y, width, height);
+            cr.fill ();
             RGBA? vbg = find_viewport_bg (root);
             if (vbg != null) {
                 var bg = (!) vbg;
-                cr.set_source_rgba (bg.red, bg.green, bg.blue, bg.alpha);
-            } else {
-                cr.set_source_rgba (1.0, 1.0, 1.0, 1.0);
+                if (bg.alpha > 0.0) {
+                    cr.set_source_rgba (bg.red, bg.green, bg.blue, bg.alpha);
+                    cr.rectangle (offset_x, offset_y, width, height);
+                    cr.fill ();
+                }
             }
-            cr.rectangle (offset_x, offset_y, width, height);
-            cr.fill ();
             var lay = get_layout ();
             var fd = get_fd ();
             paint_box (lay, fd, root, cr, offset_x, offset_y - scroll_y, offset_y, offset_y + height);

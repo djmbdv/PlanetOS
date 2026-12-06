@@ -279,7 +279,6 @@ namespace PWebApp {
 
         private void finish_navigation () {
             active_img_batch = null;
-            join_retired_threads ();
             nav_cancellable = null;
             is_loading = false;
             nav_stage = 0;
@@ -414,10 +413,8 @@ namespace PWebApp {
         public void start_async_navigate (string target_url, bool push_hist = true) {
             BrowserState.active = this;
             cancel_pending_nav ();
-            join_retired_threads ();
             string u = target_url.strip ();
             if (u.length == 0 || u == "about:home") {
-                join_retired_threads ();
                 is_loading = false;
                 cache_dirty = true;
                 if (push_hist) record_history ("about:home");
@@ -519,13 +516,18 @@ namespace PWebApp {
             }
             if (bs.cache_dirty || bs.cache_scroll_y != wv.scroll_y) {
                 if (bs.cache_cr == null) bs.cache_cr = new Context ((!) bs.page_cache);
-                wv.render_to_context ((!) bs.cache_cr, 0, 0, w, h);
+                var ccr = (!) bs.cache_cr;
+                ccr.set_source_rgba (1.0, 1.0, 1.0, 1.0);
+                ccr.rectangle (0.0, 0.0, (double) w, (double) h);
+                ccr.fill ();
+                wv.render_to_context (ccr, 0, 0, w, h);
                 bs.cache_dirty = false;
                 bs.cache_scroll_y = wv.scroll_y;
             }
             int ox = area.get_origin_x ();
             int oy = area.get_origin_y ();
-            cr.blit_surface ((!) bs.page_cache, ox, oy, w, h);
+            if (bs.page_cache != null && ((!) bs.page_cache).is_valid ())
+                cr.blit_surface ((!) bs.page_cache, ox, oy, w, h);
             if (bs.is_loading) {
                 // Animated loading progress bar at top of viewport
                 cr.set_source_rgba (0.90, 0.93, 0.96, 1.0);
