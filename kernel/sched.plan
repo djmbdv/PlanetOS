@@ -612,6 +612,20 @@ namespace Planet.Kernel {
             return tid;
         }
 
+        public static bool same_process (int tid_a, int tid_b) {
+            if (tid_a == tid_b)
+                return true;
+            if (tid_a < 0 || tid_a >= MAX_TASKS || tid_b < 0 || tid_b >= MAX_TASKS)
+                return false;
+            int tcb_a = KernelLayout.TCB_TABLE + tid_a * TCB_SIZE;
+            int tcb_b = KernelLayout.TCB_TABLE + tid_b * TCB_SIZE;
+            if (mmio_read64 (tcb_a) == TASK_FREE || mmio_read64 (tcb_b) == TASK_FREE)
+                return false;
+            int cr3_a = mmio_read64 (tcb_a + 88);
+            int cr3_b = mmio_read64 (tcb_b + 88);
+            return cr3_a != 0 && cr3_a == cr3_b;
+        }
+
         public static int get_stdio_in () {
             int cur = current_tid ();
             return mmio_read64 (KernelLayout.TCB_TABLE + cur * TCB_SIZE + 112);
@@ -634,18 +648,18 @@ namespace Planet.Kernel {
             int cur = mmio_read64 (KernelLayout.SCHED_CUR);
             int tcb = KernelLayout.TCB_TABLE + cur * TCB_SIZE;
             int ucr3 = mmio_read64 (tcb + 88);
+            int survivor = -1;
             if (ucr3 != 0) {
-                bool shared = false;
                 for (int ot = 0; ot < MAX_TASKS; ot++) {
                     if (ot == cur)
                         continue;
                     int otcb = KernelLayout.TCB_TABLE + ot * TCB_SIZE;
                     if (mmio_read64 (otcb) != TASK_FREE && mmio_read64 (otcb + 88) == ucr3) {
-                        shared = true;
+                        survivor = ot;
                         break;
                     }
                 }
-                if (!shared) {
+                if (survivor < 0) {
                     if (vmm_read_cr3 () != Vmm.kernel_cr3 ())
                         vmm_write_cr3 (Vmm.kernel_cr3 ());
                     Fb.release_for_cr3 (ucr3);
@@ -656,7 +670,10 @@ namespace Planet.Kernel {
             }
             VirtioGpu.release_task (cur);
             mmio_write64 (tcb + 24, code);
-            release_fds (cur);
+            if (survivor >= 0)
+                transfer_fds (cur, survivor);
+            else
+                release_fds (cur);
             for (int ot = 1; ot < MAX_TASKS; ot++) {
                 if (ot == cur)
                     continue;
@@ -773,12 +790,27 @@ namespace Planet.Kernel {
             if (saved_cr3 != Vmm.kernel_cr3 ())
                 vmm_write_cr3 (Vmm.kernel_cr3 ());
             int tcb = KernelLayout.TCB_TABLE + tid * TCB_SIZE;
-            release_fds (tid);
             int code = mmio_read64 (tcb + 24);
             int sbase = mmio_read64 (tcb + 16);
             int spages = mmio_read64 (tcb + 80);
             int ucr3 = mmio_read64 (tcb + 88);
             int kbase = mmio_read64 (tcb + 96);
+            int survivor = -1;
+            if (ucr3 != 0) {
+                for (int ot = 0; ot < MAX_TASKS; ot++) {
+                    if (ot == tid)
+                        continue;
+                    int otcb = KernelLayout.TCB_TABLE + ot * TCB_SIZE;
+                    if (mmio_read64 (otcb) != TASK_FREE && mmio_read64 (otcb + 88) == ucr3) {
+                        survivor = ot;
+                        break;
+                    }
+                }
+            }
+            if (survivor >= 0)
+                transfer_fds (tid, survivor);
+            else
+                release_fds (tid);
             if (spages <= 0)
                 spages = 16;
             if (sbase != 0) {

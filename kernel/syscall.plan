@@ -314,7 +314,7 @@ namespace Planet.Kernel {
             return 1;
         if (fd_gen_of (slot) != handle_gen (h))
             return 1;
-        if (fd_owner_of (slot) != Sched.current_tid () && !fd_inherited_stdio (h))
+        if (!Sched.same_process (fd_owner_of (slot), Sched.current_tid ()) && !fd_inherited_stdio (h))
             return 1;
         if ((fd_rights_of (slot) & need) != need)
             return 2;
@@ -329,7 +329,7 @@ namespace Planet.Kernel {
             return false;
         if (fd_gen_of (slot) != handle_gen (h))
             return false;
-        return fd_owner_of (slot) == Sched.current_tid ();
+        return Sched.same_process (fd_owner_of (slot), Sched.current_tid ());
     }
 
     private const int INBOX_SLOTS = 8;
@@ -405,6 +405,18 @@ namespace Planet.Kernel {
             int slot = KernelLayout.FD_TABLE + index * 32;
             if (fd_kind_of (slot) != 0 && fd_owner_of (slot) == tid)
                 fd_release (slot);
+        }
+    }
+
+    public static void transfer_fds (int old_tid, int new_tid) {
+        int mask = ~(0xFF << 32);
+        int owner_bits = (new_tid & 0xFF) << 32;
+        for (int index = 3; index < MAX_FDS; index++) {
+            int slot = KernelLayout.FD_TABLE + index * 32;
+            if (fd_kind_of (slot) != 0 && fd_owner_of (slot) == old_tid) {
+                int v = mmio_read64 (slot);
+                mmio_write64 (slot, (v & mask) | owner_bits);
+            }
         }
     }
 
@@ -584,7 +596,7 @@ namespace Planet.Kernel {
                 if (glen > 0) {
                     if (start >= gstart) {
                         if (start + len <= gstart + glen) {
-                            if (fd_owner_of (slot) == me)
+                            if (Sched.same_process (fd_owner_of (slot), me))
                                 return true;
                             int acl = acl_addr (index);
                             int t = 0;
