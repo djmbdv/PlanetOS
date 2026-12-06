@@ -65,6 +65,18 @@ namespace PWebApp {
         canvas.queue_draw ();
     }
 
+    private sealed class PageFetchResult : Object {
+        public bool done = false;
+        public string? error = null;
+        public string? html = null;
+        public string final_url = "";
+    }
+
+    private sealed class TextFetchResult : Object {
+        public bool done = false;
+        public GenericArray<string>? values = null;
+    }
+
     private sealed class BrowserState : Object {
         public static BrowserState? active;
         public WebView wv;
@@ -80,7 +92,6 @@ namespace PWebApp {
 
         public bool is_loading = false;
         public int load_phase = 0;
-        public int nav_generation = 0;
         public GenericArray<string> history;
         public int hist_idx = -1;
         public GenericArray<Thread> retired_threads;
@@ -90,17 +101,14 @@ namespace PWebApp {
         private int nav_stage = 0;
         private string nav_url = "";
 
-        private bool fetch_done = false;
-        private string? fetch_err = null;
-        private string? fetch_html = null;
+        private Cancellable? nav_cancellable = null;
+        private PageFetchResult? fetch_result = null;
         private Thread? fetch_thread = null;
 
-        private bool css_done = false;
-        private GenericArray<string>? css_res = null;
+        private TextFetchResult? css_result = null;
         private Thread? css_thread = null;
 
-        private bool js_done = false;
-        private GenericArray<string>? js_res = null;
+        private TextFetchResult? js_result = null;
         private Thread? js_thread = null;
 
         private GenericArray<Thread>? img_threads = null;
@@ -122,11 +130,18 @@ namespace PWebApp {
         }
 
         public void cancel_pending_nav () {
+            if (nav_cancellable != null) {
+                ((!) nav_cancellable).cancel ();
+                nav_cancellable = null;
+            }
             if (nav_timer_id != 0) {
                 GLib.source_remove (nav_timer_id);
                 nav_timer_id = 0;
             }
             nav_stage = 0;
+            fetch_result = null;
+            css_result = null;
+            js_result = null;
             if (active_img_batch != null) {
                 ((!) active_img_batch).cancelled = true;
                 active_img_batch = null;
@@ -190,11 +205,12 @@ namespace PWebApp {
         private void begin_phase_css () {
             var css_urls = wv.collect_stylesheet_urls ();
             if (css_urls.length > 0) {
-                css_done = false;
-                css_res = null;
+                var result = new TextFetchResult ();
+                css_result = result;
+                var cancellable = nav_cancellable;
                 css_thread = new Thread ("pweb_css", () => {
-                    css_res = WebView.fetch_texts_bg (css_urls);
-                    css_done = true;
+                    result.values = WebView.fetch_texts_bg (css_urls, cancellable);
+                    result.done = true;
                 });
                 nav_stage = 2;
             } else {
@@ -213,11 +229,12 @@ namespace PWebApp {
                     }
                 }
                 if (has_ext_js) {
-                    js_done = false;
-                    js_res = null;
+                    var result = new TextFetchResult ();
+                    js_result = result;
+                    var cancellable = nav_cancellable;
                     js_thread = new Thread ("pweb_js", () => {
-                        js_res = WebView.fetch_texts_bg (script_urls);
-                        js_done = true;
+                        result.values = WebView.fetch_texts_bg (script_urls, cancellable);
+                        result.done = true;
                     });
                     nav_stage = 3;
                     return;
@@ -241,13 +258,14 @@ namespace PWebApp {
             if (total_imgs > 0) {
                 int workers = (total_imgs < 4) ? total_imgs : 4;
                 var threads = new GenericArray<Thread> ();
+                var cancellable = nav_cancellable;
                 for (int w = 0; w < workers; w++) {
                     int wid = w;
                     var t = new Thread ("pweb_img", () => {
                         var wsess = new Soup.Session ();
                         for (int idx = wid; idx < total_imgs; idx += workers) {
-                            if (img_batch.cancelled) break;
-                            WebView.fetch_image_task (img_batch, idx, wsess);
+                            if (img_batch.cancelled || (cancellable != null && ((!) cancellable).is_cancelled ())) break;
+                            WebView.fetch_image_task (img_batch, idx, wsess, cancellable);
                         }
                     });
                     threads.add (t);
@@ -262,6 +280,7 @@ namespace PWebApp {
         private void finish_navigation () {
             active_img_batch = null;
             join_retired_threads ();
+            nav_cancellable = null;
             is_loading = false;
             nav_stage = 0;
             nav_timer_id = 0;
@@ -278,7 +297,7 @@ namespace PWebApp {
             }
             anim_ticks++;
             if (nav_stage == 1) {
-                if (!fetch_done) {
+                if (fetch_result == null || !((!) fetch_result).done) {
                     if ((anim_ticks % 3) == 0) {
                         load_phase = (load_phase + 1) % 24;
                         canvas.queue_draw ();
@@ -289,15 +308,20 @@ namespace PWebApp {
                     ((!) fetch_thread).join ();
                     fetch_thread = null;
                 }
+                var result = (!) fetch_result;
+                fetch_result = null;
                 wv.scroll_y = 0.0;
-                if (fetch_err != null || fetch_html == null) {
-                    string em = (fetch_err != null) ? (!) fetch_err : "Failed to load";
+                if (result.error != null || result.html == null) {
+                    string em = (result.error != null) ? (!) result.error : "Failed to load";
                     wv.load_html (@"<html><title>Load Error</title><body><h1>Failed to load</h1><p>$(em)</p></body></html>", nav_url);
                     finish_navigation ();
                     return false;
                 }
-                wv.begin_load_html ((!) fetch_html, nav_url);
-                fetch_html = null;
+                if (result.final_url.length > 0 && result.final_url != nav_url) {
+                    nav_url = result.final_url;
+                    url_entry.set_text (nav_url);
+                }
+                wv.begin_load_html ((!) result.html, nav_url);
                 if (wv.title.length > 0) win.set_title (@"$(wv.title) - PWeb");
                 cache_dirty = true;
                 canvas.queue_draw ();
@@ -305,7 +329,7 @@ namespace PWebApp {
                 return (nav_stage != 0);
             }
             if (nav_stage == 2) {
-                if (!css_done) {
+                if (css_result == null || !((!) css_result).done) {
                     if ((anim_ticks % 3) == 0) {
                         load_phase = (load_phase + 1) % 24;
                         canvas.queue_draw ();
@@ -316,8 +340,10 @@ namespace PWebApp {
                     ((!) css_thread).join ();
                     css_thread = null;
                 }
-                if (css_res != null) {
-                    var res_arr = (!) css_res;
+                var result = (!) css_result;
+                css_result = null;
+                if (result.values != null) {
+                    var res_arr = (!) result.values;
                     var css_sb = new StringBuilder ();
                     for (int i = 0; i < res_arr.length; i++) {
                         if (res_arr[i].length > 0) {
@@ -325,7 +351,6 @@ namespace PWebApp {
                             css_sb.append_c ('\n');
                         }
                     }
-                    css_res = null;
                     if (css_sb.str.length > 0) {
                         wv.apply_external_css (css_sb.str);
                         cache_dirty = true;
@@ -336,7 +361,7 @@ namespace PWebApp {
                 return (nav_stage != 0);
             }
             if (nav_stage == 3) {
-                if (!js_done) {
+                if (js_result == null || !((!) js_result).done) {
                     if ((anim_ticks % 3) == 0) {
                         load_phase = (load_phase + 1) % 24;
                         canvas.queue_draw ();
@@ -347,8 +372,9 @@ namespace PWebApp {
                     ((!) js_thread).join ();
                     js_thread = null;
                 }
-                wv.run_scripts_with_sources (js_res);
-                js_res = null;
+                var result = (!) js_result;
+                js_result = null;
+                wv.run_scripts_with_sources (result.values);
                 if (wv.title.length > 0) win.set_title (@"$(wv.title) - PWeb");
                 cache_dirty = true;
                 canvas.queue_draw ();
@@ -388,9 +414,10 @@ namespace PWebApp {
         public void start_async_navigate (string target_url, bool push_hist = true) {
             BrowserState.active = this;
             cancel_pending_nav ();
-            nav_generation++;
+            join_retired_threads ();
             string u = target_url.strip ();
             if (u.length == 0 || u == "about:home") {
+                join_retired_threads ();
                 is_loading = false;
                 cache_dirty = true;
                 if (push_hist) record_history ("about:home");
@@ -408,16 +435,18 @@ namespace PWebApp {
             load_phase = 0;
             anim_ticks = 0;
 
-            fetch_done = false;
-            fetch_err = null;
-            fetch_html = null;
+            var result = new PageFetchResult ();
+            fetch_result = result;
+            var cancellable = new Cancellable ();
+            nav_cancellable = cancellable;
             string req_u = u;
             fetch_thread = new Thread ("pweb_nav", () => {
-                string? bg_err = null;
-                string? bg_html = WebView.fetch_raw_bg (req_u, out bg_err, null);
-                fetch_err = bg_err;
-                fetch_html = bg_html;
-                fetch_done = true;
+                string? error = null;
+                string final_u = req_u;
+                result.html = WebView.fetch_page_bg (req_u, out error, out final_u, null, cancellable);
+                result.final_url = final_u;
+                result.error = error;
+                result.done = true;
             });
             nav_stage = 1;
             canvas.queue_draw ();

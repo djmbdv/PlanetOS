@@ -63,6 +63,8 @@ namespace Soup {
             string cur_method = msg.method;
 
             for (int redir = 0; redir <= max_redirects; redir++) {
+                if (cancellable != null && ((!) cancellable).is_cancelled ())
+                    throw new IOError.CANCELLED ("HTTP request was cancelled");
                 string scheme, host, path_query;
                 int port;
                 if (!parse_url (cur_url, out scheme, out host, out port, out path_query)) {
@@ -115,13 +117,15 @@ namespace Soup {
                     var rbuf = new uint8[16384];
                     int idle_tries = 0;
                     while (!proto.is_response_complete ()) {
+                        if (cancellable != null && ((!) cancellable).is_cancelled ())
+                            throw new IOError.CANCELLED ("HTTP request was cancelled");
                         int nr = ins.read (rbuf, cancellable);
                         if (nr < 0) {
                             proto.handle_eof ();
                             break;
                         }
                         if (nr == 0) {
-                            if (++idle_tries > 400) {
+                            if (++idle_tries > 2400) {
                                 throw new IOError.TIMED_OUT ("HTTP read timeout");
                             }
                             Sys.sleep_ms (5);
@@ -169,13 +173,16 @@ namespace Soup {
                 if (ce != null) {
                     string cel = CookieJar.ascii_lower (((!) ce).strip ());
                     if (cel == "gzip") {
-                        uint8[] dec = ZlibDecompressor.decompress_all (raw_body.get_data (), ZlibCompressorFormat.GZIP);
+                        uint8[] dec = ZlibDecompressor.decompress_all (
+                            raw_body.get_data (), ZlibCompressorFormat.GZIP, MAX_RESPONSE_BODY_BYTES);
                         raw_body = new Bytes.take (dec);
                     } else if (cel == "deflate") {
-                        uint8[] dec = ZlibDecompressor.decompress_all (raw_body.get_data (), ZlibCompressorFormat.ZLIB);
+                        uint8[] dec = ZlibDecompressor.decompress_all (
+                            raw_body.get_data (), ZlibCompressorFormat.ZLIB, MAX_RESPONSE_BODY_BYTES);
                         raw_body = new Bytes.take (dec);
                     }
                 }
+                msg.uri = cur_url;
                 msg.response_body = raw_body;
                 return raw_body;
             }
