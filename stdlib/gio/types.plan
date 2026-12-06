@@ -1,4 +1,4 @@
-// Pure-Vala Gio error domain, enums, and Cancellable.
+// Plan Gio error domain, enums, and Cancellable.
 using GLib;
 using Planet;
 
@@ -39,7 +39,7 @@ namespace Gio {
     }
 
     // Converts the kernel errno (SYS_ERRNO) into the closest IOError member.
-    public static void throw_io_error (string what) throws IOError {
+    public static void throw_io_error (in string what) throws IOError {
         int e = Sys.errno_code ();
         string msg = @"$what: $(Sys.strerror (e))";
         if (e == Sys.ENOENT)
@@ -148,6 +148,8 @@ namespace Gio {
 
         public signal void cancelled ();
 
+        [NoAlloc]
+        [AlwaysInline]
         public bool is_cancelled () {
             return cancel_flag;
         }
@@ -159,6 +161,8 @@ namespace Gio {
             cancelled ();
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public void reset () {
             cancel_flag = false;
         }

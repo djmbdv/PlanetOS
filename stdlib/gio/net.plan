@@ -336,8 +336,22 @@ namespace Gio {
         }
 
         public static NetworkAddress parse (string host_and_port, uint16 default_port) throws IOError {
+            if (host_and_port.has_prefix ("[")) {
+                int close = host_and_port.index_of ("]");
+                if (close > 1) {
+                    string h = host_and_port.substring (1, close - 1);
+                    if (close + 1 < host_and_port.length && host_and_port[close + 1] == ':') {
+                        int p = int.parse (host_and_port.substring (close + 2));
+                        if (p <= 0 || p > 65535)
+                            throw new IOError.INVALID_ARGUMENT (@"Invalid port in $host_and_port");
+                        return new NetworkAddress (h, (uint16) p);
+                    }
+                    return new NetworkAddress (h, default_port);
+                }
+            }
+            int first_colon = host_and_port.index_of (":");
             int colon = host_and_port.last_index_of (":");
-            if (colon > 0) {
+            if (colon > 0 && first_colon == colon) {
                 string h = host_and_port.substring (0, colon);
                 string ps = host_and_port.substring (colon + 1);
                 int p = int.parse (ps);
@@ -488,6 +502,16 @@ namespace Gio {
         private static GenericArray<Socket>? loopback_listeners;
         private static GenericArray<Socket>? datagram_sockets;
         private static uint16 next_ephemeral_port = 49152;
+        private static int registry_lock = 0;
+
+        private static void lock_registry () {
+            while (!AtomicInt.compare_and_exchange (ref registry_lock, 0, 1))
+                Sys.yield_cpu ();
+        }
+
+        private static void unlock_registry () {
+            AtomicInt.set (ref registry_lock, 0);
+        }
 
         private SocketFamily family;
         private SocketType socket_type;
@@ -519,15 +543,19 @@ namespace Gio {
         }
 
         private static Socket? find_dgram_socket (int port) {
+            lock_registry ();
             var list = get_dgram_sockets ();
             for (int i = 0; i < list.length; i++) {
                 var s = list[i];
                 if (s.closed)
                     continue;
                 var la = s.local_addr;
-                if (la != null && (int) ((!) la).get_port () == port)
+                if (la != null && (int) ((!) la).get_port () == port) {
+                    unlock_registry ();
                     return s;
+                }
             }
+            unlock_registry ();
             return null;
         }
 
@@ -538,15 +566,19 @@ namespace Gio {
         }
 
         private static Socket? find_listener (int port) {
+            lock_registry ();
             var list = get_listeners ();
             for (int i = 0; i < list.length; i++) {
                 var s = list[i];
                 if (s.closed || !s.listening)
                     continue;
                 var la = s.local_addr;
-                if (la != null && (int) ((!) la).get_port () == port)
+                if (la != null && (int) ((!) la).get_port () == port) {
+                    unlock_registry ();
                     return s;
+                }
             }
+            unlock_registry ();
             return null;
         }
 
@@ -635,12 +667,14 @@ namespace Gio {
                 var isa = (InetSocketAddress) address;
                 var ia = isa.get_inet_address ();
                 var ip_b = (ia != null) ? ((!) ia).to_bytes () : new uint8[0];
-                if (ip_b.length == 4 && ip_b[0] != 127) {
+                if (ip_b.length == 4 && ip_b[0] != 127 && socket_type == SocketType.STREAM) {
                     tcp_session = VirtioNetStack.get_default ().open_tcp (ip_b, isa.get_port (), cancellable);
                     return true;
                 }
-                var listener = find_listener ((int) isa.get_port ());
-                if (listener != null && ((!) listener).accept_queue != null) {
+                if (socket_type == SocketType.STREAM) {
+                    var listener = find_listener ((int) isa.get_port ());
+                    if (listener == null || ((!) listener).accept_queue == null)
+                        throw new IOError.CONNECTION_REFUSED ("Connection refused");
                     var c_to_s = new SocketPipe ();
                     var s_to_c = new SocketPipe ();
                     this.tx_pipe = c_to_s;
@@ -651,7 +685,9 @@ namespace Gio {
                     peer.remote_addr = this.local_addr ?? address;
                     peer.rx_pipe = c_to_s;
                     peer.tx_pipe = s_to_c;
+                    lock_registry ();
                     ((!) ((!) listener).accept_queue).add (peer);
+                    unlock_registry ();
                 }
             }
             return true;
@@ -713,6 +749,13 @@ namespace Gio {
             if (closed)
                 return 0;
             int ready = 0;
+            if (tcp_session != null) {
+                if ((condition & 1) != 0)
+                    ready = ready | 1;
+                if ((condition & 2) != 0 && ((!) tcp_session).connected)
+                    ready = ready | 2;
+                return ready;
+            }
             if ((condition & 1) != 0) {
                 if (has_pending_accept () || (rx_pipe != null && ((!) rx_pipe).available () > 0))
                     ready = ready | 1;

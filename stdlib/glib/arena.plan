@@ -54,6 +54,8 @@ namespace GLib {
         public void reset () {
             cursor = 0;
             gen++;
+            if (gen == 0)
+                gen = 1;
         }
 
         // Reserves n bytes. A negative or oversized request is refused (an
@@ -111,7 +113,7 @@ namespace GLib {
             uint32 v = 0;
             for (int k = 0; k < 4; k++)
                 v |= ((uint32) store[h.offset + pos + k]) << (8 * k);
-            return (int) v;
+            return (int) (int32) v;
         }
 
         public void set_int (ArenaHandle h, int index, int value) {

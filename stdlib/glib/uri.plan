@@ -215,15 +215,22 @@ namespace GLib {
                     sb.append_c ('/');
                 sb.append (parts[k]);
             }
-            if (path_in.has_suffix ("/") && parts.length > 0 && !sb.str.has_suffix ("/"))
+            bool trailing_slash = path_in.has_suffix ("/")
+                || path_in == "." || path_in == ".."
+                || path_in.has_suffix ("/.") || path_in.has_suffix ("/..");
+            if (trailing_slash && parts.length > 0 && !sb.str.has_suffix ("/"))
                 sb.append_c ('/');
             return sb.str;
         }
 
         // Resolves `uri_ref` against `ref_base` (RFC 3986 section 5.2).
         public static Uri resolve_relative (Uri ref_base, string uri_ref, UriFlags flags = UriFlags.NONE) throws UriError {
-            if (uri_ref.length == 0)
-                return ref_base;
+            if (uri_ref.length == 0) {
+                return new Uri (ref_base.scheme, ref_base.userinfo, ref_base.host,
+                                ref_base.port, ref_base.path_str,
+                                ref_base.has_query ? ref_base.query_str : null,
+                                null, flags);
+            }
             int colon = uri_ref.index_of_char (':');
             int slash = uri_ref.index_of_char ('/');
             int qm = uri_ref.index_of_char ('?');
@@ -235,13 +242,15 @@ namespace GLib {
                 && valid_scheme (uri_ref.substring (0, colon));
             if (colon_first || uri_ref.has_prefix ("//")) {
                 var full = parse (uri_ref, flags);
-                if (full.scheme.length == 0)
-                    full.scheme = ref_base.scheme;
-                if (!full.has_authority) {
-                    full.host = ref_base.host;
-                    full.userinfo = ref_base.userinfo;
-                    full.port = ref_base.port;
-                    full.has_authority = ref_base.has_authority;
+                if (!colon_first) {
+                    if (full.scheme.length == 0)
+                        full.scheme = ref_base.scheme;
+                    if (!full.has_authority) {
+                        full.host = ref_base.host;
+                        full.userinfo = ref_base.userinfo;
+                        full.port = ref_base.port;
+                        full.has_authority = ref_base.has_authority;
+                    }
                 }
                 return full;
             }
@@ -279,7 +288,7 @@ namespace GLib {
             if (ref_path.length > 0 && ref_path[0] == '/') {
                 merged = ref_path;
             } else if (ref_base.path_str.length == 0) {
-                merged = "/" + ref_path;
+                merged = ref_base.has_authority ? ("/" + ref_path) : ref_path;
             } else {
                 int last = ref_base.path_str.last_index_of_char ('/');
                 if (last < 0)

@@ -173,7 +173,7 @@ namespace Gee {
         }
 
         public bool add (G item) {
-            if ((_size + 1) * 10 >= _cap * 7) {
+            if ((int64) (_size + 1) * 10 >= (int64) _cap * 7) {
                 if (_cap < 0x40000000)
                     rehash (_cap << 1);
                 else if (_size >= _cap - 1)
@@ -451,7 +451,7 @@ namespace Gee {
         }
 
         public void set (K key, V val) {
-            if ((_size + 1) * 10 >= _cap * 7) {
+            if ((int64) (_size + 1) * 10 >= (int64) _cap * 7) {
                 if (_cap < 0x40000000)
                     rehash (_cap << 1);
                 else if (_size >= _cap - 1)
@@ -688,6 +688,8 @@ namespace Gee {
             for (int j = 0; j < right.n; j++) {
                 right.s_keys[j] = full.s_keys[mid + 1 + j];
                 right.s_vals[j] = full.s_vals[mid + 1 + j];
+                full.s_keys[mid + 1 + j] = zero_k;
+                full.s_vals[mid + 1 + j] = zero_v;
             }
             if (!full.leaf) {
                 for (int j = 0; j <= right.n; j++) {
@@ -697,6 +699,10 @@ namespace Gee {
             }
             full.n = mid;
             full.rebuild_eytz ();
+            for (int j = mid + 1; j <= EYTZ_MAX_KEYS; j++) {
+                full.e_keys[j] = zero_k;
+                full.e_vals[j] = zero_v;
+            }
             right.rebuild_eytz ();
 
             for (int j = parent.n; j >= idx + 1; j--)
@@ -709,6 +715,8 @@ namespace Gee {
             }
             parent.s_keys[idx] = full.s_keys[mid];
             parent.s_vals[idx] = full.s_vals[mid];
+            full.s_keys[mid] = zero_k;
+            full.s_vals[mid] = zero_v;
             parent.n++;
             parent.rebuild_eytz ();
         }
@@ -1098,14 +1106,9 @@ namespace Gee {
         }
 
         private static string byte_str (int b) {
-            if (b >= 32 && b <= 126) {
-                string ascii = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
-                return ascii.substring (b - 32, 1);
-            }
-            if (b == 9) return "\t";
-            if (b == 10) return "\n";
-            if (b == 13) return "\r";
-            return "?";
+            var buf = new uint8[1];
+            buf[0] = (uint8) (b & 0xFF);
+            return GLib.__planc_host_bytes_to_str (buf, 1);
         }
 
         private void collect_keys (ArtNode<V>? node, string acc, ArrayList<string> out_keys) {

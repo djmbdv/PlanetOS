@@ -1,4 +1,4 @@
-// Pure-Vala Gio ListStore, SimpleAction, AppInfo, and Application.
+// Plan Gio ListStore, SimpleAction, AppInfo, and Application.
 using GLib;
 using Planet;
 
@@ -14,10 +14,13 @@ namespace Gio {
             items = new GenericArray<G> ();
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public int get_n_items () {
             return items.length;
         }
 
+        [NoAlloc]
         public G get_item (int position) {
             if (position < 0 || position >= items.length)
                 return zero_val;
@@ -59,6 +62,7 @@ namespace Gio {
             items_changed (0, n, 0);
         }
 
+        [NoAlloc]
         public bool find (G item, out int position) {
             position = -1;
             for (int i = 0; i < items.length; i++) {
@@ -79,26 +83,28 @@ namespace Gio {
             int rem = removals;
             if (rem < 0)
                 rem = 0;
-            if (position + rem > n)
+            if (rem > n - position)
                 rem = n - position;
-            for (int i = 0; i < rem; i++)
-                items.remove_index (position);
-            for (int i = 0; i < additions.length; i++)
-                insert_raw (position + i, additions[i]);
-            if (rem > 0 || additions.length > 0)
-                items_changed (position, rem, additions.length);
-        }
-
-        private void insert_raw (int position, G item) {
-            int n = items.length;
-            if (position >= n) {
-                items.add (item);
-                return;
+            int add_n = additions.length;
+            if (rem > 0 || add_n > 0) {
+                int tail_n = n - (position + rem);
+                if (add_n > rem) {
+                    int diff = add_n - rem;
+                    for (int i = 0; i < diff; i++)
+                        items.add (zero_val);
+                    for (int i = tail_n - 1; i >= 0; i--)
+                        items[position + add_n + i] = items[position + rem + i];
+                } else if (add_n < rem) {
+                    for (int i = 0; i < tail_n; i++)
+                        items[position + add_n + i] = items[position + rem + i];
+                    int diff = rem - add_n;
+                    for (int i = 0; i < diff; i++)
+                        items.remove_index (items.length - 1);
+                }
+                for (int i = 0; i < add_n; i++)
+                    items[position + i] = additions[i];
+                items_changed (position, rem, add_n);
             }
-            items.add (items[n - 1]);
-            for (int i = n - 1; i > position; i--)
-                items[i] = items[i - 1];
-            items[position] = item;
         }
     }
 
@@ -124,10 +130,14 @@ namespace Gio {
             stateful = true;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public string get_name () {
             return action_name;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public VariantType? get_parameter_type () {
             return param_type;
         }
@@ -136,14 +146,20 @@ namespace Gio {
             return (state_val != null) ? state_val.get_type () : null;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public bool get_enabled () {
             return enabled;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public void set_enabled (bool e) {
             enabled = e;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public Variant? get_state () {
             return state_val;
         }
@@ -181,7 +197,7 @@ namespace Gio {
             actions.add (action);
         }
 
-        public void remove_action (string name) {
+        public void remove_action (in string name) {
             for (int i = 0; i < actions.length; i++) {
                 if (actions[i].get_name () == name) {
                     actions.remove_index (i);
@@ -190,7 +206,8 @@ namespace Gio {
             }
         }
 
-        public SimpleAction? lookup_action (string name) {
+        [NoAlloc]
+        public SimpleAction? lookup_action (in string name) {
             for (int i = 0; i < actions.length; i++) {
                 if (actions[i].get_name () == name)
                     return actions[i];
@@ -198,7 +215,7 @@ namespace Gio {
             return null;
         }
 
-        public void activate_action (string name, Variant? parameter = null) {
+        public void activate_action (in string name, Variant? parameter = null) {
             var a = lookup_action (name);
             if (a != null)
                 a.activate_action (parameter);
@@ -219,7 +236,7 @@ namespace Gio {
             return new AppInfo (commandline, nm);
         }
 
-        public static AppInfo? get_default_for_type (string content_type) {
+        public static AppInfo? get_default_for_type (in string content_type) {
             if (content_type == "application/x-executable")
                 return new AppInfo ("exec", "PlanetOS Runner");
             if (content_type.has_prefix ("text/"))
@@ -227,10 +244,14 @@ namespace Gio {
             return null;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public string get_name () {
             return app_name;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public string get_commandline () {
             return cmd;
         }
@@ -307,8 +328,12 @@ namespace Gio {
                 else
                     out_s = b;
             }
-            if (out_s.length > MAX_TEXT)
-                out_s = out_s.substring (0, MAX_TEXT);
+            if (out_s.length > MAX_TEXT) {
+                int cut = MAX_TEXT;
+                while (cut > 0 && ((uint8) out_s[cut] & 0xC0) == 0x80)
+                    cut--;
+                out_s = out_s.substring (0, cut);
+            }
             return out_s;
         }
     }
@@ -335,22 +360,28 @@ namespace Gio {
             action_group.add_action (action);
         }
 
-        public SimpleAction? lookup_action (string name) {
+        public SimpleAction? lookup_action (in string name) {
             return action_group.lookup_action (name);
         }
 
-        public void activate_action (string name, Variant? parameter = null) {
+        public void activate_action (in string name, Variant? parameter = null) {
             action_group.activate_action (name, parameter);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public string? get_application_id () {
-            return (app_id != null) ? app_id.substring (0) : null;
+            return app_id;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public ApplicationFlags get_flags () {
             return flags;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public void hold () {
             hold_count = hold_count + 1;
         }
@@ -375,10 +406,14 @@ namespace Gio {
             notifications_sent = notifications_sent + 1;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public string get_last_notification () {
             return last_notification;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public int get_notification_count () {
             return notifications_sent;
         }

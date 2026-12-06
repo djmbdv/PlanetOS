@@ -40,8 +40,11 @@ namespace GLib {
                 return;
             K key;
             V value;
-            if (table.iter_slot (last, out key, out value))
+            if (table.iter_slot (last, out key, out value)) {
                 table.remove_at (last);
+                if (last < table.iter_capacity () - 1)
+                    cursor = last;
+            }
             last = -1;
         }
 
@@ -212,18 +215,18 @@ namespace GLib {
         }
 
         public bool insert (K key, V val) {
-            if ((_size + 1) * 4 >= _cap * 3) {
-                // Cap growth at 2^29 slots so (_size + 1) * 4 and _cap << 1 never overflow int.
-                if (_cap >= 0x20000000)
-                    return false;
-                rehash (_cap << 1);
-            }
             int h = hash_key (key);
             int slot = find_slot (key, h);
             if (slot >= 0) {
                 keys[slot] = key;
                 vals[slot] = val;
                 return false;
+            }
+            if ((_size + 1) * 4 >= _cap * 3) {
+                // Cap growth at 2^29 slots so (_size + 1) * 4 and _cap << 1 never overflow int.
+                if (_cap >= 0x20000000)
+                    return false;
+                rehash (_cap << 1);
             }
             insert_new (key, val, h, _cap - 1);
             return true;

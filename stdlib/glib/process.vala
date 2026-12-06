@@ -219,7 +219,7 @@ namespace GLib {
         }
 
         public static void exit (int status) {
-            exit (status);
+            Sys.sys (11, status, 0, 0);
         }
 
         public static int raise (ProcessSignal sig) {

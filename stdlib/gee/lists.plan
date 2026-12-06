@@ -148,6 +148,11 @@ namespace Gee {
         }
 
         public bool remove_all (ArrayList<G> other) {
+            if (other == this) {
+                bool changed = inner.length > 0;
+                clear ();
+                return changed;
+            }
             bool changed = false;
             int n = other.size;
             for (int i = 0; i < n; i++) {
@@ -369,7 +374,7 @@ namespace Gee {
     internal class LinkNode<G> : Object {
         public G val;
         public LinkNode<G>? next;
-        public LinkNode<G>? prev;
+        public unowned LinkNode<G>? prev;
 
         public LinkNode (G v) {
             val = v;
@@ -379,12 +384,14 @@ namespace Gee {
     }
 
     internal class LinkedListIterator<G> : Object, Iterator<G> {
+        private LinkedList<G> list_ref;
         private unowned LinkNode<G>? cur;
         private bool started;
         private unowned LinkNode<G>? head_ref;
         private G zero_val;
 
-        public LinkedListIterator (LinkNode<G>? h) {
+        public LinkedListIterator (LinkedList<G> list, LinkNode<G>? h) {
+            list_ref = list;
             head_ref = h;
             cur = null;
             started = false;
@@ -638,7 +645,7 @@ namespace Gee {
         }
 
         public Iterator<G> iterator () {
-            return new LinkedListIterator<G> (head);
+            return new LinkedListIterator<G> (this, head);
         }
 
         public bool forall (ForallFunc<G> f) {

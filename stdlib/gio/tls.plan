@@ -193,8 +193,10 @@ namespace Gio {
                 Memory.set (Sys.byte_arr_addr (buf), 0, (size_t) buf.length);
         }
 
-        public static bool ct_memcmp (uint8[] a, int a_off, uint8[] b, int b_off, int len) {
-            if (len < 0 || a_off + len > a.length || b_off + len > b.length)
+        [NoAlloc]
+        [AlwaysInline]
+        public static bool ct_memcmp (in uint8[] a, int a_off, in uint8[] b, int b_off, int len) {
+            if (len < 0 || a_off < 0 || b_off < 0 || a_off > a.length - len || b_off > b.length - len)
                 return false;
             uint32 diff = 0;
             for (int i = 0; i < len; i++)
@@ -271,13 +273,15 @@ namespace Gio {
             uint8 counter = 1;
             while (pos < out_len) {
                 var inp = new uint8[prev.length + info.length + 1];
-                for (int i = 0; i < prev.length; i++) inp[i] = prev[i];
-                for (int i = 0; i < info.length; i++) inp[prev.length + i] = info[i];
+                if (prev.length > 0)
+                    Memory.copy (Sys.byte_arr_addr (inp), Sys.byte_arr_addr (prev), (size_t) prev.length);
+                if (info.length > 0)
+                    Memory.copy (Sys.byte_arr_addr (inp) + prev.length, Sys.byte_arr_addr (info), (size_t) info.length);
                 inp[prev.length + info.length] = counter++;
                 prev = hmac_sha256 (prk, inp);
                 int take = out_len - pos;
                 if (take > 32) take = 32;
-                for (int i = 0; i < take; i++) okm[pos + i] = prev[i];
+                Memory.copy (Sys.byte_arr_addr (okm) + pos, Sys.byte_arr_addr (prev), (size_t) take);
                 pos += take;
             }
             return okm;
@@ -291,26 +295,36 @@ namespace Gio {
             info[p++] = (uint8) ((out_len >> 8) & 0xFF);
             info[p++] = (uint8) (out_len & 0xFF);
             info[p++] = (uint8) full_label.length;
-            for (int i = 0; i < full_label.length; i++)
-                info[p++] = (uint8) full_label[i];
+            if (full_label.length > 0) {
+                Memory.copy (Sys.byte_arr_addr (info) + p, Sys.str_addr (full_label), (size_t) full_label.length);
+                p += full_label.length;
+            }
             info[p++] = (uint8) context.length;
-            for (int i = 0; i < context.length; i++)
-                info[p++] = context[i];
+            if (context.length > 0)
+                Memory.copy (Sys.byte_arr_addr (info) + p, Sys.byte_arr_addr (context), (size_t) context.length);
             return hkdf_expand (secret, info, out_len);
         }
 
         // --- RFC 8439 ChaCha20-Poly1305 ---
+        [NoAlloc]
+        [AlwaysInline]
+        [Wrap]
         private static uint32 rotl32 (uint32 x, int n) {
             return (x << n) | (x >> (32 - n));
         }
 
-        private static uint32 load_le32 (uint8[] b, int off) {
+        [NoAlloc]
+        [AlwaysInline]
+        private static uint32 load_le32 (in uint8[] b, int off) {
             return (uint32) b[off]
                  | ((uint32) b[off + 1] << 8)
                  | ((uint32) b[off + 2] << 16)
                  | ((uint32) b[off + 3] << 24);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
+        [Wrap]
         private static void quarter_round (uint32[] st, int a, int b, int c, int d) {
             st[a] += st[b]; st[d] = rotl32 (st[d] ^ st[a], 16);
             st[c] += st[d]; st[b] = rotl32 (st[b] ^ st[c], 12);
@@ -318,7 +332,8 @@ namespace Gio {
             st[c] += st[d]; st[b] = rotl32 (st[b] ^ st[c], 7);
         }
 
-        public static uint8[] chacha20_block (uint8[] key32, uint32 counter, uint8[] nonce12) {
+        [Wrap]
+        public static void chacha20_block_into (in uint8[] key32, uint32 counter, in uint8[] nonce12, uint8[] out_b) {
             var st = new uint32[16];
             st[0] = 0x61707865U; st[1] = 0x3320646eU; st[2] = 0x79622d32U; st[3] = 0x6b206574U;
             for (int i = 0; i < 8; i++)
@@ -329,7 +344,7 @@ namespace Gio {
 
             var w = new uint32[16];
             for (int i = 0; i < 16; i++) w[i] = st[i];
-            for (int r = 0; r < 10; r++) {
+            loop (10) {
                 quarter_round (w, 0, 4, 8, 12);
                 quarter_round (w, 1, 5, 9, 13);
                 quarter_round (w, 2, 6, 10, 14);
@@ -339,7 +354,6 @@ namespace Gio {
                 quarter_round (w, 2, 7, 8, 13);
                 quarter_round (w, 3, 4, 9, 14);
             }
-            var out_b = new uint8[64];
             for (int i = 0; i < 16; i++) {
                 uint32 v = w[i] + st[i];
                 out_b[i * 4 + 0] = (uint8) (v & 0xFF);
@@ -347,6 +361,11 @@ namespace Gio {
                 out_b[i * 4 + 2] = (uint8) ((v >> 16) & 0xFF);
                 out_b[i * 4 + 3] = (uint8) ((v >> 24) & 0xFF);
             }
+        }
+
+        public static uint8[] chacha20_block (uint8[] key32, uint32 counter, uint8[] nonce12) {
+            var out_b = new uint8[64];
+            chacha20_block_into (key32, counter, nonce12, out_b);
             return out_b;
         }
 
@@ -375,13 +394,17 @@ namespace Gio {
                 pos = n8 * 512;
                 ctr += (uint32) (n8 * 8);
             }
-            while (pos < len) {
-                var ks = chacha20_block (key32, ctr++, nonce12);
-                int take = len - pos;
-                if (take > 64) take = 64;
-                for (int i = 0; i < take; i++)
-                    out_b[pos + i] = (uint8) (data[off + pos + i] ^ ks[i]);
-                pos += take;
+            if (pos < len) {
+                var ks = new uint8[64];
+                while (pos < len) {
+                    chacha20_block_into (key32, ctr++, nonce12, ks);
+                    int take = len - pos;
+                    if (take > 64) take = 64;
+                    for (int i = 0; i < take; i++)
+                        out_b[pos + i] = (uint8) (data[off + pos + i] ^ ks[i]);
+                    pos += take;
+                }
+                zero_bytes (ks);
             }
             return out_b;
         }
@@ -425,11 +448,12 @@ namespace Gio {
                 h4 = ((a1 >> 40) | (a2 << 24)) & 0xffffffffU;
                 pos = n16 * 16;
             }
+            var blk = new uint8[17];
             while (pos < msg.length) {
                 int rem = msg.length - pos;
-                var blk = new uint8[17];
                 int take = (rem >= 16) ? 16 : rem;
-                for (int i = 0; i < take; i++) blk[i] = msg[pos + i];
+                Memory.set (Sys.byte_arr_addr (blk), 0, 17);
+                Memory.copy (Sys.byte_arr_addr (blk), Sys.byte_arr_addr (msg) + pos, (size_t) take);
                 blk[take] = 1;
                 pos += take;
 
@@ -497,14 +521,20 @@ namespace Gio {
             return tag;
         }
 
-        private static uint8[] poly1305_aead_input (uint8[] aad, uint8[] ct) {
+        private static uint8[] poly1305_aead_input (in uint8[] aad, in uint8[] ct) {
             int apad = (16 - (aad.length % 16)) % 16;
             int cpad = (16 - (ct.length % 16)) % 16;
             var m = new uint8[aad.length + apad + ct.length + cpad + 16];
             int p = 0;
-            for (int i = 0; i < aad.length; i++) m[p++] = aad[i];
+            if (aad.length > 0) {
+                Memory.copy (Sys.byte_arr_addr (m), Sys.byte_arr_addr (aad), (size_t) aad.length);
+                p += aad.length;
+            }
             p += apad;
-            for (int i = 0; i < ct.length; i++) m[p++] = ct[i];
+            if (ct.length > 0) {
+                Memory.copy (Sys.byte_arr_addr (m) + p, Sys.byte_arr_addr (ct), (size_t) ct.length);
+                p += ct.length;
+            }
             p += cpad;
             uint64 al = (uint64) aad.length;
             uint64 cl = (uint64) ct.length;
@@ -519,8 +549,9 @@ namespace Gio {
             var mac_in = poly1305_aead_input (aad, ct);
             var tag = poly1305_mac (otk, mac_in);
             var out_b = new uint8[ct.length + 16];
-            for (int i = 0; i < ct.length; i++) out_b[i] = ct[i];
-            for (int i = 0; i < 16; i++) out_b[ct.length + i] = tag[i];
+            if (ct.length > 0)
+                Memory.copy (Sys.byte_arr_addr (out_b), Sys.byte_arr_addr (ct), (size_t) ct.length);
+            Memory.copy (Sys.byte_arr_addr (out_b) + ct.length, Sys.byte_arr_addr (tag), 16);
             return out_b;
         }
 
@@ -528,14 +559,12 @@ namespace Gio {
             if (ct_tag.length < 16)
                 return null;
             int ct_len = ct_tag.length - 16;
-            var ct = new uint8[ct_len];
-            for (int i = 0; i < ct_len; i++) ct[i] = ct_tag[i];
             var otk = chacha20_block (key32, 0, nonce12);
-            var mac_in = poly1305_aead_input (aad, ct);
+            var mac_in = poly1305_aead_input (aad, ct_tag[0:ct_len]);
             var expected_tag = poly1305_mac (otk, mac_in);
             if (!ct_memcmp (expected_tag, 0, ct_tag, ct_len, 16))
                 return null;
-            return chacha20_xor (key32, 1, nonce12, ct, 0, ct_len);
+            return chacha20_xor (key32, 1, nonce12, ct_tag, 0, ct_len);
         }
 
         // --- RFC 7748 X25519 (16-limb base-2^16 in int64, constant-time Montgomery ladder) ---
@@ -832,8 +861,7 @@ namespace Gio {
             int got = 0;
             int tries = 0;
             while (got < dst.length) {
-                var tmp = new uint8[dst.length - got];
-                int n = raw_in.read (tmp);
+                int n = raw_in.read (dst[got:dst.length]);
                 if (n < 0)
                     throw new IOError.FAILED ("TLS unexpected EOF");
                 if (n == 0) {
@@ -842,7 +870,6 @@ namespace Gio {
                     Sys.sleep_ms (5);
                     continue;
                 }
-                for (int i = 0; i < n; i++) dst[got + i] = tmp[i];
                 got += n;
             }
         }
@@ -946,7 +973,9 @@ namespace Gio {
             var rec = new uint8[5 + enc.length];
             Memory.copy (Sys.byte_arr_addr (rec), Sys.byte_arr_addr (hdr), 5);
             Memory.copy (Sys.byte_arr_addr (rec) + 5, Sys.byte_arr_addr (enc), (size_t) enc.length);
-            raw_out.write (rec);
+            int wrote = 0;
+            if (!raw_out.write_all (rec, out wrote))
+                throw new IOError.FAILED ("Failed to write TLS record");
         }
 
         public override int write (uint8[] buffer, Cancellable? cancellable = null) throws IOError {
@@ -1066,12 +1095,9 @@ namespace Gio {
 
         protected static void ba_append_u8 (ByteArray ba, uint8[] src, int off = 0, int len = -1) {
             int n = (len < 0) ? (src.length - off) : len;
-            if (off == 0 && n == src.length) {
-                ba.append (src);
+            if (n <= 0)
                 return;
-            }
-            for (int i = 0; i < n; i++)
-                ba.append_byte (src[off + i]);
+            ba.append (src[off:off + n]);
         }
 
         protected static uint8[] read_plain_record (InputStream ins, out uint8 rtype) throws IOError {
@@ -1137,15 +1163,16 @@ namespace Gio {
         }
 
         protected static void write_all (OutputStream os, uint8[] buf) throws IOError {
-            os.write (buf);
+            int wrote = 0;
+            if (!os.write_all (buf, out wrote))
+                throw new IOError.FAILED ("Failed to write TLS handshake");
         }
 
         protected static void read_all (InputStream ins, uint8[] buf) throws IOError {
             int got = 0;
             int tries = 0;
             while (got < buf.length) {
-                var tmp = new uint8[buf.length - got];
-                int n = ins.read (tmp);
+                int n = ins.read (buf[got:buf.length]);
                 if (n < 0)
                     throw new IOError.FAILED ("TLS handshake EOF");
                 if (n == 0) {
@@ -1154,7 +1181,6 @@ namespace Gio {
                     Sys.sleep_ms (5);
                     continue;
                 }
-                for (int i = 0; i < n; i++) buf[got + i] = tmp[i];
                 got += n;
             }
         }
@@ -1380,15 +1406,23 @@ namespace Gio {
                 throw new TlsError.HANDSHAKE ("Expected ClientHello");
 
             int sid_len = (int) ch_hs[38];
+            if (39 + sid_len + 2 > ch_hs.length)
+                throw new TlsError.HANDSHAKE ("Malformed ClientHello (sid)");
             var sid = new uint8[sid_len];
             if (sid_len > 0)
                 Memory.copy (Sys.byte_arr_addr (sid), Sys.byte_arr_addr (ch_hs) + 39, (size_t) sid_len);
             int cs_off = 39 + sid_len;
             int cs_len = ((int) ch_hs[cs_off] << 8) | (int) ch_hs[cs_off + 1];
             int comp_off = cs_off + 2 + cs_len;
+            if (comp_off + 1 > ch_hs.length)
+                throw new TlsError.HANDSHAKE ("Malformed ClientHello (cs)");
             int comp_len = (int) ch_hs[comp_off];
             int ext_off = comp_off + 1 + comp_len;
+            if (ext_off + 2 > ch_hs.length)
+                throw new TlsError.HANDSHAKE ("Malformed ClientHello (comp)");
             int ext_len = ((int) ch_hs[ext_off] << 8) | (int) ch_hs[ext_off + 1];
+            if (ext_off + 2 + ext_len > ch_hs.length)
+                throw new TlsError.HANDSHAKE ("Malformed ClientHello (ext)");
             uint8[]? cli_pub = parse_x25519_key_share (ch_hs, ext_off + 2, ext_len, false);
             if (cli_pub == null)
                 throw new TlsError.HANDSHAKE ("Missing X25519 key_share in ClientHello");

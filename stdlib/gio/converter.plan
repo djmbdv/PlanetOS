@@ -1,19 +1,20 @@
-// Pure-Vala Gio.Converter, ConverterInputStream, ConverterOutputStream, and LineDisciplineConverter.
+// Plan Gio Converter, ConverterInputStream, ConverterOutputStream, and ZlibDecompressor.
 using GLib;
+using Planet;
 
 namespace Gio {
+
+    public enum ConverterFlags {
+        NO_FLAGS = 0,
+        INPUT_AT_END = 1,
+        FLUSH = 2
+    }
 
     public enum ConverterResult {
         ERROR = 0,
         CONVERTED = 1,
         FINISHED = 2,
         FLUSHED = 3
-    }
-
-    public enum ConverterFlags {
-        NO_FLAGS = 0,
-        INPUT_AT_END = 1,
-        FLUSH = 2
     }
 
     public interface Converter : Object {
@@ -24,22 +25,20 @@ namespace Gio {
         public abstract void reset ();
     }
 
-    /**
-     * Streaming byte converter for Contract A devices (/dev/serial0, /dev/console).
-     * Normalizes CR / CRLF -> LF (input) or LF -> CRLF (output).
-     */
     public class LineDisciplineConverter : Object, Converter {
         private bool to_crlf;
         private bool prev_cr = false;
 
-        public LineDisciplineConverter (bool to_crlf = false) {
+        public LineDisciplineConverter (bool to_crlf = true) {
             this.to_crlf = to_crlf;
         }
 
+        [NoAlloc]
         public void reset () {
             prev_cr = false;
         }
 
+        [NoAlloc]
         public ConverterResult convert (uint8[] inbuf, uint8[] outbuf,
                                         ConverterFlags flags,
                                         out int bytes_read,
@@ -87,6 +86,7 @@ namespace Gio {
     public class ConverterInputStream : FilterInputStream {
         private Converter converter;
         private uint8[] raw_buf = new uint8[4096];
+        private int raw_pos = 0;
         private int raw_len = 0;
         private bool eof = false;
 
@@ -94,6 +94,8 @@ namespace Gio {
             this.converter = converter;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public Converter get_converter () {
             return converter;
         }
@@ -106,33 +108,54 @@ namespace Gio {
             if (buffer.length == 0)
                 return 0;
 
-            while (true) {
-                if (raw_len == 0 && !eof) {
+            loop {
+                int avail = raw_len - raw_pos;
+                if (avail == 0 && !eof) {
+                    raw_pos = 0;
                     int n = base_stream.read (raw_buf, cancellable);
-                    if (n <= 0)
+                    if (n <= 0) {
                         eof = true;
-                    else
+                        raw_len = 0;
+                    } else {
                         raw_len = n;
+                    }
+                    avail = raw_len;
                 }
 
-                var slice = new uint8[raw_len];
-                for (int i = 0; i < raw_len; i++)
-                    slice[i] = raw_buf[i];
                 ConverterFlags fl = eof ? ConverterFlags.INPUT_AT_END : ConverterFlags.NO_FLAGS;
                 int br = 0;
                 int bw = 0;
-                converter.convert (slice, buffer, fl, out br, out bw);
+                converter.convert (raw_buf[raw_pos:raw_len], buffer, fl, out br, out bw);
 
                 if (br > 0) {
-                    int rem = raw_len - br;
-                    for (int i = 0; i < rem; i++)
-                        raw_buf[i] = raw_buf[br + i];
-                    raw_len = rem;
+                    raw_pos += br;
+                    if (raw_pos >= raw_len) {
+                        raw_pos = 0;
+                        raw_len = 0;
+                    }
                 }
                 if (bw > 0)
                     return bw;
                 if (eof)
                     return 0;
+                if (br == 0) {
+                    if (raw_pos > 0) {
+                        int rem = raw_len - raw_pos;
+                        if (rem > 0)
+                            Memory.move (Sys.byte_arr_addr (raw_buf), Sys.byte_arr_addr (raw_buf) + raw_pos, (size_t) rem);
+                        raw_pos = 0;
+                        raw_len = rem;
+                    }
+                    if (raw_len < raw_buf.length) {
+                        int n = base_stream.read (raw_buf[raw_len:raw_buf.length], cancellable);
+                        if (n <= 0)
+                            eof = true;
+                        else
+                            raw_len += n;
+                    } else {
+                        throw new IOError.PARTIAL_INPUT ("Converter needs more output space");
+                    }
+                }
             }
         }
     }
@@ -140,11 +163,14 @@ namespace Gio {
     public class ConverterOutputStream : FilterOutputStream {
         private Converter converter;
         private uint8[] out_buf = new uint8[4096];
+        private uint8[] empty_buf = new uint8[0];
 
         public ConverterOutputStream (OutputStream base_stream, Converter converter) : base (base_stream) {
             this.converter = converter;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public Converter get_converter () {
             return converter;
         }
@@ -161,11 +187,9 @@ namespace Gio {
             int bw = 0;
             converter.convert (buffer, out_buf, ConverterFlags.NO_FLAGS, out br, out bw);
             if (bw > 0) {
-                var chunk = new uint8[bw];
-                for (int i = 0; i < bw; i++)
-                    chunk[i] = out_buf[i];
                 int wrote = 0;
-                base_stream.write_all (chunk, out wrote, cancellable);
+                if (!base_stream.write_all (out_buf[0:bw], out wrote, cancellable))
+                    throw new IOError.FAILED ("Failed to write converted bytes");
             }
             return br;
         }
@@ -173,16 +197,31 @@ namespace Gio {
         public override bool flush (Cancellable? cancellable = null) throws IOError {
             int br = 0;
             int bw = 0;
-            var empty = new uint8[0];
-            converter.convert (empty, out_buf, ConverterFlags.FLUSH, out br, out bw);
+            converter.convert (empty_buf, out_buf, ConverterFlags.FLUSH, out br, out bw);
             if (bw > 0) {
-                var chunk = new uint8[bw];
-                for (int i = 0; i < bw; i++)
-                    chunk[i] = out_buf[i];
                 int wrote = 0;
-                base_stream.write_all (chunk, out wrote, cancellable);
+                if (!base_stream.write_all (out_buf[0:bw], out wrote, cancellable))
+                    return false;
             }
             return base_stream.flush (cancellable);
+        }
+
+        public override bool close (Cancellable? cancellable = null) throws IOError {
+            if (closed)
+                return true;
+            loop {
+                int br = 0;
+                int bw = 0;
+                var res = converter.convert (empty_buf, out_buf, ConverterFlags.INPUT_AT_END, out br, out bw);
+                if (bw > 0) {
+                    int wrote = 0;
+                    if (!base_stream.write_all (out_buf[0:bw], out wrote, cancellable))
+                        return false;
+                }
+                if (res == ConverterResult.FINISHED || bw == 0)
+                    break;
+            }
+            return base.close (cancellable);
         }
     }
 
@@ -193,11 +232,17 @@ namespace Gio {
     }
 
     /**
-     * Pure-Vala RFC 1950 (zlib) / RFC 1951 (deflate) / RFC 1952 (gzip) decompressor.
+     * Plan RFC 1950 (zlib) / RFC 1951 (deflate) / RFC 1952 (gzip) decompressor.
      * Supports stored blocks (BTYPE=0), fixed Huffman (BTYPE=1), and dynamic Huffman (BTYPE=2).
      */
     public class ZlibDecompressor : Object, Converter {
         private const int DEFAULT_MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024;
+        private const int[] CL_ORDER = { 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15 };
+        private const int[] LEN_BASE = { 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258 };
+        private const int[] LEN_EXT = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0 };
+        private const int[] DIST_BASE = { 1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577 };
+        private const int[] DIST_EXT = { 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13 };
+
         private ZlibCompressorFormat format;
         private uint8[] in_acc;
         private int in_len = 0;
@@ -223,28 +268,37 @@ namespace Gio {
                                         out int bytes_read,
                                         out int bytes_written) throws IOError {
             if (inbuf.length > 0) {
-                if (in_len + inbuf.length > in_acc.length) {
-                    int ncap = in_acc.length * 2;
-                    while (ncap < in_len + inbuf.length) ncap *= 2;
+                int64 need64 = (int64) in_len + (int64) inbuf.length;
+                if (need64 > (int64) int.MAX)
+                    throw new IOError.INVALID_DATA ("Compressed input too large");
+                int need = (int) need64;
+                if (need > in_acc.length) {
+                    int ncap = in_acc.length;
+                    while (ncap < need) {
+                        ncap = (ncap > int.MAX / 2) ? need : (ncap * 2);
+                    }
                     var nxt = new uint8[ncap];
-                    for (int i = 0; i < in_len; i++) nxt[i] = in_acc[i];
+                    if (in_len > 0)
+                        Memory.copy (Sys.byte_arr_addr (nxt), Sys.byte_arr_addr (in_acc), (size_t) in_len);
                     in_acc = nxt;
                 }
-                for (int i = 0; i < inbuf.length; i++) in_acc[in_len++] = inbuf[i];
+                Memory.copy (Sys.byte_arr_addr (in_acc) + in_len, Sys.byte_arr_addr (inbuf), (size_t) inbuf.length);
+                in_len += inbuf.length;
             }
             bytes_read = inbuf.length;
             bytes_written = 0;
 
-            if (!decoded && ((flags & ConverterFlags.INPUT_AT_END) != 0 || inbuf.length == 0)) {
-                var slice = new uint8[in_len];
-                for (int i = 0; i < in_len; i++) slice[i] = in_acc[i];
-                out_acc = decompress_all (slice, format);
+            if (!decoded && (flags & ConverterFlags.INPUT_AT_END) != 0) {
+                out_acc = decompress_all (in_acc[0:in_len], format);
                 decoded = true;
             }
             if (decoded && out_pos < out_acc.length) {
                 int avail = out_acc.length - out_pos;
                 int n = (avail < outbuf.length) ? avail : outbuf.length;
-                for (int i = 0; i < n; i++) outbuf[i] = out_acc[out_pos++];
+                if (n > 0) {
+                    Memory.copy (Sys.byte_arr_addr (outbuf), Sys.byte_arr_addr (out_acc) + out_pos, (size_t) n);
+                    out_pos += n;
+                }
                 bytes_written = n;
                 if (out_pos >= out_acc.length) return ConverterResult.FINISHED;
                 return ConverterResult.CONVERTED;
@@ -295,6 +349,8 @@ namespace Gio {
         }
 
         private static uint8[] inflate_raw (uint8[] src, int start_byte, int max_output_bytes) throws IOError {
+            if (src.length > int.MAX / 8)
+                throw new IOError.INVALID_DATA ("Deflate stream too large");
             int bit_pos = start_byte * 8;
             int total_bits = src.length * 8;
             int out_cap = (src.length < 256) ? src.length : 256;
@@ -303,13 +359,7 @@ namespace Gio {
             var out_buf = new uint8[out_cap];
             int out_len = 0;
 
-            int[] cl_order = { 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15 };
-            int[] len_base = { 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258 };
-            int[] len_ext = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0 };
-            int[] dist_base = { 1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577 };
-            int[] dist_ext = { 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13 };
-
-            while (true) {
+            loop {
                 int bfinal = read_bits (src, ref bit_pos, total_bits, 1);
                 int btype = read_bits (src, ref bit_pos, total_bits, 2);
                 if (btype == 0) {
@@ -346,15 +396,14 @@ namespace Gio {
                         for (int i = 144; i <= 255; i++) lit_lens[i] = 9;
                         for (int i = 256; i <= 279; i++) lit_lens[i] = 7;
                         for (int i = 280; i <= 287; i++) lit_lens[i] = 8;
-                        dist_lens = new int[32];
-                        for (int i = 0; i < 32; i++) dist_lens[i] = 5;
+                        dist_lens = new int[32] (5);
                     } else {
                         int hlit = read_bits (src, ref bit_pos, total_bits, 5) + 257;
                         int hdist = read_bits (src, ref bit_pos, total_bits, 5) + 1;
                         int hclen = read_bits (src, ref bit_pos, total_bits, 4) + 4;
                         var cl_lens = new int[19];
                         for (int i = 0; i < hclen; i++) {
-                            cl_lens[cl_order[i]] = read_bits (src, ref bit_pos, total_bits, 3);
+                            cl_lens[CL_ORDER[i]] = read_bits (src, ref bit_pos, total_bits, 3);
                         }
                         var cl_counts = new int[16];
                         var cl_syms = new int[19];
@@ -393,7 +442,7 @@ namespace Gio {
                     var dist_syms = new int[dist_lens.length];
                     build_huff (dist_lens, dist_lens.length, dist_counts, dist_syms);
 
-                    while (true) {
+                    loop {
                         int sym = decode_sym (src, ref bit_pos, total_bits, lit_counts, lit_syms);
                         if (sym < 256) {
                             if (out_len >= max_output_bytes)
@@ -410,10 +459,10 @@ namespace Gio {
                         } else {
                             int lidx = sym - 257;
                             if (lidx < 0 || lidx >= 29) throw new IOError.INVALID_DATA ("Invalid length symbol");
-                            int match_len = len_base[lidx] + read_bits (src, ref bit_pos, total_bits, len_ext[lidx]);
+                            int match_len = LEN_BASE[lidx] + read_bits (src, ref bit_pos, total_bits, LEN_EXT[lidx]);
                             int dsym = decode_sym (src, ref bit_pos, total_bits, dist_counts, dist_syms);
                             if (dsym < 0 || dsym >= 30) throw new IOError.INVALID_DATA ("Invalid distance symbol");
-                            int dist = dist_base[dsym] + read_bits (src, ref bit_pos, total_bits, dist_ext[dsym]);
+                            int dist = DIST_BASE[dsym] + read_bits (src, ref bit_pos, total_bits, DIST_EXT[dsym]);
                             if (dist > out_len) throw new IOError.INVALID_DATA ("Distance exceeds output");
                             int64 required64 = (int64) out_len + (int64) match_len;
                             if (required64 > max_output_bytes)
@@ -443,7 +492,8 @@ namespace Gio {
             return final_out;
         }
 
-        private static int read_bits (uint8[] src, ref int bit_pos, int total_bits, int n) throws IOError {
+        [AlwaysInline]
+        private static int read_bits (in uint8[] src, ref int bit_pos, int total_bits, int n) throws IOError {
             if (n == 0) return 0;
             if (bit_pos + n > total_bits) throw new IOError.INVALID_DATA ("Unexpected end of deflate stream");
             int val = 0;
@@ -456,7 +506,7 @@ namespace Gio {
             return val;
         }
 
-        private static void build_huff (int[] lens, int n, int[] counts, int[] syms) {
+        private static void build_huff (in int[] lens, int n, int[] counts, int[] syms) {
             for (int i = 0; i < 16; i++) counts[i] = 0;
             for (int i = 0; i < n; i++) {
                 if (lens[i] > 0 && lens[i] < 16) counts[lens[i]]++;
@@ -474,7 +524,8 @@ namespace Gio {
             }
         }
 
-        private static int decode_sym (uint8[] src, ref int bit_pos, int total_bits, int[] counts, int[] syms) throws IOError {
+        [AlwaysInline]
+        private static int decode_sym (in uint8[] src, ref int bit_pos, int total_bits, in int[] counts, in int[] syms) throws IOError {
             int code = 0;
             int first = 0;
             int index = 0;

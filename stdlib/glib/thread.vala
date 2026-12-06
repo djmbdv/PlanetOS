@@ -163,20 +163,46 @@ namespace GLib {
 
     public class RecMutex : Object {
         private int[] _lock = new int[1];
+        private int[] _owner = new int[1];
+        private int depth = 0;
 
         public RecMutex () {
+            _owner[0] = -1;
         }
 
         public void @lock () {
+            int me = Sys.tid ();
+            if (me >= 0 && AtomicPointer.get (Sys.int_arr_addr (_owner)) == me) {
+                depth++;
+                return;
+            }
             while (!AtomicPointer.compare_and_exchange (Sys.int_arr_addr (_lock), 0, 1))
                 Sys.wait_addr (_lock, 1, 0);
+            AtomicPointer.set (Sys.int_arr_addr (_owner), me);
+            depth = 1;
         }
 
         public bool trylock () {
-            return AtomicPointer.compare_and_exchange (Sys.int_arr_addr (_lock), 0, 1);
+            int me = Sys.tid ();
+            if (me >= 0 && AtomicPointer.get (Sys.int_arr_addr (_owner)) == me) {
+                depth++;
+                return true;
+            }
+            if (!AtomicPointer.compare_and_exchange (Sys.int_arr_addr (_lock), 0, 1))
+                return false;
+            AtomicPointer.set (Sys.int_arr_addr (_owner), me);
+            depth = 1;
+            return true;
         }
 
         public void unlock () {
+            int me = Sys.tid ();
+            if (me >= 0 && AtomicPointer.get (Sys.int_arr_addr (_owner)) != me)
+                return;
+            depth--;
+            if (depth > 0)
+                return;
+            AtomicPointer.set (Sys.int_arr_addr (_owner), -1);
             AtomicPointer.set (Sys.int_arr_addr (_lock), 0);
             Sys.wake_addr (_lock, 1);
         }
@@ -218,7 +244,7 @@ namespace GLib {
 
         public void broadcast () {
             AtomicPointer.add (Sys.int_arr_addr (_seq), 1);
-            Sys.wake_addr (_seq, 16);
+            Sys.wake_addr (_seq, int.MAX);
         }
     }
 
@@ -282,7 +308,8 @@ namespace GLib {
 
     private class ThreadPoolJob : Object {
         public int data;
-        public ThreadPoolJob (int value) { data = value; }
+        public bool quit;
+        public ThreadPoolJob (int value, bool is_quit = false) { data = value; quit = is_quit; }
     }
 
     /**
@@ -320,7 +347,7 @@ namespace GLib {
         private void worker () {
             while (true) {
                 var job = queue.pop ();
-                if (stopping)
+                if (job.quit)
                     return;
                 func (job.data);
                 __planc_host_spin_lock (_lock);
@@ -332,6 +359,10 @@ namespace GLib {
 
         public void push (int data) {
             __planc_host_spin_lock (_lock);
+            if (stopping) {
+                __planc_host_spin_unlock (_lock);
+                return;
+            }
             pending++;
             __planc_host_spin_unlock (_lock);
             queue.push (new ThreadPoolJob (data));
@@ -345,9 +376,15 @@ namespace GLib {
         }
 
         public void stop () {
+            __planc_host_spin_lock (_lock);
+            if (stopping) {
+                __planc_host_spin_unlock (_lock);
+                return;
+            }
             stopping = true;
+            __planc_host_spin_unlock (_lock);
             for (int i = 0; i < workers.length; i++)
-                queue.push (new ThreadPoolJob (0));
+                queue.push (new ThreadPoolJob (0, true));
             for (int i = 0; i < workers.length; i++)
                 workers[i].join ();
             workers = new GenericArray<Thread> ();

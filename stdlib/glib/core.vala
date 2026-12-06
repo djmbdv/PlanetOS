@@ -119,11 +119,17 @@ namespace GLib {
         }
 
         private void ensure (int extra) {
-            if (extra <= 0 || used + extra <= buf.length)
+            if (extra <= 0 || extra <= buf.length - used)
                 return;
-            int ncap = (buf.length > 0) ? (buf.length * 2) : 64;
-            while (ncap < used + extra)
+            int need = (used > int.MAX - extra) ? int.MAX : (used + extra);
+            int ncap = (buf.length > 0) ? buf.length : 64;
+            while (ncap < need) {
+                if (ncap > int.MAX / 2) {
+                    ncap = need;
+                    break;
+                }
                 ncap = ncap * 2;
+            }
             var nbuf = new uint8[ncap];
             if (used > 0)
                 Memory.copy (Sys.byte_arr_addr (nbuf), Sys.byte_arr_addr (buf), (size_t) used);
@@ -192,13 +198,13 @@ namespace GLib {
         public void erase (int pos, int len) {
             if (pos < 0 || pos >= used || len == 0)
                 return;
-            if (len < 0 || pos + len >= used) {
+            if (len < 0 || len >= used - pos) {
                 used = pos;
                 return;
             }
             int tail = used - (pos + len);
-            for (int i = 0; i < tail; i++)
-                buf[pos + i] = buf[pos + len + i];
+            if (tail > 0)
+                Memory.move (Sys.byte_arr_addr (buf) + pos, Sys.byte_arr_addr (buf) + pos + len, (size_t) tail);
             used = used - len;
         }
 
@@ -267,14 +273,15 @@ namespace GLib {
             if (pos < 0)
                 pos = 0;
             int n = val.length;
-            if (pos + n > used) {
-                ensure ((pos + n) - used);
-                for (int i = used; i < pos; i++)
-                    buf[i] = (uint8) ' ';
-                used = pos + n;
+            if (pos > used || n > used - pos) {
+                int end_pos = (pos > int.MAX - n) ? int.MAX : (pos + n);
+                ensure (end_pos - used);
+                if (pos > used)
+                    Memory.set (Sys.byte_arr_addr (buf) + used, (int) ' ', (size_t) (pos - used));
+                used = end_pos;
             }
-            for (int i = 0; i < n; i++)
-                buf[pos + i] = val[i];
+            if (n > 0)
+                Memory.copy (Sys.byte_arr_addr (buf) + pos, Sys.str_addr (val), (size_t) n);
         }
 
         public void ascii_down () {
@@ -337,10 +344,10 @@ namespace GLib {
                     ni[i] = items[i];
                 items = ni;
             }
-            int idx = count;
-            items[count++] = s;
             if (count * 10 >= bcap * 7)
                 rehash (bcap * 2);
+            int idx = count;
+            items[count++] = s;
             int mask = bcap - 1;
             int slot = (int) (hash_str (s) & (uint32) mask);
             while (buckets[slot] != 0)
@@ -420,24 +427,18 @@ namespace GLib {
             }
             var buf = new uint8[sz];
             int got = 0;
-            int first = Sys.read (fd, buf, sz);
-            if (first > 0)
-                got = first;
-            if (got < sz) {
-                var chunk = new uint8[4096];
-                while (got < sz) {
-                    int want = sz - got;
-                    if (want > 4096)
-                        want = 4096;
-                    int r = Sys.read (fd, chunk, want);
-                    if (r <= 0)
-                        break;
-                    for (int i = 0; i < r; i++)
-                        buf[got + i] = chunk[i];
-                    got = got + r;
-                }
+            while (got < sz) {
+                int want = sz - got;
+                if (want > 4096)
+                    want = 4096;
+                int r = Sys.read_into (fd, buf, got, want);
+                if (r <= 0)
+                    break;
+                got = got + r;
             }
             Sys.close (fd);
+            if (got <= 0)
+                return false;
             contents = __planc_host_bytes_to_str (buf, got);
             return true;
         }
@@ -1102,7 +1103,9 @@ namespace GLib {
         public static int create (string pathname, int mode) {
             if (pathname.length == 0)
                 return -1;
-            return Sys.mkdir (pathname);
+            if (Sys.mkdir (pathname) != 0 && !FileUtils.test (pathname, FileTest.IS_DIR))
+                return -1;
+            return 0;
         }
 
         public static int create_with_parents (string pathname, int mode) {
@@ -1120,7 +1123,9 @@ namespace GLib {
                     }
                 }
             }
-            return Sys.mkdir (pathname);
+            if (Sys.mkdir (pathname) != 0 && !FileUtils.test (pathname, FileTest.IS_DIR))
+                return -1;
+            return 0;
         }
 
         public static int remove (string filename) {
@@ -1217,8 +1222,11 @@ namespace GLib {
         public int32 int_range (int32 begin, int32 end) {
             if (end <= begin)
                 return begin;
-            uint32 span = (uint32) (end - begin);
-            return begin + (int32) (next_int () % span);
+            uint64 span = (uint64) ((int64) end - (int64) begin);
+            uint64 r = (span > 0x100000000UL)
+                ? ((((uint64) next_int ()) << 32) | (uint64) next_int ())
+                : (uint64) next_int ();
+            return (int32) ((int64) begin + (int64) (r % span));
         }
 
         public double next_double () {

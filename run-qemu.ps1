@@ -357,22 +357,22 @@ if (-not $NoBuild) {
         (Join-Path $StdDir 'glib\float_rt.plan')
     )
     $GeeSrcs = @(
-        (Join-Path $StdDir 'gee\base.vala'),
+        (Join-Path $StdDir 'gee\base.plan'),
         (Join-Path $StdDir 'gee\lists.plan'),
         (Join-Path $StdDir 'gee\maps.vala'),
-        (Join-Path $StdDir 'gee\queues.vala'),
-        (Join-Path $StdDir 'gee\trees.vala')
+        (Join-Path $StdDir 'gee\queues.plan'),
+        (Join-Path $StdDir 'gee\trees.plan')
     )
     $GioSrcs = @(
-        (Join-Path $StdDir 'gio\types.vala'),
+        (Join-Path $StdDir 'gio\types.plan'),
         (Join-Path $StdDir 'gio\streams.plan'),
-        (Join-Path $StdDir 'gio\converter.vala'),
+        (Join-Path $StdDir 'gio\converter.plan'),
         (Join-Path $StdDir 'gio\file.plan'),
-        (Join-Path $StdDir 'gio\models.vala'),
-        (Join-Path $StdDir 'gio\planet.vala'),
+        (Join-Path $StdDir 'gio\models.plan'),
+        (Join-Path $StdDir 'gio\planet.plan'),
         (Join-Path $StdDir 'gio\stack.plan'),
         (Join-Path $StdDir 'gio\net.plan'),
-        (Join-Path $StdDir 'gio\tls.vala'),
+        (Join-Path $StdDir 'gio\tls.plan'),
         (Join-Path $StdDir 'gio\dns.plan'),
         (Join-Path $StdDir 'gio\subprocess.vala')
     )

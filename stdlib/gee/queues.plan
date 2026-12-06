@@ -1,4 +1,4 @@
-// Pure-Vala Gee ArrayQueue<G> and PriorityQueue<G>.
+// Plan Gee ArrayQueue<G> and PriorityQueue<G>.
 namespace Gee {
 
     internal class ArrayQueueIterator<G> : Object, Iterator<G> {
@@ -17,10 +17,14 @@ namespace Gee {
             pos = -1;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public bool has_next () {
             return (pos + 1) < size_ref;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public bool next () {
             if ((pos + 1) < size_ref) {
                 pos++;
@@ -29,6 +33,8 @@ namespace Gee {
             return false;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public G get () {
             if (pos < 0 || pos >= size_ref)
                 return zero_val;
@@ -86,12 +92,16 @@ namespace Gee {
             return true;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public G peek () {
             if (_size <= 0)
                 return zero_val;
             return buf[head];
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public G poll () {
             if (_size <= 0)
                 return zero_val;
@@ -176,10 +186,14 @@ namespace Gee {
             pos = -1;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public bool has_next () {
             return (pos + 1) < heap_ref.length;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public bool next () {
             if ((pos + 1) < heap_ref.length) {
                 pos++;
@@ -188,6 +202,8 @@ namespace Gee {
             return false;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public G get () {
             if (pos < 0 || pos >= heap_ref.length)
                 return zero_val;
@@ -222,6 +238,7 @@ namespace Gee {
             heap = new GenericArray<G> ();
         }
 
+        [AlwaysInline]
         private int do_cmp (G a, G b) {
             if (has_cmp_fn)
                 return cmp_fn (a, b);
@@ -268,7 +285,7 @@ namespace Gee {
                     break;
                 }
             }
-            while (true) {
+            loop {
                 int l = (idx << 1) + 1;
                 int r = l + 1;
                 int sm = idx;
@@ -316,6 +333,8 @@ namespace Gee {
             return true;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public G peek () {
             if (heap.length == 0)
                 return zero_val;
@@ -332,7 +351,7 @@ namespace Gee {
             heap.remove_index (last);
             int n = heap.length;
             int idx = 0;
-            while (true) {
+            loop {
                 int l = (idx << 1) + 1;
                 int r = l + 1;
                 int sm = idx;

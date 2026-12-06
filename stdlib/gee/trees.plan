@@ -21,10 +21,14 @@ namespace Gee {
             items = arr;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public bool has_next () {
             return (pos + 1) < items.length;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public bool next () {
             if ((pos + 1) < items.length) {
                 pos++;
@@ -33,6 +37,8 @@ namespace Gee {
             return false;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public G get () {
             if (pos < 0 || pos >= items.length)
                 return zero_val;
@@ -81,19 +87,30 @@ namespace Gee {
             // iteration needs a comparator (use TreeSet.with_func (int_cmp)
             // or TreeSet.with_func (str_cmp)); structural operations stay valid.
             if (a == b) return 0;
-            return (__planc_hash (a) < __planc_hash (b)) ? -1 : 1;
+            int ha = __planc_hash (a);
+            int hb = __planc_hash (b);
+            if (ha != hb) return (ha < hb) ? -1 : 1;
+            uintptr pa = uintptr.from_pointer ((void*) a);
+            uintptr pb = uintptr.from_pointer ((void*) b);
+            if (pa != pb) return (pa < pb) ? -1 : 1;
+            return 0;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         private static int h (AvlSetNode<G>? n) {
             return (n != null) ? ((!) n).height : 0;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         private static void update_h (AvlSetNode<G> n) {
             int hl = h (n.left);
             int hr = h (n.right);
             n.height = ((hl > hr) ? hl : hr) + 1;
         }
 
+        [NoAlloc]
         private static AvlSetNode<G> rot_right (AvlSetNode<G> y) {
             var x = (!) y.left;
             var t2 = x.right;
@@ -104,6 +121,7 @@ namespace Gee {
             return x;
         }
 
+        [NoAlloc]
         private static AvlSetNode<G> rot_left (AvlSetNode<G> x) {
             var y = (!) x.right;
             var t2 = y.left;
@@ -114,6 +132,7 @@ namespace Gee {
             return y;
         }
 
+        [NoAlloc]
         private static AvlSetNode<G> balance (AvlSetNode<G> n) {
             update_h (n);
             int bf = h (n.left) - h (n.right);
@@ -150,6 +169,7 @@ namespace Gee {
             return balance (n);
         }
 
+        [NoAlloc]
         private static AvlSetNode<G> min_node (AvlSetNode<G> n) {
             var cur = n;
             while (cur.left != null)
@@ -238,12 +258,20 @@ namespace Gee {
             collect_inorder (n.right, out_arr);
         }
 
+        private void fill_inorder (AvlSetNode<G>? node, G[] res, ref int idx) {
+            if (node == null)
+                return;
+            var n = (!) node;
+            fill_inorder (n.left, res, ref idx);
+            if (idx < res.length)
+                res[idx++] = n.val;
+            fill_inorder (n.right, res, ref idx);
+        }
+
         public G[] to_array () {
-            var arr = new GenericArray<G> ();
-            collect_inorder (root, arr);
-            var res = new G[arr.length];
-            for (int i = 0; i < arr.length; i++)
-                res[i] = arr[i];
+            var res = new G[_size];
+            int idx = 0;
+            fill_inorder (root, res, ref idx);
             return res;
         }
 
@@ -253,14 +281,19 @@ namespace Gee {
             return new TreeSetIterator<G> (arr);
         }
 
+        private bool forall_node (AvlSetNode<G>? node, ForallFunc<G> f) {
+            if (node == null)
+                return true;
+            var n = (!) node;
+            if (!forall_node (n.left, f))
+                return false;
+            if (!f (n.val))
+                return false;
+            return forall_node (n.right, f);
+        }
+
         public bool forall (ForallFunc<G> f) {
-            var arr = new GenericArray<G> ();
-            collect_inorder (root, arr);
-            for (int i = 0; i < arr.length; i++) {
-                if (!f (arr[i]))
-                    return false;
-            }
-            return true;
+            return forall_node (root, f);
         }
     }
 
@@ -316,23 +349,31 @@ namespace Gee {
                 return ((!) _cmp_obj).compare (a, b);
             // No comparator supplied: order by the planc runtime hash, which is a
             // total order for int and string keys. Pass a comparator for custom order.
+            if (a == b) return 0;
             int ha = __planc_hash (a);
             int hb = __planc_hash (b);
-            if (a == b) return 0;
             if (ha != hb) return (ha < hb) ? -1 : 1;
+            uintptr pa = uintptr.from_pointer ((void*) a);
+            uintptr pb = uintptr.from_pointer ((void*) b);
+            if (pa != pb) return (pa < pb) ? -1 : 1;
             return 0;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         private static int h (AvlMapNode<K, V>? n) {
             return (n != null) ? ((!) n).height : 0;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         private static void update_h (AvlMapNode<K, V> n) {
             int hl = h (n.left);
             int hr = h (n.right);
             n.height = ((hl > hr) ? hl : hr) + 1;
         }
 
+        [NoAlloc]
         private static AvlMapNode<K, V> rot_right (AvlMapNode<K, V> y) {
             var x = (!) y.left;
             var t2 = x.right;

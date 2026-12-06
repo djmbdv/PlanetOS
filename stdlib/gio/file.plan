@@ -428,8 +428,6 @@ namespace Gio {
             if (destination.query_exists (cancellable)) {
                 if ((flags & FileCopyFlags.OVERWRITE) == 0)
                     throw new IOError.EXISTS ("Target file exists");
-                if (Sys.unlink (dst) < 0)
-                    throw new IOError.FAILED ("Failed to replace target");
             }
             if (Sys.rename (src, dst) < 0) {
                 if (src_kind != 1)

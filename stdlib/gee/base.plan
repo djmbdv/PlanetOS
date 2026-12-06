@@ -1,4 +1,4 @@
-// Pure-Vala Gee delegates, interfaces, comparators, hashers, and string/int helpers.
+// Plan Gee delegates, interfaces, comparators, hashers, and string/int helpers.
 namespace Gee {
 
     public delegate int CompareDataFunc<G> (G a, G b);
@@ -75,6 +75,8 @@ namespace Gee {
     }
 
     public class IntComparator : Comparator<int> {
+        [NoAlloc]
+        [AlwaysInline]
         public override int compare (int a, int b) {
             if (a < b) return -1;
             if (a > b) return 1;
@@ -83,6 +85,7 @@ namespace Gee {
     }
 
     public class StrComparator : Comparator<string> {
+        [NoAlloc]
         public override int compare (string a, string b) {
             return str_cmp (a, b);
         }
@@ -100,6 +103,9 @@ namespace Gee {
 
     internal int _gee_next_seed = 0x13579BDF;
 
+    [NoAlloc]
+    [AlwaysInline]
+    [Wrap]
     public int hash_mix (int h, int seed = 0) {
         uint32 x = (uint32) h ^ (uint32) seed;
         x ^= x >> 16;
@@ -110,19 +116,22 @@ namespace Gee {
         return (int) (x & 0x7FFFFFFFu);
     }
 
-    public int str_cmp (string a, string b) {
+    [NoAlloc]
+    public int str_cmp (in string a, in string b) {
         int la = a.length;
         int lb = b.length;
         int n = (la < lb) ? la : lb;
         for (int i = 0; i < n; i++) {
-            int ca = (int) a[i];
-            int cb = (int) b[i];
+            int ca = (int) (uint8) a[i];
+            int cb = (int) (uint8) b[i];
             if (ca != cb)
                 return ca - cb;
         }
         return la - lb;
     }
 
+    [NoAlloc]
+    [AlwaysInline]
     public int int_cmp (int a, int b) {
         if (a < b) return -1;
         if (a > b) return 1;

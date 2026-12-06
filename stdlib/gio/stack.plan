@@ -109,7 +109,7 @@ namespace Gio {
                     rx_q.append_byte (p[pay_off + i]);
                 rcv_nxt += (uint32) pay_len;
                 need_ack = true;
-            } else if (pay_len > 0 && seq < rcv_nxt) {
+            } else if (pay_len > 0 && (int32) (seq - rcv_nxt) < 0) {
                 need_ack = true;
             }
             if ((fl & 0x01) != 0) { // FIN
@@ -138,21 +138,28 @@ namespace Gio {
                 uint32 exp_ack = snd_nxt + (uint32) chunk;
                 snd_nxt = exp_ack;
 
-                // Wait briefly for ACK (and buffer any piggybacked data)
-                for (int w = 0; w < 50; w++) {
-                    if (cancellable != null && ((!) cancellable).is_cancelled ())
-                        throw new IOError.CANCELLED ("TCP send cancelled");
-                    uint8[]? pkt = stack.poll_ipv4 (6, 10, cancellable);
-                    if (pkt == null)
-                        continue;
-                    var p = (!) pkt;
-                    if (!matches_tuple (p))
-                        continue;
-                    process_incoming (p);
-                    int ihl = (p[14] & 0x0F) * 4;
-                    uint32 ack = VirtioNetStack.read_be32 (p, 14 + ihl + 8);
-                    if ((p[14 + ihl + 13] & 0x10) != 0 && ack >= exp_ack)
-                        break;
+                // Wait for ACK (retransmitting once on timeout) and buffer any piggybacked data
+                bool acked = false;
+                for (int attempt = 0; attempt < 2 && !acked; attempt++) {
+                    if (attempt > 0)
+                        stack.send_tcp_segment (dst_ip, src_port, dst_port, exp_ack - (uint32) chunk, rcv_nxt, 0x18, new uint8[0], seg);
+                    for (int w = 0; w < 25; w++) {
+                        if (cancellable != null && ((!) cancellable).is_cancelled ())
+                            throw new IOError.CANCELLED ("TCP send cancelled");
+                        uint8[]? pkt = stack.poll_ipv4 (6, 10, cancellable);
+                        if (pkt == null)
+                            continue;
+                        var p = (!) pkt;
+                        if (!matches_tuple (p))
+                            continue;
+                        process_incoming (p);
+                        int ihl = (p[14] & 0x0F) * 4;
+                        uint32 ack = VirtioNetStack.read_be32 (p, 14 + ihl + 8);
+                        if ((p[14 + ihl + 13] & 0x10) != 0 && (int32) (ack - exp_ack) >= 0) {
+                            acked = true;
+                            break;
+                        }
+                    }
                 }
                 off += chunk;
             }
@@ -388,6 +395,8 @@ namespace Gio {
             var g = r.grant;
             int hdr_len = 20 + opts.length;
             int tcp_len = hdr_len + payload.length;
+            if (14 + 20 + tcp_len > 2048)
+                throw new IOError.INVALID_ARGUMENT ("TCP segment exceeds MTU");
             write_eth_ipv4 (g, tx_off, dst_ip, 6, tcp_len);
             int toff = tx_off + 34;
             g.put_be16 (toff + 0, src_port);
@@ -459,7 +468,7 @@ namespace Gio {
 
         public VirtioTcpSession open_tcp (uint8[] dst_ip, uint16 dst_port,
                                           Cancellable? cancellable = null) throws IOError {
-            uint16 sp = next_port++;
+            uint16 sp = (uint16) (49152 + ((int) (next_port++) & 0x3FFF));
             var sess = new VirtioTcpSession (this, dst_ip, dst_port, sp);
             sess.connect_handshake (cancellable);
             return sess;

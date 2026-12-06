@@ -173,7 +173,7 @@ namespace GLib {
         public void update (uint8[] data, ssize_t length = -1) {
             if (closed)
                 return;
-            int n = (length < 0 || (int) length > data.length) ? data.length : (int) length;
+            int n = (length < 0 || length > (ssize_t) data.length) ? data.length : (int) length;
             if (n <= 0)
                 return;
             if (kind == ChecksumType.CRC32C) {
@@ -339,8 +339,10 @@ namespace GLib {
         public void get_digest (uint8[] buffer, ref size_t digest_len) {
             size_t n = 0;
             var d = get_digest_bytes (out n);
-            int want = (int) digest_len;
-            int copy_n = (want < (int) n) ? want : (int) n;
+            size_t copy_sz = (digest_len < n) ? digest_len : n;
+            if (copy_sz > (size_t) buffer.length)
+                copy_sz = (size_t) buffer.length;
+            int copy_n = (int) copy_sz;
             for (int i = 0; i < copy_n; i++)
                 buffer[i] = d[i];
             digest_len = n;
@@ -365,7 +367,7 @@ namespace GLib {
         }
 
         public static string compute_for_string (ChecksumType checksum_type, uint8[] key, string str, ssize_t length = -1) {
-            int n = (length < 0 || (int) length > str.length) ? str.length : (int) length;
+            int n = (length < 0 || length > (ssize_t) str.length) ? str.length : (int) length;
             var data_buf = new uint8[n];
             for (int i = 0; i < n; i++)
                 data_buf[i] = (uint8) str[i];

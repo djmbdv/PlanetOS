@@ -353,9 +353,10 @@ namespace Gio {
             if (count <= 0)
                 return 0;
             int sz = Sys.file_size (fd);
-            int target = pos + count;
-            if (sz >= 0 && target > sz)
-                target = sz;
+            int64 target64 = (int64) pos + (int64) count;
+            if (sz >= 0 && target64 > (int64) sz)
+                target64 = (int64) sz;
+            int target = (target64 > (int64) int.MAX) ? int.MAX : (int) target64;
             int old_pos = pos;
             int res = Sys.seek (fd, target);
             if (res < 0)
@@ -410,17 +411,18 @@ namespace Gio {
                 throw new IOError.CANCELLED ("Operation was cancelled");
             if (closed || fd < 0)
                 throw new IOError.CLOSED ("Stream is closed");
-            int target = offset;
+            int64 target64 = (int64) offset;
             if (type == SeekType.CUR) {
-                target = pos + offset;
+                target64 = (int64) pos + (int64) offset;
             } else if (type == SeekType.END) {
                 int sz = Sys.file_size (fd);
                 if (sz < 0)
                     sz = 0;
-                target = sz + offset;
+                target64 = (int64) sz + (int64) offset;
             }
-            if (target < 0)
+            if (target64 < 0)
                 throw new IOError.INVALID_ARGUMENT ("Negative seek offset");
+            int target = (target64 > (int64) int.MAX) ? int.MAX : (int) target64;
             int res = Sys.seek (fd, target);
             if (res < 0)
                 throw new IOError.FAILED ("Seek failed");
@@ -520,17 +522,18 @@ namespace Gio {
                 throw new IOError.CANCELLED ("Operation was cancelled");
             if (closed || fd < 0)
                 throw new IOError.CLOSED ("Stream is closed");
-            int target = offset;
+            int64 target64 = (int64) offset;
             if (type == SeekType.CUR) {
-                target = pos + offset;
+                target64 = (int64) pos + (int64) offset;
             } else if (type == SeekType.END) {
                 int sz = Sys.file_size (fd);
                 if (sz < 0)
                     sz = 0;
-                target = sz + offset;
+                target64 = (int64) sz + (int64) offset;
             }
-            if (target < 0)
+            if (target64 < 0)
                 throw new IOError.INVALID_ARGUMENT ("Negative seek offset");
+            int target = (target64 > (int64) int.MAX) ? int.MAX : (int) target64;
             int res = Sys.seek (fd, target);
             if (res < 0)
                 throw new IOError.FAILED ("Seek failed");
@@ -873,11 +876,15 @@ namespace Gio {
                 throw new IOError.CLOSED ("Stream is closed");
             if (buffer.length == 0)
                 return 0;
-            if (wpos + buffer.length > buf_size) {
+            int64 need64 = (int64) wpos + (int64) buffer.length;
+            if (need64 > (int64) buf_size) {
                 if (auto_grow) {
-                    int nsz = buf_size * 2;
-                    while (nsz < wpos + buffer.length)
-                        nsz = nsz * 2;
+                    if (need64 > (int64) int.MAX)
+                        throw new IOError.FAILED ("Buffer size overflow");
+                    int need = (int) need64;
+                    int nsz = buf_size;
+                    while (nsz < need)
+                        nsz = (nsz > int.MAX / 2) ? need : (nsz * 2);
                     set_buffer_size (nsz);
                 } else {
                     flush_buf (cancellable);
@@ -991,7 +998,7 @@ namespace Gio {
                 throw new IOError.CANCELLED ("Operation was cancelled");
             if (closed)
                 throw new IOError.CLOSED ("Stream is closed");
-            int slen = (stop_chars_len < 0) ? stop_chars.length : stop_chars_len;
+            int slen = (stop_chars_len < 0 || stop_chars_len > stop_chars.length) ? stop_chars.length : stop_chars_len;
             var buf = new GLib.ByteArray.sized (256);
             while (true) {
                 if (refill (cancellable) <= 0) {
@@ -1054,7 +1061,6 @@ namespace Gio {
                             rpos = rpos + 1;
                         break;
                     }
-                    continue;
                 }
                 if (buf.len >= 16777216)
                     throw new IOError.FAILED ("Line or token exceeds maximum buffer size");
@@ -1176,10 +1182,16 @@ namespace Gio {
         public virtual bool close (Cancellable? cancellable = null) throws IOError {
             if (closed)
                 return true;
-            bool in_ok = input.close (cancellable);
-            bool out_ok = output.close (cancellable);
-            closed = true;
-            return in_ok && out_ok;
+            bool in_ok = false;
+            try {
+                in_ok = input.close (cancellable);
+            } finally {
+                closed = true;
+                bool out_ok = output.close (cancellable);
+                if (in_ok)
+                    return out_ok;
+            }
+            return false;
         }
 
         public virtual bool is_closed () {

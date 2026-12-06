@@ -705,8 +705,8 @@ namespace Gio {
             var client = new SocketClient ();
             client.protocol = SocketProtocol.TCP;
             var conn = client.connect (new InetSocketAddress (upstream, port), cancellable);
+            TlsClientConnection? tconn = null;
             try {
-                TlsClientConnection tconn;
                 try {
                     tconn = TlsClientConnection.create (conn, identity);
                 } catch (Error e) {
@@ -734,6 +734,9 @@ namespace Gio {
                 validate_response_status ((!) msg);
                 return (!) msg;
             } finally {
+                if (tconn != null) {
+                    try { ((!) tconn).close (null); } catch (Error e) {}
+                }
                 conn.close (null);
             }
         }
@@ -892,7 +895,7 @@ namespace Gio {
             else if (record_type == ResolverRecordType.SOA) qtype = DnsRecord.TYPE_SOA;
             else if (record_type == ResolverRecordType.NS) qtype = DnsRecord.TYPE_NS;
 
-            var msg = query_dot (rrname, qtype, cancellable);
+            var msg = query_server (rrname, qtype, cancellable);
             uint32 ignored_ttl = 0;
             string? owner = answer_owner (msg, rrname, out ignored_ttl);
             if (owner == null)
@@ -933,7 +936,7 @@ namespace Gio {
             if (cancellable != null && cancellable.is_cancelled ())
                 throw new IOError.CANCELLED ("Resolver.lookup_service cancelled");
             string rrname = @"_$(service)._$(protocol).$domain";
-            var msg = query_dot (rrname, DnsRecord.TYPE_SRV, cancellable);
+            var msg = query_server (rrname, DnsRecord.TYPE_SRV, cancellable);
             uint32 ignored_ttl = 0;
             string? owner = answer_owner (msg, rrname, out ignored_ttl);
             if (owner == null)

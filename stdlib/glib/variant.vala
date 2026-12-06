@@ -421,9 +421,12 @@ namespace GLib {
                 case VariantClass.INT32:
                 case VariantClass.UINT32:
                 case VariantClass.INT64:
-                case VariantClass.UINT64:
                     if (int_val < other.int_val) return -1;
                     if (int_val > other.int_val) return 1;
+                    return 0;
+                case VariantClass.UINT64:
+                    if ((uint64) int_val < (uint64) other.int_val) return -1;
+                    if ((uint64) int_val > (uint64) other.int_val) return 1;
                     return 0;
                 case VariantClass.DOUBLE:
                     if (dbl_val < other.dbl_val) return -1;
@@ -472,10 +475,15 @@ namespace GLib {
                 case VariantClass.INT32:
                 case VariantClass.UINT32:
                 case VariantClass.INT64:
-                case VariantClass.UINT64:
                     if (type_annotate)
                         sb.append (@"$(get_type_string ()) ");
                     sb.append (@"$int_val");
+                    break;
+                case VariantClass.UINT64:
+                    if (type_annotate)
+                        sb.append (@"$(get_type_string ()) ");
+                    uint64 uv = (uint64) int_val;
+                    sb.append (@"$uv");
                     break;
                 case VariantClass.DOUBLE:
                     sb.append (@"$dbl_val");
@@ -641,7 +649,7 @@ namespace GLib {
             var items = new Variant[entries.length];
             for (int i = 0; i < entries.length; i++)
                 items[i] = entries[i];
-            return Variant.new_array (VariantType.VARDICT (), items);
+            return Variant.new_array (new VariantType ("{sv}"), items);
         }
     }
 

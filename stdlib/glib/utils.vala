@@ -452,22 +452,23 @@ namespace GLib {
         private void emit_text (string raw) throws MarkupError {
             if (raw.length == 0)
                 return;
-            parser.text (this, Markup.unescape_text (raw), (size_t) raw.length);
+            string unescaped = Markup.unescape_text (raw);
+            parser.text (this, unescaped, (size_t) unescaped.length);
         }
 
         private void emit_passthrough (string raw) {
             parser.passthrough (this, raw, (size_t) raw.length);
         }
 
-        private static int skip_space (string text, int i) {
-            while (i < text.length && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\r'))
+        private static int skip_space (string text, int i, int n) {
+            while (i < n && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\r'))
                 i++;
             return i;
         }
 
-        private static string read_name (string text, int from, out int end) {
+        private static string read_name (string text, int from, int n, out int end) {
             int i = from;
-            while (i < text.length) {
+            while (i < n) {
                 uint8 c = text[i];
                 if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
                         || c == ':' || c == '-' || c == '_' || c == '.')
@@ -480,7 +481,7 @@ namespace GLib {
         }
 
         public void parse (string text, ssize_t length = -1) throws MarkupError {
-            int n = (length < 0 || (int) length > text.length) ? text.length : (int) length;
+            int n = (length < 0 || length > (ssize_t) text.length) ? text.length : (int) length;
             int i = 0;
             int text_start = 0;
             while (i < n) {
@@ -515,7 +516,7 @@ namespace GLib {
                 }
                 if (i + 1 < n && (text[i + 1] == '?' || text[i + 1] == '!')) {
                     int close = text.index_of_char ('>', i + 2);
-                    if (close < 0)
+                    if (close < 0 || close + 1 > n)
                         throw new MarkupError.PARSE ("Unterminated declaration");
                     emit_passthrough (text.substring (i, close + 1 - i));
                     advance (text, i, close + 1);
@@ -527,12 +528,12 @@ namespace GLib {
                 bool is_end = (i + 1 < n && text[i + 1] == '/');
                 int j = i + (is_end ? 2 : 1);
                 int name_end = j;
-                string name = read_name (text, j, out name_end);
+                string name = read_name (text, j, n, out name_end);
                 if (name.length == 0)
                     throw new MarkupError.PARSE ("Empty element name");
                 j = name_end;
                 if (is_end) {
-                    j = skip_space (text, j);
+                    j = skip_space (text, j, n);
                     if (j >= n || text[j] != '>')
                         throw new MarkupError.PARSE (@"Malformed end tag '</$name'");
                     if (stack.length == 0)
@@ -551,7 +552,7 @@ namespace GLib {
                 var attr_values = new GenericArray<string> ();
                 bool empty = false;
                 while (true) {
-                    j = skip_space (text, j);
+                    j = skip_space (text, j, n);
                     if (j >= n)
                         throw new MarkupError.PARSE (@"Unterminated start tag '<$name'");
                     if (text[j] == '>') {
@@ -564,13 +565,13 @@ namespace GLib {
                         break;
                     }
                     int an_end = j;
-                    string an = read_name (text, j, out an_end);
+                    string an = read_name (text, j, n, out an_end);
                     if (an.length == 0)
                         throw new MarkupError.PARSE (@"Malformed attribute in '<$name'");
-                    j = skip_space (text, an_end);
+                    j = skip_space (text, an_end, n);
                     if (j >= n || text[j] != '=')
                         throw new MarkupError.PARSE (@"Attribute '$an' has no value");
-                    j = skip_space (text, j + 1);
+                    j = skip_space (text, j + 1, n);
                     if (j >= n || (text[j] != '"' && text[j] != '\''))
                         throw new MarkupError.PARSE (@"Attribute '$an' value is not quoted");
                     char quote = text[j];

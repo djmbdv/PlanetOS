@@ -274,9 +274,12 @@ namespace GLib {
                             return true;
                     }
                 } else if (char_eq (c, ccl_buf[idx])) {
-                    if (c == '-')
-                        return (idx == off) || (ccl_buf[idx + 1] == 0);
-                    return true;
+                    if (c == '-') {
+                        if (idx == off || ccl_buf[idx + 1] == 0)
+                            return true;
+                    } else {
+                        return true;
+                    }
                 }
                 idx++;
             }
@@ -637,7 +640,8 @@ namespace GLib {
                         throw new RegexError.COMPILE ("unexpected quantifier '*'");
                     ReKind prev = nodes[nodes.length - 1].kind;
                     if (prev == ReKind.STAR || prev == ReKind.PLUS || prev == ReKind.QUESTIONMARK
-                        || prev == ReKind.BEGIN || prev == ReKind.END)
+                        || prev == ReKind.BEGIN || prev == ReKind.END
+                        || prev == ReKind.GROUP_START || prev == ReKind.ALT)
                         throw new RegexError.COMPILE ("unexpected quantifier '*'");
                     nodes.add (new ReNode (ReKind.STAR));
                 } else if (c == '+') {
@@ -645,7 +649,8 @@ namespace GLib {
                         throw new RegexError.COMPILE ("unexpected quantifier '+'");
                     ReKind prev = nodes[nodes.length - 1].kind;
                     if (prev == ReKind.STAR || prev == ReKind.PLUS || prev == ReKind.QUESTIONMARK
-                        || prev == ReKind.BEGIN || prev == ReKind.END)
+                        || prev == ReKind.BEGIN || prev == ReKind.END
+                        || prev == ReKind.GROUP_START || prev == ReKind.ALT)
                         throw new RegexError.COMPILE ("unexpected quantifier '+'");
                     nodes.add (new ReNode (ReKind.PLUS));
                 } else if (c == '?') {
@@ -653,7 +658,8 @@ namespace GLib {
                         throw new RegexError.COMPILE ("unexpected quantifier '?'");
                     ReKind prev = nodes[nodes.length - 1].kind;
                     if (prev == ReKind.STAR || prev == ReKind.PLUS || prev == ReKind.QUESTIONMARK
-                        || prev == ReKind.BEGIN || prev == ReKind.END)
+                        || prev == ReKind.BEGIN || prev == ReKind.END
+                        || prev == ReKind.GROUP_START || prev == ReKind.ALT)
                         throw new RegexError.COMPILE ("unexpected quantifier '?'");
                     nodes.add (new ReNode (ReKind.QUESTIONMARK));
                 } else if (c == '\\') {
@@ -765,9 +771,9 @@ namespace GLib {
                 return false;
             int stride = tlen + 1;
             uint8[]? fail_memo = null;
-            int cells = nodes.length * stride;
-            if (cells > 0 && cells <= MAX_MEMO_CELLS && capture_count == 0)
-                fail_memo = new uint8[cells];
+            int64 cells64 = (int64) nodes.length * (int64) stride;
+            if (cells64 > 0 && cells64 <= (int64) MAX_MEMO_CELLS && capture_count == 0)
+                fail_memo = new uint8[(int) cells64];
             bool anchored = ((c_flags & RegexCompileFlags.ANCHORED) != 0)
                 || ((mf & RegexMatchFlags.ANCHORED) != 0);
             bool notempty = (mf & RegexMatchFlags.NOTEMPTY) != 0;
@@ -804,8 +810,6 @@ namespace GLib {
                 if (match_pattern (0, text, tlen, pos, mf, fail_memo, stride, cap_starts, cap_ends, -1, ref ml)) {
                     if (notempty && ml == 0)
                         continue;
-                    if (pos == tlen && ml == 0 && start_at < tlen)
-                        return false;
                     found_idx = pos;
                     found_len = ml;
                     return true;

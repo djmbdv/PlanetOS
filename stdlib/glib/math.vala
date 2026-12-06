@@ -132,11 +132,12 @@ namespace GLib {
                 return x;
             int e = 0;
             double m = frexp (x, out e);
-            int target = e + exponent;
-            if (target > 1024)
+            int64 target64 = (int64) e + (int64) exponent;
+            if (target64 > 1024)
                 return (signbit (x) != 0) ? neg_inf () : pos_inf ();
-            if (target < -1074)
+            if (target64 < -1074)
                 return copysign (0.0, x);
+            int target = (int) target64;
             if (target >= -1021) {
                 uint64 mb = dbl_bits (m) & 0x800FFFFFFFFFFFFFUL;
                 uint64 eb = (uint64) (target + 1022);
@@ -437,6 +438,8 @@ namespace GLib {
                 return odd ? copysign (0.0, x) : 0.0;
             }
             if (x < 0.0) {
+                if (x == -1.0 && isinf (y) != 0)
+                    return 1.0;
                 double iy = trunc (y);
                 if (iy != y)
                     return nan_val ();
@@ -598,7 +601,9 @@ namespace GLib {
             }
             if (y > 0.0) return PI_2;
             if (y < 0.0) return -PI_2;
-            return 0.0;
+            if (signbit (x) != 0)
+                return (signbit (y) != 0) ? -PI : PI;
+            return (signbit (y) != 0) ? copysign (0.0, -1.0) : 0.0;
         }
 
         public static float atan2f (float y, float x) {
@@ -628,14 +633,22 @@ namespace GLib {
         }
 
         public static double sinh (double x) {
-            if (fabs (x) < 1e-5)
+            double ax = fabs (x);
+            if (ax < 1e-5)
                 return x + (x * x * x) / 6.0;
+            if (ax > 709.0) {
+                double half_ex = exp (ax - 0.69314718055994530942);
+                return (x < 0.0) ? -half_ex : half_ex;
+            }
             double ex = exp (x);
             return 0.5 * (ex - 1.0 / ex);
         }
 
         public static double cosh (double x) {
-            double ex = exp (fabs (x));
+            double ax = fabs (x);
+            if (ax > 709.0)
+                return exp (ax - 0.69314718055994530942);
+            double ex = exp (ax);
             return 0.5 * (ex + 1.0 / ex);
         }
 
@@ -647,7 +660,17 @@ namespace GLib {
         }
 
         public static double asinh (double x) {
-            return log (x + Math.sqrt (x * x + 1.0));
+            if (isnan (x) != 0 || isinf (x) != 0)
+                return x;
+            double ax = fabs (x);
+            double r;
+            if (ax > 268435456.0)
+                r = log (ax) + 0.69314718055994530942;
+            else if (ax < 1e-8)
+                r = ax;
+            else
+                r = log (ax + Math.sqrt (ax * ax + 1.0));
+            return (x < 0.0) ? -r : r;
         }
 
         public static double acosh (double x) {

@@ -233,25 +233,10 @@ namespace Gio {
         public int read_bytes (int offset, uint8[] out_buf, int count) throws IOError {
             if (base_addr <= 0)
                 throw new IOError.CLOSED ("PlanetGrant is closed");
-            if (offset < 0 || count < 0 || offset + count > byte_len || count > out_buf.length)
+            if (offset < 0 || count < 0 || offset > byte_len || count > byte_len - offset || count > out_buf.length)
                 throw new IOError.INVALID_ARGUMENT ("PlanetGrant.read_bytes: out of bounds");
-            int i = 0;
-            if ((offset & 3) == 0) {
-                while (i + 4 <= count) {
-                    int w = Unsafe.peek32 (base_addr + offset + i);
-                    out_buf[i + 0] = (uint8) (w & 0xFF);
-                    out_buf[i + 1] = (uint8) ((w >> 8) & 0xFF);
-                    out_buf[i + 2] = (uint8) ((w >> 16) & 0xFF);
-                    out_buf[i + 3] = (uint8) ((w >> 24) & 0xFF);
-                    i += 4;
-                }
-            }
-            while (i < count) {
-                int addr = base_addr + offset + i;
-                int w = Unsafe.peek32 (addr & ~3);
-                out_buf[i] = (uint8) ((w >> ((addr & 3) * 8)) & 0xFF);
-                i++;
-            }
+            if (count > 0)
+                Memory.copy (Sys.byte_arr_addr (out_buf), base_addr + offset, (size_t) count);
             return count;
         }
 
@@ -289,23 +274,10 @@ namespace Gio {
         public int write_bytes (int offset, uint8[] data, int count) throws IOError {
             if (base_addr <= 0)
                 throw new IOError.CLOSED ("PlanetGrant is closed");
-            if (offset < 0 || count < 0 || offset + count > byte_len || count > data.length)
+            if (offset < 0 || count < 0 || offset > byte_len || count > byte_len - offset || count > data.length)
                 throw new IOError.INVALID_ARGUMENT ("PlanetGrant.write_bytes: out of bounds");
-            int i = 0;
-            if ((offset & 3) == 0) {
-                while (i + 4 <= count) {
-                    int w = ((int) data[i + 0] & 0xFF)
-                            | (((int) data[i + 1] & 0xFF) << 8)
-                            | (((int) data[i + 2] & 0xFF) << 16)
-                            | (((int) data[i + 3] & 0xFF) << 24);
-                    Unsafe.poke32 (base_addr + offset + i, w);
-                    i += 4;
-                }
-            }
-            while (i < count) {
-                put_u8 (offset + i, (int) data[i]);
-                i++;
-            }
+            if (count > 0)
+                Memory.copy (base_addr + offset, Sys.byte_arr_addr (data), (size_t) count);
             return count;
         }
 
@@ -371,7 +343,7 @@ namespace Gio {
                 throw new IOError.INVALID_ARGUMENT ("PlanetRing.create: entries must be a power of two");
             var g = PlanetGrant.allocate (pages);
             int base_addr = g.base_addr;
-            if (HEADER_SIZE + entries * ENTRY_SIZE > g.byte_len) {
+            if ((int64) HEADER_SIZE + (int64) entries * (int64) ENTRY_SIZE > (int64) g.byte_len) {
                 g.release ();
                 throw new IOError.INVALID_ARGUMENT ("PlanetRing.create: ring exceeds grant size");
             }
@@ -391,26 +363,34 @@ namespace Gio {
             return new PlanetRing (g, entries, rh);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public int get_fd () {
             return ring_handle;
         }
 
+        [AlwaysInline]
         public int head () {
             return Unsafe.peek32 (grant.base_addr + 0x10);
         }
 
+        [AlwaysInline]
         public int tail () {
             return Unsafe.peek32 (grant.base_addr + 0x14);
         }
 
+        [AlwaysInline]
         public int seq () {
             return Unsafe.peek32 (grant.base_addr + 0x18);
         }
 
+        [AlwaysInline]
         public bool has_pending () {
             return head () != tail ();
         }
 
+        [AlwaysInline]
+        [Wrap]
         public int slot_addr (int index) {
             int idx = index & (entries - 1);
             return grant.base_addr + HEADER_SIZE + idx * ENTRY_SIZE;
@@ -420,6 +400,9 @@ namespace Gio {
             if (ring_handle < 0)
                 throw new IOError.CLOSED ("PlanetRing is closed");
             int idx = next_slot;
+            int nxt = (idx + 1) & (entries - 1);
+            if (nxt == head ())
+                throw new IOError.WOULD_BLOCK ("PlanetRing is full");
             int d = slot_addr (idx);
             Unsafe.poke32 (d + 0x00, buf_addr);
             Unsafe.poke32 (d + 0x04, 0);
@@ -429,7 +412,7 @@ namespace Gio {
             Unsafe.poke32 (d + 0x14, ST_READY);
             Unsafe.poke32 (d + 0x18, 0);
             Unsafe.poke32 (d + 0x1C, 0);
-            next_slot = (idx + 1) & (entries - 1);
+            next_slot = nxt;
             Unsafe.poke32 (grant.base_addr + 0x14, next_slot);
             return idx;
         }
@@ -438,6 +421,9 @@ namespace Gio {
             if (ring_handle < 0)
                 throw new IOError.CLOSED ("PlanetRing is closed");
             int idx = next_slot;
+            int nxt = (idx + 1) & (entries - 1);
+            if (nxt == head ())
+                throw new IOError.WOULD_BLOCK ("PlanetRing is full");
             int d = slot_addr (idx);
             Unsafe.poke32 (d + 0x00, buf_addr);
             Unsafe.poke32 (d + 0x04, 0);
@@ -447,15 +433,17 @@ namespace Gio {
             Unsafe.poke32 (d + 0x14, ST_READY);
             Unsafe.poke32 (d + 0x18, lba);
             Unsafe.poke32 (d + 0x1C, 0);
-            next_slot = (idx + 1) & (entries - 1);
+            next_slot = nxt;
             Unsafe.poke32 (grant.base_addr + 0x14, next_slot);
             return idx;
         }
 
+        [AlwaysInline]
         public int slot_status (int index) {
             return Unsafe.peek32 (slot_addr (index) + 0x14);
         }
 
+        [AlwaysInline]
         public int slot_result (int index) {
             return Unsafe.peek32 (slot_addr (index) + 0x18);
         }
