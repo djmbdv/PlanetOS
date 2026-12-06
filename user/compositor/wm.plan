@@ -1994,6 +1994,10 @@ namespace Wm {
                     if (w.term.poll_proc ())
                         damage_window (w.id);
                 }
+                if (w.kind == Kind.FILES && w.pcm4_state != null && w.pcm4_state.busy ()) {
+                    if (w.pcm4_state.poll_cli ())
+                        damage_window (w.id);
+                }
                 if (w.kind != Kind.EXT || w.ext_shm == 0)
                     continue;
                 if (w.ext_tid > 0) {

@@ -676,6 +676,10 @@ namespace Wm {
         public string want_gui_title = "";
         public int want_gui_w = 560;
         public int want_gui_h = 380;
+        private int cli_tid = -1;
+        private int cli_out_fd = -1;
+        private string cli_out_file = "";
+        private string cli_label = "";
         public GenericArray<string> names = new GenericArray<string> ();
         public weak Entry? path_entry = null;
         public weak ListView? lv = null;
@@ -744,45 +748,82 @@ namespace Wm {
             return resolve_gui_binary (nm).length > 0;
         }
 
-        private void run_cli_capture (string fp, string label_nm) {
-            Sys.mkdir ("/tmp");
-            int out_fd = Sys.create ("/tmp/_pcm4_out.txt");
-            if (out_fd < 0) {
-                if (status != null)
-                    status.set_text (@"Cannot create output buffer for $label_nm");
-                return;
-            }
-            int rc = -1;
-            {
-                // Closed before the file is read back, so the guest FS never
-                // has to serve a read through a still-open writer.
-                defer Sys.close (out_fd);
-                Sys.sys (19, 0, out_fd, 0);
-                int tid = Sys.spawn (fp, "");
-                rc = (tid >= 0) ? Sys.wait (tid) : -1;
-                Sys.sys (19, 0, 1, 0);
-            }
+        public bool busy () {
+            return cli_tid > 0;
+        }
 
-            string txt = @"[$label_nm exit=$rc]\n";
-            int rfd = Sys.open ("/tmp/_pcm4_out.txt");
-            if (rfd >= 0) {
-                defer Sys.close (rfd);
-                var obuf = new uint8[480];
-                int nr = Sys.read (rfd, obuf, 479);
-                if (nr > 0) {
-                    var slice = new uint8[nr];
-                    for (int i = 0; i < nr; i++)
-                        slice[i] = obuf[i];
-                    txt = txt + __planc_host_bytes_to_str (slice, nr);
-                }
+        public bool poll_cli () {
+            if (cli_tid <= 0)
+                return false;
+            int rc = Sys.wait_nb (cli_tid);
+            if (rc == -2)
+                return false;
+            if (cli_out_fd >= 0) {
+                Sys.close (cli_out_fd);
+                cli_out_fd = -1;
             }
-            Sys.unlink ("/tmp/_pcm4_out.txt");
+            string txt = @"[$cli_label exit=$rc]\n";
+            if (cli_out_file.length > 0) {
+                int rfd = Sys.open (cli_out_file);
+                if (rfd >= 0) {
+                    defer Sys.close (rfd);
+                    var obuf = new uint8[480];
+                    int nr = Sys.read (rfd, obuf, 479);
+                    if (nr > 0) {
+                        var slice = new uint8[nr];
+                        for (int i = 0; i < nr; i++)
+                            slice[i] = obuf[i];
+                        txt = txt + __planc_host_bytes_to_str (slice, nr);
+                    }
+                }
+                Sys.unlink (cli_out_file);
+                cli_out_file = "";
+            }
             if (preview != null)
                 preview.set_text (txt);
             if (nb != null)
                 nb.set_current_page (1);
             if (status != null)
-                status.set_text (@"Finished $label_nm (exit=$rc)");
+                status.set_text (@"Finished $cli_label (exit=$rc)");
+            cli_tid = -1;
+            cli_label = "";
+            return true;
+        }
+
+        private void run_cli_capture (string fp, string label_nm) {
+            if (cli_tid > 0) {
+                if (status != null)
+                    status.set_text (@"Already running $cli_label...");
+                return;
+            }
+            Sys.mkdir ("/tmp");
+            string out_path = "/tmp/_pcm4_out.txt";
+            int out_fd = Sys.create (out_path);
+            if (out_fd < 0) {
+                if (status != null)
+                    status.set_text (@"Cannot create output buffer for $label_nm");
+                return;
+            }
+            Sys.sys (19, -1, out_fd, 0);
+            int tid = Sys.spawn (fp, "");
+            Sys.sys (19, -1, 1, 0);
+            if (tid < 0) {
+                Sys.close (out_fd);
+                Sys.unlink (out_path);
+                if (status != null)
+                    status.set_text (@"Failed to run $label_nm");
+                return;
+            }
+            cli_tid = tid;
+            cli_out_fd = out_fd;
+            cli_out_file = out_path;
+            cli_label = label_nm;
+            if (preview != null)
+                preview.set_text (@"Running $label_nm...");
+            if (nb != null)
+                nb.set_current_page (1);
+            if (status != null)
+                status.set_text (@"Running $label_nm...");
         }
 
         public void open_entry (string nm) {
@@ -829,7 +870,18 @@ namespace Wm {
                 }
             }
             if (is_binary_name (nm)) {
-                if (is_gui_app (nm)) {
+                string stem = binary_stem (nm);
+                if (stem == "compositor" || stem == "init") {
+                    if (status != null)
+                        status.set_text (@"Cannot launch system binary $nm here");
+                    return;
+                }
+                if (stem == "shell" || stem == "vte_sh") {
+                    if (status != null)
+                        status.set_text (@"$nm is a console shell (use Terminal)");
+                    return;
+                }
+                if (is_gui_app (fp)) {
                     want_gui_exec = fp;
                     want_gui_title = nm;
                     bool big = binary_stem (nm) == "saturn";

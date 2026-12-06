@@ -1058,7 +1058,8 @@ namespace Pcmanfm {
         private bool is_gui_elf (string nm) {
             return nm == "gtk_demo.elf" || nm == "pcm4.elf" || nm == "cairo_demo.elf"
                 || nm == "spv_demo.elf" || nm == "vk_demo.elf" || nm == "pango_demo.elf"
-                || nm == "compositor.elf";
+                || nm == "compositor.elf" || nm == "saturn.elf" || nm == "pweb.elf"
+                || nm == "doom.elf";
         }
 
         private void run_cli_capture_argv (string[] argv, string label_nm) {
@@ -1067,19 +1068,19 @@ namespace Pcmanfm {
                 set_status (@"Cannot capture output for $label_nm");
                 return;
             }
-            Sys.sys (19, 0, out_fd, 0);
+            Sys.sys (19, -1, out_fd, 0);
             int tid = -1;
             try {
                 Process.spawn_async (null, argv, null, SpawnFlags.SEARCH_PATH, null, out tid);
             } catch (SpawnError se) {
-                Sys.sys (19, 0, 1, 0);
+                Sys.sys (19, -1, 1, 0);
                 Sys.close (out_fd);
                 Sys.unlink ("_pcm4_out.txt");
                 set_status (@"Cannot run $label_nm: $(se.message)");
                 return;
             }
             int rc = (tid >= 0) ? Sys.wait (tid) : -1;
-            Sys.sys (19, 0, 1, 0);
+            Sys.sys (19, -1, 1, 0);
             Sys.close (out_fd);
 
             string captured = "";
@@ -1137,7 +1138,11 @@ namespace Pcmanfm {
                     }
                 }
                 string ctype = info.get_content_type ();
-                if (ctype == "application/x-executable" || name.has_suffix (".plan")) {
+                if (ctype == "application/x-executable") {
+                    if (name == "compositor.elf" || name == "init.elf" || name == "shell.elf" || name == "vte_sh.elf") {
+                        set_status (@"Cannot launch $name from file manager");
+                        return;
+                    }
                     string fp = full.has_prefix ("/") ? full.substring (1, full.length - 1) : full;
                     if (!is_gui_elf (name)) {
                         run_cli_capture (fp, name);
