@@ -606,7 +606,7 @@ namespace Wm {
                 var w = wins[i];
                 if (w.alive && w.kind == Kind.TERMINAL && w.term != null)
                     w.term.cancel_proc ();
-                if (w.kind == Kind.EXT) {
+                if (w.alive && w.kind == Kind.EXT) {
                     if (w.ext_tid > 0) {
                         Sys.kill (w.ext_tid);
                         w.ext_tid = -1;

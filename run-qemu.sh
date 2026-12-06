@@ -27,6 +27,7 @@ WINDOW_BACKEND="gtk"
 # and --venus (or the old --virtio-gl) asks for the venus/hostmem setup that
 # needs a render-server virglrenderer.
 GPU_MODE="gl"
+USE_KVM="auto"
 ADD_FILES=()
 RUN_CMD=""
 RUN_SECONDS=60
@@ -41,6 +42,8 @@ for arg in "$@"; do
         --venus)      GPU_MODE="venus" ;;
         --virtio-gl)  GPU_MODE="venus" ;;
         --sdl)        WINDOW_BACKEND="sdl" ;;
+        --kvm)        USE_KVM="1" ;;
+        --tcg)        USE_KVM="0" ;;
         # --add=FILE puts an extra file in the image (a port's binary and its
         # data files) and --run=CMD types that command at the shell prompt.
         --add=*)      ADD_FILES+=("${arg#--add=}") ;;
@@ -390,11 +393,15 @@ case "$GPU_LINE" in
 esac
 echo "GPU: $GPU_MODE [$GPU_LINE]"
 
+KVM_ARGS=(-cpu max)
+if [ "$USE_KVM" = "1" ] || { [ "$USE_KVM" = "auto" ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; }; then
+    KVM_ARGS=(-enable-kvm -cpu host)
+fi
 echo "Booting PlanetOS in QEMU (type 'exit' in the guest shell to quit)..."
 if [ -n "$RUN_CMD" ]; then
     echo "Typing into the guest shell: $RUN_CMD"
     { sleep 10; printf '%s\n' "$RUN_CMD"; sleep "$RUN_SECONDS"; } | qemu-system-x86_64 \
-    -cpu max \
+    "${KVM_ARGS[@]}" \
     -m 1024M \
     -kernel "$OUT/planet-kernel" \
     -drive file="$OUT/disk.img",format=raw,if=ide \
@@ -408,7 +415,7 @@ if [ -n "$RUN_CMD" ]; then
     exit 0
 fi
 exec qemu-system-x86_64 \
-    -cpu max \
+    "${KVM_ARGS[@]}" \
     -m 1024M \
     -kernel "$OUT/planet-kernel" \
     -drive file="$OUT/disk.img",format=raw,if=ide \
