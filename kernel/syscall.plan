@@ -709,12 +709,12 @@ namespace Planet.Kernel {
             }
         } else if (rkind == KIND_RING_NET) {
             if (flags == RING_F_WRITE) {
-                if (!VirtioNet.tx (addr, len)) {
+                if (!Net.tx (addr, len)) {
                     mmio_write32 (desc + 20, RING_ST_ERROR);
                     return 0;
                 }
             } else if (flags == RING_F_READ) {
-                int rx_got = VirtioNet.rx (addr, len);
+                int rx_got = Net.rx (addr, len);
                 mmio_write64 (desc + 24, rx_got);
             }
         } else if (flags != RING_F_READ) {
@@ -1632,7 +1632,7 @@ namespace Planet.Kernel {
                                     int rtail59 = mmio_read32 (rbase59 + 0x14);
                                     int rseq59 = mmio_read32 (rbase59 + 0x18);
                                     rd59 = (rseq59 != 0) || (rhead59 != rtail59)
-                                        || (kind59 == KIND_RING_NET && VirtioNet.has_rx ());
+                                        || (kind59 == KIND_RING_NET && Net.has_rx ());
                                 }
                             } else {
                                 rd59 = (kind59 == 1 || kind59 == 2)
@@ -1728,7 +1728,7 @@ namespace Planet.Kernel {
                     return fail (E_INVAL);
                 if (a2 == 1 && !VirtioBlk.is_present ())
                     return fail (E_IO);
-                if (a2 == 2 && !VirtioNet.is_present ())
+                if (a2 == 2 && !Net.is_present ())
                     return fail (E_IO);
                 int gslot65 = handle_slot (a0);
                 if (fd_kind_of (gslot65) != KIND_GRANT)
@@ -1808,12 +1808,12 @@ namespace Planet.Kernel {
                     | ((VirtioBlk.irq_wakes () << 16) & 0xFF0000)
                     | ((VirtioBlk.capacity_sectors () / 2048) & 0xFFFF);
             case 69: // SYS_NET_MAC(out_buf) -> 0 | -1
-                if (!VirtioNet.is_present ())
+                if (!Net.is_present ())
                     return fail (E_IO);
                 if (!user_ok_w (a0, 6))
                     return fail (E_INVAL);
                 for (int i69 = 0; i69 < 6; i69++)
-                    mmio_write8 (a0 + i69, VirtioNet.mac_byte (i69));
+                    mmio_write8 (a0 + i69, Net.mac_byte (i69));
                 ok ();
                 return 0;
             case 70: // SYS_HANDLE_SEND(target_tid, handle) -> new_handle | -1

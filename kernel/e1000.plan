@@ -1,0 +1,459 @@
+// Intel E1000 (82540/82543/82544/82545/82546/82547 family) Gigabit Ethernet.
+//
+// Ported from banan-os (kernel/Networking/E1000) and reshaped for PlanetOS:
+//   * the NIC is a NetDev, so syscall.plan reaches it through Net like any other;
+//   * rings and buffers come straight from Pmm (kernel memory is identity
+//     mapped, so a physical address doubles as the pointer and as the DMA address);
+//   * BAR0 is mapped uncacheable with Vmm.map_mmio_region;
+//   * init is one `!` function: every failure carries its own code and errdefer
+//     returns the frames, so a failed probe never leaks;
+//   * every hardware wait is bounded (banan-os spins forever on the EEPROM).
+//
+// No interrupts: the syscall layer polls has_rx/rx the same way it does for
+// VirtioNet, so all sources are masked (IMC) and nothing can storm the IOAPIC.
+
+namespace Planet.Kernel {
+
+    public sealed class E1000Dev : NetDev {
+        public E1000Dev () {
+            this.dev_id = "e1000";
+        }
+
+        public override bool has_rx () {
+            return E1000.has_rx ();
+        }
+
+        public override int rx (int buf, int max_len) {
+            return E1000.rx (buf, max_len);
+        }
+
+        public override bool tx (int buf, int len) {
+            return E1000.tx (buf, len);
+        }
+
+        public override int mac_byte (int idx) {
+            return E1000.mac_byte (idx);
+        }
+
+        public override int link_mbps () {
+            return E1000.link_mbps ();
+        }
+    }
+
+    public sealed class E1000 : Object {
+        // --- registers (Intel PCI/PCI-X GbE software developer's manual §13) ---
+        private const uint64 REG_CTRL   = 0x0000;
+        private const uint64 REG_STATUS = 0x0008;
+        private const uint64 REG_EERD   = 0x0014;
+        private const uint64 REG_ICR    = 0x00C0;
+        private const uint64 REG_IMC    = 0x00D8;
+        private const uint64 REG_RCTL   = 0x0100;
+        private const uint64 REG_TCTL   = 0x0400;
+        private const uint64 REG_TIPG   = 0x0410;
+        private const uint64 REG_RDBAL  = 0x2800;
+        private const uint64 REG_RDBAH  = 0x2804;
+        private const uint64 REG_RDLEN  = 0x2808;
+        private const uint64 REG_RDH    = 0x2810;
+        private const uint64 REG_RDT    = 0x2818;
+        private const uint64 REG_TDBAL  = 0x3800;
+        private const uint64 REG_TDBAH  = 0x3804;
+        private const uint64 REG_TDLEN  = 0x3808;
+        private const uint64 REG_TDH    = 0x3810;
+        private const uint64 REG_TDT    = 0x3818;
+        private const uint64 REG_MTA    = 0x5200;
+        private const uint64 REG_RAL0   = 0x5400;
+        private const uint64 REG_RAH0   = 0x5404;
+
+        private const uint32 CTRL_ASDE = 0x00000020u;  // auto speed detection
+        private const uint32 CTRL_SLU  = 0x00000040u;  // set link up
+        private const uint32 CTRL_RST  = 0x04000000u;  // device reset
+        private const uint32 STATUS_LU = 0x00000002u;
+        private const uint32 STATUS_SPEED_MASK = 0x000000C0u;
+
+        private const uint32 RCTL_EN    = 0x00000002u;
+        private const uint32 RCTL_UPE   = 0x00000008u;  // unicast promiscuous
+        private const uint32 RCTL_MPE   = 0x00000010u;  // multicast promiscuous
+        private const uint32 RCTL_BAM   = 0x00008000u;  // accept broadcast
+        private const uint32 RCTL_SECRC = 0x04000000u;  // strip the Ethernet CRC
+        // BSIZE bits stay 0: 2048-byte receive buffers.
+
+        private const uint32 TCTL_EN   = 0x00000002u;
+        private const uint32 TCTL_PSP  = 0x00000008u;   // pad short packets
+        private const uint32 TCTL_CT   = 0x000000F0u;   // collision threshold 15
+        private const uint32 TCTL_COLD = 0x00040000u;   // collision distance 0x40 (full duplex)
+
+        private const uint32 CMD_EOP  = 0x01u;
+        private const uint32 CMD_IFCS = 0x02u;          // insert FCS
+        private const uint32 CMD_RS   = 0x08u;          // report status (DD)
+
+        private const uint32 RX_STS_DD  = 0x01u;
+        private const uint32 RX_STS_EOP = 0x02u;
+        private const uint32 RX_ERR_BAD = 0x83u;        // CE | SE | RXE
+
+        // --- ring geometry ---------------------------------------------------
+        private const int RX_COUNT    = 32;
+        private const int TX_COUNT    = 32;
+        private const int BUF_SIZE    = 2048;
+        private const int BUF_PAGES   = 16;             // 32 * 2048 B
+        private const int LOCK_OFFSET = 1024;           // lock word inside a descriptor page
+        private const int MAX_FRAME   = 1514;
+        private const int POLL_ITERS  = 1000000;
+        private const int TX_WAIT     = 200000;
+
+        // --- state (literal initialisers only, see planc static-field rule) ---
+        private static bool e1000_present = false;
+        private static bool has_eeprom = false;
+        private static uint64 mmio_base = 0;
+        private static uint32 mac_lo = 0;
+        private static uint32 mac_hi = 0;
+
+        private static int rx_desc = 0;
+        private static int rx_buf = 0;
+        private static int tx_desc = 0;
+        private static int tx_buf = 0;
+        private static int rx_cur = 0;
+        private static int tx_cur = 0;
+
+        private static int stat_rx = 0;
+        private static int stat_tx = 0;
+        private static int stat_drop = 0;
+        private static E1000Dev? e1000_dev;
+
+        [AlwaysInline]
+        private static uint32 rd (uint64 reg) {
+            return u64_rd32 (mmio_base + reg);
+        }
+
+        [AlwaysInline]
+        private static void wr (uint64 reg, uint32 val) {
+            u64_wr32 (mmio_base + reg, val);
+        }
+
+        // Device ids from the 8254x family (same list banan-os probes).
+        private static bool is_e1000_id (int id) {
+            switch (id) {
+                case 0x1019:
+                case 0x101A:
+                case 0x1010:
+                case 0x1012:
+                case 0x101D:
+                case 0x1079:
+                case 0x107A:
+                case 0x107B:
+                case 0x100F:
+                case 0x1011:
+                case 0x1026:
+                case 0x1027:
+                case 0x1028:
+                case 0x1107:
+                case 0x1112:
+                case 0x1013:
+                case 0x1018:
+                case 0x1076:
+                case 0x1077:
+                case 0x1078:
+                case 0x1017:
+                case 0x1016:
+                case 0x100E:
+                case 0x1015:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private static int find_device () {
+            int n = Pci.count ();
+            for (int i = 0; i < n; i++) {
+                if (Pci.vendor_of (i) == 0x8086 && is_e1000_id (Pci.device_of (i)))
+                    return i;
+            }
+            return -1;
+        }
+
+        private static void free_run (int base_pa, int pages) {
+            for (int i = 0; i < pages; i++)
+                Pmm.free_frame (base_pa + i * 4096);
+        }
+
+        // Global reset, then mask and acknowledge every interrupt source.
+        private static void reset_hw! () {
+            wr (REG_IMC, 0xFFFFFFFFu);
+            wr (REG_CTRL, rd (REG_CTRL) | CTRL_RST);
+            bool done = false;
+            loop (POLL_ITERS) {
+                if ((rd (REG_CTRL) & CTRL_RST) == 0) {
+                    done = true;
+                    break;
+                }
+                cpu_pause ();
+            }
+            if (!done)
+                throws -10;
+            wr (REG_IMC, 0xFFFFFFFFu);
+            rd (REG_ICR);   // reading ICR clears whatever the reset latched
+        }
+
+        private static bool detect_eeprom () {
+            wr (REG_EERD, 1u);
+            loop (1000) {
+                if ((rd (REG_EERD) & 0x10u) != 0)
+                    return true;
+            }
+            return false;
+        }
+
+        private static uint32 eeprom_read! (uint32 word) {
+            // 8254x: address at bit 8 / done at bit 4. Older parts: bit 2 / bit 1.
+            uint32 shift = has_eeprom ? 8u : 2u;
+            uint32 done_bit = has_eeprom ? 0x10u : 0x02u;
+            wr (REG_EERD, (word << shift) | 1u);
+            loop (POLL_ITERS) {
+                uint32 v = rd (REG_EERD);
+                if ((v & done_bit) != 0)
+                    return (v >> 16) & 0xFFFFu;
+                cpu_pause ();
+            }
+            throws -11;
+        }
+
+        // Returns the MAC as (bytes 0..3, bytes 4..5), little endian like VirtioNet.
+        private static (uint32, uint32) read_mac! () {
+            if (has_eeprom) {
+                uint32 w0 = eeprom_read! (0u);
+                uint32 w1 = eeprom_read! (1u);
+                uint32 w2 = eeprom_read! (2u);
+                return (w0 | (w1 << 16), w2);
+            }
+            uint32 ral = rd (REG_RAL0);
+            uint32 rah = rd (REG_RAH0) & 0xFFFFu;
+            if (ral == 0 && rah == 0)
+                throws -12;
+            return (ral, rah);
+        }
+
+        private static void setup_rx () {
+            for (int i = 0; i < RX_COUNT; i++) {
+                int d = rx_desc + i * 16;
+                mmio_write64 (d, rx_buf + i * BUF_SIZE);
+                mmio_write64 (d + 8, 0);
+            }
+            uint64 pa = (uint64) rx_desc;
+            wr (REG_RDBAL, (uint32) (pa & (uint64) 0xFFFFFFFF));
+            wr (REG_RDBAH, (uint32) (pa >> 32));
+            wr (REG_RDLEN, (uint32) (RX_COUNT * 16));
+            wr (REG_RDH, 0u);
+            wr (REG_RDT, (uint32) (RX_COUNT - 1));
+            rx_cur = 0;
+
+            // The station address must be in receive-address slot 0 with AV set,
+            // otherwise a part that did not autoload it drops unicast frames.
+            wr (REG_RAL0, mac_lo);
+            wr (REG_RAH0, mac_hi | 0x80000000u);
+            for (int i = 0; i < 128; i++)
+                wr (REG_MTA + (uint64) (i * 4), 0u);
+
+            wr (REG_RCTL, RCTL_EN | RCTL_UPE | RCTL_MPE | RCTL_BAM | RCTL_SECRC);
+        }
+
+        private static void setup_tx () {
+            for (int i = 0; i < TX_COUNT; i++) {
+                int d = tx_desc + i * 16;
+                mmio_write64 (d, tx_buf + i * BUF_SIZE);
+                mmio_write64 (d + 8, 0);
+                // Non-zero status marks the slot as free (see tx ()).
+                mmio_write8 (d + 12, 0xFF);
+            }
+            uint64 pa = (uint64) tx_desc;
+            wr (REG_TDBAL, (uint32) (pa & (uint64) 0xFFFFFFFF));
+            wr (REG_TDBAH, (uint32) (pa >> 32));
+            wr (REG_TDLEN, (uint32) (TX_COUNT * 16));
+            wr (REG_TDH, 0u);
+            wr (REG_TDT, 0u);
+            tx_cur = 0;
+
+            wr (REG_TIPG, 0x0060200Au);
+            wr (REG_TCTL, TCTL_EN | TCTL_PSP | TCTL_CT | TCTL_COLD);
+        }
+
+        private static void init_hw! () {
+            int idx = find_device ();
+            if (idx < 0)
+                throws -1;
+
+            Pci.enable_bus_master (idx);
+            uint64 bar0 = Pci.read_bar64 (idx, 0);
+            if (bar0 == 0)
+                throws -2;
+            uint64 va = Vmm.map_mmio_region (bar0, 0x20000);
+            if (va == 0)
+                throws -3;
+            mmio_base = va;
+
+            // Nothing below enables DMA until setup_rx/setup_tx, so a throw here
+            // leaves the device idle and errdefer can hand the frames back.
+            reset_hw! ();
+            has_eeprom = detect_eeprom ();
+            var (lo, hi) = read_mac! ();
+            mac_lo = lo;
+            mac_hi = hi;
+
+            int rxd = Pmm.alloc_frame ();
+            if (rxd == 0)
+                throws -4;
+            errdefer Pmm.free_frame (rxd);
+
+            int txd = Pmm.alloc_frame ();
+            if (txd == 0)
+                throws -4;
+            errdefer Pmm.free_frame (txd);
+
+            int rxb = Pmm.alloc_contiguous (BUF_PAGES);
+            if (rxb == 0)
+                throws -4;
+            errdefer free_run (rxb, BUF_PAGES);
+
+            int txb = Pmm.alloc_contiguous (BUF_PAGES);
+            if (txb == 0)
+                throws -4;
+            errdefer free_run (txb, BUF_PAGES);
+
+            rx_desc = rxd;
+            tx_desc = txd;
+            rx_buf = rxb;
+            tx_buf = txb;
+
+            setup_rx ();
+            setup_tx ();
+
+            wr (REG_CTRL, rd (REG_CTRL) | CTRL_SLU | CTRL_ASDE);
+            e1000_present = true;
+            e1000_dev = new E1000Dev ();
+        }
+
+        public static bool init () {
+            if (e1000_present)
+                return true;
+            try {
+                init_hw! ();
+                return true;
+            } catch {
+                rx_desc = 0;
+                tx_desc = 0;
+                rx_buf = 0;
+                tx_buf = 0;
+                return false;
+            }
+        }
+
+        public static bool is_present () { return e1000_present; }
+        public static NetDev? as_net_dev () { return e1000_dev; }
+        public static int rx_packets () { return stat_rx; }
+        public static int tx_packets () { return stat_tx; }
+        public static int dropped () { return stat_drop; }
+
+        public static int mac_byte (int idx) {
+            if (idx < 0 || idx >= 6)
+                return 0;
+            if (idx < 4)
+                return (int) ((mac_lo >> (uint32) (idx * 8)) & 0xFFu);
+            return (int) ((mac_hi >> (uint32) ((idx - 4) * 8)) & 0xFFu);
+        }
+
+        public static int link_mbps () {
+            if (!e1000_present)
+                return 0;
+            uint32 st = rd (REG_STATUS);
+            if ((st & STATUS_LU) == 0)
+                return 0;
+            switch ((int) ((st & STATUS_SPEED_MASK) >> 6)) {
+                case 0:  return 10;
+                case 1:  return 100;
+                default: return 1000;
+            }
+        }
+
+        public static bool has_rx () {
+            if (!e1000_present)
+                return false;
+            return (u64_rd8 ((uint64) (rx_desc + rx_cur * 16) + 12) & RX_STS_DD) != 0;
+        }
+
+        // Copies the next good frame into buf. Frames with hardware errors or
+        // split over several descriptors are counted and skipped.
+        public static int rx (int buf, int max_len) {
+            if (!e1000_present || buf == 0 || max_len <= 0)
+                return 0;
+            uint64 irq = cpu_irq_save ();
+            defer cpu_irq_restore (irq);
+            spin_lock (rx_desc + LOCK_OFFSET);
+            defer spin_unlock (rx_desc + LOCK_OFFSET);
+
+            loop (RX_COUNT) {
+                int slot = rx_cur;
+                int d = rx_desc + slot * 16;
+                uint32 status = u64_rd8 ((uint64) d + 12);
+                if ((status & RX_STS_DD) == 0)
+                    return 0;
+                uint32 errors = u64_rd8 ((uint64) d + 13);
+                int len = (int) (u64_rd32 ((uint64) d + 8) & 0xFFFFu);
+
+                bool good = (status & RX_STS_EOP) != 0 && (errors & RX_ERR_BAD) == 0
+                            && len > 0 && len <= BUF_SIZE;
+                int copied = 0;
+                if (good) {
+                    copied = (len < max_len) ? len : max_len;
+                    GLib.Memory.copy (buf, rx_buf + slot * BUF_SIZE, (size_t) copied);
+                    stat_rx = stat_rx + 1;
+                } else {
+                    stat_drop = stat_drop + 1;
+                }
+
+                // Hand the descriptor back to the hardware.
+                mmio_write8 (d + 12, 0);
+                rx_cur = (slot + 1) % RX_COUNT;
+                wr (REG_RDT, (uint32) slot);
+                if (good)
+                    return copied;
+            }
+            return 0;
+        }
+
+        // Queues one frame. Returns false if the ring stays full (the device is
+        // wedged or the link is down) instead of blocking the caller forever.
+        public static bool tx (int buf, int len) {
+            if (!e1000_present || buf == 0 || len <= 0 || len > MAX_FRAME)
+                return false;
+            uint64 irq = cpu_irq_save ();
+            defer cpu_irq_restore (irq);
+            spin_lock (tx_desc + LOCK_OFFSET);
+            defer spin_unlock (tx_desc + LOCK_OFFSET);
+
+            int slot = tx_cur;
+            int d = tx_desc + slot * 16;
+            bool free_slot = false;
+            loop (TX_WAIT) {
+                // status != 0 means the hardware finished with this slot (DD).
+                if (u64_rd8 ((uint64) d + 12) != 0) {
+                    free_slot = true;
+                    break;
+                }
+                cpu_pause ();
+            }
+            if (!free_slot) {
+                stat_drop = stat_drop + 1;
+                return false;
+            }
+
+            GLib.Memory.copy (tx_buf + slot * BUF_SIZE, buf, (size_t) len);
+            mmio_write16 (d + 8, len);
+            mmio_write8 (d + 11, (int) (CMD_EOP | CMD_IFCS | CMD_RS));
+            mmio_write8 (d + 12, 0);
+
+            tx_cur = (slot + 1) % TX_COUNT;
+            wr (REG_TDT, (uint32) tx_cur);
+            stat_tx = stat_tx + 1;
+            return true;
+        }
+    }
+}

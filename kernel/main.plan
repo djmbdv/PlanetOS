@@ -164,7 +164,23 @@ int main () {
 
     bool net_ok = VirtioNet.init ();
     if (VirtioNet.is_present ())
-        print (@"net:mac=$(VirtioNet.mac_byte (0)):$(VirtioNet.mac_byte (1)):$(VirtioNet.mac_byte (2)):$(VirtioNet.mac_byte (3)):$(VirtioNet.mac_byte (4)):$(VirtioNet.mac_byte (5)) up=$(net_ok ? 1 : 0)\n");
+        Net.register (new VirtioNetDev ());
+
+    // Real hardware (and `qemu -device e1000`): probe the Intel NIC too. The
+    // first registered device stays active, so virtio keeps priority when both exist.
+    bool e1000_ok = E1000.init ();
+    if (e1000_ok) {
+        var e1000_dev = E1000.as_net_dev ();
+        if (e1000_dev != null)
+            Net.register ((!) e1000_dev);
+        print (@"e1000:mac=$(E1000.mac_byte (0)):$(E1000.mac_byte (1)):$(E1000.mac_byte (2)):$(E1000.mac_byte (3)):$(E1000.mac_byte (4)):$(E1000.mac_byte (5)) link=$(E1000.link_mbps ())\n");
+    }
+
+    if (Net.is_present ()) {
+        net_ok = net_ok || e1000_ok;
+        print (@"net:mac=$(Net.mac_byte (0)):$(Net.mac_byte (1)):$(Net.mac_byte (2)):$(Net.mac_byte (3)):$(Net.mac_byte (4)):$(Net.mac_byte (5)) up=$(net_ok ? 1 : 0)\n");
+        print (@"net:dev=$(Net.name ())\n");
+    }
 
     VirtioGpu.init ();
     if (VirtioGpu.is_present ()) {

@@ -115,6 +115,7 @@ param(
     [int]$Smp = 1,
     [ValidateSet('ide','nvme','ahci')][string]$Storage = 'ide',
     [switch]$Usb,
+    [ValidateSet('virtio','e1000')][string]$Net = 'virtio',
     # Extra files to place in the image (a port's binary and its data files).
     [string[]]$Add = @(),
     # Command to type at the shell prompt once the guest is up (needs -Headless).
@@ -592,7 +593,9 @@ if (-not $NoBuild) {
         (Join-Path $KernelDir 'console_font.plan'),
         (Join-Path $KernelDir 'virtio_gpu.plan'),
         (Join-Path $KernelDir 'virtio_blk.plan'),
+        (Join-Path $KernelDir 'netdev.plan'),
         (Join-Path $KernelDir 'virtio_net.plan'),
+        (Join-Path $KernelDir 'e1000.plan'),
         (Join-Path $KernelDir 'env.plan'),
         (Join-Path $KernelDir 'ramfs.plan'),
         (Join-Path $KernelDir 'keyboard.plan'),
@@ -828,7 +831,7 @@ $qemuArgs = $accelArgs + @(
     '-drive', ('file=' + (To-QemuPath $diskPath) + ',format=raw,if=none,id=vd0,readonly=on'),
     '-device', 'virtio-blk-pci,drive=vd0',
     '-netdev', 'user,id=net0',
-    '-device', 'virtio-net-pci,netdev=net0'
+    '-device', ($(if ($Net -eq 'e1000') { 'e1000' } else { 'virtio-net-pci' }) + ',netdev=net0')
 ) + $vgaArgs + @(
     '-no-reboot',
     '-device', 'isa-debug-exit,iobase=0xf4,iosize=0x04'

@@ -1,0 +1,8 @@
+e1000:mac=
+=net:dev=e1000
+mercury:mac=
+=mercury:icmp=ok
+~mercury:udp=ok yiaddr=10\.0\.2\.
+~mercury:tcp=ok mss=1460 rack=1 ecn=
+=mercury:ipc=ok
+=mercury:summary ok=1

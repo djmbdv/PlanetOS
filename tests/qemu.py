@@ -40,7 +40,7 @@ TCG_AUTO_CASES = {"compositor-ext"}
 # Cases whose guest needs the whole machine: they run a server thread and talk
 # to it over the SLIRP network, and with several QEMU instances competing for
 # host cores their deadlines expire. They run alone, after the parallel batch.
-SERIAL_CASES = {"curl", "mercury"}
+SERIAL_CASES = {"curl", "e1000", "mercury"}
 
 
 def die(message):
@@ -153,7 +153,7 @@ def default_accel():
 
 
 def run_guest(qemu, out_dir, commands, delay, boot_timeout, command_timeout,
-              accel="auto"):
+              accel="auto", net_dev="virtio-net-pci"):
     kernel = os.path.join(out_dir, "planet-kernel")
     disk = os.path.join(out_dir, "disk.img")
     if not os.path.isfile(kernel) or not os.path.isfile(disk):
@@ -175,7 +175,7 @@ def run_guest(qemu, out_dir, commands, delay, boot_timeout, command_timeout,
         "-drive", "file=%s,format=raw,if=none,id=vd0,readonly=on,file.locking=off" % qemu_path(disk),
         "-device", "virtio-blk-pci,drive=vd0",
         "-netdev", "user,id=net0",
-        "-device", "virtio-net-pci,netdev=net0",
+        "-device", "%s,netdev=net0" % net_dev,
         "-vga", "std",
         "-display", "none",
         "-serial", "mon:stdio",
@@ -328,9 +328,10 @@ def load_case(name):
 def run_case(name, qemu, out_dir, args):
     commands, checks = load_case(name)
     case_accel = "tcg" if (args.accel == "auto" and name in TCG_AUTO_CASES) else args.accel
+    net_dev = "e1000" if name == "e1000" else "virtio-net-pci"
     output, error = run_guest(qemu, out_dir, commands, args.delay,
                               args.boot_timeout, args.command_timeout,
-                              accel=case_accel)
+                              accel=case_accel, net_dev=net_dev)
     problems = [error] if error else check_output(output, checks)
     return name, len(commands), len(checks), output, problems
 

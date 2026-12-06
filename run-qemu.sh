@@ -31,6 +31,7 @@ USE_KVM="auto"
 SMP_CPUS="1"
 STORAGE_MODE="ide"
 USB_MODE="0"
+NET_MODE="virtio"
 ADD_FILES=()
 RUN_CMD=""
 RUN_SECONDS=60
@@ -50,6 +51,7 @@ for arg in "$@"; do
         --smp=*)      SMP_CPUS="${arg#--smp=}" ;;
         --storage=*)  STORAGE_MODE="${arg#--storage=}" ;;
         --usb)        USB_MODE="1" ;;
+        --net=*)      NET_MODE="${arg#--net=}" ;;
         # --add=FILE puts an extra file in the image (a port's binary and its
         # data files) and --run=CMD types that command at the shell prompt.
         --add=*)      ADD_FILES+=("${arg#--add=}") ;;
@@ -193,7 +195,9 @@ run_job "$PLANC" $OPT -D KERNEL --strict-ownership --freestanding \
     "$ROOT/kernel/console_font.plan" \
     "$ROOT/kernel/virtio_gpu.plan" \
     "$ROOT/kernel/virtio_blk.plan" \
+    "$ROOT/kernel/netdev.plan" \
     "$ROOT/kernel/virtio_net.plan" \
+    "$ROOT/kernel/e1000.plan" \
     "$ROOT/kernel/env.plan" \
     "$ROOT/kernel/ramfs.plan" \
     "$ROOT/kernel/keyboard.plan" \
@@ -434,6 +438,15 @@ if [ "$USB_MODE" = "1" ]; then
     USB_ARGS=(-device "qemu-xhci,id=xhci" -device "usb-kbd,bus=xhci.0" -device "usb-mouse,bus=xhci.0")
 fi
 
+case "$NET_MODE" in
+    virtio) NET_DEV="virtio-net-pci,netdev=net0" ;;
+    e1000)  NET_DEV="e1000,netdev=net0" ;;
+    *)
+        echo "run-qemu: unknown --net=$NET_MODE (expected virtio or e1000)" >&2
+        exit 1
+        ;;
+esac
+
 echo "Booting PlanetOS in QEMU (type 'exit' in the guest shell to quit)..."
 if [ -n "$RUN_CMD" ]; then
     echo "Typing into the guest shell: $RUN_CMD"
@@ -445,7 +458,7 @@ if [ -n "$RUN_CMD" ]; then
     "${STORAGE_ARGS[@]}" \
     "${USB_ARGS[@]}" \
     -netdev user,id=net0 \
-    -device virtio-net-pci,netdev=net0 \
+    -device "$NET_DEV" \
     "${GPU_ARGS[@]}" \
     "${DISP_ARGS[@]}" \
     "${SER_ARGS[@]}" \
@@ -461,7 +474,7 @@ exec qemu-system-x86_64 \
     "${STORAGE_ARGS[@]}" \
     "${USB_ARGS[@]}" \
     -netdev user,id=net0 \
-    -device virtio-net-pci,netdev=net0 \
+    -device "$NET_DEV" \
     "${GPU_ARGS[@]}" \
     "${DISP_ARGS[@]}" \
     "${SER_ARGS[@]}" \

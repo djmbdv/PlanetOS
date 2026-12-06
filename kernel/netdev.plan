@@ -1,0 +1,89 @@
+// Common network-device abstraction (the NIC counterpart of BlockDev).
+//
+// The syscall layer talks to `Net`, never to a concrete driver, so VirtIO-net,
+// Intel E1000 and any later NIC (r8169, e1000e, ...) are interchangeable.
+// A driver subclasses NetDev and registers one instance with Net.register ();
+// the first registered device becomes the active interface.
+//
+// Contract (identical to what VirtioNet exposed before the split):
+//   tx  -> queues one Ethernet frame (no FCS), false when the ring is full
+//   rx  -> copies one received frame into buf, returns its length or 0
+//   has_rx -> cheap readiness probe used by SYS_POLL
+
+namespace Planet.Kernel {
+
+    public class NetDev : Object {
+        public string dev_id = "net";
+
+        public virtual bool has_rx () {
+            return false;
+        }
+
+        public virtual int rx (int buf, int max_len) {
+            return 0;
+        }
+
+        public virtual bool tx (int buf, int len) {
+            return false;
+        }
+
+        public virtual int mac_byte (int idx) {
+            return 0;
+        }
+
+        // Negotiated link speed in Mbit/s, 0 when the link is down or unknown.
+        public virtual int link_mbps () {
+            return 0;
+        }
+    }
+
+    public sealed class Net : Object {
+        private static NetDev? active_dev;
+
+        // First device wins: a second NIC is probed but does not replace it.
+        public static void register (NetDev dev) {
+            if (active_dev == null)
+                active_dev = dev;
+        }
+
+        public static bool is_present () {
+            return active_dev != null;
+        }
+
+        public static string name () {
+            if (active_dev == null)
+                return "none";
+            return ((!) active_dev).dev_id;
+        }
+
+        public static bool has_rx () {
+            if (active_dev == null)
+                return false;
+            return ((!) active_dev).has_rx ();
+        }
+
+        public static int rx (int buf, int max_len) {
+            if (active_dev == null)
+                return 0;
+            return ((!) active_dev).rx (buf, max_len);
+        }
+
+        public static bool tx (int buf, int len) {
+            if (active_dev == null)
+                return false;
+            return ((!) active_dev).tx (buf, len);
+        }
+
+        public static int mac_byte (int idx) {
+            if (active_dev == null)
+                return 0;
+            return ((!) active_dev).mac_byte (idx);
+        }
+
+        public static int link_mbps () {
+            if (active_dev == null)
+                return 0;
+            return ((!) active_dev).link_mbps ();
+        }
+    }
+}

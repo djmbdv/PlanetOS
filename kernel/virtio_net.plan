@@ -390,4 +390,32 @@ namespace Planet.Kernel {
             }
         }
     }
+
+    // NetDev face of the VirtIO NIC, so syscall.plan only ever talks to Net.
+    public sealed class VirtioNetDev : NetDev {
+        public VirtioNetDev () {
+            this.dev_id = "virtio-net";
+        }
+
+        public override bool has_rx () {
+            return VirtioNet.has_rx ();
+        }
+
+        public override int rx (int buf, int max_len) {
+            return VirtioNet.rx (buf, max_len);
+        }
+
+        public override bool tx (int buf, int len) {
+            return VirtioNet.tx (buf, len);
+        }
+
+        public override int mac_byte (int idx) {
+            return VirtioNet.mac_byte (idx);
+        }
+
+        // virtio-net has no link-speed register without VIRTIO_NET_F_SPEED_DUPLEX.
+        public override int link_mbps () {
+            return VirtioNet.is_present () ? 1000 : 0;
+        }
+    }
 }
