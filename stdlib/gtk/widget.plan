@@ -533,6 +533,11 @@ namespace Gtk {
         public void render (Context cr) {
             if (!visible || opacity <= 0.0)
                 return
+            if (width > 0 && height > 0 && cr.has_clip ()) {
+                if (x + width <= cr.clip_left () || x >= cr.clip_right ()
+                    || y + height <= cr.clip_top () || y >= cr.clip_bottom ())
+                    return
+            }
             if (opacity >= 1.0) {
                 draw (cr)
                 return

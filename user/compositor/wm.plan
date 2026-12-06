@@ -1921,8 +1921,11 @@ namespace Wm {
                                         int tid = int.parse (parts[1]);
                                         int rw = int.parse (parts[2]);
                                         int rh = int.parse (parts[3]);
+                                        if (tid > 0) {
                                         if (rw < 120) rw = 120;
                                         if (rh < 80) rh = 80;
+                                        if (rw > SCREEN_W) rw = SCREEN_W;
+                                        if (rh > SCREEN_H) rh = SCREEN_H;
                                         int id = add ("PlanetOS", 110, 84, rw, rh, Kind.EXT);
                                         var win = find (id);
                                         if (win != null) {
@@ -1935,9 +1938,9 @@ namespace Wm {
                                             int sc = effective_scale (cw, ch);
                                             if (attach_shared_surface (id, cw, ch)) {
                                                 w.ext_tid = tid;
-                                                if (tid > 0 && w.ext_grant > 0)
+                                                if (w.ext_grant > 0)
                                                     Sys.grant_share (w.ext_grant, tid);
-                                                if (tid > 0 && sel_grant > 0)
+                                                if (sel_grant > 0)
                                                     Sys.grant_share (sel_grant, tid);
                                                 string resp = @"OK $(w.ext_shm) $(cw) $(ch) $(sc) $(w.ext_planes) $(sel_addr)\n";
                                                 string apath_tmp = @"$(display_dir)/atmp.$(tid)";
@@ -1949,6 +1952,7 @@ namespace Wm {
                                             } else {
                                                 w.alive = false;
                                             }
+                                        }
                                         }
                                     }
                                 }
