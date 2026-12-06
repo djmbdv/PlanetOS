@@ -10,16 +10,6 @@ namespace PWeb {
         private static Pango.Layout? cached_lay;
         private static FontDescription? cached_fd;
 
-        private static string ascii_upper_str (string s) {
-            var sb = new StringBuilder ();
-            for (int i = 0; i < s.length; i++) {
-                char c = s[i];
-                if (c >= 'a' && c <= 'z') sb.append_c ((char) (c - 32));
-                else sb.append_c (c);
-            }
-            return sb.str;
-        }
-
         private static Pango.Layout get_layout () {
             if (cached_lay == null) cached_lay = new Pango.Layout (new PangoContext ());
             return (!) cached_lay;
@@ -160,8 +150,8 @@ namespace PWeb {
                     fd.style = st.font_italic ? Style.ITALIC : Style.NORMAL;
                     lay.set_font_description (fd);
                     string draw_txt = box.text;
-                    if (st.text_transform == "uppercase") draw_txt = ascii_upper_str (draw_txt);
-                    else if (st.text_transform == "lowercase") draw_txt = DomNode.ascii_lower (draw_txt);
+                    if (st.text_transform == "uppercase") draw_txt = Str.ascii_up (draw_txt);
+                    else if (st.text_transform == "lowercase") draw_txt = Str.ascii_down (draw_txt);
                     lay.set_text (draw_txt);
                     Pango.show_layout_at (cr, lay, (int) px, (int) py);
                     if (st.text_underline && box.width > 0.0) {

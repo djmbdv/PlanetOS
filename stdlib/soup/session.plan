@@ -12,43 +12,37 @@ namespace Soup {
         public int timeout_ms = 12000;
         public TlsCertificateFlags tls_validation_flags = TlsCertificateFlags.NONE;
         public CookieJar cookie_jar;
-        private string pooled_key = "";
-        private IOStream? pooled_stream = null;
+        private HashTable<string, IOStream?> conn_pool;
 
         public Session () {
             cookie_jar = new CookieJar ();
+            conn_pool = new HashTable<string, IOStream?> (str_hash, str_equal);
         }
 
-        private void drop_pooled () {
-            if (pooled_stream != null) {
-                try { ((!) pooled_stream).close (); } catch (IOError e) {}
-                pooled_stream = null;
+        private void drop_pooled (string? key = null) {
+            if (key != null) {
+                string k = (!) key;
+                IOStream? s = conn_pool.lookup (k);
+                if (s != null) {
+                    try { ((!) s).close (); } catch (IOError e) {}
+                    conn_pool.remove (k);
+                }
+                return;
             }
-            pooled_key = "";
+            conn_pool.foreach ((k, s) => {
+                if (s != null) {
+                    try { ((!) s).close (); } catch (IOError e) {}
+                }
+            });
+            conn_pool = new HashTable<string, IOStream?> (str_hash, str_equal);
         }
 
         public static string url_encode (string s) {
-            var sb = new StringBuilder ();
-            for (int i = 0; i < s.length; i++) {
-                uint8 b = (uint8) s[i];
-                bool safe = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
-                    || b == '-' || b == '_' || b == '.' || b == '~';
-                if (safe) {
-                    sb.append_c ((char) b);
-                } else if (b == ' ') {
-                    sb.append_c ('+');
-                } else {
-                    const string HEX = "0123456789ABCDEF";
-                    sb.append_c ('%');
-                    sb.append_c (HEX[(b >> 4) & 0xF]);
-                    sb.append_c (HEX[b & 0xF]);
-                }
-            }
-            return sb.str;
+            return Uri.escape_string (s, null, true);
         }
 
         public Bytes post_form (string url, string[] keys, string[] values, Cancellable? cancellable = null) throws IOError {
-            var sb = new StringBuilder ();
+            var sb = new StringBuilder.sized (128);
             int n = (keys.length < values.length) ? keys.length : values.length;
             for (int i = 0; i < n; i++) {
                 if (i > 0) sb.append_c ('&');
@@ -160,14 +154,15 @@ namespace Soup {
                 for (int attempt = 0; attempt < 2; attempt++) {
                     bool reused = false;
                     IOStream? stream = null;
-                    if (attempt == 0 && msg.http_version == HttpVersion.HTTP_1_1
-                        && pooled_stream != null && pooled_key == conn_key) {
-                        stream = pooled_stream;
-                        pooled_stream = null;
-                        pooled_key = "";
-                        reused = true;
-                    } else {
-                        if (attempt == 0) drop_pooled ();
+                    if (attempt == 0 && msg.http_version == HttpVersion.HTTP_1_1) {
+                        IOStream? cached = conn_pool.lookup (conn_key);
+                        if (cached != null) {
+                            stream = cached;
+                            conn_pool.remove (conn_key);
+                            reused = true;
+                        }
+                    }
+                    if (!reused) {
                         var client = new SocketClient ();
                         client.protocol = SocketProtocol.TCP;
                         client.tls = is_https;
@@ -233,12 +228,9 @@ namespace Soup {
                             && proto.is_response_complete ()
                             && (explicit_len || is_chunked_resp)
                             && !peer_close;
-                        if (keep_alive_ok && !reused && pooled_stream == null) {
-                            pooled_stream = st_conn;
-                            pooled_key = conn_key;
-                        } else if (keep_alive_ok && reused && pooled_stream == null) {
-                            pooled_stream = st_conn;
-                            pooled_key = conn_key;
+                        if (keep_alive_ok && conn_pool.lookup (conn_key) == null) {
+                            if (conn_pool.size () >= 4) drop_pooled ();
+                            conn_pool.insert (conn_key, st_conn);
                         } else {
                             st_conn.close (cancellable);
                         }

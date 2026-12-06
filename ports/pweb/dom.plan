@@ -250,7 +250,7 @@ namespace PWeb {
 
         public string inner_html () {
             if (node_type == NodeType.TEXT) return text_content;
-            var sb = new StringBuilder ();
+            var sb = new StringBuilder.sized (256);
             for (int i = 0; i < children.length; i++) {
                 children[i].append_serialized (sb);
             }
@@ -291,6 +291,7 @@ namespace PWeb {
             }
         }
 
+        [NoAlloc]
         public DomNode? next_element_sibling () {
             if (parent == null) return null;
             var p = (!) parent;

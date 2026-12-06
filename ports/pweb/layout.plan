@@ -83,6 +83,7 @@ namespace PWeb {
             return box;
         }
 
+        [NoAlloc]
         private static void apply_relative_offsets (LayoutBox b) {
             if (b.style != null && ((!) b.style).position == "relative") {
                 var st = (!) b.style;
