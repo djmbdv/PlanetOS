@@ -502,6 +502,7 @@ namespace Planet.Kernel {
                 }
             }
             mmio_write64 (tcb + 0, TASK_ZOMBIE);
+            Sched.wake_word (tcb, 16);
             cpu_sti ();
             while (true) {
                 cpu_hlt ();
@@ -673,8 +674,15 @@ namespace Planet.Kernel {
             if (mmio_read64 (tcb) == TASK_FREE)
                 return -1;
             while (mmio_read64 (tcb) != TASK_ZOMBIE) {
+                cpu_irq_save ();
+                if (mmio_read64 (tcb) == TASK_ZOMBIE) {
+                    cpu_sti ();
+                    break;
+                }
+                Sched.block_on (tcb, 0);
                 cpu_sti ();
                 cpu_hlt ();
+                Sched.unblock_self ();
             }
             return reap_zombie (tid);
         }
@@ -701,6 +709,7 @@ namespace Planet.Kernel {
             if (st != TASK_ZOMBIE) {
                 mmio_write64 (tcb + 24, 143);
                 mmio_write64 (tcb + 0, TASK_ZOMBIE);
+                Sched.wake_word (tcb, 16);
             }
             return reap_zombie (tid);
         }

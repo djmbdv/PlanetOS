@@ -521,8 +521,13 @@ namespace PWebApp {
                     bs.start_async_navigate ((!) wv.last_clicked_href);
                 } else {
                     bs.cache_dirty = true;
-                    url_entry.set_text (wv.current_url);
-                    if (wv.title.length > 0) win.set_title (@"$(wv.title) - PWeb");
+                    if (url_entry.get_text () != wv.current_url) {
+                        url_entry.set_text (wv.current_url);
+                    }
+                    if (wv.title.length > 0) {
+                        string want_t = @"$(wv.title) - PWeb";
+                        if (win.title != want_t) win.set_title (want_t);
+                    }
                     canvas.queue_draw ();
                 }
             }
