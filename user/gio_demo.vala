@@ -918,7 +918,7 @@ namespace GioDemo {
 
         // Resolver + NetworkService
         try {
-            var res = Resolver.get_default ().lookup_by_name ("localhost");
+            var res = Resolver.get_default ().lookup_by_name_with_flags ("localhost", ResolverNameLookupFlags.IPV4_ONLY);
             var ns = new NetworkService ("mercury", "tcp", "gateway");
             var resolved = ns.resolve_first ();
             bool r_ok = false;
@@ -1068,24 +1068,95 @@ namespace GioDemo {
         check ("gio-tls-handshake", tls_hs_ok);
 
         // DNS wire (RFC 1035 + pointer loop-guard) & RFC 9156 QNAME minimisation
-        var q = DnsWire.encode_query (0x4242, "one.one.one.one", DnsRecord.TYPE_A);
-        var dm = DnsWire.decode_message (q);
         uint8[] loop_pkt = { 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0xC0, 0x0C, 0, 1, 0, 1 };
         var bad_dm = DnsWire.decode_message (loop_pkt);
-        var steps = DnsWire.qname_minimise_steps ("a.b.example.com");
-        bool dns_wire_ok = dm != null && ((!) dm).id == 0x4242 && ((!) dm).qname == "one.one.one.one"
-                           && bad_dm == null && steps.length == 4
-                           && steps[0] == "com" && steps[1] == "example.com" && steps[3] == "a.b.example.com";
+        bool dns_wire_ok = false;
+        try {
+            var q = DnsWire.encode_query (0x4242, "one.one.one.one", DnsRecord.TYPE_A);
+            var dm = DnsWire.decode_message (q);
+            var answers = new GenericArray<DnsRecord> ();
+            var answer = new DnsRecord ();
+            answer.name = "one.one.one.one";
+            answer.rtype = DnsRecord.TYPE_A;
+            answer.rdata = { 1, 1, 1, 1 };
+            answers.add (answer);
+            var response = DnsWire.encode_reply (0x4242, "one.one.one.one", DnsRecord.TYPE_A, answers);
+            var decoded_response = DnsWire.decode_message (response);
+            response[2] |= 0x02;
+            var truncated_response = DnsWire.decode_message (response);
+            response[2] &= 0xFD;
+            response[7] = 2;
+            var malformed_response = DnsWire.decode_message (response);
+            bool invalid_query_rejected = false;
+            try {
+                DnsWire.encode_query (0x4242, "bad..name", DnsRecord.TYPE_A);
+            } catch (IOError e) {
+                invalid_query_rejected = true;
+            }
+            bool oversized_frame_rejected = false;
+            try {
+                DnsWire.encode_dot_frame (new uint8[65536]);
+            } catch (IOError e) {
+                oversized_frame_rejected = true;
+            }
+            var steps = DnsWire.qname_minimise_steps ("a.b.example.com");
+            dns_wire_ok = dm != null && ((!) dm).id == 0x4242 && ((!) dm).qname == "one.one.one.one"
+                          && decoded_response != null && ((!) decoded_response).answers.length == 1
+                          && truncated_response != null && ((!) truncated_response).is_truncated ()
+                          && malformed_response == null && invalid_query_rejected && oversized_frame_rejected
+                          && bad_dm == null && steps.length == 4
+                          && steps[0] == "com" && steps[1] == "example.com" && steps[3] == "a.b.example.com";
+        } catch (IOError e) {
+            dns_wire_ok = false;
+        }
         check ("gio-dns-wire", dns_wire_ok);
 
+        bool dns_flags_ok = false;
+        try {
+            var flag_resolver = new Resolver ();
+            var loop_both = flag_resolver.lookup_by_name ("localhost");
+            var loop4 = flag_resolver.lookup_by_name_with_flags ("127.0.0.1", ResolverNameLookupFlags.IPV4_ONLY);
+            var loop6 = flag_resolver.lookup_by_name_with_flags ("::1", ResolverNameLookupFlags.IPV6_ONLY);
+            var canonical6 = flag_resolver.lookup_by_name_with_flags ("2001:db8::1", ResolverNameLookupFlags.IPV6_ONLY);
+            var mapped6 = flag_resolver.lookup_by_name_with_flags ("::ffff:192.0.2.1", ResolverNameLookupFlags.IPV6_ONLY);
+            bool wrong_family_rejected = false;
+            bool conflicting_flags_rejected = false;
+            try {
+                flag_resolver.lookup_by_name_with_flags ("127.0.0.1", ResolverNameLookupFlags.IPV6_ONLY);
+            } catch (IOError e) {
+                wrong_family_rejected = true;
+            }
+            try {
+                flag_resolver.lookup_by_name_with_flags ("localhost",
+                    ResolverNameLookupFlags.IPV4_ONLY | ResolverNameLookupFlags.IPV6_ONLY);
+            } catch (IOError e) {
+                conflicting_flags_rejected = true;
+            }
+            dns_flags_ok = loop_both.length == 2
+                           && loop_both[0].get_family () == SocketFamily.IPV4
+                           && loop_both[1].get_family () == SocketFamily.IPV6
+                           && loop4.length == 1 && loop6.length == 1
+                           && loop4[0].get_family () == SocketFamily.IPV4
+                           && loop6[0].get_family () == SocketFamily.IPV6
+                           && loop6[0].to_string () == "::1"
+                           && canonical6[0].to_string () == "2001:db8::1"
+                           && mapped6[0].to_string () == "::ffff:c000:201"
+                           && InetAddress.new_from_string ("2001:::1") == null
+                           && wrong_family_rejected && conflicting_flags_rejected;
+        } catch (IOError e) {
+            dns_flags_ok = false;
+        }
+        check ("gio-dns-family-flags", dns_flags_ok);
+
         // DNS-over-TLS (RFC 7858, 2-byte BE length prefix over TLS 1.3) + Resolver lookup_by_name / lookup_service
-        bool dot_ok = false;
+        bool dot_address_ok = false;
+        bool dot_service_ok = false;
         try {
             var dlis = new SocketListener ();
             uint16 dport = dlis.add_any_inet_port ();
             var dsrv_thread = new Thread ("dot-srv", () => {
                 int served = 0;
-                for (int w = 0; w < 200 && served < 2; w++) {
+                for (int w = 0; w < 200 && served < 3; w++) {
                     try {
                         Object? o = null;
                         var sc = dlis.accept (out o);
@@ -1097,11 +1168,17 @@ namespace GioDemo {
                             var rm = (!) req_msg;
                             var ans = new GenericArray<DnsRecord> ();
                             if (rm.qtype == DnsRecord.TYPE_A) {
+                                var unrelated = new DnsRecord ();
+                                unrelated.name = "unrelated.example";
+                                unrelated.rtype = DnsRecord.TYPE_A;
+                                unrelated.ttl = 60;
+                                unrelated.rdata = { 192, 0, 2, 1 };
                                 var rr = new DnsRecord ();
                                 rr.name = rm.qname;
                                 rr.rtype = DnsRecord.TYPE_A;
                                 rr.ttl = 120;
                                 rr.rdata = { 93, 184, 216, 34 };
+                                ans.add (unrelated);
                                 ans.add (rr);
                             } else if (rm.qtype == DnsRecord.TYPE_SRV) {
                                 var r1 = new DnsRecord ();
@@ -1132,14 +1209,16 @@ namespace GioDemo {
             resv.set_dot_server ("127.0.0.1", dport, TlsCertificateFlags.NONE);
             var addrs = resv.lookup_by_name ("planet.example");
             var srvs = resv.lookup_service ("https", "tcp", "example.com");
-            dot_ok = addrs.length == 1 && addrs[0].to_string () == "93.184.216.34"
-                     && srvs.length == 2 && srvs[0].get_hostname () == "a.example.com" && srvs[0].get_port () == 443;
+            dot_address_ok = addrs.length == 1 && addrs[0].to_string () == "93.184.216.34";
+            dot_service_ok = srvs.length == 2 && srvs[0].get_hostname () == "a.example.com"
+                             && srvs[0].get_port () == 443;
             dsrv_thread.join ();
             dlis.close ();
         } catch (Error e) {
-            dot_ok = false;
+            print (@"gio:dns-dot-error $(e.message)\n");
         }
-        check ("gio-dns-dot", dot_ok);
+        check ("gio-dns-dot-address", dot_address_ok);
+        check ("gio-dns-dot-service", dot_service_ok);
     }
 
     private void demo_regex () {

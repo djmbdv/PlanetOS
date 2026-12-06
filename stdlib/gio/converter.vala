@@ -197,6 +197,7 @@ namespace Gio {
      * Supports stored blocks (BTYPE=0), fixed Huffman (BTYPE=1), and dynamic Huffman (BTYPE=2).
      */
     public class ZlibDecompressor : Object, Converter {
+        private const int DEFAULT_MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024;
         private ZlibCompressorFormat format;
         private uint8[] in_acc;
         private int in_len = 0;
@@ -252,7 +253,10 @@ namespace Gio {
             return ConverterResult.CONVERTED;
         }
 
-        public static uint8[] decompress_all (uint8[] src, ZlibCompressorFormat fmt = ZlibCompressorFormat.ZLIB) throws IOError {
+        public static uint8[] decompress_all (uint8[] src, ZlibCompressorFormat fmt = ZlibCompressorFormat.ZLIB,
+                                              int max_output_bytes = DEFAULT_MAX_DECOMPRESSED_BYTES) throws IOError {
+            if (max_output_bytes <= 0)
+                throw new IOError.INVALID_ARGUMENT ("Invalid decompressed output limit");
             int pos = 0;
             if (fmt == ZlibCompressorFormat.ZLIB) {
                 if (src.length < 2) throw new IOError.INVALID_DATA ("Truncated zlib header");
@@ -287,14 +291,15 @@ namespace Gio {
                 if ((flg & 0x02) != 0) pos += 2;
                 if (pos > src.length) throw new IOError.INVALID_DATA ("Truncated gzip header");
             }
-            return inflate_raw (src, pos);
+            return inflate_raw (src, pos, max_output_bytes);
         }
 
-        private static uint8[] inflate_raw (uint8[] src, int start_byte) throws IOError {
+        private static uint8[] inflate_raw (uint8[] src, int start_byte, int max_output_bytes) throws IOError {
             int bit_pos = start_byte * 8;
             int total_bits = src.length * 8;
-            int out_cap = src.length * 2 + 256;
-            if (out_cap < 256) out_cap = 256;
+            int out_cap = (src.length < 256) ? src.length : 256;
+            if (out_cap > max_output_bytes) out_cap = max_output_bytes;
+            if (out_cap == 0) out_cap = 1;
             var out_buf = new uint8[out_cap];
             int out_len = 0;
 
@@ -315,8 +320,14 @@ namespace Gio {
                     if ((blen ^ 0xFFFF) != nlen) throw new IOError.INVALID_DATA ("Invalid stored block length");
                     byte_p += 4;
                     if (byte_p + blen > src.length) throw new IOError.INVALID_DATA ("Truncated stored data");
-                    if (out_len + blen > out_cap) {
-                        while (out_cap < out_len + blen) out_cap *= 2;
+                    int64 required64 = (int64) out_len + (int64) blen;
+                    if (required64 > max_output_bytes)
+                        throw new IOError.INVALID_DATA ("Decompressed data exceeds size limit");
+                    int required = (int) required64;
+                    if (required > out_cap) {
+                        while (out_cap < required) {
+                            out_cap = (out_cap > max_output_bytes / 2) ? max_output_bytes : out_cap * 2;
+                        }
                         var nb = new uint8[out_cap];
                         if (out_len > 0) Memory.copy (Sys.byte_arr_addr (nb), Sys.byte_arr_addr (out_buf), (size_t) out_len);
                         out_buf = nb;
@@ -385,8 +396,10 @@ namespace Gio {
                     while (true) {
                         int sym = decode_sym (src, ref bit_pos, total_bits, lit_counts, lit_syms);
                         if (sym < 256) {
+                            if (out_len >= max_output_bytes)
+                                throw new IOError.INVALID_DATA ("Decompressed data exceeds size limit");
                             if (out_len >= out_cap) {
-                                out_cap *= 2;
+                                out_cap = (out_cap > max_output_bytes / 2) ? max_output_bytes : out_cap * 2;
                                 var nb = new uint8[out_cap];
                                 Memory.copy (Sys.byte_arr_addr (nb), Sys.byte_arr_addr (out_buf), (size_t) out_len);
                                 out_buf = nb;
@@ -402,8 +415,14 @@ namespace Gio {
                             if (dsym < 0 || dsym >= 30) throw new IOError.INVALID_DATA ("Invalid distance symbol");
                             int dist = dist_base[dsym] + read_bits (src, ref bit_pos, total_bits, dist_ext[dsym]);
                             if (dist > out_len) throw new IOError.INVALID_DATA ("Distance exceeds output");
-                            if (out_len + match_len > out_cap) {
-                                while (out_cap < out_len + match_len) out_cap *= 2;
+                            int64 required64 = (int64) out_len + (int64) match_len;
+                            if (required64 > max_output_bytes)
+                                throw new IOError.INVALID_DATA ("Decompressed data exceeds size limit");
+                            int required = (int) required64;
+                            if (required > out_cap) {
+                                while (out_cap < required) {
+                                    out_cap = (out_cap > max_output_bytes / 2) ? max_output_bytes : out_cap * 2;
+                                }
                                 var nb = new uint8[out_cap];
                                 Memory.copy (Sys.byte_arr_addr (nb), Sys.byte_arr_addr (out_buf), (size_t) out_len);
                                 out_buf = nb;

@@ -24,7 +24,7 @@ ring 0. **Objects do not cross the kernel/user boundary; handles do.**
 
 | Capability | Where | State |
 |---|---|---|
-| `Gio` streams, converters, subprocess, networking | [stdlib/gio/streams.vala](../stdlib/gio/streams.vala), [converter.vala](../stdlib/gio/converter.vala), [subprocess.vala](../stdlib/gio/subprocess.vala), [net.vala](../stdlib/gio/net.vala) | implemented: `Filter`/`Buffered`/`Data`/`Converter`/`LineDiscipline`, `Subprocess`, `Socket`/`SocketService`/`ThreadedSocketService`, `Resolver`/`NetworkService` |
+| `Gio` streams, converters, subprocess, networking | [stdlib/gio/streams.plan](../stdlib/gio/streams.plan), [converter.vala](../stdlib/gio/converter.vala), [subprocess.vala](../stdlib/gio/subprocess.vala), [net.plan](../stdlib/gio/net.plan) | implemented: `Filter`/`Buffered`/`Data`/`Converter`/`LineDiscipline`, `Subprocess`, `Socket`/`SocketService`/`ThreadedSocketService`, `Resolver`/`NetworkService` |
 | `Gio.Planet` (`gio-planet-1.0`) | [stdlib/gio/planet.vala](../stdlib/gio/planet.vala), [09-gio-planet.md](09-gio-planet.md) | implemented: `PlanetInputStream`/`OutputStream`, `PlanetGrant`, `PlanetRing` (`DEV_ECHO`/`DEV_BLK`/`DEV_NET`), `PlanetIoArena`, `PlanetBlockDevice` |
 | `MainContext` with idle, timeout, fd and custom watch | [stdlib/glib/mainloop.vala](../stdlib/glib/mainloop.vala) | implemented, `KIND_CUSTOM` 0-syscall checks, `SYS_POLL` up to 30 handles (`KIND_DEV`/`KIND_RING*`) |
 | Futex-like wait/wake on a user word | `SYS_WAIT_ADDR` / `SYS_WAKE_ADDR`, [kernel/syscall.vala](../kernel/syscall.vala) | implemented |
@@ -40,7 +40,7 @@ ring 0. **Objects do not cross the kernel/user boundary; handles do.**
 | VirtIO-BLK queue and request path | [kernel/virtio_blk.vala](../kernel/virtio_blk.vala) | implemented (C2): queue 0 over the modern transport, 3-descriptor chain (header/data/status), MSI-X delivery verified, completion word the task parks on |
 | Local APIC | [kernel/cpu.vala](../kernel/cpu.vala) | implemented (C2): enabled through `IA32_APIC_BASE` with x2APIC off, SIVR/TPR set, `lapic_id` and `lapic_eoi` drive MSI-X delivery |
 | VirtIO-NET kernel side | [kernel/virtio_net.vala](../kernel/virtio_net.vala) | implemented (C3): RX/TX queues, MSI-X TX wake, `KIND_RING_NET`, `SYS_NET_MAC` |
-| Network stack and protocol services | [user/mercury.plan](../user/mercury.plan), [stdlib/gio/stack.vala](../stdlib/gio/stack.vala), [stdlib/gio/dns.vala](../stdlib/gio/dns.vala), [stdlib/gio/tls.vala](../stdlib/gio/tls.vala) | implemented (C3): ARP + ICMP echo + UDP/DHCP/DNS + a Plan 9 `tcp.c`-inspired TCP engine (RACK-TLP, BBR-style pacing, ECN), `VirtioNetStack`, `Resolver` with DoT, and TLS 1.3 (`curl` case) |
+| Network stack and protocol services | [user/mercury.plan](../user/mercury.plan), [stdlib/gio/stack.plan](../stdlib/gio/stack.plan), [stdlib/gio/dns.plan](../stdlib/gio/dns.plan), [stdlib/gio/tls.vala](../stdlib/gio/tls.vala) | implemented (C3): ARP + ICMP echo + UDP/DHCP/DNS + a Plan 9 `tcp.c`-inspired TCP engine (RACK-TLP, BBR-style pacing, ECN), `VirtioNetStack`, `Resolver` with DoT, and TLS 1.3 (`curl` case) |
 | IOMMU | QEMU command line, [run-qemu.ps1](../run-qemu.ps1) | absent |
 
 Consequence: contracts A and B are **delivered** for byte devices and for the

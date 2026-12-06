@@ -1,4 +1,4 @@
-// Pure-Vala gio-2.0 networking: InetAddress, SocketAddress, Socket, SocketListener, SocketService, SocketClient.
+// Planet gio-2.0 networking: InetAddress, SocketAddress, Socket, SocketListener, SocketService, SocketClient.
 using GLib;
 using Planet;
 
@@ -58,7 +58,109 @@ namespace Gio {
             this.bytes = new uint8[n];
         }
 
+        private static bool parse_ipv6_part (string part, uint16[] groups, ref int count) {
+            if (part.length == 0)
+                return true;
+            int i = 0;
+            while (i < part.length) {
+                int colon = part.index_of (":", i);
+                int end = (colon >= 0) ? colon : part.length;
+                int len = end - i;
+                if (len <= 0 || len > 4 || count >= 8)
+                    return false;
+                uint16 value = 0;
+                for (int j = i; j < end; j++) {
+                    uint8 c = part[j];
+                    int digit;
+                    if (c >= '0' && c <= '9')
+                        digit = (int) (c - '0');
+                    else if (c >= 'a' && c <= 'f')
+                        digit = (int) (c - 'a') + 10;
+                    else if (c >= 'A' && c <= 'F')
+                        digit = (int) (c - 'A') + 10;
+                    else
+                        return false;
+                    value = (uint16) ((value << 4) | digit);
+                }
+                groups[count++] = value;
+                if (colon < 0)
+                    return true;
+                i = end + 1;
+                if (i >= part.length)
+                    return false;
+            }
+            return true;
+        }
+
+        private static InetAddress? parse_ipv6 (string str) {
+            string normalized = str;
+            if (str.index_of (".") >= 0) {
+                int colon = str.last_index_of (":");
+                if (colon < 0)
+                    return null;
+                var ipv4 = new_from_string (str.substring (colon + 1));
+                if (ipv4 == null)
+                    return null;
+                var tail = ((!) ipv4).to_bytes ();
+                uint16 high = (uint16) (((uint16) tail[0] << 8) | tail[1]);
+                uint16 low = (uint16) (((uint16) tail[2] << 8) | tail[3]);
+                normalized = str.substring (0, colon + 1) + ipv6_hex (high) + ":" + ipv6_hex (low);
+            }
+
+            int compression = normalized.index_of ("::");
+            if (compression >= 0 && normalized.index_of ("::", compression + 2) >= 0)
+                return null;
+
+            var left = new uint16[8];
+            var right = new uint16[8];
+            int left_count = 0;
+            int right_count = 0;
+            if (compression < 0) {
+                if (!parse_ipv6_part (normalized, left, ref left_count) || left_count != 8)
+                    return null;
+            } else {
+                string left_part = normalized.substring (0, compression);
+                string right_part = normalized.substring (compression + 2);
+                if (!parse_ipv6_part (left_part, left, ref left_count)
+                    || !parse_ipv6_part (right_part, right, ref right_count)
+                    || left_count + right_count >= 8)
+                    return null;
+            }
+
+            var bytes = new uint8[16];
+            for (int i = 0; i < left_count; i++) {
+                bytes[i * 2] = (uint8) (left[i] >> 8);
+                bytes[i * 2 + 1] = (uint8) (left[i] & 0xFF);
+            }
+            int right_start = 8 - right_count;
+            for (int i = 0; i < right_count; i++) {
+                bytes[(right_start + i) * 2] = (uint8) (right[i] >> 8);
+                bytes[(right_start + i) * 2 + 1] = (uint8) (right[i] & 0xFF);
+            }
+            return new InetAddress.from_bytes (bytes, SocketFamily.IPV6);
+        }
+
+        private static void append_ipv6_hex (StringBuilder sb, uint16 value) {
+            string digits = "0123456789abcdef";
+            bool started = false;
+            for (int shift = 12; shift >= 0; shift -= 4) {
+                int digit = (int) ((value >> shift) & 0x0F);
+                if (digit != 0 || started || shift == 0) {
+                    sb.append_c (digits[digit]);
+                    started = true;
+                }
+            }
+        }
+
+        private static string ipv6_hex (uint16 value) {
+            var sb = new StringBuilder ();
+            append_ipv6_hex (sb, value);
+            return sb.str;
+        }
+
         public static InetAddress? new_from_string (string str) {
+            if (str.index_of (":") >= 0)
+                return parse_ipv6 (str);
             var b = new uint8[4];
             int octet = 0;
             int val = 0;
@@ -110,6 +212,39 @@ namespace Gio {
                 int d = (int) bytes[3] & 0xFF;
                 return @"$a.$b.$c.$d";
             }
+            if (family == SocketFamily.IPV6 && bytes.length == 16) {
+                uint16[] groups = new uint16[8];
+                int best_start = -1;
+                int best_len = 1;
+                for (int i = 0; i < 8; i++)
+                    groups[i] = (uint16) (((uint16) bytes[i * 2] << 8) | bytes[i * 2 + 1]);
+                for (int i = 0; i < 8; i++) {
+                    if (groups[i] != 0)
+                        continue;
+                    int end = i + 1;
+                    while (end < 8 && groups[end] == 0)
+                        end++;
+                    if (end - i > best_len) {
+                        best_start = i;
+                        best_len = end - i;
+                    }
+                    i = end - 1;
+                }
+                var sb = new StringBuilder ();
+                int i = 0;
+                while (i < 8) {
+                    if (i == best_start) {
+                        sb.append ("::");
+                        i += best_len;
+                        continue;
+                    }
+                    if (sb.len > 0 && sb.str[sb.len - 1] != ':')
+                        sb.append_c (':');
+                    append_ipv6_hex (sb, groups[i]);
+                    i++;
+                }
+                return sb.str;
+            }
             return "::";
         }
 
@@ -144,7 +279,7 @@ namespace Gio {
         public virtual InetAddress? get_inet_address () { return null; }
     }
 
-    public class InetSocketAddress : SocketAddress {
+    public class InetSocketAddress : SocketAddress, SocketConnectable {
         private InetAddress address;
         private uint16 port;
 
@@ -175,6 +310,10 @@ namespace Gio {
 
         public override uint16 get_port () {
             return port;
+        }
+
+        public SocketAddress? resolve_first () throws IOError {
+            return this;
         }
 
         public string to_string () {
@@ -497,7 +636,7 @@ namespace Gio {
                 var ia = isa.get_inet_address ();
                 var ip_b = (ia != null) ? ((!) ia).to_bytes () : new uint8[0];
                 if (ip_b.length == 4 && ip_b[0] != 127) {
-                    tcp_session = VirtioNetStack.get_default ().open_tcp (ip_b, isa.get_port ());
+                    tcp_session = VirtioNetStack.get_default ().open_tcp (ip_b, isa.get_port (), cancellable);
                     return true;
                 }
                 var listener = find_listener ((int) isa.get_port ());
@@ -524,7 +663,7 @@ namespace Gio {
             if (closed)
                 throw new IOError.CLOSED ("Socket is closed");
             if (tcp_session != null)
-                return ((!) tcp_session).send (buffer);
+                return ((!) tcp_session).send (buffer, cancellable);
             if (tx_pipe == null)
                 throw new IOError.FAILED ("Socket has no connected peer");
             return ((!) tx_pipe).write_bytes (buffer);
@@ -536,7 +675,7 @@ namespace Gio {
             if (closed)
                 throw new IOError.CLOSED ("Socket is closed");
             if (tcp_session != null)
-                return ((!) tcp_session).receive (buffer);
+                return ((!) tcp_session).receive (buffer, cancellable);
             if (rx_pipe == null)
                 throw new IOError.FAILED ("Socket has no connected peer");
             int got = ((!) rx_pipe).read_bytes (buffer);

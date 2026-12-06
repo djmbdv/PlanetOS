@@ -498,6 +498,95 @@ line2</pre>
             failed++;
         }
 
+        // Test 14: Cancel an in-flight HTTP fetch when a navigation is replaced.
+        try {
+            var cancel_lis = new SocketListener ();
+            uint16 cancel_port = cancel_lis.add_any_inet_port ();
+            bool server_accepted = false;
+            bool server_closed = false;
+            bool cancel_sent = false;
+            var cancel_token = new Cancellable ();
+            var stalled_srv = new Thread ("pweb_cancel_srv", () => {
+                for (int tries = 0; tries < 200; tries++) {
+                    SocketConnection? st = null;
+                    try {
+                        Object? o = null;
+                        st = cancel_lis.accept (out o);
+                    } catch (IOError e) {
+                        Sys.sleep_ms (5);
+                        continue;
+                    }
+                    if (st == null) continue;
+                    try {
+                        var buf = new uint8[512];
+                        for (int rt = 0; rt < 100; rt++) {
+                            if (((!) st).get_input_stream ().read (buf) > 0) break;
+                            Sys.sleep_ms (2);
+                        }
+                        server_accepted = true;
+                        cancel_token.cancel ();
+                        cancel_sent = true;
+                        Sys.sleep_ms (1000);
+                        ((!) st).close ();
+                        server_closed = true;
+                    } catch (IOError e) {}
+                    break;
+                }
+                return null;
+            });
+
+            string? request_error = null;
+            WebView.fetch_raw_bg (@"http://127.0.0.1:$(cancel_port)/stall", out request_error, null, cancel_token);
+            bool returned_before_server_close = !server_closed;
+            stalled_srv.join ();
+
+            if (server_accepted && cancel_sent && returned_before_server_close && request_error != null) {
+                print ("PASS [pweb_cancel_inflight_fetch]\n");
+                passed++;
+            } else {
+                print (@"FAIL [pweb_cancel_inflight_fetch]: accepted=$(server_accepted) cancelled=$(cancel_sent) prompt=$(returned_before_server_close) error=$(request_error != null)\n");
+                failed++;
+            }
+        } catch (IOError e) {
+            print (@"FAIL [pweb_cancel_inflight_fetch]: $(e.message)\n");
+            failed++;
+        }
+
+        // Test 15: Bound HTTP bodies, compressed output, and SVG surface dimensions.
+        var oversized_http = new Http1Connection ();
+        string oversized_headers = @"HTTP/1.1 200 OK\r\nContent-Length: $(Soup.MAX_RESPONSE_BODY_BYTES + 1)\r\n\r\n";
+        var oversized_response = new uint8[oversized_headers.length];
+        for (int i = 0; i < oversized_headers.length; i++) oversized_response[i] = oversized_headers[i];
+        bool http_body_limited = false;
+        try {
+            oversized_http.receive_data (oversized_response);
+        } catch (IOError e) {
+            http_body_limited = true;
+        }
+
+        uint8[] gzip_hello = {
+            0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff,
+            0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0x57, 0x08, 0xc8, 0x49, 0xcc,
+            0x4b, 0x2d, 0xf1, 0x0f, 0x56, 0x08, 0xce, 0x2f, 0x2d, 0x50,
+            0x04, 0x00, 0x8a, 0xc3, 0x4b, 0x62, 0x14, 0x00, 0x00, 0x00
+        };
+        bool decompressed_limit_enforced = false;
+        try {
+            ZlibDecompressor.decompress_all (gzip_hello, ZlibCompressorFormat.GZIP, 10);
+        } catch (IOError e) {
+            decompressed_limit_enforced = true;
+        }
+        bool svg_dimensions_limited = (SvgRenderer.render_to_surface (
+            """<svg width="5000" height="1"></svg>""") == null);
+
+        if (http_body_limited && decompressed_limit_enforced && svg_dimensions_limited) {
+            print ("PASS [pweb_asset_memory_limits]\n");
+            passed++;
+        } else {
+            print (@"FAIL [pweb_asset_memory_limits]: http=$(http_body_limited) inflate=$(decompressed_limit_enforced) svg=$(svg_dimensions_limited)\n");
+            failed++;
+        }
+
         print (@"PWeb Test Suite: $(passed) passed, $(failed) failed\n");
         if (failed == 0) {
             print ("ALL PWEB TESTS PASSED\n");

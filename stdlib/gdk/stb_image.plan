@@ -5239,6 +5239,9 @@ stbi_info_res stbi__info2_main (stbi__context? s) {
     res.is_16_bit = 0
     res.is_hdr = 0
     res.is_iphone_png = 0
+    if (stbi__jpeg_info (s, res) != 0) {
+        return res
+    }
     if (stbi__png_info (s, res) != 0) {
         return res
     }
@@ -5329,6 +5332,33 @@ public void c2vala_init_globals () {
 
 }
 
+private bool jpeg_dimensions_from_memory (uint8[] data, int[] x, int[] y) {
+    if (data.length < 4 || data[0] != 0xff || data[1] != 0xd8) return false;
+    int pos = 2;
+    while (pos < data.length) {
+        while (pos < data.length && data[pos] != 0xff) pos++;
+        if (pos >= data.length) return false;
+        while (pos < data.length && data[pos] == 0xff) pos++;
+        if (pos >= data.length) return false;
+        int marker = data[pos++];
+        if (marker == 0xd9 || marker == 0xda) return false;
+        if (marker == 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue;
+        if (pos + 2 > data.length) return false;
+        int segment_length = ((int) data[pos] << 8) | (int) data[pos + 1];
+        if (segment_length < 2 || segment_length > data.length - pos) return false;
+        bool is_sof = (marker >= 0xc0 && marker <= 0xcf
+                       && marker != 0xc4 && marker != 0xc8 && marker != 0xcc);
+        if (is_sof) {
+            if (segment_length < 7) return false;
+            y[0] = ((int) data[pos + 3] << 8) | (int) data[pos + 4];
+            x[0] = ((int) data[pos + 5] << 8) | (int) data[pos + 6];
+            return x[0] > 0 && y[0] > 0;
+        }
+        pos += segment_length;
+    }
+    return false;
+}
+
 public static int[]? decode_argb (uint8[] data, out int w, out int h) {
     w = 0
     h = 0
@@ -5337,12 +5367,19 @@ public static int[]? decode_argb (uint8[] data, out int w, out int h) {
     int[] x = new int[1]
     int[] y = new int[1]
     int[] comp = new int[1]
+    c2vala_init_globals ()
+    if (stbi_info_from_memory (data, data.length, x, y, comp) == 0
+        && !jpeg_dimensions_from_memory (data, x, y))
+        return null
+    if (x[0] <= 0 || y[0] <= 0 || x[0] > 4096 || y[0] > 4096
+        || (int64) x[0] * (int64) y[0] > 4194304)
+        return null
     uchar[] rgba = stbi_load_from_memory (data, data.length, x, y, comp, 4)
     if (rgba.length == 0 || x[0] <= 0 || y[0] <= 0)
         return null
     w = x[0]
     h = y[0]
-    if (w > 8192 || h > 8192)
+    if (w > 4096 || h > 4096 || (int64) w * (int64) h > 4194304)
         return null
     int64 count64 = (int64) w * (int64) h
     if (count64 <= 0 || count64 * 4 > (int64) 0x7FFFFFFF)

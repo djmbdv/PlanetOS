@@ -209,7 +209,7 @@ namespace Planet.Kernel {
         private static (int, uint32) send_cmd! (uint64 param, uint32 status, uint32 ctrl) {
             put_trb (cmd_ring_pa, ref cmd_enq, ref cmd_cycle, param, status, ctrl);
             ring_db (0, 0u);
-            var (ep, es, ec) = wait_event! (TRB_CMD_COMPLETION);
+            var (_ep, es, ec) = wait_event! (TRB_CMD_COMPLETION);
             uint32 cc = (es >> 24) & 0xFFu;
             int slot = (int) ((ec >> 24) & 0xFFu);
             if (cc != 1u)
@@ -242,7 +242,7 @@ namespace Planet.Kernel {
             ring_db (slot, 1u);
 
             try {
-                var (ep, es, ec) = wait_event! (TRB_TRANSFER_EVENT);
+                var (_ep, es, _ec) = wait_event! (TRB_TRANSFER_EVENT);
                 uint32 cc = (es >> 24) & 0xFFu;
                 return cc == 1u || cc == 13u; // Success or Short Packet
             } catch {
@@ -302,7 +302,7 @@ namespace Planet.Kernel {
             if (speed == 2) ep0_mps = 8;       // Low Speed
             else if (speed == 4) ep0_mps = 512; // SuperSpeed
 
-            var (slot, cc) = send_cmd! (0u, 0u, (TRB_ENABLE_SLOT << 10));
+            var (slot, _cc) = send_cmd! (0u, 0u, (TRB_ENABLE_SLOT << 10));
             if (slot <= 0 || slot > max_slots)
                 throws -1;
 

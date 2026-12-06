@@ -474,7 +474,11 @@ namespace Soup {
                     off += 5;
                     plen -= 5;
                 }
-                if (plen > 0) hdr_block_acc.append_bytes (in_buf.buf, off, plen);
+                if (plen > 0) {
+                    if (plen > MAX_RESPONSE_HEADER_BYTES - hdr_block_acc.len)
+                        throw new IOError.INVALID_DATA ("HTTP/2 response headers exceed size limit");
+                    hdr_block_acc.append_bytes (in_buf.buf, off, plen);
+                }
                 if ((flags & H2Flags.END_HEADERS) != 0) {
                     var blk = hdr_block_acc.take_all ();
                     uint st = 0;
@@ -489,7 +493,11 @@ namespace Soup {
                     int pad = (int) in_buf.buf[off++];
                     plen -= 1 + pad;
                 }
-                if (plen > 0) body_buf.append_bytes (in_buf.buf, off, plen);
+                if (plen > 0) {
+                    if (plen > MAX_RESPONSE_BODY_BYTES - body_buf.len)
+                        throw new IOError.INVALID_DATA ("HTTP response body exceeds size limit");
+                    body_buf.append_bytes (in_buf.buf, off, plen);
+                }
                 if (len > 0) {
                     var wu = new uint8[4];
                     wu[0] = (uint8) ((len >> 24) & 0x7F);

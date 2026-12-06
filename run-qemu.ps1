@@ -370,10 +370,10 @@ if (-not $NoBuild) {
         (Join-Path $StdDir 'gio\file.plan'),
         (Join-Path $StdDir 'gio\models.vala'),
         (Join-Path $StdDir 'gio\planet.vala'),
-        (Join-Path $StdDir 'gio\stack.vala'),
-        (Join-Path $StdDir 'gio\net.vala'),
+        (Join-Path $StdDir 'gio\stack.plan'),
+        (Join-Path $StdDir 'gio\net.plan'),
         (Join-Path $StdDir 'gio\tls.vala'),
-        (Join-Path $StdDir 'gio\dns.vala'),
+        (Join-Path $StdDir 'gio\dns.plan'),
         (Join-Path $StdDir 'gio\subprocess.vala')
     )
     $CairoSrcs = @(

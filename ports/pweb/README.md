@@ -22,6 +22,10 @@ PWeb is the native web browser (`pweb.elf`) and rendering engine (`pweb.dlib`) f
 3. External & inline `<script>` execution
 4. Incremental `<img>` decoding/rendering as each image finishes downloading
 
+Replacing a navigation cancels its in-flight HTML, CSS, script, and image requests; per-navigation results prevent late responses from being applied to the new page.
+
+Asset memory is bounded: Soup limits response bodies (including decompressed data) to 16 MiB and headers to 64 KiB; PWeb limits fetched CSS/scripts to 16 MiB per batch, decoded images to 4,194,304 pixels each, and retained image surfaces to 16,777,216 pixels per page. SVG surfaces use the same per-image pixel limit.
+
 ### HTML/CSS & Layout Improvements
 - **Flexbox (`display: flex` / `inline-flex`)**: `flex-direction` (`row`, `row-reverse`, `column`, `column-reverse`), `justify-content`, `align-items`, `flex-wrap`, `gap`, `flex-grow`, and `flex` shorthand.
 - **Box Model & Units**: `box-sizing: border-box` / `content-box`, percentage `width` and `max-width`, `min-width`, `min-height`, and `overflow: hidden` clipping.

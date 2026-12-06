@@ -4,6 +4,9 @@ using GLib;
 
 namespace Soup {
 
+    public const int MAX_RESPONSE_BODY_BYTES = 16 * 1024 * 1024;
+    public const int MAX_RESPONSE_HEADER_BYTES = 64 * 1024;
+
     public enum Status {
         NONE = 0,
         CONTINUE = 100,

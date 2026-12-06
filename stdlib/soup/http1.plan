@@ -53,6 +53,12 @@ namespace Soup {
             len += n;
         }
 
+        private void append_body (uint8[] src, int off, int count) throws IOError {
+            if (count < 0 || count > MAX_RESPONSE_BODY_BYTES - len)
+                throw new IOError.INVALID_DATA ("HTTP response body exceeds size limit");
+            append_bytes (src, off, count);
+        }
+
         public void consume (int pos) {
             if (pos <= 0) return;
             if (pos >= len) { len = 0; return; }
@@ -163,7 +169,13 @@ namespace Soup {
         private void process_input () throws IOError {
             if (!headers_done) {
                 int hdr_end = find_crlfcrlf ();
-                if (hdr_end < 0) return;
+                if (hdr_end < 0) {
+                    if (in_buf.len > MAX_RESPONSE_HEADER_BYTES)
+                        throw new IOError.INVALID_DATA ("HTTP response headers exceed size limit");
+                    return;
+                }
+                if (hdr_end + 4 > MAX_RESPONSE_HEADER_BYTES)
+                    throw new IOError.INVALID_DATA ("HTTP response headers exceed size limit");
                 parse_headers (hdr_end);
                 in_pos = hdr_end + 4;
                 headers_done = true;
@@ -177,6 +189,8 @@ namespace Soup {
                     is_chunked = true;
                 } else {
                     content_length = resp_headers.get_content_length ();
+                    if (content_length > MAX_RESPONSE_BODY_BYTES)
+                        throw new IOError.INVALID_DATA ("HTTP response body exceeds size limit");
                     if (content_length == 0) {
                         complete = true;
                         return;
@@ -193,14 +207,14 @@ namespace Soup {
                 int64 need = content_length - (int64) body_buf.len;
                 int take = (avail < (int) need) ? avail : (int) need;
                 if (take > 0) {
-                    body_buf.append_bytes (in_buf.buf, in_pos, take);
+                    body_buf.append_body (in_buf.buf, in_pos, take);
                     in_pos += take;
                 }
                 if ((int64) body_buf.len >= content_length) complete = true;
             } else {
                 int avail = in_buf.len - in_pos;
                 if (avail > 0) {
-                    body_buf.append_bytes (in_buf.buf, in_pos, avail);
+                    body_buf.append_body (in_buf.buf, in_pos, avail);
                     in_pos += avail;
                 }
             }
@@ -273,7 +287,7 @@ namespace Soup {
                     int avail = in_buf.len - in_pos;
                     if (avail <= 0) return;
                     int take = (avail < chunk_rem) ? avail : chunk_rem;
-                    body_buf.append_bytes (in_buf.buf, in_pos, take);
+                    body_buf.append_body (in_buf.buf, in_pos, take);
                     in_pos += take;
                     chunk_rem -= take;
                     if (chunk_rem == 0) chunk_need_crlf = true;

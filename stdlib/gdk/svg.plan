@@ -22,9 +22,12 @@ namespace Gdk {
     }
 
     public class SvgRenderer : Object {
+        private const int MAX_SURFACE_DIM = 4096;
+        private const int64 MAX_SURFACE_PIXELS = 4194304;
         private Cairo.Context? cr = null;
         private int target_w = 0;
         private int target_h = 0;
+        private bool invalid_surface = false;
         private double vb_x = 0.0;
         private double vb_y = 0.0;
         private double vb_w = 0.0;
@@ -58,7 +61,7 @@ namespace Gdk {
             } catch (MarkupError e) {
                 return null;
             }
-            return r.surface;
+            return r.invalid_surface ? null : r.surface;
         }
 
         private SvgState cur_state () {
@@ -111,8 +114,8 @@ namespace Gdk {
             stack.add (st);
 
             if (elem == "svg") {
-                int w = (int) parse_num (find_attr (anames, avals, "width"), 0.0);
-                int h = (int) parse_num (find_attr (anames, avals, "height"), 0.0);
+                double w = parse_num (find_attr (anames, avals, "width"), 0.0);
+                double h = parse_num (find_attr (anames, avals, "height"), 0.0);
                 string? vb = find_attr (anames, avals, "viewBox");
                 if (vb != null) {
                     var nums = parse_num_list ((!) vb);
@@ -120,15 +123,28 @@ namespace Gdk {
                         vb_x = nums[0]; vb_y = nums[1]; vb_w = nums[2]; vb_h = nums[3];
                     }
                 }
-                if (w <= 0) w = (target_w > 0) ? target_w : ((vb_w > 0.0) ? (int) vb_w : 64);
-                if (h <= 0) h = (target_h > 0) ? target_h : ((vb_h > 0.0) ? (int) vb_h : 64);
-                if (target_w > 0) w = target_w;
-                if (target_h > 0) h = target_h;
+                if (w <= 0.0) w = (target_w > 0) ? (double) target_w : ((vb_w > 0.0) ? vb_w : 64.0);
+                if (h <= 0.0) h = (target_h > 0) ? (double) target_h : ((vb_h > 0.0) ? vb_h : 64.0);
+                if (target_w > 0) w = (double) target_w;
+                if (target_h > 0) h = (double) target_h;
+                if (w != w || h != h || w <= 0.0 || h <= 0.0
+                    || w > (double) MAX_SURFACE_DIM || h > (double) MAX_SURFACE_DIM
+                    || w * h > (double) MAX_SURFACE_PIXELS) {
+                    invalid_surface = true;
+                    return;
+                }
+                int iw = (int) w;
+                int ih = (int) h;
                 if (vb_w <= 0.0) vb_w = (double) w;
                 if (vb_h <= 0.0) vb_h = (double) h;
-                scale_x = (double) w / vb_w;
-                scale_y = (double) h / vb_h;
-                var surf = new ImageSurface (Format.ARGB32, w, h);
+                scale_x = (double) iw / vb_w;
+                scale_y = (double) ih / vb_h;
+                var surf = new ImageSurface (Format.ARGB32, iw, ih);
+                if (!surf.is_valid () || surf.buf_addr == 0) {
+                    surf.destroy ();
+                    invalid_surface = true;
+                    return;
+                }
                 surface = surf;
                 cr = new Cairo.Context (surf);
                 return;
