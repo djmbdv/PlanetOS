@@ -38,7 +38,6 @@ TOOLS = os.path.join(ROOT, "tools")
 CASES = os.path.join(HERE, "cases")
 RUNTIME = os.path.join(TOOLS, "c2plan_rt.plan")
 RUNTIME_POSIX = os.path.join(TOOLS, "c2plan_rt_posix.plan")
-TRANSLATOR_PY = os.path.join(TOOLS, "c2plan.py")
 TRANSLATOR_VALA = os.path.join(TOOLS, "c2plan", "build", "c2plan")
 TRANSLATOR_VALA_EXE = TRANSLATOR_VALA + ".exe"
 PLANC_BIN = os.path.join(ROOT, "planc", "build", "planc")
@@ -144,17 +143,16 @@ def main(argv):
     ap.add_argument("--only", action="append", default=[])
     ap.add_argument("--verbose", action="store_true")
     ap.add_argument("--keep", action="store_true", help="keep the work directory")
-    ap.add_argument("--translator", choices=["py", "vala"], default="vala",
-                    help="which c2vala implementation to test (default: vala)")
     args = ap.parse_args(argv)
 
     if IS_WINDOWS and not os.path.isfile(BASH):
         die("MSYS2 bash not found at %s (set MSYS2_ROOT)" % BASH)
-    translator_cmd = [sys.executable, TRANSLATOR_PY] if args.translator == "py" else [find_native()]
-    if args.translator == "vala" and find_native() is None:
+    native = find_native()
+    if native is None:
         die("native c2plan not built: run tools/c2plan/build_host.sh (host build) "
             "or tools/c2plan/build.sh (guest build)")
-    use_planc = (args.translator == "vala") and runs_here(PLANC_BIN)
+    translator_cmd = [native]
+    use_planc = runs_here(PLANC_BIN)
     valac_available = has_valac()
     names = sorted(d for d in os.listdir(CASES) if os.path.isdir(os.path.join(CASES, d)))
     if args.only:
@@ -169,11 +167,8 @@ def main(argv):
         case_work = case_dir
         print("== case %s" % name)
 
-        if name == "refused_union" and args.translator == "vala":
-            print("   SKIP (unions are supported in c2vala+planc)")
-            continue
-        if name == "unions" and args.translator == "py":
-            print("   SKIP (unions are refused in c2vala.py)")
+        if name == "refused_union":
+            print("   SKIP (unions are supported in c2plan+planc)")
             continue
         planc_only = os.path.join(case_dir, "planc_only.txt")
         if os.path.isfile(planc_only) and not use_planc:
