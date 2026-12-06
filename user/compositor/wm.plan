@@ -1,5 +1,6 @@
 // Compositor window manager, damage tracking, input, shader, and rendering.
 using GLib;
+using Gio;
 using Planet;
 using Pango;
 using PangoCairo;
@@ -119,6 +120,8 @@ namespace Wm {
         // nothing.
         private static int sel_addr = 0;
         private static int sel_grant = 0;
+        private SocketListener? display_srv = null;
+        private uint16 display_port = 0;
         // Toast currently on screen: text and the tick it disappears at.
         private string toast_text = "";
         private int toast_until = 0;
@@ -522,6 +525,7 @@ namespace Wm {
             // client spawned from here maps this block instead of asking the WM
             // for a copy of the text.
             ensure_clipboard ();
+            ensure_display_server ();
             if (use_hw_cursor)
                 init_hw_cursor ();
         }
@@ -1877,7 +1881,84 @@ namespace Wm {
 
         // Polls every client surface once; the frame loop and the self-test share
         // this entry point so both observe exactly the same protocol.
+        private void ensure_display_server () {
+            if (display_srv != null)
+                return;
+            try {
+                var lis = new SocketListener ();
+                uint16 p = lis.add_any_inet_port ();
+                if (p > 0) {
+                    display_srv = lis;
+                    display_port = p;
+                    string ep = @"127.0.0.1:$(p)";
+                    Sys.setenv ("PLANET_DISPLAY", ep);
+                    Sys.mkdir ("/tmp");
+                    FileUtils.set_contents ("/tmp/.planet_display", ep);
+                }
+            } catch (Error e) {}
+        }
+
+        private void poll_display_requests () {
+            if (display_srv == null)
+                return;
+            var lis = (!) display_srv;
+            for (int tries = 0; tries < 8; tries++) {
+                SocketConnection? conn = null;
+                try {
+                    Object? obj = null;
+                    conn = lis.accept (out obj);
+                } catch (IOError e) {
+                    break;
+                }
+                if (conn == null)
+                    break;
+                try {
+                    var dis = new DataInputStream (((!) conn).get_input_stream ());
+                    int rlen = 0;
+                    string? line = dis.read_line (out rlen);
+                    if (line != null && ((!) line).has_prefix ("OPEN ")) {
+                        var parts = ((!) line).strip ().split (" ");
+                        if (parts.length >= 4) {
+                            int tid = int.parse (parts[1]);
+                            int rw = int.parse (parts[2]);
+                            int rh = int.parse (parts[3]);
+                            if (rw < 120) rw = 120;
+                            if (rh < 80) rh = 80;
+                            int id = add ("PlanetOS", 110, 84, rw, rh, Kind.EXT);
+                            var win = find (id);
+                            if (win != null) {
+                                var w = (!) win;
+                                w.ext_seq = 0;
+                                int cw = content_w (w);
+                                int ch = content_h (w);
+                                if (cw < 64) cw = 64;
+                                if (ch < 64) ch = 64;
+                                int sc = effective_scale (cw, ch);
+                                if (attach_shared_surface (id, cw, ch)) {
+                                    w.ext_tid = tid;
+                                    if (tid > 0 && w.ext_grant > 0)
+                                        Sys.grant_share (w.ext_grant, tid);
+                                    if (tid > 0 && sel_grant > 0)
+                                        Sys.grant_share (sel_grant, tid);
+                                    string resp = @"OK $(w.ext_shm) $(cw) $(ch) $(sc) $(w.ext_planes) $(sel_addr)\n";
+                                    int wr = 0;
+                                    ((!) conn).get_output_stream ().write_all (resp.data, out wr);
+                                    ((!) conn).get_output_stream ().flush ();
+                                    focus (id);
+                                    damage_window (id);
+                                } else {
+                                    w.alive = false;
+                                }
+                            }
+                        }
+                    }
+                } catch (Error e) {}
+                try { ((!) conn).close (); } catch (IOError e) {}
+            }
+        }
+
         public void poll_ext () {
+            poll_display_requests ();
             poll_ext_surfaces ();
             upload_ext_textures ();
             reap_shared_surfaces ();

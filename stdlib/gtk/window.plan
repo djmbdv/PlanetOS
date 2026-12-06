@@ -338,9 +338,59 @@ namespace Gtk {
             }
         }
 
+        private bool connect_compositor_display () {
+            string disp = Sys.getenv ("PLANET_DISPLAY")
+            if (disp.length == 0) {
+                string ftxt = ""
+                if (FileUtils.get_contents ("/tmp/.planet_display", out ftxt))
+                    disp = ftxt.strip ()
+            }
+            if (disp.length == 0)
+                return false
+            int my_tid = Sys.sys (62, 0, 0, 0)
+            if (my_tid <= 0)
+                return false
+            try {
+                var sc = new SocketClient ()
+                var conn = sc.connect_to_host (disp, 0)
+                string req = @"OPEN $(my_tid) $(width) $(height)\n"
+                int wr = 0
+                conn.get_output_stream ().write_all (req.data, out wr)
+                conn.get_output_stream ().flush ()
+                var dis = new DataInputStream (conn.get_input_stream ())
+                int rlen = 0
+                string? line = dis.read_line (out rlen)
+                try { conn.close () } catch (IOError ce) {}
+                if (line != null && ((!) line).has_prefix ("OK ")) {
+                    var parts = ((!) line).strip ().split (" ")
+                    if (parts.length >= 6) {
+                        Sys.setenv ("PLANET_WIN_SHM", parts[1])
+                        Sys.setenv ("PLANET_WIN_W", parts[2])
+                        Sys.setenv ("PLANET_WIN_H", parts[3])
+                        Sys.setenv ("PLANET_WIN_SCALE", parts[4])
+                        Sys.setenv ("PLANET_WIN_PLANES", parts[5])
+                        width = int.parse (parts[2])
+                        height = int.parse (parts[3])
+                        if (parts.length >= 7) {
+                            int clip_shm = int.parse (parts[6])
+                            if (clip_shm > 0)
+                                Gdk.Clipboard.publish (clip_shm)
+                        }
+                        return true
+                    }
+                }
+            } catch (Error e) {}
+            return false
+        }
+
         public bool show_all () {
             if (gdk_win == null) {
+                bool from_disp = false
+                if (Sys.getenv ("PLANET_WIN_SHM").length == 0)
+                    from_disp = connect_compositor_display ()
                 gdk_win = Display.open_window (width, height)
+                if (from_disp)
+                    Sys.unsetenv ("PLANET_WIN_SHM")
                 if (gdk_win == null) {
                     print ("gtk: failed to open window (framebuffer busy or out of memory)\n")
                     gtk_running = false
