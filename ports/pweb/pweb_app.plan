@@ -85,6 +85,25 @@ namespace PWebApp {
         public int hist_idx = -1;
         public GenericArray<Thread> retired_threads;
         public ImageBatch? active_img_batch = null;
+        private int anim_ticks = 0;
+        private uint32 nav_timer_id = 0;
+        private int nav_stage = 0;
+        private string nav_url = "";
+
+        private bool fetch_done = false;
+        private string? fetch_err = null;
+        private string? fetch_html = null;
+        private Thread? fetch_thread = null;
+
+        private bool css_done = false;
+        private GenericArray<string>? css_res = null;
+        private Thread? css_thread = null;
+
+        private bool js_done = false;
+        private GenericArray<string>? js_res = null;
+        private Thread? js_thread = null;
+
+        private GenericArray<Thread>? img_threads = null;
 
         public BrowserState (WebView wv, Entry url_entry, GtkWindow win, DrawingArea canvas) {
             this.wv = wv;
@@ -95,26 +114,41 @@ namespace PWebApp {
             this.retired_threads = new GenericArray<Thread> ();
         }
 
-        private int anim_ticks = 0;
-
-        public void pump_ui_tick () {
-            anim_ticks++;
-            if (cache_dirty || (anim_ticks % 3) == 0) {
-                load_phase = (load_phase + 1) % 24;
-                canvas.queue_draw ();
-            }
-            var ctx = MainContext.default_ ();
-            while (ctx.pending ()) {
-                ctx.iteration (false);
-            }
-            Sys.sleep_ms (16);
-        }
-
         public void join_retired_threads () {
             for (int i = 0; i < retired_threads.length; i++) {
                 retired_threads[i].join ();
             }
             retired_threads = new GenericArray<Thread> ();
+        }
+
+        public void cancel_pending_nav () {
+            if (nav_timer_id != 0) {
+                GLib.source_remove (nav_timer_id);
+                nav_timer_id = 0;
+            }
+            nav_stage = 0;
+            if (active_img_batch != null) {
+                ((!) active_img_batch).cancelled = true;
+            }
+            if (fetch_thread != null) {
+                retired_threads.add ((!) fetch_thread);
+                fetch_thread = null;
+            }
+            if (css_thread != null) {
+                retired_threads.add ((!) css_thread);
+                css_thread = null;
+            }
+            if (js_thread != null) {
+                retired_threads.add ((!) js_thread);
+                js_thread = null;
+            }
+            if (img_threads != null) {
+                var arr = (!) img_threads;
+                for (int i = 0; i < arr.length; i++) {
+                    retired_threads.add (arr[i]);
+                }
+                img_threads = null;
+            }
         }
 
         public void record_history (string u) {
@@ -152,8 +186,208 @@ namespace PWebApp {
                 start_async_navigate (wv.current_url, false);
         }
 
+        private void begin_phase_css () {
+            var css_urls = wv.collect_stylesheet_urls ();
+            if (css_urls.length > 0) {
+                css_done = false;
+                css_res = null;
+                css_thread = new Thread ("pweb_css", () => {
+                    css_res = WebView.fetch_texts_bg (css_urls);
+                    css_done = true;
+                });
+                nav_stage = 2;
+            } else {
+                begin_phase_js ();
+            }
+        }
+
+        private void begin_phase_js () {
+            var script_urls = wv.collect_script_urls ();
+            if (script_urls.length > 0) {
+                bool has_ext_js = false;
+                for (int i = 0; i < script_urls.length; i++) {
+                    if (script_urls[i].length > 0) {
+                        has_ext_js = true;
+                        break;
+                    }
+                }
+                if (has_ext_js) {
+                    js_done = false;
+                    js_res = null;
+                    js_thread = new Thread ("pweb_js", () => {
+                        js_res = WebView.fetch_texts_bg (script_urls);
+                        js_done = true;
+                    });
+                    nav_stage = 3;
+                    return;
+                }
+                wv.run_scripts_with_sources (null);
+                if (wv.title.length > 0) win.set_title (@"$(wv.title) - PWeb");
+                cache_dirty = true;
+                canvas.queue_draw ();
+            }
+            begin_phase_images ();
+        }
+
+        private void begin_phase_images () {
+            var img_batch = wv.prepare_images ();
+            active_img_batch = img_batch;
+            wv.relayout ();
+            cache_dirty = true;
+            canvas.queue_draw ();
+
+            int total_imgs = img_batch.total_tasks ();
+            if (total_imgs > 0) {
+                int workers = (total_imgs < 4) ? total_imgs : 4;
+                var threads = new GenericArray<Thread> ();
+                for (int w = 0; w < workers; w++) {
+                    int wid = w;
+                    var t = new Thread ("pweb_img", () => {
+                        var wsess = new Soup.Session ();
+                        for (int idx = wid; idx < total_imgs; idx += workers) {
+                            if (img_batch.cancelled) break;
+                            WebView.fetch_image_task (img_batch, idx, wsess);
+                        }
+                    });
+                    threads.add (t);
+                }
+                img_threads = threads;
+                nav_stage = 4;
+            } else {
+                finish_navigation ();
+            }
+        }
+
+        private void finish_navigation () {
+            active_img_batch = null;
+            join_retired_threads ();
+            is_loading = false;
+            nav_stage = 0;
+            nav_timer_id = 0;
+            if (wv.title.length > 0) win.set_title (@"$(wv.title) - PWeb");
+            else win.set_title (@"$(nav_url) - PWeb");
+            cache_dirty = true;
+            canvas.queue_draw ();
+        }
+
+        private bool step_async_navigate () {
+            if (nav_stage == 0) {
+                nav_timer_id = 0;
+                return false;
+            }
+            anim_ticks++;
+            if (nav_stage == 1) {
+                if (!fetch_done) {
+                    if ((anim_ticks % 3) == 0) {
+                        load_phase = (load_phase + 1) % 24;
+                        canvas.queue_draw ();
+                    }
+                    return true;
+                }
+                if (fetch_thread != null) {
+                    ((!) fetch_thread).join ();
+                    fetch_thread = null;
+                }
+                wv.scroll_y = 0.0;
+                if (fetch_err != null || fetch_html == null) {
+                    string em = (fetch_err != null) ? (!) fetch_err : "Failed to load";
+                    wv.load_html (@"<html><title>Load Error</title><body><h1>Failed to load</h1><p>$(em)</p></body></html>", nav_url);
+                    finish_navigation ();
+                    return false;
+                }
+                wv.begin_load_html ((!) fetch_html, nav_url);
+                fetch_html = null;
+                if (wv.title.length > 0) win.set_title (@"$(wv.title) - PWeb");
+                cache_dirty = true;
+                canvas.queue_draw ();
+                begin_phase_css ();
+                return (nav_stage != 0);
+            }
+            if (nav_stage == 2) {
+                if (!css_done) {
+                    if ((anim_ticks % 3) == 0) {
+                        load_phase = (load_phase + 1) % 24;
+                        canvas.queue_draw ();
+                    }
+                    return true;
+                }
+                if (css_thread != null) {
+                    ((!) css_thread).join ();
+                    css_thread = null;
+                }
+                if (css_res != null) {
+                    var res_arr = (!) css_res;
+                    var css_sb = new StringBuilder ();
+                    for (int i = 0; i < res_arr.length; i++) {
+                        if (res_arr[i].length > 0) {
+                            css_sb.append (res_arr[i]);
+                            css_sb.append_c ('\n');
+                        }
+                    }
+                    css_res = null;
+                    if (css_sb.str.length > 0) {
+                        wv.apply_external_css (css_sb.str);
+                        cache_dirty = true;
+                        canvas.queue_draw ();
+                    }
+                }
+                begin_phase_js ();
+                return (nav_stage != 0);
+            }
+            if (nav_stage == 3) {
+                if (!js_done) {
+                    if ((anim_ticks % 3) == 0) {
+                        load_phase = (load_phase + 1) % 24;
+                        canvas.queue_draw ();
+                    }
+                    return true;
+                }
+                if (js_thread != null) {
+                    ((!) js_thread).join ();
+                    js_thread = null;
+                }
+                wv.run_scripts_with_sources (js_res);
+                js_res = null;
+                if (wv.title.length > 0) win.set_title (@"$(wv.title) - PWeb");
+                cache_dirty = true;
+                canvas.queue_draw ();
+                begin_phase_images ();
+                return (nav_stage != 0);
+            }
+            if (nav_stage == 4 && active_img_batch != null) {
+                var batch = (!) active_img_batch;
+                bool changed = wv.apply_ready_images (batch);
+                if (changed) {
+                    wv.relayout ();
+                    cache_dirty = true;
+                    canvas.queue_draw ();
+                } else if (!batch.is_finished () && (anim_ticks % 3) == 0) {
+                    load_phase = (load_phase + 1) % 24;
+                    canvas.queue_draw ();
+                }
+                if (!batch.is_finished ()) return true;
+
+                if (img_threads != null) {
+                    var arr = (!) img_threads;
+                    for (int i = 0; i < arr.length; i++) {
+                        arr[i].join ();
+                    }
+                    img_threads = null;
+                }
+                if (wv.apply_ready_images (batch)) {
+                    wv.relayout ();
+                }
+                finish_navigation ();
+                return false;
+            }
+            nav_timer_id = 0;
+            return false;
+        }
+
         public void start_async_navigate (string target_url, bool push_hist = true) {
             BrowserState.active = this;
+            cancel_pending_nav ();
+            nav_generation++;
             string u = target_url.strip ();
             if (u.length == 0 || u == "about:home") {
                 is_loading = false;
@@ -168,177 +402,29 @@ namespace PWebApp {
             if (push_hist) record_history (u);
             url_entry.set_text (u);
             win.set_title (@"Loading $(u) - PWeb");
-            nav_generation++;
-            int my_gen = nav_generation;
-            if (active_img_batch != null) {
-                ((!) active_img_batch).cancelled = true;
-            }
+            nav_url = u;
             is_loading = true;
             load_phase = 0;
+            anim_ticks = 0;
 
-            bool fetch_done = false;
-            string? err = null;
-            string? html = null;
-            var fetch_thread = new Thread ("pweb_nav", () => {
+            fetch_done = false;
+            fetch_err = null;
+            fetch_html = null;
+            string req_u = u;
+            fetch_thread = new Thread ("pweb_nav", () => {
                 string? bg_err = null;
-                string? bg_html = WebView.fetch_raw_bg (u, out bg_err, null);
-                err = bg_err;
-                html = bg_html;
+                string? bg_html = WebView.fetch_raw_bg (req_u, out bg_err, null);
+                fetch_err = bg_err;
+                fetch_html = bg_html;
                 fetch_done = true;
             });
-
-            while (!fetch_done) {
-                if (my_gen != nav_generation) {
-                    retired_threads.add (fetch_thread);
-                    return;
-                }
-                pump_ui_tick ();
-            }
-            fetch_thread.join ();
-
-            if (my_gen != nav_generation) return;
-
-            wv.scroll_y = 0.0;
-            if (err != null || html == null) {
-                string em = (err != null) ? (!) err : "Failed to load";
-                wv.load_html (@"<html><title>Load Error</title><body><h1>Failed to load</h1><p>$(em)</p></body></html>", u);
-                is_loading = false;
-                win.set_title (@"$(u) - PWeb");
-                cache_dirty = true;
-                canvas.queue_draw ();
-                return;
-            }
-
-            // Phase 1: Parse HTML and paint initial content immediately
-            wv.begin_load_html ((!) html, u);
-            if (wv.title.length > 0) win.set_title (@"$(wv.title) - PWeb");
-            cache_dirty = true;
+            nav_stage = 1;
             canvas.queue_draw ();
-            MainContext.default_ ().iteration (false);
-
-            // Phase 2: Fetch and apply external stylesheets
-            var css_urls = wv.collect_stylesheet_urls ();
-            if (css_urls.length > 0) {
-                bool css_done = false;
-                GenericArray<string>? css_res = null;
-                var css_thread = new Thread ("pweb_css", () => {
-                    css_res = WebView.fetch_texts_bg (css_urls);
-                    css_done = true;
-                });
-                while (!css_done) {
-                    if (my_gen != nav_generation) {
-                        retired_threads.add (css_thread);
-                        return;
-                    }
-                    pump_ui_tick ();
-                }
-                css_thread.join ();
-                if (my_gen != nav_generation) return;
-                if (css_res != null) {
-                    var res_arr = (!) css_res;
-                    var css_sb = new StringBuilder ();
-                    for (int i = 0; i < res_arr.length; i++) {
-                        if (res_arr[i].length > 0) {
-                            css_sb.append (res_arr[i]);
-                            css_sb.append_c ('\n');
-                        }
-                    }
-                    if (css_sb.str.length > 0) {
-                        wv.apply_external_css (css_sb.str);
-                        cache_dirty = true;
-                        canvas.queue_draw ();
-                        MainContext.default_ ().iteration (false);
-                    }
-                }
-            }
-
-            // Phase 3: Fetch external scripts and run scripts in document order
-            var script_urls = wv.collect_script_urls ();
-            if (script_urls.length > 0) {
-                bool has_ext_js = false;
-                for (int i = 0; i < script_urls.length; i++) {
-                    if (script_urls[i].length > 0) {
-                        has_ext_js = true;
-                        break;
-                    }
-                }
-                GenericArray<string>? js_res = null;
-                if (has_ext_js) {
-                    bool js_done = false;
-                    var js_thread = new Thread ("pweb_js", () => {
-                        js_res = WebView.fetch_texts_bg (script_urls);
-                        js_done = true;
-                    });
-                    while (!js_done) {
-                        if (my_gen != nav_generation) {
-                            retired_threads.add (js_thread);
-                            return;
-                        }
-                        pump_ui_tick ();
-                    }
-                    js_thread.join ();
-                    if (my_gen != nav_generation) return;
-                }
-                wv.run_scripts_with_sources (js_res);
-                if (wv.title.length > 0) win.set_title (@"$(wv.title) - PWeb");
-                cache_dirty = true;
-                canvas.queue_draw ();
-                MainContext.default_ ().iteration (false);
-            }
-
-            // Phase 4: Stream images in background and repaint as each arrives
-            var img_batch = wv.prepare_images ();
-            active_img_batch = img_batch;
-            wv.relayout ();
-            cache_dirty = true;
-            canvas.queue_draw ();
-            MainContext.default_ ().iteration (false);
-
-            int total_imgs = img_batch.total_tasks ();
-            if (total_imgs > 0) {
-                int workers = (total_imgs < 4) ? total_imgs : 4;
-                var img_threads = new GenericArray<Thread> ();
-                for (int w = 0; w < workers; w++) {
-                    int wid = w;
-                    var t = new Thread ("pweb_img", () => {
-                        var wsess = new Soup.Session ();
-                        for (int idx = wid; idx < total_imgs; idx += workers) {
-                            if (img_batch.cancelled) break;
-                            WebView.fetch_image_task (img_batch, idx, wsess);
-                        }
-                    });
-                    img_threads.add (t);
-                }
-                while (!img_batch.is_finished ()) {
-                    if (my_gen != nav_generation) {
-                        img_batch.cancelled = true;
-                        for (int w = 0; w < img_threads.length; w++) {
-                            retired_threads.add (img_threads[w]);
-                        }
-                        return;
-                    }
-                    if (wv.apply_ready_images (img_batch)) {
-                        wv.relayout ();
-                        cache_dirty = true;
-                    }
-                    pump_ui_tick ();
-                }
-                for (int w = 0; w < img_threads.length; w++) {
-                    img_threads[w].join ();
-                }
-                if (my_gen != nav_generation) return;
-                if (wv.apply_ready_images (img_batch)) {
-                    wv.relayout ();
-                }
-            }
-            active_img_batch = null;
-            join_retired_threads ();
-
-            is_loading = false;
-            if (wv.title.length > 0) win.set_title (@"$(wv.title) - PWeb");
-            else win.set_title (@"$(u) - PWeb");
-            cache_dirty = true;
-            canvas.queue_draw ();
+            weak BrowserState? self_weak = this;
+            nav_timer_id = GLib.timeout_add (20, () => {
+                if (self_weak == null) return false;
+                return self_weak.step_async_navigate ();
+            });
         }
     }
 
@@ -466,9 +552,7 @@ namespace PWebApp {
         PWebApp.navigate (wv, url_entry, win, canvas, start_url);
         win.add (vbox);
         win.run (once);
-        if (bs.active_img_batch != null) {
-            ((!) bs.active_img_batch).cancelled = true;
-        }
+        bs.cancel_pending_nav ();
         bs.join_retired_threads ();
         bs.cache_cr = null;
         if (bs.page_cache != null) {
