@@ -362,9 +362,12 @@ namespace Gtk {
         public PopoverMenu () : base (null) {
             menu = new Menu ();
             set_child (menu);
+            weak PopoverMenu? self_weak = this;
             menu.activated.connect ((sender, idx) => {
-                this.popdown ();
-                this.item_selected (idx);
+                if (self_weak == null)
+                    return;
+                self_weak.popdown ();
+                self_weak.item_selected (idx);
             });
         }
     }
@@ -392,8 +395,10 @@ namespace Gtk {
             col.append (buttons_row);
             set_child (col);
             dim_backdrop = true;
+            weak Dialog? self_weak = this;
             closed.connect ((sender) => {
-                this.response (-1);
+                if (self_weak != null)
+                    self_weak.response (-1);
             });
         }
 
@@ -412,8 +417,10 @@ namespace Gtk {
         // Adds a button; clicking it closes the dialog and reports `id`.
         public Button add_button (string text, int id) {
             var b = new Button (text);
+            weak Dialog? self_weak = this;
             b.clicked.connect ((sender) => {
-                this.answer (id);
+                if (self_weak != null)
+                    self_weak.answer (id);
             });
             buttons_row.append (b);
             n_buttons++;

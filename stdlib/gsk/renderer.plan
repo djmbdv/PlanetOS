@@ -1,25 +1,25 @@
-// Pure-Vala GSK Renderers (CairoRenderer and Venus VulkanRenderer) for PlanetOS.
+// GSK Renderers (CairoRenderer and Venus VulkanRenderer) for PlanetOS.
 
-using Cairo;
-using Venus;
+using Cairo
+using Venus
 
 namespace Gsk {
 
     public abstract class Renderer : Object {
-        public abstract string backend_name ();
-        public abstract void render (RenderNode root, ImageSurface target);
+        public abstract string backend_name ()
+        public abstract void render (RenderNode root, ImageSurface target)
     }
 
     public class CairoRenderer : Renderer {
         public override string backend_name () {
-            return "cairo";
+            return "cairo"
         }
 
         public override void render (RenderNode root, ImageSurface target) {
             if (root == null || target == null || target.buf_addr == 0)
-                return;
-            var cr = new Context (target);
-            root.draw_cairo (cr);
+                return
+            var cr = new Context (target)
+            root.draw_cairo (cr)
         }
     }
 
@@ -29,135 +29,128 @@ namespace Gsk {
      */
     public class VulkanRenderer : Renderer {
         public GpuDevice vk { get; private set; }
-        private CairoRenderer fallback;
-        private bool realized = true;
-        private Spv.Module? cached_mod = null;
-        private int cached_pipe_id = 0;
+        private CairoRenderer fallback
+        private bool realized = true
+        private Spv.Module? cached_mod = null
+        private int cached_pipe_id = 0
 
         public VulkanRenderer (int ctx_id = 1) {
-            vk = new GpuDevice (ctx_id);
-            fallback = new CairoRenderer ();
+            vk = new GpuDevice (ctx_id)
+            fallback = new CairoRenderer ()
         }
 
         ~VulkanRenderer () {
-            unrealize ();
+            unrealize ()
         }
 
         public override string backend_name () {
             if (!realized || vk == null)
-                return "unrealized";
+                return "unrealized"
             if (vk.using_hw_venus)
-                return "venus-vulkan";
+                return "venus-vulkan"
             if (vk.using_hw_virgl)
-                return "virgl-3d-cairo";
-            return "vulkan-fallback-cairo";
+                return "virgl-3d-cairo"
+            return "vulkan-fallback-cairo"
         }
 
         private void encode_venus_shaders (RenderNode node) {
-            if (node is ShaderNode) {
-                var sn = (ShaderNode) node;
+            if (node is ShaderNode sn) {
                 if (sn.valid () && sn.shader.raw_size () > 0) {
                     if (cached_mod != sn.shader || cached_pipe_id <= 0) {
-                        int mod_id = vk.create_shader_module (sn.shader.raw_bytes (), sn.shader.raw_size ());
-                        cached_pipe_id = vk.create_pipeline (mod_id);
-                        cached_mod = sn.shader;
+                        int mod_id = vk.create_shader_module (sn.shader.raw_bytes (), sn.shader.raw_size ())
+                        cached_pipe_id = vk.create_pipeline (mod_id)
+                        cached_mod = sn.shader
                     }
-                    vk.draw_fullscreen (cached_pipe_id);
-                    vk.ctx.submit (vk.enc);
-                    vk.enc.reset ();
+                    vk.draw_fullscreen (cached_pipe_id)
+                    vk.ctx.submit (vk.enc)
+                    vk.enc.reset ()
                 }
-                return;
+                return
             }
-            if (node is ContainerNode) {
-                var cn = (ContainerNode) node;
-                int n = cn.count ();
+            if (node is ContainerNode cn) {
+                int n = cn.count ()
                 for (int i = 0; i < n; i++) {
-                    var ch = cn.get_child (i);
+                    var ch = cn.get_child (i)
                     if (ch != null)
-                        encode_venus_shaders (ch);
+                        encode_venus_shaders (ch)
                 }
-                return;
+                return
             }
-            if (node is TextureNode) {
-                var tn = (TextureNode) node;
+            if (node is TextureNode tn) {
                 if (cached_pipe_id > 0 && tn.bounds != null && tn.surface != null && tn.surface.is_valid ()) {
                     if (tn.vk_img_id <= 0) {
-                        int vid = 0;
-                        int sid = 0;
-                        tn.vk_img_id = vk.create_texture_2d (tn.surface.width, tn.surface.height, out vid, out sid);
-                        tn.vk_view_id = vid;
-                        tn.vk_sampler_id = sid;
+                        int vid = 0
+                        int sid = 0
+                        tn.vk_img_id = vk.create_texture_2d (tn.surface.width, tn.surface.height, out vid, out sid)
+                        tn.vk_view_id = vid
+                        tn.vk_sampler_id = sid
                     }
                     if (tn.vk_img_id > 0 && vk.upload_surface (tn.vk_img_id, tn.surface.buf_addr, tn.surface.width, tn.surface.height)) {
-                        int a8 = (int) (tn.opacity * 255.0 + 0.5);
+                        int a8 = (int) (tn.opacity * 255.0 + 0.5)
                         vk.draw_textured_quad (cached_pipe_id, tn.vk_view_id, tn.vk_sampler_id,
                                                (int) tn.bounds.x, (int) tn.bounds.y,
-                                               (int) tn.bounds.w, (int) tn.bounds.h, a8);
+                                               (int) tn.bounds.w, (int) tn.bounds.h, a8)
                     }
                 }
-                return;
+                return
             }
-            if (node is ColorNode) {
-                var col = (ColorNode) node;
+            if (node is ColorNode col) {
                 if (cached_pipe_id > 0 && col.bounds != null) {
                     int rgba = ((int) (col.a * 255.0) << 24)
                              | ((int) (col.r * 255.0) << 16)
                              | ((int) (col.g * 255.0) << 8)
-                             | (int) (col.b * 255.0);
+                             | (int) (col.b * 255.0)
                     vk.draw_quad (cached_pipe_id,
                                   (int) col.bounds.x, (int) col.bounds.y,
                                   (int) col.bounds.w, (int) col.bounds.h,
                                   rgba,
                                   (int) col.bounds.x, (int) col.bounds.y,
-                                  (int) col.bounds.w, (int) col.bounds.h);
+                                  (int) col.bounds.w, (int) col.bounds.h)
                 }
-                return;
+                return
             }
-            if (node is ClipNode) {
-                var cl = (ClipNode) node;
+            if (node is ClipNode cl) {
                 if (cl.clip_rect != null)
-                    vk.enc.encode_set_scissor (1, (int) cl.clip_rect.x, (int) cl.clip_rect.y, (int) cl.clip_rect.w, (int) cl.clip_rect.h);
+                    vk.enc.encode_set_scissor (1, (int) cl.clip_rect.x, (int) cl.clip_rect.y, (int) cl.clip_rect.w, (int) cl.clip_rect.h)
                 if (cl.child != null)
-                    encode_venus_shaders (cl.child);
-                return;
+                    encode_venus_shaders (cl.child)
+                return
             }
-            if (node is OpacityNode) {
-                var op = (OpacityNode) node;
+            if (node is OpacityNode op) {
                 if (op.child != null)
-                    encode_venus_shaders (op.child);
-                return;
+                    encode_venus_shaders (op.child)
+                return
             }
-            if (node is ShadowNode) {
-                var sh = (ShadowNode) node;
+            if (node is ShadowNode sh) {
                 if (sh.child != null)
-                    encode_venus_shaders (sh.child);
+                    encode_venus_shaders (sh.child)
             }
         }
 
         public override void render (RenderNode root, ImageSurface target) {
             if (root == null || target == null || target.buf_addr == 0)
-                return;
+                return
             if (realized && vk != null) {
                 if (vk.using_hw_venus) {
-                    encode_venus_shaders (root);
+                    encode_venus_shaders (root)
                 } else if (vk.using_hw_virgl && root is ColorNode) {
-                    var cn = (ColorNode) root;
+                    var cn = (ColorNode) root
                     if (cn.bounds != null && cn.bounds.x <= 0.0 && cn.bounds.y <= 0.0
                         && cn.bounds.w >= (double) target.width && cn.bounds.h >= (double) target.height
                         && vk.virgl_clear_target (target.width, target.height, cn.r, cn.g, cn.b, cn.a, target.buf_addr)) {
-                        return;
+                        return
                     }
                 }
             }
-            fallback.render (root, target);
+            fallback.render (root, target)
         }
 
         public void unrealize () {
             if (!realized)
-                return;
-            realized = false;
+                return
+            realized = false
             if (vk != null)
-                vk.close ();
+                vk.close ()
         }
     }
 }

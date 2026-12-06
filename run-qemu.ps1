@@ -378,33 +378,33 @@ if (-not $NoBuild) {
     )
     $GdkSrcs = @(
         (Join-Path (Join-Path $Root 'tools') 'c2plan_rt.plan'),
-        (Join-Path $StdDir 'gdk\rgba.vala'),
-        (Join-Path $StdDir 'gdk\event.vala'),
-        (Join-Path $StdDir 'gdk\window.vala'),
-        (Join-Path $StdDir 'gdk\clipboard.vala'),
-        (Join-Path $StdDir 'gdk\display.vala'),
+        (Join-Path $StdDir 'gdk\rgba.plan'),
+        (Join-Path $StdDir 'gdk\event.plan'),
+        (Join-Path $StdDir 'gdk\window.plan'),
+        (Join-Path $StdDir 'gdk\clipboard.plan'),
+        (Join-Path $StdDir 'gdk\display.plan'),
         (Join-Path $StdDir 'gdk\svg.plan'),
         (Join-Path $StdDir 'gdk\stb_image.plan')
     )
     $GskSrcs = @(
-        (Join-Path $StdDir 'gsk\path.vala'),
-        (Join-Path $StdDir 'gsk\types.vala'),
-        (Join-Path $StdDir 'gsk\nodes.vala'),
-        (Join-Path $StdDir 'gsk\renderer.vala')
+        (Join-Path $StdDir 'gsk\path.plan'),
+        (Join-Path $StdDir 'gsk\types.plan'),
+        (Join-Path $StdDir 'gsk\nodes.plan'),
+        (Join-Path $StdDir 'gsk\renderer.plan')
     )
     $GtkSrcs = @(
         (Join-Path $StdDir 'gtk\style.plan'),
-        (Join-Path $StdDir 'gtk\text.vala'),
-        (Join-Path $StdDir 'gtk\widget.vala'),
-        (Join-Path $StdDir 'gtk\widgets.vala'),
-        (Join-Path $StdDir 'gtk\container.vala'),
-        (Join-Path $StdDir 'gtk\scrolled.vala'),
-        (Join-Path $StdDir 'gtk\listview.vala'),
-        (Join-Path $StdDir 'gtk\image.vala'),
+        (Join-Path $StdDir 'gtk\text.plan'),
+        (Join-Path $StdDir 'gtk\widget.plan'),
+        (Join-Path $StdDir 'gtk\widgets.plan'),
+        (Join-Path $StdDir 'gtk\container.plan'),
+        (Join-Path $StdDir 'gtk\scrolled.plan'),
+        (Join-Path $StdDir 'gtk\listview.plan'),
+        (Join-Path $StdDir 'gtk\image.plan'),
         (Join-Path $StdDir 'gtk\layout.plan'),
         (Join-Path $StdDir 'gtk\textview.plan'),
         (Join-Path $StdDir 'gtk\popup.plan'),
-        (Join-Path $StdDir 'gtk\window.vala')
+        (Join-Path $StdDir 'gtk\window.plan')
     )
     $SoupSrcs = @(
         (Join-Path $StdDir 'soup\status.plan'),

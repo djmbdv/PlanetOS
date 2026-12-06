@@ -32,6 +32,7 @@ namespace Gdk {
         private double scale_x = 1.0;
         private double scale_y = 1.0;
         private GenericArray<SvgState> stack;
+        private RGBA tmp_rgba = new RGBA ();
         public Cairo.ImageSurface? surface = null;
 
         public SvgRenderer (int width = 0, int height = 0) {
@@ -83,16 +84,14 @@ namespace Gdk {
             if (cr == null) return;
             var c = (!) cr;
             if (do_fill && st.fill != "none" && st.fill.length > 0) {
-                var rgba = new RGBA ();
-                if (rgba.parse (st.fill)) {
-                    c.set_source_rgba (rgba.red, rgba.green, rgba.blue, rgba.alpha * st.opacity);
+                if (tmp_rgba.parse (st.fill)) {
+                    c.set_source_rgba (tmp_rgba.red, tmp_rgba.green, tmp_rgba.blue, tmp_rgba.alpha * st.opacity);
                     c.fill ();
                 }
             }
             if (do_stroke && st.stroke != "none" && st.stroke.length > 0) {
-                var rgba = new RGBA ();
-                if (rgba.parse (st.stroke)) {
-                    c.set_source_rgba (rgba.red, rgba.green, rgba.blue, rgba.alpha * st.opacity);
+                if (tmp_rgba.parse (st.stroke)) {
+                    c.set_source_rgba (tmp_rgba.red, tmp_rgba.green, tmp_rgba.blue, tmp_rgba.alpha * st.opacity);
                     c.set_line_width (st.stroke_width * scale_x);
                     c.stroke ();
                 }
@@ -283,7 +282,15 @@ namespace Gdk {
             int start = p;
             if (p < s.length && (s[p] == '+' || s[p] == '-')) p++;
             while (p < s.length && ((s[p] >= '0' && s[p] <= '9') || s[p] == '.')) p++;
-            if (p == start) return 0.0;
+            if (p < s.length && (s[p] == 'e' || s[p] == 'E')) {
+                p++;
+                if (p < s.length && (s[p] == '+' || s[p] == '-')) p++;
+                while (p < s.length && s[p] >= '0' && s[p] <= '9') p++;
+            }
+            if (p == start) {
+                if (p < s.length) p++;
+                return 0.0;
+            }
             return double.parse (s.substring (start, p - start));
         }
     }

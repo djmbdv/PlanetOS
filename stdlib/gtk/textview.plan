@@ -414,11 +414,14 @@ namespace Gtk {
 
         public TextView (TextBuffer? buf = null) {
             buffer = (buf != null) ? (!) buf : new TextBuffer ();
+            weak TextView? self_weak = this;
             buffer.changed.connect ((sender) => {
-                this.content_seq++;
+                if (self_weak != null)
+                    self_weak.content_seq++;
             });
             buffer.cursor_moved.connect ((sender) => {
-                this.on_cursor ();
+                if (self_weak != null)
+                    self_weak.on_cursor ();
             });
             req_w = 360;
             req_h = 200;

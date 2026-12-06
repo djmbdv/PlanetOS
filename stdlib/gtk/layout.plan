@@ -496,10 +496,13 @@ namespace Gtk {
 
         public void set_stack (Stack? s) {
             stack = s;
-            if (s != null)
+            if (s != null) {
+                weak StackSwitcher? self_weak = this;
                 s.changed.connect ((sender) => {
-                    rebuild ();
+                    if (self_weak != null && self_weak.stack == s)
+                        self_weak.rebuild ();
                 });
+            }
             rebuild ();
         }
 
@@ -522,8 +525,10 @@ namespace Gtk {
                 var b = new Button (stack.page_title (i));
                 b.font_size = (i == active) ? 15.0 : 14.0;
                 b.set_has_frame (i == active);
+                weak Stack? target_stack = stack;
                 b.clicked.connect ((sender) => {
-                    stack.set_visible_index (idx);
+                    if (target_stack != null)
+                        target_stack.set_visible_index (idx);
                 });
                 append (b);
             }
