@@ -39,6 +39,7 @@ namespace PWeb {
         internal GenericArray<DomNode> pending_nodes;
         internal GenericArray<int> pending_task_idx;
         internal int applied_count = 0;
+        public bool cancelled = false;
 
         internal ImageBatch () {
             tasks = new GenericArray<FetchTask> ();
@@ -307,7 +308,16 @@ namespace PWeb {
                         tasks.add (new FetchTask (urls[i]));
                     }
                 }
-                if (tasks.length > 0) {
+                if (tasks.length == 1) {
+                try {
+                    var sess = new Soup.Session ();
+                    var msg = new Soup.Message ("GET", tasks[0].url);
+                    var body = sess.send_and_read (msg);
+                    if (msg.status_code >= 200 && msg.status_code < 400 && body.get_size () > 0) {
+                        tasks[0].text_data = TextCodec.decode (body.get_data (), "utf-8");
+                    }
+                } catch (IOError e) {}
+            } else if (tasks.length > 1) {
                     fetch_texts_parallel (tasks);
                 }
                 for (int i = 0; i < scripts.length; i++) {
@@ -387,7 +397,16 @@ namespace PWeb {
                     tasks.add (new FetchTask (urls[i]));
                 }
             }
-            if (tasks.length > 0) {
+            if (tasks.length == 1) {
+                try {
+                    var sess = new Soup.Session ();
+                    var msg = new Soup.Message ("GET", tasks[0].url);
+                    var body = sess.send_and_read (msg);
+                    if (msg.status_code >= 200 && msg.status_code < 400 && body.get_size () > 0) {
+                        tasks[0].text_data = TextCodec.decode (body.get_data (), "utf-8");
+                    }
+                } catch (IOError e) {}
+            } else if (tasks.length > 1) {
                 int workers = (tasks.length < 4) ? tasks.length : 4;
                 var threads = new GenericArray<Thread> ();
                 for (int w = 0; w < workers; w++) {
@@ -564,7 +583,7 @@ namespace PWeb {
          * Worker-safe fetch and decode for a single image task in a batch.
          */
         public static void fetch_image_task (ImageBatch batch, int idx, Soup.Session? sess = null) {
-            if (idx < 0 || idx >= batch.tasks.length) return;
+            if (batch.cancelled || idx < 0 || idx >= batch.tasks.length) return;
             var task = batch.tasks[idx];
             string u = task.url;
             if (u.has_prefix ("http://") || u.has_prefix ("https://")) {

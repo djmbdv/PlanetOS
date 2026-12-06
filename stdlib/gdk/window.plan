@@ -1081,9 +1081,12 @@ namespace Gdk {
             closed = true
             if (comp_shm == 0) {
                 Sys.sys (23, 0, 0, 0)
-            } else if (shm_bytes > 0) {
-                Sys.unmap_shared (comp_shm, shm_bytes)
-                shm_bytes = 0
+            } else {
+                request_close ()
+                if (shm_bytes > 0) {
+                    Sys.unmap_shared (comp_shm, shm_bytes)
+                    shm_bytes = 0
+                }
             }
             comp_shm = 0
             if (mouse_buf > 0) {

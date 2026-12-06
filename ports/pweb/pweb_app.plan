@@ -82,6 +82,8 @@ namespace PWebApp {
         public int nav_generation = 0;
         public GenericArray<string> history;
         public int hist_idx = -1;
+        public GenericArray<Thread> retired_threads;
+        public ImageBatch? active_img_batch = null;
 
         public BrowserState (WebView wv, Entry url_entry, GtkWindow win, DrawingArea canvas) {
             this.wv = wv;
@@ -89,6 +91,14 @@ namespace PWebApp {
             this.win = win;
             this.canvas = canvas;
             this.history = new GenericArray<string> ();
+            this.retired_threads = new GenericArray<Thread> ();
+        }
+
+        public void join_retired_threads () {
+            for (int i = 0; i < retired_threads.length; i++) {
+                retired_threads[i].join ();
+            }
+            retired_threads = new GenericArray<Thread> ();
         }
 
         public void record_history (string u) {
@@ -144,6 +154,9 @@ namespace PWebApp {
             win.set_title (@"Loading $(u) - PWeb");
             nav_generation++;
             int my_gen = nav_generation;
+            if (active_img_batch != null) {
+                ((!) active_img_batch).cancelled = true;
+            }
             is_loading = true;
             load_phase = 0;
 
@@ -159,7 +172,10 @@ namespace PWebApp {
             });
 
             while (!fetch_done) {
-                if (my_gen != nav_generation) return;
+                if (my_gen != nav_generation) {
+                    retired_threads.add (fetch_thread);
+                    return;
+                }
                 load_phase = (load_phase + 1) % 24;
                 canvas.queue_draw ();
                 MainContext.default_ ().iteration (false);
@@ -197,7 +213,10 @@ namespace PWebApp {
                     css_done = true;
                 });
                 while (!css_done) {
-                    if (my_gen != nav_generation) return;
+                    if (my_gen != nav_generation) {
+                        retired_threads.add (css_thread);
+                        return;
+                    }
                     load_phase = (load_phase + 1) % 24;
                     canvas.queue_draw ();
                     MainContext.default_ ().iteration (false);
@@ -241,7 +260,10 @@ namespace PWebApp {
                         js_done = true;
                     });
                     while (!js_done) {
-                        if (my_gen != nav_generation) return;
+                        if (my_gen != nav_generation) {
+                            retired_threads.add (js_thread);
+                            return;
+                        }
                         load_phase = (load_phase + 1) % 24;
                         canvas.queue_draw ();
                         MainContext.default_ ().iteration (false);
@@ -259,6 +281,7 @@ namespace PWebApp {
 
             // Phase 4: Stream images in background and repaint as each arrives
             var img_batch = wv.prepare_images ();
+            active_img_batch = img_batch;
             wv.relayout ();
             cache_dirty = true;
             canvas.queue_draw ();
@@ -273,13 +296,20 @@ namespace PWebApp {
                     var t = new Thread ("pweb_img", () => {
                         var wsess = new Soup.Session ();
                         for (int idx = wid; idx < total_imgs; idx += workers) {
+                            if (img_batch.cancelled) break;
                             WebView.fetch_image_task (img_batch, idx, wsess);
                         }
                     });
                     img_threads.add (t);
                 }
                 while (!img_batch.is_finished ()) {
-                    if (my_gen != nav_generation) return;
+                    if (my_gen != nav_generation) {
+                        img_batch.cancelled = true;
+                        for (int w = 0; w < img_threads.length; w++) {
+                            retired_threads.add (img_threads[w]);
+                        }
+                        return;
+                    }
                     if (wv.apply_ready_images (img_batch)) {
                         wv.relayout ();
                         cache_dirty = true;
@@ -297,6 +327,8 @@ namespace PWebApp {
                     wv.relayout ();
                 }
             }
+            active_img_batch = null;
+            join_retired_threads ();
 
             is_loading = false;
             if (wv.title.length > 0) win.set_title (@"$(wv.title) - PWeb");
@@ -429,6 +461,10 @@ namespace PWebApp {
         PWebApp.navigate (wv, url_entry, win, canvas, start_url);
         win.add (vbox);
         win.run (once);
+        if (bs.active_img_batch != null) {
+            ((!) bs.active_img_batch).cancelled = true;
+        }
+        bs.join_retired_threads ();
         if (bs.page_cache != null) {
             ((!) bs.page_cache).destroy ();
             bs.page_cache = null;
