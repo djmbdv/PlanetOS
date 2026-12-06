@@ -81,13 +81,41 @@ namespace PWeb {
                         else cr.rectangle (px, py, box.width, box.height);
                         cr.fill ();
                     }
-                    if (st.border_width > 0.0 && box.width > 0.0 && box.height > 0.0) {
-                        cr.set_source_rgba (st.border_color.red, st.border_color.green,
-                                            st.border_color.blue, st.border_color.alpha);
-                        cr.set_line_width (st.border_width);
+                    bool same_b = (st.border_top_width == st.border_right_width
+                                   && st.border_top_width == st.border_bottom_width
+                                   && st.border_top_width == st.border_left_width);
+                    if (same_b && st.border_top_width > 0.0 && box.width > 0.0 && box.height > 0.0) {
+                        cr.set_source_rgba (st.border_top_color.red, st.border_top_color.green,
+                                            st.border_top_color.blue, st.border_top_color.alpha);
+                        cr.set_line_width (st.border_top_width);
                         if (st.border_radius > 0.0) cr.rounded_rectangle (px, py, box.width, box.height, st.border_radius);
                         else cr.rectangle (px, py, box.width, box.height);
                         cr.stroke ();
+                    } else if (box.width > 0.0 && box.height > 0.0) {
+                        if (st.border_top_width > 0.0) {
+                            cr.set_source_rgba (st.border_top_color.red, st.border_top_color.green,
+                                                st.border_top_color.blue, st.border_top_color.alpha);
+                            cr.rectangle (px, py, box.width, st.border_top_width);
+                            cr.fill ();
+                        }
+                        if (st.border_bottom_width > 0.0) {
+                            cr.set_source_rgba (st.border_bottom_color.red, st.border_bottom_color.green,
+                                                st.border_bottom_color.blue, st.border_bottom_color.alpha);
+                            cr.rectangle (px, py + box.height - st.border_bottom_width, box.width, st.border_bottom_width);
+                            cr.fill ();
+                        }
+                        if (st.border_left_width > 0.0) {
+                            cr.set_source_rgba (st.border_left_color.red, st.border_left_color.green,
+                                                st.border_left_color.blue, st.border_left_color.alpha);
+                            cr.rectangle (px, py, st.border_left_width, box.height);
+                            cr.fill ();
+                        }
+                        if (st.border_right_width > 0.0) {
+                            cr.set_source_rgba (st.border_right_color.red, st.border_right_color.green,
+                                                st.border_right_color.blue, st.border_right_color.alpha);
+                            cr.rectangle (px + box.width - st.border_right_width, py, st.border_right_width, box.height);
+                            cr.fill ();
+                        }
                     }
                 } else if (box.text.length > 0) {
                     if (st.has_bg && box.width > 0.0 && box.height > 0.0) {
@@ -114,8 +142,18 @@ namespace PWeb {
                     }
                 }
             }
+            bool clipped = (box.style != null && ((!) box.style).overflow == "hidden"
+                            && box.width > 0.0 && box.height > 0.0);
+            if (clipped) {
+                cr.save ();
+                cr.rectangle (px, py, box.width, box.height);
+                cr.clip ();
+            }
             for (int i = 0; i < box.children.length; i++) {
                 paint_box (lay, fd, box.children[i], cr, ox, oy, vis_top, vis_bot);
+            }
+            if (clipped) {
+                cr.restore ();
             }
         }
     }

@@ -1,0 +1,42 @@
+# PWeb — PlanetOS Web Browser & Engine
+
+PWeb is the native web browser (`pweb.elf`) and rendering engine (`pweb.dlib`) for PlanetOS, built on `soup.dlib` (HTTP/1.1 & HTTP/2), `pjs.dlib` (ES2020), Cairo/Pango, `StbImage`/`SvgRenderer`, and GTK.
+
+## Architecture
+
+- [dom.plan](dom.plan) — `HtmlParser` & `DomNode` tree, attributes, class matching, `querySelector` / `querySelectorAll`.
+- [css.plan](css.plan) — `CssEngine` & `CssStyle` (specificity, cascade, `@media` viewport queries, custom properties `--*` / `var(...)`, box model, per-side borders, Flexbox properties).
+- [layout.plan](layout.plan) — `LayoutEngine` & `LayoutBox` (block, inline, `inline-block`, `table`, `flex` / `inline-flex`, `box-sizing: border-box` / `content-box`, percentage widths, `min-width` / `min-height`).
+- [paint.plan](paint.plan) — `Painter` (Cairo + Pango rendering, per-side borders, `border-radius`, `overflow: hidden` clipping, raster & SVG images).
+- [web_view.plan](web_view.plan) — `WebView` (PJS DOM bindings, parallel resource fetching, progressive loading pipeline, hit testing & navigation).
+- [pweb_app.plan](pweb_app.plan) — `PWebApp` (`pweb.elf` GTK browser UI with history, async navigation, and progressive repainting).
+- [pweb_test.plan](pweb_test.plan) — End-to-end test suite (`pweb_test.elf`).
+
+## Recent Features
+
+### Progressive Rendering
+`WebView` exposes phased loading (`begin_load_html`, `collect_stylesheet_urls`, `apply_external_css`, `collect_script_urls`, `run_scripts_with_sources`, `prepare_images`, `fetch_image_task`, `apply_ready_images`) while keeping `load_html` synchronous for tests and callers.
+`BrowserState.start_async_navigate` in `pweb_app.plan` repaints the viewport after each milestone:
+1. Initial HTML + inline `<style>`
+2. External `<link rel="stylesheet">`
+3. External & inline `<script>` execution
+4. Incremental `<img>` decoding/rendering as each image finishes downloading
+
+### HTML/CSS & Layout Improvements
+- **Flexbox (`display: flex` / `inline-flex`)**: `flex-direction` (`row`, `row-reverse`, `column`, `column-reverse`), `justify-content`, `align-items`, `flex-wrap`, `gap`, `flex-grow`, and `flex` shorthand.
+- **Box Model & Units**: `box-sizing: border-box` / `content-box`, percentage `width` and `max-width`, `min-width`, `min-height`, and `overflow: hidden` clipping.
+- **Per-Side Borders**: `border`, `border-top/right/bottom/left`, `border-*-width`, and `border-*-color`.
+- **CSS Custom Properties & `@media`**: `--var` inheritance with `var(--name, fallback)` resolution and `@media (min-width / max-width / print)` evaluation against `viewport_width`.
+
+## Building, Testing & Running
+
+```bash
+# Build pweb.dlib, pweb_test.elf, and pweb.elf
+bash ports/pweb/build.sh
+
+# Run full QEMU test suite (13 tests)
+bash ports/pweb/run_tests.sh
+
+# Launch PlanetOS in QEMU with pweb.elf
+./run-qemu.sh --add=pweb.elf --run=pweb.elf
+```

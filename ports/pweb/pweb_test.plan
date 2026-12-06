@@ -385,6 +385,119 @@ line2</pre>
             failed++;
         }
 
+        // Test 12: Progressive loading pipeline (HTML -> CSS -> JS -> Images)
+        var wv12 = new WebView ();
+        wv12.begin_load_html ("""
+            <html>
+              <head>
+                <title>ProgTitle</title>
+                <link rel="stylesheet" href="style.css"/>
+              </head>
+              <body>
+                <p id="prog_p">Initial</p>
+                <img id="prog_img" src="winxp.jpg"/>
+                <script src="app.js"></script>
+              </body>
+            </html>
+        """, "http://example.com/index.html");
+        var prog_p = ((!) wv12.document).get_element_by_id ("prog_p");
+        var css_urls12 = wv12.collect_stylesheet_urls ();
+        var js_urls12 = wv12.collect_script_urls ();
+        bool step1_ok = (wv12.title == "ProgTitle" && wv12.layout_root != null
+                         && prog_p != null && ((!) prog_p).layout_box != null
+                         && css_urls12.length == 1 && css_urls12[0] == "http://example.com/style.css"
+                         && js_urls12.length == 1 && js_urls12[0] == "http://example.com/app.js");
+
+        wv12.apply_external_css ("#prog_p { font-size: 28px; }");
+        bool step2_ok = (prog_p != null && ((!) prog_p).computed_style != null
+                         && ((!) ((!) prog_p).computed_style).font_size == 28.0);
+
+        var js_srcs12 = new GenericArray<string> ();
+        js_srcs12.add ("document.getElementById('prog_p').textContent = 'UpdatedByProgJS';");
+        wv12.run_scripts_with_sources (js_srcs12);
+        bool step3_ok = (prog_p != null && ((!) prog_p).inner_text () == "UpdatedByProgJS");
+
+        var im_node12 = ((!) wv12.document).get_element_by_id ("prog_img");
+        if (im_node12 != null) ((!) im_node12).set_attribute ("src", "winxp.jpg");
+        // Reset base_href to local for local file image fetch in test
+        wv12.base_href = "about:blank";
+        var batch12 = wv12.prepare_images ();
+        bool step4_ok = (batch12.total_tasks () == 1 && !batch12.is_finished ());
+        WebView.fetch_image_task (batch12, 0, null);
+        bool applied12 = wv12.apply_ready_images (batch12);
+        wv12.relayout ();
+        bool step5_ok = (batch12.is_finished () && applied12 && im_node12 != null && ((!) im_node12).img_surface != null);
+
+        if (step1_ok && step2_ok && step3_ok && step4_ok && step5_ok) {
+            print ("PASS [pweb_progressive_loading_pipeline]\n");
+            passed++;
+        } else {
+            print (@"FAIL [pweb_progressive_loading_pipeline]: $(step1_ok) $(step2_ok) $(step3_ok) $(step4_ok) $(step5_ok)\n");
+            failed++;
+        }
+
+        // Test 13: CSS variables, @media, box-sizing, % widths, per-side borders & Flexbox
+        var wv13 = new WebView ();
+        wv13.load_html ("""
+            <html>
+              <head>
+                <style>
+                  body { --accent: #ff0000; --pad: 10px; margin: 0; }
+                  #v1 { color: var(--accent); font-size: var(--missing, 22px); border-bottom: 3px solid #00ff00; overflow: hidden; }
+                  #bb { box-sizing: border-box; width: 200px; padding: var(--pad); border: 2px solid #111; }
+                  #pct { box-sizing: border-box; width: 50%; }
+                  .row { display: flex; gap: 20px; width: 400px; box-sizing: border-box; }
+                  .f1 { flex: 1; height: 30px; }
+                  .f2 { width: 100px; box-sizing: border-box; height: 30px; }
+                  @media (min-width: 600px) { #mq { font-size: 30px; } }
+                  @media (max-width: 400px) { #mq { font-size: 10px; } }
+                  @media print { #mq { font-size: 99px; } }
+                </style>
+              </head>
+              <body>
+                <p id="v1">VarText</p>
+                <div id="bb">BorderBox</div>
+                <div id="pct">Half</div>
+                <div class="row">
+                  <div id="fa" class="f1">A</div>
+                  <div id="fb" class="f2">B</div>
+                </div>
+                <p id="mq">MediaQ</p>
+              </body>
+            </html>
+        """);
+        var surf13 = wv13.render_to_surface (800, 600);
+        var v1 = ((!) wv13.document).get_element_by_id ("v1");
+        var bb = ((!) wv13.document).get_element_by_id ("bb");
+        var pct = ((!) wv13.document).get_element_by_id ("pct");
+        var fa = ((!) wv13.document).get_element_by_id ("fa");
+        var fb = ((!) wv13.document).get_element_by_id ("fb");
+        var mq = ((!) wv13.document).get_element_by_id ("mq");
+
+        bool var_ok = (v1 != null && ((!) v1).computed_style != null
+                       && ((!) ((!) v1).computed_style).color.red > 0.9f
+                       && ((!) ((!) v1).computed_style).font_size == 22.0
+                       && ((!) ((!) v1).computed_style).border_bottom_width == 3.0
+                       && ((!) ((!) v1).computed_style).border_top_width == 0.0
+                       && ((!) ((!) v1).computed_style).overflow == "hidden");
+        bool box_ok = (bb != null && ((!) bb).layout_box != null && ((!) ((!) bb).layout_box).width == 200.0
+                       && pct != null && ((!) pct).layout_box != null && ((!) ((!) pct).layout_box).width == 400.0);
+        bool flex_ok = (fa != null && fb != null && ((!) fa).layout_box != null && ((!) fb).layout_box != null
+                        && ((!) ((!) fb).layout_box).x > ((!) ((!) fa).layout_box).x
+                        && ((!) ((!) fa).layout_box).width > 200.0
+                        && ((!) ((!) fb).layout_box).width == 100.0
+                        && ((!) ((!) fa).layout_box).y == ((!) ((!) fb).layout_box).y);
+        bool mq_ok = (mq != null && ((!) mq).computed_style != null && ((!) ((!) mq).computed_style).font_size == 30.0);
+
+        if (surf13.is_valid () && var_ok && box_ok && flex_ok && mq_ok) {
+            print ("PASS [pweb_css_vars_media_box_flex]\n");
+            passed++;
+        } else {
+            var vss = (!) ((!) v1).computed_style;
+            print (@"FAIL [pweb_css_vars_media_box_flex]: var=$(var_ok) box=$(box_ok) flex=$(flex_ok) mq=$(mq_ok) r=$(vss.color.red) fs=$(vss.font_size) bb=$(vss.border_bottom_width) bt=$(vss.border_top_width) ov=$(vss.overflow)\n");
+            failed++;
+        }
+
         print (@"PWeb Test Suite: $(passed) passed, $(failed) failed\n");
         if (failed == 0) {
             print ("ALL PWEB TESTS PASSED\n");

@@ -30,12 +30,37 @@ namespace PWeb {
         public double padding_bottom = 0.0;
         public double padding_left = 0.0;
         public double border_width = 0.0;
+        public double border_top_width = 0.0;
+        public double border_right_width = 0.0;
+        public double border_bottom_width = 0.0;
+        public double border_left_width = 0.0;
         public double border_radius = 0.0;
         public string text_align = "left";
         public RGBA border_color;
+        public RGBA border_top_color;
+        public RGBA border_right_color;
+        public RGBA border_bottom_color;
+        public RGBA border_left_color;
         public double width = -1.0;
+        public double width_pct = -1.0;
+        public double min_width = -1.0;
         public double max_width = -1.0;
+        public double max_width_pct = -1.0;
         public double height = -1.0;
+        public double min_height = -1.0;
+        public string box_sizing = "content-box";
+        public string overflow = "visible";
+
+        public string flex_direction = "row";
+        public string justify_content = "flex-start";
+        public string align_items = "stretch";
+        public string flex_wrap = "nowrap";
+        public double gap = 0.0;
+        public double flex_grow = 0.0;
+        public double flex_shrink = 1.0;
+
+        public HashMap<string, string>? vars = null;
+        public weak CssStyle? parent_style = null;
 
         public CssStyle () {
             color = new RGBA ();
@@ -43,12 +68,34 @@ namespace PWeb {
             background_color = new RGBA ();
             border_color = new RGBA ();
             border_color.parse ("#cccccc");
+            border_top_color = border_color.copy ();
+            border_right_color = border_color.copy ();
+            border_bottom_color = border_color.copy ();
+            border_left_color = border_color.copy ();
+        }
+
+        public void set_var (string name, string val) {
+            if (vars == null) vars = new HashMap<string, string> ();
+            ((!) vars).set (name, val);
+        }
+
+        public string? get_var (string name) {
+            CssStyle? cur = this;
+            while (cur != null) {
+                var c = (!) cur;
+                if (c.vars != null && ((!) c.vars).has_key (name)) {
+                    return ((!) c.vars).get (name);
+                }
+                cur = c.parent_style;
+            }
+            return null;
         }
 
         public static CssStyle make_inherited (CssStyle? parent) {
             var st = new CssStyle ();
             if (parent != null) {
                 var p = (!) parent;
+                st.parent_style = p;
                 st.color = p.color.copy ();
                 st.font_size = p.font_size;
                 st.font_bold = p.font_bold;
@@ -140,7 +187,41 @@ namespace PWeb {
                 || tag == "pre" || tag == "blockquote" || tag == "hr" || tag == "form";
         }
 
-        public static GenericArray<CssRule> parse_stylesheet (string css) {
+        private static bool media_branch_matches (string branch, double viewport_w) {
+            string b = DomNode.ascii_lower (branch.strip ());
+            if (b.length == 0) return true;
+            if (b.index_of ("print") >= 0 && b.index_of ("screen") < 0 && b.index_of ("all") < 0) {
+                return false;
+            }
+            int pos = 0;
+            while (pos < b.length) {
+                int lp = b.index_of_char ('(', pos);
+                if (lp < 0) break;
+                int rp = b.index_of_char (')', lp + 1);
+                if (rp < 0) break;
+                string cond = b.substring (lp + 1, rp - lp - 1).strip ();
+                int col = cond.index_of_char (':');
+                if (col > 0) {
+                    string feat = cond.substring (0, col).strip ();
+                    string val = cond.substring (col + 1).strip ();
+                    double px = parse_px (val, -1.0, 16.0);
+                    if (feat == "min-width" && px >= 0.0 && viewport_w < px) return false;
+                    if (feat == "max-width" && px >= 0.0 && viewport_w > px) return false;
+                }
+                pos = rp + 1;
+            }
+            return true;
+        }
+
+        private static bool media_matches (string query, double viewport_w) {
+            var branches = query.split (",");
+            for (int i = 0; i < branches.length; i++) {
+                if (media_branch_matches (branches[i], viewport_w)) return true;
+            }
+            return false;
+        }
+
+        public static GenericArray<CssRule> parse_stylesheet (string css, double viewport_w = 800.0) {
             var rules = new GenericArray<CssRule> ();
             int p = 0;
             int n = css.length;
@@ -161,12 +242,25 @@ namespace PWeb {
                         continue;
                     }
                     if (lba >= 0) {
+                        string at_hdr = DomNode.ascii_lower (css.substring (p, lba - p).strip ());
                         int depth = 1;
                         int q = lba + 1;
                         while (q < n && depth > 0) {
                             if (css[q] == '{') depth++;
                             else if (css[q] == '}') depth--;
                             q++;
+                        }
+                        if (at_hdr.has_prefix ("@media")) {
+                            string query = css.substring (p + 6, lba - (p + 6)).strip ();
+                            if (media_matches (query, viewport_w)) {
+                                int inner_end = (q > lba + 1 && css[q - 1] == '}') ? (q - 1) : q;
+                                string inner_css = css.substring (lba + 1, inner_end - (lba + 1));
+                                var sub_rules = parse_stylesheet (inner_css, viewport_w);
+                                for (int i = 0; i < sub_rules.length; i++) {
+                                    sub_rules[i].order = order++;
+                                    rules.add (sub_rules[i]);
+                                }
+                            }
                         }
                         p = q;
                         continue;
@@ -202,7 +296,8 @@ namespace PWeb {
                 string item = items[i].strip ();
                 int col = item.index_of_char (':');
                 if (col > 0) {
-                    string prop = DomNode.ascii_lower (item.substring (0, col).strip ());
+                    string raw_prop = item.substring (0, col).strip ();
+                    string prop = raw_prop.has_prefix ("--") ? raw_prop : DomNode.ascii_lower (raw_prop);
                     string val = item.substring (col + 1).strip ();
                     if (prop.length > 0 && val.length > 0) {
                         res.add (new CssDecl (prop, val));
@@ -376,9 +471,91 @@ namespace PWeb {
             }
         }
 
+        private static string resolve_vars (CssStyle st, string raw, int depth = 0) {
+            if (depth >= 8 || raw.index_of ("var(") < 0) return raw;
+            var sb = new StringBuilder ();
+            int i = 0;
+            int n = raw.length;
+            while (i < n) {
+                int vp = raw.index_of ("var(", i);
+                if (vp < 0) {
+                    sb.append (raw.substring (i));
+                    break;
+                }
+                sb.append (raw.substring (i, vp - i));
+                int paren = 1;
+                int q = vp + 4;
+                int comma = -1;
+                while (q < n && paren > 0) {
+                    uint8 ch = raw[q];
+                    if (ch == '(') {
+                        paren++;
+                    } else if (ch == ')') {
+                        paren--;
+                    } else if (ch == ',') {
+                        if (paren == 1 && comma < 0) comma = q;
+                    }
+                    q++;
+                }
+                if (paren != 0) {
+                    sb.append (raw.substring (vp));
+                    break;
+                }
+                int inner_end = q - 1;
+                int name_end = (comma >= 0) ? comma : inner_end;
+                string vname = raw.substring (vp + 4, name_end - (vp + 4)).strip ();
+                string? found = st.get_var (vname);
+                if (found != null) {
+                    sb.append (resolve_vars (st, (!) found, depth + 1));
+                } else if (comma >= 0) {
+                    string fb = raw.substring (comma + 1, inner_end - (comma + 1)).strip ();
+                    sb.append (resolve_vars (st, fb, depth + 1));
+                }
+                i = q;
+            }
+            return sb.str;
+        }
+
+        private static void parse_border_shorthand (string v, double em_base, out double bw, out RGBA bc, out bool has_col) {
+            bw = 1.0;
+            bc = new RGBA ();
+            has_col = false;
+            var toks = split_ws_tokens (v);
+            bool saw_none = false;
+            bool saw_w = false;
+            for (int i = 0; i < toks.length; i++) {
+                string tk = DomNode.ascii_lower (toks[i].strip ());
+                if (tk == "none" || tk == "hidden") {
+                    saw_none = true;
+                } else if (tk == "thin") {
+                    bw = 1.0; saw_w = true;
+                } else if (tk == "medium") {
+                    bw = 3.0; saw_w = true;
+                } else if (tk == "thick") {
+                    bw = 5.0; saw_w = true;
+                } else if (tk == "0" || tk.has_suffix ("px") || tk.has_suffix ("em") || tk.has_suffix ("rem") || tk.has_suffix ("pt")) {
+                    bw = parse_px (tk, 0.0, em_base);
+                    saw_w = true;
+                } else if (tk == "solid" || tk == "dashed" || tk == "dotted" || tk == "double") {
+                    // style keyword
+                } else {
+                    var c = new RGBA ();
+                    if (parse_css_color (toks[i], out c)) {
+                        bc = c;
+                        has_col = true;
+                    }
+                }
+            }
+            if (saw_none && !saw_w) bw = 0.0;
+        }
+
         private static void apply_decl (CssStyle st, CssDecl d) {
             string p = d.prop;
-            string v = d.val;
+            if (p.has_prefix ("--")) {
+                st.set_var (p, d.val);
+                return;
+            }
+            string v = resolve_vars (st, d.val);
             if (p == "display") {
                 st.display = DomNode.ascii_lower (v);
             } else if (p == "color") {
@@ -489,22 +666,128 @@ namespace PWeb {
             else if (p == "padding-right") { st.padding_right = parse_px (v, 0.0, st.font_size); }
             else if (p == "padding-bottom") { st.padding_bottom = parse_px (v, 0.0, st.font_size); }
             else if (p == "padding-left") { st.padding_left = parse_px (v, 0.0, st.font_size); }
-            else if (p == "border-width") { st.border_width = parse_px (v, 0.0, st.font_size); }
+            else if (p == "border-width") {
+                double bw = parse_px (v, 0.0, st.font_size);
+                st.border_width = bw;
+                st.border_top_width = bw; st.border_right_width = bw;
+                st.border_bottom_width = bw; st.border_left_width = bw;
+            } else if (p == "border-top-width") { st.border_top_width = parse_px (v, 0.0, st.font_size); }
+            else if (p == "border-right-width") { st.border_right_width = parse_px (v, 0.0, st.font_size); }
+            else if (p == "border-bottom-width") { st.border_bottom_width = parse_px (v, 0.0, st.font_size); }
+            else if (p == "border-left-width") { st.border_left_width = parse_px (v, 0.0, st.font_size); }
             else if (p == "border-radius") { st.border_radius = parse_px (v, 0.0, st.font_size); }
             else if (p == "text-align") { st.text_align = DomNode.ascii_lower (v); }
             else if (p == "border-color") {
                 var bc = new RGBA ();
-                if (parse_css_color (v, out bc)) st.border_color = bc;
+                if (parse_css_color (v, out bc)) {
+                    st.border_color = bc;
+                    st.border_top_color = bc.copy (); st.border_right_color = bc.copy ();
+                    st.border_bottom_color = bc.copy (); st.border_left_color = bc.copy ();
+                }
+            } else if (p == "border-top-color") {
+                var bc = new RGBA ();
+                if (parse_css_color (v, out bc)) st.border_top_color = bc;
+            } else if (p == "border-right-color") {
+                var bc = new RGBA ();
+                if (parse_css_color (v, out bc)) st.border_right_color = bc;
+            } else if (p == "border-bottom-color") {
+                var bc = new RGBA ();
+                if (parse_css_color (v, out bc)) st.border_bottom_color = bc;
+            } else if (p == "border-left-color") {
+                var bc = new RGBA ();
+                if (parse_css_color (v, out bc)) st.border_left_color = bc;
+            } else if (p == "border") {
+                double bw; RGBA bc; bool hc;
+                parse_border_shorthand (v, st.font_size, out bw, out bc, out hc);
+                st.border_width = bw;
+                st.border_top_width = bw; st.border_right_width = bw;
+                st.border_bottom_width = bw; st.border_left_width = bw;
+                if (hc) {
+                    st.border_color = bc;
+                    st.border_top_color = bc.copy (); st.border_right_color = bc.copy ();
+                    st.border_bottom_color = bc.copy (); st.border_left_color = bc.copy ();
+                }
+            } else if (p == "border-top") {
+                double bw; RGBA bc; bool hc;
+                parse_border_shorthand (v, st.font_size, out bw, out bc, out hc);
+                st.border_top_width = bw;
+                if (hc) st.border_top_color = bc;
+            } else if (p == "border-right") {
+                double bw; RGBA bc; bool hc;
+                parse_border_shorthand (v, st.font_size, out bw, out bc, out hc);
+                st.border_right_width = bw;
+                if (hc) st.border_right_color = bc;
+            } else if (p == "border-bottom") {
+                double bw; RGBA bc; bool hc;
+                parse_border_shorthand (v, st.font_size, out bw, out bc, out hc);
+                st.border_bottom_width = bw;
+                if (hc) st.border_bottom_color = bc;
+            } else if (p == "border-left") {
+                double bw; RGBA bc; bool hc;
+                parse_border_shorthand (v, st.font_size, out bw, out bc, out hc);
+                st.border_left_width = bw;
+                if (hc) st.border_left_color = bc;
             } else if (p == "width") {
-                st.width = parse_px (v, -1.0, st.font_size);
+                string vl = DomNode.ascii_lower (v.strip ());
+                if (vl.has_suffix ("%")) {
+                    st.width_pct = double.parse (vl.substring (0, vl.length - 1).strip ());
+                    st.width = -1.0;
+                } else {
+                    st.width_pct = -1.0;
+                    st.width = parse_px (v, -1.0, st.font_size);
+                }
+            } else if (p == "min-width") {
+                st.min_width = parse_px (v, -1.0, st.font_size);
             } else if (p == "max-width") {
-                st.max_width = parse_px (v, -1.0, st.font_size);
+                string vl = DomNode.ascii_lower (v.strip ());
+                if (vl.has_suffix ("%")) {
+                    st.max_width_pct = double.parse (vl.substring (0, vl.length - 1).strip ());
+                    st.max_width = -1.0;
+                } else {
+                    st.max_width_pct = -1.0;
+                    st.max_width = parse_px (v, -1.0, st.font_size);
+                }
             } else if (p == "height") {
                 st.height = parse_px (v, -1.0, st.font_size);
+            } else if (p == "min-height") {
+                st.min_height = parse_px (v, -1.0, st.font_size);
+            } else if (p == "box-sizing") {
+                string vl = DomNode.ascii_lower (v.strip ());
+                if (vl == "border-box" || vl == "content-box") st.box_sizing = vl;
+            } else if (p == "overflow" || p == "overflow-x" || p == "overflow-y") {
+                string vl = DomNode.ascii_lower (v.strip ());
+                if (vl == "hidden" || vl == "clip") st.overflow = "hidden";
+                else if (vl == "visible") st.overflow = "visible";
+            } else if (p == "flex-direction") {
+                st.flex_direction = DomNode.ascii_lower (v.strip ());
+            } else if (p == "justify-content") {
+                st.justify_content = DomNode.ascii_lower (v.strip ());
+            } else if (p == "align-items") {
+                st.align_items = DomNode.ascii_lower (v.strip ());
+            } else if (p == "flex-wrap") {
+                st.flex_wrap = DomNode.ascii_lower (v.strip ());
+            } else if (p == "gap" || p == "column-gap" || p == "row-gap") {
+                var toks = split_ws_tokens (v);
+                if (toks.length > 0) st.gap = parse_px (toks[0], 0.0, st.font_size);
+            } else if (p == "flex-grow") {
+                st.flex_grow = double.parse (v.strip ());
+            } else if (p == "flex-shrink") {
+                st.flex_shrink = double.parse (v.strip ());
+            } else if (p == "flex") {
+                var toks = split_ws_tokens (v);
+                if (toks.length >= 1) {
+                    string t0 = DomNode.ascii_lower (toks[0].strip ());
+                    if (t0 == "none") { st.flex_grow = 0.0; st.flex_shrink = 0.0; }
+                    else if (t0 == "auto") { st.flex_grow = 1.0; st.flex_shrink = 1.0; }
+                    else { st.flex_grow = double.parse (t0); }
+                }
+                if (toks.length >= 2) {
+                    st.flex_shrink = double.parse (toks[1].strip ());
+                }
             }
         }
 
-        public static void compute_styles (DomNode root, string extra_css = "") {
+        public static void compute_styles (DomNode root, string extra_css = "", double viewport_w = 800.0) {
             var css_sb = new StringBuilder ();
             var styles = new GenericArray<DomNode> ();
             root.collect_by_tag ("style", styles);
@@ -515,7 +798,7 @@ namespace PWeb {
             if (extra_css.length > 0) {
                 css_sb.append (extra_css);
             }
-            var rules = parse_stylesheet (css_sb.str);
+            var rules = parse_stylesheet (css_sb.str, viewport_w);
             var index = new CssRuleIndex (rules);
             apply_recursive (root, null, index);
         }
@@ -570,8 +853,8 @@ namespace PWeb {
                 else if (t == "s" || t == "del") { st.text_strikethrough = true; }
                 else if (t == "mark") { st.has_bg = true; st.background_color.parse ("#fff3a8"); st.color.parse ("#111111"); }
                 else if (t == "small" || t == "sub" || t == "sup") { st.font_size = st.font_size * 0.8; }
-                else if (t == "table") { st.margin_top = 8.0; st.margin_bottom = 8.0; st.border_width = 1.0; st.border_color.parse ("#d0d7de"); }
-                else if (t == "td" || t == "th") { st.padding_top = 6.0; st.padding_bottom = 6.0; st.padding_left = 8.0; st.padding_right = 8.0; st.border_width = 1.0; st.border_color.parse ("#d0d7de"); }
+                else if (t == "table") { st.margin_top = 8.0; st.margin_bottom = 8.0; st.border_width = 1.0; st.border_top_width = 1.0; st.border_right_width = 1.0; st.border_bottom_width = 1.0; st.border_left_width = 1.0; st.border_color.parse ("#d0d7de"); st.border_top_color = st.border_color.copy (); st.border_right_color = st.border_color.copy (); st.border_bottom_color = st.border_color.copy (); st.border_left_color = st.border_color.copy (); }
+                else if (t == "td" || t == "th") { st.padding_top = 6.0; st.padding_bottom = 6.0; st.padding_left = 8.0; st.padding_right = 8.0; st.border_width = 1.0; st.border_top_width = 1.0; st.border_right_width = 1.0; st.border_bottom_width = 1.0; st.border_left_width = 1.0; st.border_color.parse ("#d0d7de"); st.border_top_color = st.border_color.copy (); st.border_right_color = st.border_color.copy (); st.border_bottom_color = st.border_color.copy (); st.border_left_color = st.border_color.copy (); }
                 if (t == "th") { st.font_bold = true; st.has_bg = true; st.background_color.parse ("#f6f8fa"); st.text_align = "center"; }
                 else if (t == "caption") { st.display = "block"; st.font_italic = true; st.margin_bottom = 4.0; }
 

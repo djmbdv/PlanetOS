@@ -23,8 +23,38 @@ namespace PWeb {
         public string url;
         public string? text_data = null;
         public ImageSurface? img_surface = null;
+        public int[]? argb_data = null;
+        public int img_w = 0;
+        public int img_h = 0;
+        public string? svg_text = null;
+        public bool done = false;
+        public bool applied = false;
         public FetchTask (string u) {
             this.url = u;
+        }
+    }
+
+    public sealed class ImageBatch : Object {
+        internal GenericArray<FetchTask> tasks;
+        internal GenericArray<DomNode> pending_nodes;
+        internal GenericArray<int> pending_task_idx;
+        internal int applied_count = 0;
+
+        internal ImageBatch () {
+            tasks = new GenericArray<FetchTask> ();
+            pending_nodes = new GenericArray<DomNode> ();
+            pending_task_idx = new GenericArray<int> ();
+        }
+
+        public int total_tasks () {
+            return tasks.length;
+        }
+
+        public bool is_finished () {
+            for (int i = 0; i < tasks.length; i++) {
+                if (!tasks[i].done) return false;
+            }
+            return true;
         }
     }
 
@@ -179,7 +209,11 @@ namespace PWeb {
             }
         }
 
-        public void load_html (string html, string base_url = "about:blank") {
+        /**
+         * Parses HTML, resolves <base> and <title>, and runs an initial layout
+         * so the page can be painted before external resources finish loading.
+         */
+        public void begin_load_html (string html, string base_url = "about:blank") {
             current_url = base_url;
             base_href = base_url;
             extra_css = "";
@@ -200,115 +234,191 @@ namespace PWeb {
             var titles = new GenericArray<DomNode> ();
             doc.collect_by_tag ("title", titles);
             title = (titles.length > 0) ? titles[0].inner_text ().strip () : "";
-
-            // Fetch external <link rel="stylesheet" href="..."> in parallel
-            var links = new GenericArray<DomNode> ();
-            doc.collect_by_tag ("link", links);
-            if (base_href.has_prefix ("http")) {
-                var css_tasks = new GenericArray<FetchTask> ();
-                for (int i = 0; i < links.length; i++) {
-                    string? rel = links[i].get_attribute ("rel");
-                    string? href = links[i].get_attribute ("href");
-                    if (rel != null && DomNode.ascii_lower ((!) rel).index_of ("stylesheet") >= 0
-                        && href != null && ((!) href).strip ().length > 0) {
-                        css_tasks.add (new FetchTask (resolve_url (base_href, ((!) href).strip ())));
-                    }
-                }
-                if (css_tasks.length > 0) {
-                    fetch_texts_parallel (css_tasks);
-                    var css_sb = new StringBuilder ();
-                    for (int i = 0; i < css_tasks.length; i++) {
-                        if (css_tasks[i].text_data != null) {
-                            css_sb.append ((!) css_tasks[i].text_data);
-                            css_sb.append_c ('\n');
-                        }
-                    }
-                    extra_css = css_sb.str;
-                }
-            }
-
-            // Pre-fetch external <script src="..."> in parallel, then execute in document order
-            var scripts = new GenericArray<DomNode> ();
-            doc.collect_by_tag ("script", scripts);
-            if (scripts.length > 0) {
-                var script_tasks = new GenericArray<FetchTask> ();
-                var script_task_idx = new int[scripts.length];
-                for (int i = 0; i < scripts.length; i++) {
-                    script_task_idx[i] = -1;
-                    string? src_attr = scripts[i].get_attribute ("src");
-                    if (src_attr != null && ((!) src_attr).length > 0 && base_href.has_prefix ("http")) {
-                        script_task_idx[i] = script_tasks.length;
-                        script_tasks.add (new FetchTask (resolve_url (base_href, ((!) src_attr).strip ())));
-                    }
-                }
-                if (script_tasks.length > 0) {
-                    fetch_texts_parallel (script_tasks);
-                }
-
-                ensure_js ();
-                // DOM bindings belong to the current page: install them in the
-                // per-page arena so reset_for_load() reclaims them next time.
-                js.begin_page ();
-                install_dom_bindings ();
-                js.end_page ();
-                for (int i = 0; i < scripts.length; i++) {
-                    int tidx = script_task_idx[i];
-                    if (tidx >= 0) {
-                        var task = script_tasks[tidx];
-                        if (task.text_data != null && ((!) task.text_data).length > 0) {
-                            js.eval ((!) task.text_data, task.url);
-                        }
-                    } else {
-                        string code = scripts[i].inner_text ();
-                        if (code.strip ().length > 0) {
-                            js.eval (code, base_url);
-                        }
-                    }
-                }
-            }
-
-            // Load <img> elements (PNG, JPEG, BMP, GIF via StbImage; SVG via Gdk.SvgRenderer)
-            load_images (doc);
-
             relayout ();
         }
 
-        private ImageSurface? decode_image_bytes (uint8[] data, string hint_url) {
-            if (data.length == 0) return null;
-            string low = DomNode.ascii_lower (hint_url);
-            if (low.has_suffix (".svg") || low.has_prefix ("data:image/svg")) {
-                string svg_txt = TextCodec.decode (data, "utf-8");
-                var s = SvgRenderer.render_to_surface (svg_txt);
-                if (s != null) {
-                    owned_images.add ((!) s);
-                    return s;
+        /**
+         * Returns resolved URLs for all external <link rel="stylesheet"> tags.
+         */
+        public GenericArray<string> collect_stylesheet_urls () {
+            var urls = new GenericArray<string> ();
+            if (document == null || !base_href.has_prefix ("http")) return urls;
+            var links = new GenericArray<DomNode> ();
+            ((!) document).collect_by_tag ("link", links);
+            for (int i = 0; i < links.length; i++) {
+                string? rel = links[i].get_attribute ("rel");
+                string? href = links[i].get_attribute ("href");
+                if (rel != null && DomNode.ascii_lower ((!) rel).index_of ("stylesheet") >= 0
+                    && href != null && ((!) href).strip ().length > 0) {
+                    urls.add (resolve_url (base_href, ((!) href).strip ()));
                 }
-                return null;
             }
-            int iw = 0;
-            int ih = 0;
-            int[]? argb = StbImage.decode_argb (data, out iw, out ih);
-            if (argb != null && iw > 0 && ih > 0) {
-                var surf = new ImageSurface (Format.ARGB32, iw, ih);
-                if (surf.is_valid () && surf.buf_addr != 0) {
-                    StbImage.copy_argb_to_buf ((!) argb, surf.buf_addr, iw * ih);
-                    owned_images.add (surf);
-                    return surf;
+            return urls;
+        }
+
+        /**
+         * Appends external CSS and triggers a relayout.
+         */
+        public void apply_external_css (string css) {
+            if (css.length == 0) return;
+            extra_css = (extra_css.length > 0) ? (extra_css + "\n" + css) : css;
+            relayout ();
+        }
+
+        /**
+         * Returns one entry per <script> tag: resolved URL for external scripts
+         * or "" for inline scripts.
+         */
+        public GenericArray<string> collect_script_urls () {
+            var urls = new GenericArray<string> ();
+            if (document == null) return urls;
+            var scripts = new GenericArray<DomNode> ();
+            ((!) document).collect_by_tag ("script", scripts);
+            for (int i = 0; i < scripts.length; i++) {
+                string? src_attr = scripts[i].get_attribute ("src");
+                if (src_attr != null && ((!) src_attr).length > 0 && base_href.has_prefix ("http")) {
+                    urls.add (resolve_url (base_href, ((!) src_attr).strip ()));
+                } else {
+                    urls.add ("");
                 }
-                surf.destroy ();
             }
-            // Fallback: check if payload starts with '<svg' or '<?xml'
-            if (data.length >= 4 && data[0] == '<') {
-                string txt = TextCodec.decode (data, "utf-8");
-                if (txt.index_of ("<svg") >= 0) {
-                    var s = SvgRenderer.render_to_surface (txt);
-                    if (s != null) {
-                        owned_images.add ((!) s);
-                        return s;
+            return urls;
+        }
+
+        /**
+         * Evaluates all <script> tags in document order using pre-fetched
+         * external sources (or fetching them synchronously if null), then relayouts.
+         */
+        public void run_scripts_with_sources (GenericArray<string>? fetched_sources = null) {
+            if (document == null) return;
+            var scripts = new GenericArray<DomNode> ();
+            ((!) document).collect_by_tag ("script", scripts);
+            if (scripts.length == 0) return;
+
+            var resolved_sources = new GenericArray<string> ();
+            if (fetched_sources == null) {
+                var urls = collect_script_urls ();
+                var tasks = new GenericArray<FetchTask> ();
+                var tidx_map = new int[scripts.length];
+                for (int i = 0; i < scripts.length; i++) {
+                    tidx_map[i] = -1;
+                    if (urls[i].length > 0) {
+                        tidx_map[i] = tasks.length;
+                        tasks.add (new FetchTask (urls[i]));
+                    }
+                }
+                if (tasks.length > 0) {
+                    fetch_texts_parallel (tasks);
+                }
+                for (int i = 0; i < scripts.length; i++) {
+                    int tidx = tidx_map[i];
+                    if (tidx >= 0 && tasks[tidx].text_data != null) {
+                        resolved_sources.add ((!) tasks[tidx].text_data);
+                    } else {
+                        resolved_sources.add ("");
+                    }
+                }
+            } else {
+                var fs = (!) fetched_sources;
+                for (int i = 0; i < fs.length; i++) {
+                    resolved_sources.add (fs[i]);
+                }
+            }
+
+            ensure_js ();
+            // DOM bindings belong to the current page: install them in the
+            // per-page arena so reset_for_load() reclaims them next time.
+            js.begin_page ();
+            install_dom_bindings ();
+            js.end_page ();
+            for (int i = 0; i < scripts.length; i++) {
+                string ext = (i < resolved_sources.length) ? resolved_sources[i] : "";
+                string? src_attr = scripts[i].get_attribute ("src");
+                if (ext.length > 0) {
+                    string sname = (src_attr != null) ? (!) src_attr : current_url;
+                    js.eval (ext, sname);
+                } else if (src_attr == null || ((!) src_attr).length == 0) {
+                    string code = scripts[i].inner_text ();
+                    if (code.strip ().length > 0) {
+                        js.eval (code, current_url);
                     }
                 }
             }
-            return null;
+            relayout ();
+        }
+
+        public void load_html (string html, string base_url = "about:blank") {
+            begin_load_html (html, base_url);
+
+            var css_urls = collect_stylesheet_urls ();
+            if (css_urls.length > 0) {
+                var css_tasks = new GenericArray<FetchTask> ();
+                for (int i = 0; i < css_urls.length; i++) {
+                    css_tasks.add (new FetchTask (css_urls[i]));
+                }
+                fetch_texts_parallel (css_tasks);
+                var css_sb = new StringBuilder ();
+                for (int i = 0; i < css_tasks.length; i++) {
+                    if (css_tasks[i].text_data != null) {
+                        css_sb.append ((!) css_tasks[i].text_data);
+                        css_sb.append_c ('\n');
+                    }
+                }
+                apply_external_css (css_sb.str);
+            }
+
+            run_scripts_with_sources (null);
+            load_images ((!) document);
+            relayout ();
+        }
+
+        /**
+         * Fetches a list of URLs in parallel (up to 4 worker threads).
+         * Empty string entries are skipped and yield null in the output array.
+         */
+        public static GenericArray<string> fetch_texts_bg (GenericArray<string> urls) {
+            var results = new GenericArray<string> ();
+            var tasks = new GenericArray<FetchTask> ();
+            var idx_map = new int[urls.length];
+            for (int i = 0; i < urls.length; i++) {
+                idx_map[i] = -1;
+                if (urls[i].length > 0) {
+                    idx_map[i] = tasks.length;
+                    tasks.add (new FetchTask (urls[i]));
+                }
+            }
+            if (tasks.length > 0) {
+                int workers = (tasks.length < 4) ? tasks.length : 4;
+                var threads = new GenericArray<Thread> ();
+                for (int w = 0; w < workers; w++) {
+                    int wid = w;
+                    var t = new Thread ("pweb_fetch", () => {
+                        var wsess = new Soup.Session ();
+                        for (int idx = wid; idx < tasks.length; idx += workers) {
+                            try {
+                                var msg = new Soup.Message ("GET", tasks[idx].url);
+                                var body = wsess.send_and_read (msg);
+                                if (msg.status_code >= 200 && msg.status_code < 400 && body.get_size () > 0) {
+                                    tasks[idx].text_data = TextCodec.decode (body.get_data (), "utf-8");
+                                }
+                            } catch (IOError e) {}
+                        }
+                    });
+                    threads.add (t);
+                }
+                for (int w = 0; w < threads.length; w++) {
+                    threads[w].join ();
+                }
+            }
+            for (int i = 0; i < urls.length; i++) {
+                int tidx = idx_map[i];
+                if (tidx >= 0 && tasks[tidx].text_data != null) {
+                    results.add ((!) tasks[tidx].text_data);
+                } else {
+                    results.add ("");
+                }
+            }
+            return results;
         }
 
         private void fetch_texts_parallel (GenericArray<FetchTask> tasks) {
@@ -346,16 +456,69 @@ namespace PWeb {
             }
         }
 
-        private void load_images (DomNode doc) {
+        private static void decode_image_into_task (uint8[] data, string hint_url, FetchTask task) {
+            if (data.length == 0) return;
+            string low = DomNode.ascii_lower (hint_url);
+            if (low.has_suffix (".svg") || low.has_prefix ("data:image/svg")) {
+                task.svg_text = TextCodec.decode (data, "utf-8");
+                return;
+            }
+            int iw = 0;
+            int ih = 0;
+            int[]? argb = StbImage.decode_argb (data, out iw, out ih);
+            if (argb != null && iw > 0 && ih > 0) {
+                task.argb_data = argb;
+                task.img_w = iw;
+                task.img_h = ih;
+                return;
+            }
+            if (data.length >= 4 && data[0] == '<') {
+                string txt = TextCodec.decode (data, "utf-8");
+                if (txt.index_of ("<svg") >= 0) {
+                    task.svg_text = txt;
+                }
+            }
+        }
+
+        private ImageSurface? materialize_task_surface (FetchTask task) {
+            if (task.img_surface != null) return task.img_surface;
+            if (task.svg_text != null) {
+                var s = SvgRenderer.render_to_surface ((!) task.svg_text);
+                task.svg_text = null;
+                if (s != null) {
+                    owned_images.add ((!) s);
+                    task.img_surface = s;
+                    return s;
+                }
+                return null;
+            }
+            if (task.argb_data != null && task.img_w > 0 && task.img_h > 0) {
+                var surf = new ImageSurface (Format.ARGB32, task.img_w, task.img_h);
+                if (surf.is_valid () && surf.buf_addr != 0) {
+                    StbImage.copy_argb_to_buf ((!) task.argb_data, surf.buf_addr, task.img_w * task.img_h);
+                    task.argb_data = null;
+                    owned_images.add (surf);
+                    task.img_surface = surf;
+                    return surf;
+                }
+                surf.destroy ();
+                task.argb_data = null;
+            }
+            return null;
+        }
+
+        /**
+         * Resolves inline/cached <img> elements immediately and returns an
+         * ImageBatch for remaining network/file images.
+         */
+        public ImageBatch prepare_images () {
+            var batch = new ImageBatch ();
+            if (document == null) return batch;
             var imgs = new GenericArray<DomNode> ();
-            doc.collect_by_tag ("img", imgs);
-            if (imgs.length == 0) return;
+            ((!) document).collect_by_tag ("img", imgs);
+            if (imgs.length == 0) return batch;
 
-            var tasks = new GenericArray<FetchTask> ();
             var task_map = new HashMap<string, int> ();
-            var pending_nodes = new GenericArray<DomNode> ();
-            var pending_task_idx = new GenericArray<int> ();
-
             for (int i = 0; i < imgs.length; i++) {
                 var node = imgs[i];
                 string? src = node.get_attr_exact ("src");
@@ -387,53 +550,89 @@ namespace PWeb {
                 if (task_map.has_key (url)) {
                     tidx = task_map.get (url);
                 } else {
-                    tidx = tasks.length;
-                    tasks.add (new FetchTask (url));
+                    tidx = batch.tasks.length;
+                    batch.tasks.add (new FetchTask (url));
                     task_map.set (url, tidx);
                 }
-                pending_nodes.add (node);
-                pending_task_idx.add (tidx);
+                batch.pending_nodes.add (node);
+                batch.pending_task_idx.add (tidx);
             }
+            return batch;
+        }
 
-            if (tasks.length == 1) {
-                string u = tasks[0].url;
-                if (u.has_prefix ("http://") || u.has_prefix ("https://")) {
-                    try {
-                        var imsg = new Soup.Message ("GET", u);
-                        var ibody = session.send_and_read (imsg);
-                        if (imsg.status_code >= 200 && imsg.status_code < 400 && ibody.get_size () > 0) {
-                            tasks[0].img_surface = decode_image_bytes (ibody.get_data (), u);
+        /**
+         * Worker-safe fetch and decode for a single image task in a batch.
+         */
+        public static void fetch_image_task (ImageBatch batch, int idx, Soup.Session? sess = null) {
+            if (idx < 0 || idx >= batch.tasks.length) return;
+            var task = batch.tasks[idx];
+            string u = task.url;
+            if (u.has_prefix ("http://") || u.has_prefix ("https://")) {
+                try {
+                    var wsess = (sess != null) ? (!) sess : new Soup.Session ();
+                    var imsg = new Soup.Message ("GET", u);
+                    var ibody = wsess.send_and_read (imsg);
+                    if (imsg.status_code >= 200 && imsg.status_code < 400 && ibody.get_size () > 0) {
+                        decode_image_into_task (ibody.get_data (), u, task);
+                    }
+                } catch (IOError e) {}
+            } else {
+                uint8[] fdata;
+                if (FileUtils.get_data (u, out fdata)) {
+                    decode_image_into_task (fdata, u, task);
+                }
+            }
+            task.done = true;
+        }
+
+        /**
+         * Materializes any newly completed image tasks on the main thread,
+         * attaches surfaces to their DOM nodes, and returns true if any
+         * new image was applied.
+         */
+        public bool apply_ready_images (ImageBatch batch) {
+            bool changed = false;
+            for (int i = 0; i < batch.tasks.length; i++) {
+                var task = batch.tasks[i];
+                if (task.done && !task.applied) {
+                    var surf = materialize_task_surface (task);
+                    if (surf != null) {
+                        img_cache.set (task.url, (!) surf);
+                        changed = true;
+                    }
+                    task.applied = true;
+                    batch.applied_count++;
+                }
+            }
+            if (changed) {
+                for (int i = 0; i < batch.pending_nodes.length; i++) {
+                    var node = batch.pending_nodes[i];
+                    if (node.img_surface == null) {
+                        var surf = batch.tasks[batch.pending_task_idx[i]].img_surface;
+                        if (surf != null) {
+                            node.img_surface = surf;
                         }
-                    } catch (IOError e) {}
-                } else {
-                    uint8[] fdata;
-                    if (FileUtils.get_data (u, out fdata)) {
-                        tasks[0].img_surface = decode_image_bytes (fdata, u);
                     }
                 }
-            } else if (tasks.length > 1) {
-                int workers = (tasks.length < 4) ? tasks.length : 4;
+            }
+            return changed;
+        }
+
+        private void load_images (DomNode doc) {
+            var batch = prepare_images ();
+            if (batch.tasks.length == 0) return;
+
+            if (batch.tasks.length == 1) {
+                WebView.fetch_image_task (batch, 0, session);
+            } else {
+                int workers = (batch.tasks.length < 4) ? batch.tasks.length : 4;
                 var threads = new GenericArray<Thread> ();
                 for (int w = 0; w < workers; w++) {
                     int wid = w;
                     var t = new Thread ("pweb_img", () => {
                         var wsess = new Soup.Session ();
-                        for (int idx = wid; idx < tasks.length; idx += workers) {
-                            string u = tasks[idx].url;
-                            if (u.has_prefix ("http://") || u.has_prefix ("https://")) {
-                                try {
-                                    var imsg = new Soup.Message ("GET", u);
-                                    var ibody = wsess.send_and_read (imsg);
-                                    if (imsg.status_code >= 200 && imsg.status_code < 400 && ibody.get_size () > 0) {
-                                        tasks[idx].img_surface = decode_image_bytes (ibody.get_data (), u);
-                                    }
-                                } catch (IOError e) {}
-                            } else {
-                                uint8[] fdata;
-                                if (FileUtils.get_data (u, out fdata)) {
-                                    tasks[idx].img_surface = decode_image_bytes (fdata, u);
-                                }
-                            }
+                        for (int idx = wid; idx < batch.tasks.length; idx += workers) {
+                            WebView.fetch_image_task (batch, idx, wsess);
                         }
                     });
                     threads.add (t);
@@ -442,25 +641,12 @@ namespace PWeb {
                     threads[w].join ();
                 }
             }
-
-            for (int i = 0; i < tasks.length; i++) {
-                if (tasks[i].img_surface != null) {
-                    var surf = (!) tasks[i].img_surface;
-                    owned_images.add (surf);
-                    img_cache.set (tasks[i].url, surf);
-                }
-            }
-            for (int i = 0; i < pending_nodes.length; i++) {
-                var surf = tasks[pending_task_idx[i]].img_surface;
-                if (surf != null) {
-                    pending_nodes[i].img_surface = surf;
-                }
-            }
+            apply_ready_images (batch);
         }
 
         public void relayout () {
             if (document == null) return;
-            CssEngine.compute_styles ((!) document, extra_css);
+            CssEngine.compute_styles ((!) document, extra_css, viewport_width);
             layout_root = LayoutEngine.layout ((!) document, viewport_width);
         }
 
