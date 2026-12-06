@@ -7,6 +7,18 @@ using Pango;
 namespace PWeb {
 
     public sealed class Painter : Object {
+        private static Pango.Layout? cached_lay;
+        private static FontDescription? cached_fd;
+
+        private static Pango.Layout get_layout () {
+            if (cached_lay == null) cached_lay = new Pango.Layout (new PangoContext ());
+            return (!) cached_lay;
+        }
+
+        private static FontDescription get_fd () {
+            if (cached_fd == null) cached_fd = new FontDescription ();
+            return (!) cached_fd;
+        }
 
         [NoAlloc]
         private static RGBA? find_viewport_bg (LayoutBox root) {
@@ -36,8 +48,8 @@ namespace PWeb {
             }
             cr.rectangle (offset_x, offset_y, width, height);
             cr.fill ();
-            var lay = new Pango.Layout (new PangoContext ());
-            var fd = new FontDescription ();
+            var lay = get_layout ();
+            var fd = get_fd ();
             paint_box (lay, fd, root, cr, offset_x, offset_y - scroll_y, offset_y, offset_y + height);
         }
 

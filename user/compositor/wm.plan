@@ -121,6 +121,7 @@ namespace Wm {
         private static int sel_addr = 0;
         private static int sel_grant = 0;
         private string display_dir = "";
+        private uint8[] disp_buf = new uint8[2048];
         // Toast currently on screen: text and the tick it disappears at.
         private string toast_text = "";
         private int toast_until = 0;
@@ -616,6 +617,10 @@ namespace Wm {
                 release_shared (w);
             }
             release_all_retired ();
+            if (display_dir.length > 0) {
+                Sys.unlink ("/tmp/.planet_display");
+                display_dir = "";
+            }
             frame_cr = null;
             if (attached)
                 screen.close ();
@@ -1891,19 +1896,18 @@ namespace Wm {
         }
 
         private void poll_display_requests () {
-            if (display_dir.length == 0)
+            if (display_dir.length == 0 || (frames % 6) != 0)
                 return;
-            var buf = new uint8[2048];
-            int n = Sys.readdir_path ("tmp/.pdisp", buf, 2048);
+            int n = Sys.readdir_path ("tmp/.pdisp", disp_buf, 2048);
             if (n <= 0)
                 return;
             int start = 0;
             for (int i = 0; i <= n; i++) {
-                if (i == n || buf[i] == 0 || buf[i] == '\n') {
+                if (i == n || disp_buf[i] == 0 || disp_buf[i] == '\n') {
                     if (i > start) {
                         var sb = new StringBuilder ();
                         for (int k = start; k < i; k++)
-                            sb.append_c ((char) buf[k]);
+                            sb.append_c ((char) disp_buf[k]);
                         string fname = sb.str.strip ();
                         if (fname.has_prefix ("req.")) {
                             string rpath = @"$(display_dir)/$(fname)";

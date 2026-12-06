@@ -27,6 +27,18 @@ namespace PWeb {
     }
 
     public sealed class LayoutEngine : Object {
+        private static Pango.Layout? cached_lay;
+        private static FontDescription? cached_fd;
+
+        private static Pango.Layout get_layout () {
+            if (cached_lay == null) cached_lay = new Pango.Layout (new PangoContext ());
+            return (!) cached_lay;
+        }
+
+        private static FontDescription get_fd () {
+            if (cached_fd == null) cached_fd = new FontDescription ();
+            return (!) cached_fd;
+        }
 
         private static string collapse_ws (string raw) {
             var sb = new StringBuilder ();
@@ -63,8 +75,8 @@ namespace PWeb {
 
         public static LayoutBox layout (DomNode root, double viewport_w) {
             var st = (root.computed_style != null) ? (!) root.computed_style : new CssStyle ();
-            var lay = new Pango.Layout (new PangoContext ());
-            var fd = new FontDescription ();
+            var lay = get_layout ();
+            var fd = get_fd ();
             var box = layout_block (lay, fd, root, st, 0.0, 0.0, viewport_w);
             root.layout_box = box;
             return box;

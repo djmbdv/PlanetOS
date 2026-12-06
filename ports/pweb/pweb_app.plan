@@ -72,6 +72,7 @@ namespace PWebApp {
         public GtkWindow win;
         public DrawingArea canvas;
         public ImageSurface? page_cache = null;
+        public Context? cache_cr = null;
         public int cache_w = 0;
         public int cache_h = 0;
         public bool cache_dirty = true;
@@ -92,6 +93,21 @@ namespace PWebApp {
             this.canvas = canvas;
             this.history = new GenericArray<string> ();
             this.retired_threads = new GenericArray<Thread> ();
+        }
+
+        private int anim_ticks = 0;
+
+        public void pump_ui_tick () {
+            anim_ticks++;
+            if (cache_dirty || (anim_ticks % 3) == 0) {
+                load_phase = (load_phase + 1) % 24;
+                canvas.queue_draw ();
+            }
+            var ctx = MainContext.default_ ();
+            while (ctx.pending ()) {
+                ctx.iteration (false);
+            }
+            Sys.sleep_ms (16);
         }
 
         public void join_retired_threads () {
@@ -176,10 +192,7 @@ namespace PWebApp {
                     retired_threads.add (fetch_thread);
                     return;
                 }
-                load_phase = (load_phase + 1) % 24;
-                canvas.queue_draw ();
-                MainContext.default_ ().iteration (false);
-                Sys.sleep_ms (16);
+                pump_ui_tick ();
             }
             fetch_thread.join ();
 
@@ -217,10 +230,7 @@ namespace PWebApp {
                         retired_threads.add (css_thread);
                         return;
                     }
-                    load_phase = (load_phase + 1) % 24;
-                    canvas.queue_draw ();
-                    MainContext.default_ ().iteration (false);
-                    Sys.sleep_ms (16);
+                    pump_ui_tick ();
                 }
                 css_thread.join ();
                 if (my_gen != nav_generation) return;
@@ -264,10 +274,7 @@ namespace PWebApp {
                             retired_threads.add (js_thread);
                             return;
                         }
-                        load_phase = (load_phase + 1) % 24;
-                        canvas.queue_draw ();
-                        MainContext.default_ ().iteration (false);
-                        Sys.sleep_ms (16);
+                        pump_ui_tick ();
                     }
                     js_thread.join ();
                     if (my_gen != nav_generation) return;
@@ -314,10 +321,7 @@ namespace PWebApp {
                         wv.relayout ();
                         cache_dirty = true;
                     }
-                    load_phase = (load_phase + 1) % 24;
-                    canvas.queue_draw ();
-                    MainContext.default_ ().iteration (false);
-                    Sys.sleep_ms (16);
+                    pump_ui_tick ();
                 }
                 for (int w = 0; w < img_threads.length; w++) {
                     img_threads[w].join ();
@@ -392,13 +396,14 @@ namespace PWebApp {
             if (bs.page_cache == null || bs.cache_w != w || bs.cache_h != h) {
                 if (bs.page_cache != null) ((!) bs.page_cache).destroy ();
                 bs.page_cache = new ImageSurface (Format.ARGB32, w, h);
+                bs.cache_cr = new Context ((!) bs.page_cache);
                 bs.cache_w = w;
                 bs.cache_h = h;
                 bs.cache_dirty = true;
             }
             if (bs.cache_dirty || bs.cache_scroll_y != wv.scroll_y) {
-                var ccr = new Context ((!) bs.page_cache);
-                wv.render_to_context (ccr, 0, 0, w, h);
+                if (bs.cache_cr == null) bs.cache_cr = new Context ((!) bs.page_cache);
+                wv.render_to_context ((!) bs.cache_cr, 0, 0, w, h);
                 bs.cache_dirty = false;
                 bs.cache_scroll_y = wv.scroll_y;
             }
@@ -465,6 +470,7 @@ namespace PWebApp {
             ((!) bs.active_img_batch).cancelled = true;
         }
         bs.join_retired_threads ();
+        bs.cache_cr = null;
         if (bs.page_cache != null) {
             ((!) bs.page_cache).destroy ();
             bs.page_cache = null;
