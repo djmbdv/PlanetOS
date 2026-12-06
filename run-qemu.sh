@@ -28,6 +28,9 @@ WINDOW_BACKEND="gtk"
 # needs a render-server virglrenderer.
 GPU_MODE="gl"
 USE_KVM="auto"
+SMP_CPUS="1"
+STORAGE_MODE="ide"
+USB_MODE="0"
 ADD_FILES=()
 RUN_CMD=""
 RUN_SECONDS=60
@@ -44,6 +47,9 @@ for arg in "$@"; do
         --sdl)        WINDOW_BACKEND="sdl" ;;
         --kvm)        USE_KVM="1" ;;
         --tcg)        USE_KVM="0" ;;
+        --smp=*)      SMP_CPUS="${arg#--smp=}" ;;
+        --storage=*)  STORAGE_MODE="${arg#--storage=}" ;;
+        --usb)        USB_MODE="1" ;;
         # --add=FILE puts an extra file in the image (a port's binary and its
         # data files) and --run=CMD types that command at the shell prompt.
         --add=*)      ADD_FILES+=("${arg#--add=}") ;;
@@ -401,14 +407,43 @@ KVM_ARGS=(-cpu max)
 if [ "$USE_KVM" = "1" ] || { [ "$USE_KVM" = "auto" ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; }; then
     KVM_ARGS=(-enable-kvm -cpu host)
 fi
+
+SMP_ARGS=()
+if [ "$SMP_CPUS" -gt 1 ] 2>/dev/null; then
+    SMP_ARGS=(-smp "$SMP_CPUS")
+fi
+
+case "$STORAGE_MODE" in
+    ide)
+        STORAGE_ARGS=(-drive "file=$OUT/disk.img,format=raw,if=ide")
+        ;;
+    nvme)
+        STORAGE_ARGS=(-drive "file=$OUT/disk.img,format=raw,if=none,id=nvm" -device "nvme,serial=deadbeef,drive=nvm")
+        ;;
+    ahci)
+        STORAGE_ARGS=(-device "ahci,id=ahci" -drive "file=$OUT/disk.img,format=raw,if=none,id=sata0" -device "ide-hd,drive=sata0,bus=ahci.0")
+        ;;
+    *)
+        echo "run-qemu: unknown --storage=$STORAGE_MODE (expected ide, nvme, or ahci)" >&2
+        exit 1
+        ;;
+esac
+
+USB_ARGS=()
+if [ "$USB_MODE" = "1" ]; then
+    USB_ARGS=(-device "qemu-xhci,id=xhci" -device "usb-kbd,bus=xhci.0" -device "usb-mouse,bus=xhci.0")
+fi
+
 echo "Booting PlanetOS in QEMU (type 'exit' in the guest shell to quit)..."
 if [ -n "$RUN_CMD" ]; then
     echo "Typing into the guest shell: $RUN_CMD"
     { sleep 10; printf '%s\n' "$RUN_CMD"; sleep "$RUN_SECONDS"; } | qemu-system-x86_64 \
     "${KVM_ARGS[@]}" \
+    "${SMP_ARGS[@]}" \
     -m 1024M \
     -kernel "$OUT/planet-kernel" \
-    -drive file="$OUT/disk.img",format=raw,if=ide \
+    "${STORAGE_ARGS[@]}" \
+    "${USB_ARGS[@]}" \
     -netdev user,id=net0 \
     -device virtio-net-pci,netdev=net0 \
     "${GPU_ARGS[@]}" \
@@ -420,9 +455,11 @@ if [ -n "$RUN_CMD" ]; then
 fi
 exec qemu-system-x86_64 \
     "${KVM_ARGS[@]}" \
+    "${SMP_ARGS[@]}" \
     -m 1024M \
     -kernel "$OUT/planet-kernel" \
-    -drive file="$OUT/disk.img",format=raw,if=ide \
+    "${STORAGE_ARGS[@]}" \
+    "${USB_ARGS[@]}" \
     -netdev user,id=net0 \
     -device virtio-net-pci,netdev=net0 \
     "${GPU_ARGS[@]}" \

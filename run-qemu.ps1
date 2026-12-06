@@ -112,6 +112,9 @@ param(
     [switch]$Serial,
     [switch]$Whpx,
     [switch]$DebugMemory,
+    [int]$Smp = 1,
+    [ValidateSet('ide','nvme','ahci')][string]$Storage = 'ide',
+    [switch]$Usb,
     # Extra files to place in the image (a port's binary and its data files).
     [string[]]$Add = @(),
     # Command to type at the shell prompt once the guest is up (needs -Headless).
@@ -800,11 +803,28 @@ if ($Whpx) {
     $accelArgs = @('-accel', 'whpx,kernel-irqchip=off')
 }
 
+$smpArgs = @()
+if ($Smp -gt 1) {
+    $smpArgs = @('-smp', "$Smp")
+}
+
+switch ($Storage) {
+    'ide'  { $storageArgs = @('-drive', ('file=' + (To-QemuPath $diskPath) + ',format=raw,if=ide')) }
+    'nvme' { $storageArgs = @('-drive', ('file=' + (To-QemuPath $diskPath) + ',format=raw,if=none,id=nvm'), '-device', 'nvme,serial=deadbeef,drive=nvm') }
+    'ahci' { $storageArgs = @('-device', 'ahci,id=ahci', '-drive', ('file=' + (To-QemuPath $diskPath) + ',format=raw,if=none,id=sata0'), '-device', 'ide-hd,drive=sata0,bus=ahci.0') }
+}
+
+$usbArgs = @()
+if ($Usb) {
+    $usbArgs = @('-device', 'qemu-xhci,id=xhci', '-device', 'usb-kbd,bus=xhci.0', '-device', 'usb-mouse,bus=xhci.0')
+}
+
 $qemuArgs = $accelArgs + @(
-    '-cpu', 'max',
+    '-cpu', 'max'
+) + $smpArgs + @(
     '-m', '1024M',
-    '-kernel', (To-QemuPath $kernelPath),
-    '-drive', ('file=' + (To-QemuPath $diskPath) + ',format=raw,if=ide'),
+    '-kernel', (To-QemuPath $kernelPath)
+) + $storageArgs + $usbArgs + @(
     '-drive', ('file=' + (To-QemuPath $diskPath) + ',format=raw,if=none,id=vd0,readonly=on'),
     '-device', 'virtio-blk-pci,drive=vd0',
     '-netdev', 'user,id=net0',
