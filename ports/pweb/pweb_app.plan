@@ -83,6 +83,10 @@ namespace PWebApp {
         public Entry url_entry;
         public GtkWindow win;
         public DrawingArea canvas;
+        public TextView? debug_tv = null;
+        public ScrolledWindow? debug_scroll = null;
+        public bool debug_visible = false;
+        private int last_debug_seq = -1;
         public ImageSurface? page_cache = null;
         public Context? cache_cr = null;
         public int cache_w = 0;
@@ -120,6 +124,18 @@ namespace PWebApp {
             this.canvas = canvas;
             this.history = new GenericArray<string> ();
             this.retired_threads = new GenericArray<Thread> ();
+        }
+
+        public void sync_debug_console () {
+            if (!debug_visible || debug_tv == null) return;
+            if (wv.debug_seq == last_debug_seq) return;
+            last_debug_seq = wv.debug_seq;
+            ((!) debug_tv).buffer.set_text (wv.get_debug_text ());
+        }
+
+        private void log_step (string msg) {
+            wv.append_debug (msg);
+            sync_debug_console ();
         }
 
         public void join_retired_threads () {
@@ -204,6 +220,7 @@ namespace PWebApp {
 
         private void begin_phase_css () {
             var css_urls = wv.collect_stylesheet_urls ();
+            log_step (@"[css] $(css_urls.length) external stylesheet(s)");
             if (css_urls.length > 0) {
                 var result = new TextFetchResult ();
                 css_result = result;
@@ -220,6 +237,7 @@ namespace PWebApp {
 
         private void begin_phase_js () {
             var script_urls = wv.collect_script_urls ();
+            log_step (@"[js] $(script_urls.length) script(s)");
             if (script_urls.length > 0) {
                 bool has_ext_js = false;
                 for (int i = 0; i < script_urls.length; i++) {
@@ -255,6 +273,7 @@ namespace PWebApp {
             canvas.queue_draw ();
 
             int total_imgs = img_batch.total_tasks ();
+            log_step (@"[img] $(total_imgs) image(s) queued");
             if (total_imgs > 0) {
                 int workers = 1;
                 var threads = new GenericArray<Thread> ();
@@ -278,6 +297,7 @@ namespace PWebApp {
         }
 
         private void finish_navigation () {
+            log_step ("[nav] done");
             active_img_batch = null;
             nav_cancellable = null;
             is_loading = false;
@@ -312,10 +332,12 @@ namespace PWebApp {
                 wv.scroll_y = 0.0;
                 if (result.error != null || result.html == null) {
                     string em = (result.error != null) ? (!) result.error : "Failed to load";
+                    log_step (@"[nav] ERROR: $(em)");
                     wv.load_html (@"<html><title>Load Error</title><body><h1>Failed to load</h1><p>$(em)</p></body></html>", nav_url);
                     finish_navigation ();
                     return false;
                 }
+                log_step (@"[nav] HTML $(((!) result.html).length) chars, final=$(result.final_url)");
                 if (result.final_url.length > 0 && result.final_url != nav_url) {
                     nav_url = result.final_url;
                     url_entry.set_text (nav_url);
@@ -383,6 +405,7 @@ namespace PWebApp {
             if (nav_stage == 4 && active_img_batch != null) {
                 var batch = (!) active_img_batch;
                 bool changed = wv.apply_ready_images (batch);
+                sync_debug_console ();
                 if (changed) {
                     wv.relayout ();
                     cache_dirty = true;
@@ -428,6 +451,7 @@ namespace PWebApp {
             url_entry.set_text (u);
             win.set_title (@"Loading $(u) - PWeb");
             nav_url = u;
+            log_step (@"[nav] GET $(u)");
             is_loading = true;
             load_phase = 0;
             anim_ticks = 0;
@@ -480,10 +504,29 @@ namespace PWebApp {
         var reload_btn = new Button ("Reload");
         var go_btn = new Button ("Go");
         var home_btn = new Button ("Home");
+        var debug_btn = new Button ("Log");
         var canvas = new DrawingArea ();
         canvas.set_content_width (1000);
         canvas.set_content_height (600);
+        var debug_tv = new TextView ();
+        debug_tv.set_editable (false);
+        debug_tv.set_show_line_numbers (false);
+        var debug_scroll = new ScrolledWindow ();
+        debug_scroll.set_policy (PolicyType.AUTOMATIC, PolicyType.AUTOMATIC);
+        debug_scroll.set_min_content_height (160);
+        debug_scroll.set_child (debug_tv);
+        debug_scroll.set_visible (false);
         var bs = new BrowserState (wv, url_entry, win, canvas);
+        bs.debug_tv = debug_tv;
+        bs.debug_scroll = debug_scroll;
+
+        debug_btn.clicked.connect ((sender) => {
+            bs.debug_visible = !bs.debug_visible;
+            debug_scroll.set_visible (bs.debug_visible);
+            if (bs.debug_visible) {
+                bs.sync_debug_console ();
+            }
+        });
 
         back_btn.clicked.connect ((sender) => {
             bs.go_back ();
@@ -582,8 +625,10 @@ namespace PWebApp {
         toolbar.pack_start (home_btn);
         toolbar.pack_start (url_entry);
         toolbar.pack_start (go_btn);
+        toolbar.pack_start (debug_btn);
         vbox.pack_start (toolbar);
         vbox.pack_start (canvas);
+        vbox.pack_start (debug_scroll);
 
         bs.record_history (start_url);
         PWebApp.navigate (wv, url_entry, win, canvas, start_url);

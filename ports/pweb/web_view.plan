@@ -27,6 +27,9 @@ namespace PWeb {
         public int img_w = 0;
         public int img_h = 0;
         public string? svg_text = null;
+        public int http_status = 0;
+        public int byte_len = 0;
+        public string? error = null;
         public bool done = false;
         public bool applied = false;
         public FetchTask (string u) {
@@ -98,6 +101,8 @@ namespace PWeb {
         private HashMap<string, ImageSurface?> img_cache;
         private GenericArray<ImageSurface> owned_images;
         private int64 owned_image_pixels = 0;
+        public GenericArray<string> debug_lines;
+        public int debug_seq = 0;
 
         private const int MAX_EXTERNAL_TEXT_RESOURCES = 64;
         private const int MAX_EXTERNAL_IMAGE_RESOURCES = 128;
@@ -109,6 +114,32 @@ namespace PWeb {
             click_listeners = new GenericArray<ClickBinding> ();
             img_cache = new HashMap<string, ImageSurface?> ();
             owned_images = new GenericArray<ImageSurface> ();
+            debug_lines = new GenericArray<string> ();
+        }
+
+        public void append_debug (string msg) {
+            if (debug_lines.length >= 200) {
+                var trimmed = new GenericArray<string> ();
+                for (int i = 50; i < debug_lines.length; i++)
+                    trimmed.add (debug_lines[i]);
+                debug_lines = trimmed;
+            }
+            debug_lines.add (msg);
+            debug_seq++;
+        }
+
+        public string get_debug_text () {
+            var sb = new StringBuilder ();
+            for (int i = 0; i < debug_lines.length; i++) {
+                sb.append (debug_lines[i]);
+                sb.append_c ('\n');
+            }
+            return sb.str;
+        }
+
+        public void clear_debug () {
+            debug_lines = new GenericArray<string> ();
+            debug_seq++;
         }
 
         private void ensure_js () {
@@ -501,7 +532,11 @@ namespace PWeb {
         }
 
         private static void decode_image_into_task (uint8[] data, string hint_url, FetchTask task) {
-            if (data.length == 0) return;
+            task.byte_len = data.length;
+            if (data.length == 0) {
+                task.error = "empty response (0 B)";
+                return;
+            }
             string low = DomNode.ascii_lower (hint_url);
             if (low.has_suffix (".svg") || low.has_prefix ("data:image/svg")) {
                 task.svg_text = TextCodec.decode (data, "utf-8");
@@ -520,8 +555,14 @@ namespace PWeb {
                 string txt = TextCodec.decode (data, "utf-8");
                 if (txt.index_of ("<svg") >= 0) {
                     task.svg_text = txt;
+                    return;
                 }
             }
+            uint8 b0 = data[0];
+            uint8 b1 = (data.length > 1) ? data[1] : 0;
+            uint8 b2 = (data.length > 2) ? data[2] : 0;
+            uint8 b3 = (data.length > 3) ? data[3] : 0;
+            task.error = @"decode_argb failed ($(data.length) B, magic=$(b0),$(b1),$(b2),$(b3))";
         }
 
         private static (bool, string, bool, string) parse_data_uri (string s) {
@@ -652,14 +693,25 @@ namespace PWeb {
             if (u.has_prefix ("http://") || u.has_prefix ("https://")) {
                 try {
                     var wsess = (sess != null) ? (!) sess : new Soup.Session ();
-                    var data = fetch_bytes! (wsess, u, cancellable);
+                    var msg = new Soup.Message ("GET", u);
+                    var body = wsess.send_and_read (msg, cancellable);
+                    task.http_status = (int) msg.status_code;
                     if (batch.cancelled) return;
+                    if (msg.status_code < 200 || msg.status_code >= 400) {
+                        task.error = @"HTTP $(msg.status_code) $(msg.reason_phrase)";
+                        return;
+                    }
+                    var data = body.get_data ();
                     decode_image_into_task (data, u, task);
-                } catch {}
+                } catch (IOError e) {
+                    task.error = e.message;
+                }
             } else {
                 uint8[] fdata;
                 if (FileUtils.get_data (u, out fdata)) {
                     decode_image_into_task (fdata, u, task);
+                } else {
+                    task.error = "file not found";
                 }
             }
         }
@@ -678,6 +730,10 @@ namespace PWeb {
                     if (surf != null) {
                         img_cache.set (task.url, (!) surf);
                         changed = true;
+                        append_debug (@"[img] OK $(task.img_w)x$(task.img_h) ($(task.byte_len) B) $(task.url)");
+                    } else {
+                        string em = (task.error != null) ? (!) task.error : "surface/budget limit";
+                        append_debug (@"[img] FAIL ($(em), HTTP $(task.http_status)) $(task.url)");
                     }
                     task.applied = true;
                     batch.applied_count++;
