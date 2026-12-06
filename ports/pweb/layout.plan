@@ -78,8 +78,20 @@ namespace PWeb {
             var lay = get_layout ();
             var fd = get_fd ();
             var box = layout_block (lay, fd, root, st, 0.0, 0.0, viewport_w);
+            apply_relative_offsets (box);
             root.layout_box = box;
             return box;
+        }
+
+        private static void apply_relative_offsets (LayoutBox b) {
+            if (b.style != null && ((!) b.style).position == "relative") {
+                var st = (!) b.style;
+                if (st.has_left && st.pos_left != 0.0) shift_subtree_x (b, st.pos_left);
+                if (st.has_top && st.pos_top != 0.0) shift_subtree_y (b, st.pos_top);
+            }
+            for (int i = 0; i < b.children.length; i++) {
+                apply_relative_offsets (b.children[i]);
+            }
         }
 
         private static void shift_subtree_x (LayoutBox b, double dx) {

@@ -54,6 +54,19 @@ namespace PWeb {
         public void append_child (DomNode child) {
             child.parent = this;
             children.add (child);
+            invalidate_root_id_index ();
+        }
+
+        public bool remove_child (DomNode child) {
+            for (int i = 0; i < children.length; i++) {
+                if (children[i] == child) {
+                    children.remove_index (i);
+                    child.parent = null;
+                    invalidate_root_id_index ();
+                    return true;
+                }
+            }
+            return false;
         }
 
         public void set_attribute (string name, string val) {
@@ -73,6 +86,51 @@ namespace PWeb {
 
         public string? get_attribute (string name) {
             return attrs.lookup (ascii_lower (name));
+        }
+
+        public bool has_attribute (string name) {
+            return attrs.lookup (ascii_lower (name)) != null;
+        }
+
+        public void remove_attribute (string name) {
+            string k = ascii_lower (name);
+            attrs.remove (k);
+            if (k == "id") invalidate_root_id_index ();
+        }
+
+        public void add_class (string cls) {
+            string c = cls.strip ();
+            if (c.length == 0 || has_class (c)) return;
+            string? cur = get_attr_exact ("class");
+            if (cur == null || ((!) cur).strip ().length == 0) {
+                set_attribute ("class", c);
+            } else {
+                set_attribute ("class", ((!) cur).strip () + " " + c);
+            }
+        }
+
+        public void remove_class (string cls) {
+            string c = cls.strip ();
+            string? cur = get_attr_exact ("class");
+            if (c.length == 0 || cur == null) return;
+            string[] parts = ((!) cur).split (" ");
+            var sb = new StringBuilder ();
+            for (int i = 0; i < parts.length; i++) {
+                string p = parts[i].strip ();
+                if (p.length == 0 || p == c) continue;
+                if (sb.len > 0) sb.append_c (' ');
+                sb.append (p);
+            }
+            set_attribute ("class", sb.str);
+        }
+
+        public bool toggle_class (string cls) {
+            if (has_class (cls)) {
+                remove_class (cls);
+                return false;
+            }
+            add_class (cls);
+            return true;
         }
 
         [NoAlloc]
@@ -156,6 +214,95 @@ namespace PWeb {
                 tn.text_content = txt;
                 append_child (tn);
             }
+        }
+
+        private void append_serialized (StringBuilder sb) {
+            if (node_type == NodeType.TEXT) {
+                sb.append (text_content);
+                return;
+            }
+            if (node_type == NodeType.COMMENT) return;
+            if (node_type == NodeType.ELEMENT) {
+                sb.append_c ('<');
+                sb.append (tag_name);
+                attrs.foreach ((k, v) => {
+                    sb.append_c (' ');
+                    sb.append (k);
+                    sb.append ("=\"");
+                    sb.append (v);
+                    sb.append_c ('"');
+                });
+                sb.append_c ('>');
+                for (int i = 0; i < children.length; i++) {
+                    children[i].append_serialized (sb);
+                }
+                if (tag_name != "br" && tag_name != "hr" && tag_name != "img" && tag_name != "input" && tag_name != "meta" && tag_name != "link") {
+                    sb.append ("</");
+                    sb.append (tag_name);
+                    sb.append_c ('>');
+                }
+            } else {
+                for (int i = 0; i < children.length; i++) {
+                    children[i].append_serialized (sb);
+                }
+            }
+        }
+
+        public string inner_html () {
+            if (node_type == NodeType.TEXT) return text_content;
+            var sb = new StringBuilder ();
+            for (int i = 0; i < children.length; i++) {
+                children[i].append_serialized (sb);
+            }
+            return sb.str;
+        }
+
+        public DomNode? find_first_tag (string lower_tag) {
+            if (node_type == NodeType.ELEMENT && tag_name == lower_tag) return this;
+            for (int i = 0; i < children.length; i++) {
+                var r = children[i].find_first_tag (lower_tag);
+                if (r != null) return r;
+            }
+            return null;
+        }
+
+        public void set_inner_html (string html) {
+            if (node_type == NodeType.TEXT) {
+                text_content = html;
+                return;
+            }
+            children = new GenericArray<DomNode> ();
+            invalidate_root_id_index ();
+            if (html.strip ().length == 0) return;
+            var doc = HtmlParser.parse (html);
+            DomNode? body = doc.find_first_tag ("body");
+            DomNode src = (body != null) ? (!) body : doc;
+            for (int i = 0; i < src.children.length; i++) {
+                append_child (src.children[i]);
+            }
+        }
+
+        public void collect_by_class (string cls, GenericArray<DomNode> out_list) {
+            if (node_type == NodeType.ELEMENT && has_class (cls)) {
+                out_list.add (this);
+            }
+            for (int i = 0; i < children.length; i++) {
+                children[i].collect_by_class (cls, out_list);
+            }
+        }
+
+        public DomNode? next_element_sibling () {
+            if (parent == null) return null;
+            var p = (!) parent;
+            bool seen = false;
+            for (int i = 0; i < p.children.length; i++) {
+                if (p.children[i] == this) {
+                    seen = true;
+                } else if (seen && p.children[i].node_type == NodeType.ELEMENT) {
+                    return p.children[i];
+                }
+            }
+            return null;
         }
 
         private void populate_id_index (AdaptiveRadixTree<DomNode> idx) {

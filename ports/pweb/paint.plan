@@ -10,6 +10,16 @@ namespace PWeb {
         private static Pango.Layout? cached_lay;
         private static FontDescription? cached_fd;
 
+        private static string ascii_upper_str (string s) {
+            var sb = new StringBuilder ();
+            for (int i = 0; i < s.length; i++) {
+                char c = s[i];
+                if (c >= 'a' && c <= 'z') sb.append_c ((char) (c - 32));
+                else sb.append_c (c);
+            }
+            return sb.str;
+        }
+
         private static Pango.Layout get_layout () {
             if (cached_lay == null) cached_lay = new Pango.Layout (new PangoContext ());
             return (!) cached_lay;
@@ -66,7 +76,10 @@ namespace PWeb {
             }
             if (box.style != null) {
                 var st = (!) box.style;
-                if (box.is_image) {
+                double op = st.opacity;
+                if (st.visibility_hidden || op <= 0.0) {
+                    // Keep layout geometry; still paint children if visibility:visible
+                } else if (box.is_image) {
                     if (box.img_surface != null) {
                         var isurf = (!) box.img_surface;
                         cr.blit_surface (isurf, (int) px, (int) py, (int) box.width, (int) box.height);
@@ -92,7 +105,7 @@ namespace PWeb {
                 } else if (!box.is_text) {
                     if (st.has_bg && box.width > 0.0 && box.height > 0.0) {
                         cr.set_source_rgba (st.background_color.red, st.background_color.green,
-                                            st.background_color.blue, st.background_color.alpha);
+                                            st.background_color.blue, st.background_color.alpha * op);
                         if (st.border_radius > 0.0) cr.rounded_rectangle (px, py, box.width, box.height, st.border_radius);
                         else cr.rectangle (px, py, box.width, box.height);
                         cr.fill ();
@@ -102,7 +115,7 @@ namespace PWeb {
                                    && st.border_top_width == st.border_left_width);
                     if (same_b && st.border_top_width > 0.0 && box.width > 0.0 && box.height > 0.0) {
                         cr.set_source_rgba (st.border_top_color.red, st.border_top_color.green,
-                                            st.border_top_color.blue, st.border_top_color.alpha);
+                                            st.border_top_color.blue, st.border_top_color.alpha * op);
                         cr.set_line_width (st.border_top_width);
                         if (st.border_radius > 0.0) cr.rounded_rectangle (px, py, box.width, box.height, st.border_radius);
                         else cr.rectangle (px, py, box.width, box.height);
@@ -136,17 +149,20 @@ namespace PWeb {
                 } else if (box.text.length > 0) {
                     if (st.has_bg && box.width > 0.0 && box.height > 0.0) {
                         cr.set_source_rgba (st.background_color.red, st.background_color.green,
-                                            st.background_color.blue, st.background_color.alpha);
+                                            st.background_color.blue, st.background_color.alpha * op);
                         cr.rectangle (px, py, box.width, box.height);
                         cr.fill ();
                     }
-                    cr.set_source_rgba (st.color.red, st.color.green, st.color.blue, st.color.alpha);
+                    cr.set_source_rgba (st.color.red, st.color.green, st.color.blue, st.color.alpha * op);
                     fd.family = st.font_family;
                     fd.size = (int) st.font_size;
                     fd.weight = st.font_bold ? Weight.BOLD : Weight.NORMAL;
                     fd.style = st.font_italic ? Style.ITALIC : Style.NORMAL;
                     lay.set_font_description (fd);
-                    lay.set_text (box.text);
+                    string draw_txt = box.text;
+                    if (st.text_transform == "uppercase") draw_txt = ascii_upper_str (draw_txt);
+                    else if (st.text_transform == "lowercase") draw_txt = DomNode.ascii_lower (draw_txt);
+                    lay.set_text (draw_txt);
                     Pango.show_layout_at (cr, lay, (int) px, (int) py);
                     if (st.text_underline && box.width > 0.0) {
                         cr.rectangle (px, py + box.height - 2.0, box.width, 1.0);

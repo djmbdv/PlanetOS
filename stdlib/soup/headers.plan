@@ -115,5 +115,25 @@ namespace Soup {
                 request_headers.replace ("Content-Length", ((!) bytes).get_size ().to_string ());
             }
         }
+
+        public string get_response_charset () {
+            string? ct = response_headers.get_one ("content-type");
+            if (ct == null) return "utf-8";
+            string low = CookieJar.ascii_lower ((!) ct);
+            int idx = low.index_of ("charset=");
+            if (idx < 0) return "utf-8";
+            string rest = low.substring (idx + 8).strip ();
+            if (rest.has_prefix ("\"") || rest.has_prefix ("'")) {
+                rest = rest.substring (1);
+            }
+            var sb = new StringBuilder ();
+            for (int i = 0; i < rest.length; i++) {
+                char c = rest[i];
+                if (c == ';' || c == '"' || c == '\'' || c == ' ' || c == '\t' || c == '\r' || c == '\n') break;
+                sb.append_c (c);
+            }
+            string cs = sb.str.strip ();
+            return (cs.length > 0) ? cs : "utf-8";
+        }
     }
 }

@@ -7,12 +7,59 @@ namespace Soup {
 
     public class Session : Object {
         public string user_agent = "PlanetOS-Soup/1.0";
+        public string default_accept = "text/html,application/xhtml+xml,application/xml;q=0.9,image/png,image/jpeg,*/*;q=0.8";
         public int max_redirects = 10;
+        public int timeout_ms = 12000;
         public TlsCertificateFlags tls_validation_flags = TlsCertificateFlags.NONE;
         public CookieJar cookie_jar;
+        private string pooled_key = "";
+        private IOStream? pooled_stream = null;
 
         public Session () {
             cookie_jar = new CookieJar ();
+        }
+
+        private void drop_pooled () {
+            if (pooled_stream != null) {
+                try { ((!) pooled_stream).close (); } catch (IOError e) {}
+                pooled_stream = null;
+            }
+            pooled_key = "";
+        }
+
+        public static string url_encode (string s) {
+            var sb = new StringBuilder ();
+            for (int i = 0; i < s.length; i++) {
+                uint8 b = (uint8) s[i];
+                bool safe = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+                    || b == '-' || b == '_' || b == '.' || b == '~';
+                if (safe) {
+                    sb.append_c ((char) b);
+                } else if (b == ' ') {
+                    sb.append_c ('+');
+                } else {
+                    const string HEX = "0123456789ABCDEF";
+                    sb.append_c ('%');
+                    sb.append_c (HEX[(b >> 4) & 0xF]);
+                    sb.append_c (HEX[b & 0xF]);
+                }
+            }
+            return sb.str;
+        }
+
+        public Bytes post_form (string url, string[] keys, string[] values, Cancellable? cancellable = null) throws IOError {
+            var sb = new StringBuilder ();
+            int n = (keys.length < values.length) ? keys.length : values.length;
+            for (int i = 0; i < n; i++) {
+                if (i > 0) sb.append_c ('&');
+                sb.append (url_encode (keys[i]));
+                sb.append_c ('=');
+                sb.append (url_encode (values[i]));
+            }
+            var msg = new Message ("POST", url);
+            uint8[] body_bytes = sb.str.data;
+            msg.set_request_body_from_bytes ("application/x-www-form-urlencoded", new Bytes (body_bytes));
+            return send_and_read (msg, cancellable);
         }
 
         private static bool parse_url (string raw, out string scheme, out string host, out int port, out string path_query) {
@@ -50,12 +97,22 @@ namespace Soup {
             string sch, host, pq;
             int port;
             if (!parse_url (base_url, out sch, out host, out port, out pq)) return loc;
+            if (loc.has_prefix ("//")) return @"$(sch):$(loc)";
             int def_p = (sch == "https") ? 443 : 80;
             string auth = (port == def_p) ? host : @"$(host):$(port)";
             if (loc.has_prefix ("/")) {
                 return @"$(sch)://$(auth)$(loc)";
             }
-            return @"$(sch)://$(auth)/$(loc)";
+            if (loc.has_prefix ("?")) {
+                int q = pq.index_of_char ('?');
+                string path_only = (q >= 0) ? pq.substring (0, q) : pq;
+                return @"$(sch)://$(auth)$(path_only)$(loc)";
+            }
+            int q2 = pq.index_of_char ('?');
+            string dir = (q2 >= 0) ? pq.substring (0, q2) : pq;
+            int sl = dir.last_index_of_char ('/');
+            dir = (sl >= 0) ? dir.substring (0, sl + 1) : "/";
+            return @"$(sch)://$(auth)$(dir)$(loc)";
         }
 
         public Bytes send_and_read (Message msg, Cancellable? cancellable = null) throws IOError {
@@ -82,68 +139,117 @@ namespace Soup {
                 if (step_msg.request_headers.get_one ("user-agent") == null && user_agent.length > 0) {
                     step_msg.request_headers.replace ("User-Agent", user_agent);
                 }
+                if (step_msg.request_headers.get_one ("accept") == null && default_accept.length > 0) {
+                    step_msg.request_headers.replace ("Accept", default_accept);
+                }
+                if (msg.http_version == HttpVersion.HTTP_1_1 && step_msg.request_headers.get_one ("connection") == null) {
+                    step_msg.request_headers.replace ("Connection", "keep-alive");
+                }
                 string ck = cookie_jar.get_cookies_header (host, path_query, is_https);
                 if (ck.length > 0 && step_msg.request_headers.get_one ("cookie") == null) {
                     step_msg.request_headers.replace ("Cookie", ck);
                 }
                 step_msg.request_body = msg.request_body;
 
-                var client = new SocketClient ();
-                client.protocol = SocketProtocol.TCP;
-                client.tls = is_https;
-                client.tls_validation_flags = tls_validation_flags;
-                IOStream? stream = null;
-                if (is_https) {
-                    stream = client.connect_to_host_tls (@"$(host):$(port)", (uint16) port, cancellable);
-                } else {
-                    stream = client.connect_to_host (host, (uint16) port, cancellable);
-                }
-                if (stream == null) throw new IOError.FAILED (@"Failed to connect to $(host):$(port)");
-                var st_conn = (!) stream;
-
+                string conn_key = @"$(scheme)://$(host):$(port)";
                 HttpProtocol proto = (msg.http_version == HttpVersion.HTTP_2_0)
                     ? (HttpProtocol) new H2Connection ()
                     : (HttpProtocol) new Http1Connection ();
-                try {
-                    proto.send_request (step_msg, host_hdr, path_query);
-                    uint8[] out_bytes = proto.data_to_send ();
-                    if (out_bytes.length > 0) {
-                        int wrote = 0;
-                        st_conn.get_output_stream ().write_all (out_bytes, out wrote, cancellable);
-                        st_conn.get_output_stream ().flush (cancellable);
-                    }
+                bool keep_alive_ok = false;
 
-                    var ins = st_conn.get_input_stream ();
-                    var rbuf = new uint8[16384];
-                    int idle_tries = 0;
-                    while (!proto.is_response_complete ()) {
-                        if (cancellable != null && ((!) cancellable).is_cancelled ())
-                            throw new IOError.CANCELLED ("HTTP request was cancelled");
-                        int nr = ins.read (rbuf, cancellable);
-                        if (nr < 0) {
-                            proto.handle_eof ();
-                            break;
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    bool reused = false;
+                    IOStream? stream = null;
+                    if (attempt == 0 && msg.http_version == HttpVersion.HTTP_1_1
+                        && pooled_stream != null && pooled_key == conn_key) {
+                        stream = pooled_stream;
+                        pooled_stream = null;
+                        pooled_key = "";
+                        reused = true;
+                    } else {
+                        if (attempt == 0) drop_pooled ();
+                        var client = new SocketClient ();
+                        client.protocol = SocketProtocol.TCP;
+                        client.tls = is_https;
+                        client.tls_validation_flags = tls_validation_flags;
+                        if (is_https) {
+                            stream = client.connect_to_host_tls (@"$(host):$(port)", (uint16) port, cancellable);
+                        } else {
+                            stream = client.connect_to_host (host, (uint16) port, cancellable);
                         }
-                        if (nr == 0) {
-                            if (++idle_tries > 2400) {
-                                throw new IOError.TIMED_OUT ("HTTP read timeout");
-                            }
-                            Sys.sleep_ms (5);
-                            continue;
-                        }
-                        idle_tries = 0;
-                        proto.receive_slice (rbuf, nr);
-                        uint8[] ack_bytes = proto.data_to_send ();
-                        if (ack_bytes.length > 0) {
-                            int aw = 0;
-                            st_conn.get_output_stream ().write_all (ack_bytes, out aw, cancellable);
+                    }
+                    if (stream == null) throw new IOError.FAILED (@"Failed to connect to $(host):$(port)");
+                    var st_conn = (!) stream;
+
+                    proto = (msg.http_version == HttpVersion.HTTP_2_0)
+                        ? (HttpProtocol) new H2Connection ()
+                        : (HttpProtocol) new Http1Connection ();
+                    bool got_any = false;
+                    try {
+                        proto.send_request (step_msg, host_hdr, path_query);
+                        uint8[] out_bytes = proto.data_to_send ();
+                        if (out_bytes.length > 0) {
+                            int wrote = 0;
+                            st_conn.get_output_stream ().write_all (out_bytes, out wrote, cancellable);
                             st_conn.get_output_stream ().flush (cancellable);
                         }
+
+                        var ins = st_conn.get_input_stream ();
+                        var rbuf = new uint8[16384];
+                        int idle_tries = 0;
+                        int max_idle = (timeout_ms > 0) ? (timeout_ms / 5) : 2400;
+                        while (!proto.is_response_complete ()) {
+                            if (cancellable != null && ((!) cancellable).is_cancelled ())
+                                throw new IOError.CANCELLED ("HTTP request was cancelled");
+                            int nr = ins.read (rbuf, cancellable);
+                            if (nr < 0) {
+                                proto.handle_eof ();
+                                break;
+                            }
+                            if (nr == 0) {
+                                if (++idle_tries > max_idle) {
+                                    throw new IOError.TIMED_OUT ("HTTP read timeout");
+                                }
+                                Sys.sleep_ms (5);
+                                continue;
+                            }
+                            got_any = true;
+                            idle_tries = 0;
+                            proto.receive_slice (rbuf, nr);
+                            uint8[] ack_bytes = proto.data_to_send ();
+                            if (ack_bytes.length > 0) {
+                                int aw = 0;
+                                st_conn.get_output_stream ().write_all (ack_bytes, out aw, cancellable);
+                                st_conn.get_output_stream ().flush (cancellable);
+                            }
+                        }
+
+                        bool explicit_len = proto.get_response_headers ().get_content_length () >= 0;
+                        string? te_hdr = proto.get_response_headers ().get_one ("transfer-encoding");
+                        bool is_chunked_resp = (te_hdr != null && CookieJar.ascii_lower ((!) te_hdr).index_of ("chunked") >= 0);
+                        string? conn_hdr = proto.get_response_headers ().get_one ("connection");
+                        bool peer_close = (conn_hdr != null && CookieJar.ascii_lower ((!) conn_hdr).index_of ("close") >= 0);
+                        keep_alive_ok = (msg.http_version == HttpVersion.HTTP_1_1)
+                            && proto.is_response_complete ()
+                            && (explicit_len || is_chunked_resp)
+                            && !peer_close;
+                        if (keep_alive_ok && !reused && pooled_stream == null) {
+                            pooled_stream = st_conn;
+                            pooled_key = conn_key;
+                        } else if (keep_alive_ok && reused && pooled_stream == null) {
+                            pooled_stream = st_conn;
+                            pooled_key = conn_key;
+                        } else {
+                            st_conn.close (cancellable);
+                        }
+                        break;
+                    } catch (IOError err) {
+                        try { st_conn.close (cancellable); } catch (IOError e2) {}
+                        if (reused && !got_any && attempt == 0) {
+                            continue;
+                        }
+                        throw new IOError.FAILED (err.message);
                     }
-                    st_conn.close (cancellable);
-                } catch (IOError err) {
-                    try { st_conn.close (cancellable); } catch (IOError e2) {}
-                    throw new IOError.FAILED (err.message);
                 }
 
                 msg.status_code = proto.get_status_code ();

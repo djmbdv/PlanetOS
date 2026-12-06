@@ -169,11 +169,70 @@ namespace PWeb {
                 var found = ((!) this.document).query_selector (sel);
                 return (found != null) ? JSValue.from_object (this.wrap_element ((!) found)) : JSValue.null_val ();
             });
+            Builtins.def_fn (ctx, doc_obj, "querySelectorAll", (c, tv, a) => {
+                var arr = JSObject.new_array (ctx.array_proto);
+                if (this.document == null) return JSValue.from_object (arr);
+                string sel = Builtins.arg_at (a, 0).to_js_string ();
+                var list = ((!) this.document).query_selector_all (sel);
+                for (int i = 0; i < list.length; i++) {
+                    arr.set_element (i, JSValue.from_object (this.wrap_element (list[i])));
+                }
+                return JSValue.from_object (arr);
+            });
+            Builtins.def_fn (ctx, doc_obj, "getElementsByTagName", (c, tv, a) => {
+                var arr = JSObject.new_array (ctx.array_proto);
+                if (this.document == null) return JSValue.from_object (arr);
+                string tag = DomNode.ascii_lower (Builtins.arg_at (a, 0).to_js_string ());
+                var list = new GenericArray<DomNode> ();
+                ((!) this.document).collect_by_tag (tag, list);
+                for (int i = 0; i < list.length; i++) {
+                    arr.set_element (i, JSValue.from_object (this.wrap_element (list[i])));
+                }
+                return JSValue.from_object (arr);
+            });
+            Builtins.def_fn (ctx, doc_obj, "getElementsByClassName", (c, tv, a) => {
+                var arr = JSObject.new_array (ctx.array_proto);
+                if (this.document == null) return JSValue.from_object (arr);
+                string cls = Builtins.arg_at (a, 0).to_js_string ().strip ();
+                var list = new GenericArray<DomNode> ();
+                ((!) this.document).collect_by_class (cls, list);
+                for (int i = 0; i < list.length; i++) {
+                    arr.set_element (i, JSValue.from_object (this.wrap_element (list[i])));
+                }
+                return JSValue.from_object (arr);
+            });
             Builtins.def_fn (ctx, doc_obj, "createElement", (c, tv, a) => {
                 string tag = Builtins.arg_at (a, 0).to_js_string ();
                 var el = new DomNode (NodeType.ELEMENT, tag);
                 return JSValue.from_object (this.wrap_element (el));
             });
+            Builtins.def_fn (ctx, doc_obj, "createTextNode", (c, tv, a) => {
+                string txt = Builtins.arg_at (a, 0).to_js_string ();
+                var tn = new DomNode (NodeType.TEXT);
+                tn.text_content = txt;
+                return JSValue.from_object (this.wrap_element (tn));
+            });
+
+            var body_get = JSObject.new_native_func ("get body", (c, tv, a) => {
+                if (this.document == null) return JSValue.null_val ();
+                var b = ((!) this.document).find_first_tag ("body");
+                return (b != null) ? JSValue.from_object (this.wrap_element ((!) b)) : JSValue.null_val ();
+            }, ctx.function_proto);
+            doc_obj.define_accessor (ctx.atoms.intern ("body"), body_get, null);
+
+            var head_get = JSObject.new_native_func ("get head", (c, tv, a) => {
+                if (this.document == null) return JSValue.null_val ();
+                var h = ((!) this.document).find_first_tag ("head");
+                return (h != null) ? JSValue.from_object (this.wrap_element ((!) h)) : JSValue.null_val ();
+            }, ctx.function_proto);
+            doc_obj.define_accessor (ctx.atoms.intern ("head"), head_get, null);
+
+            var de_get = JSObject.new_native_func ("get documentElement", (c, tv, a) => {
+                if (this.document == null) return JSValue.null_val ();
+                var h = ((!) this.document).find_first_tag ("html");
+                return (h != null) ? JSValue.from_object (this.wrap_element ((!) h)) : JSValue.null_val ();
+            }, ctx.function_proto);
+            doc_obj.define_accessor (ctx.atoms.intern ("documentElement"), de_get, null);
 
             var title_get = JSObject.new_native_func ("get title", (c, tv, a) => {
                 return JSValue.from_string (this.title);
@@ -191,6 +250,92 @@ namespace PWeb {
             loc_obj.set_own_property (ctx.atoms.intern ("href"), JSValue.from_string (current_url));
             win_obj.set_own_property (ctx.atoms.intern ("location"), JSValue.from_object (loc_obj));
             win_obj.set_own_property (ctx.atoms.intern ("window"), JSValue.from_object (win_obj));
+
+            var nav_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            nav_obj.set_own_property (ctx.atoms.intern ("userAgent"), JSValue.from_string ("PlanetOS-PWeb/1.0"));
+            win_obj.set_own_property (ctx.atoms.intern ("navigator"), JSValue.from_object (nav_obj));
+
+            var con_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            Builtins.def_fn (ctx, con_obj, "log", (c, tv, a) => {
+                var sb = new StringBuilder ();
+                for (int i = 0; i < a.length; i++) {
+                    if (i > 0) sb.append_c (' ');
+                    sb.append (a[i].to_js_string ());
+                }
+                this.append_debug (@"[js] $(sb.str)");
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, con_obj, "warn", (c, tv, a) => {
+                var sb = new StringBuilder ();
+                for (int i = 0; i < a.length; i++) {
+                    if (i > 0) sb.append_c (' ');
+                    sb.append (a[i].to_js_string ());
+                }
+                this.append_debug (@"[js:warn] $(sb.str)");
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, con_obj, "error", (c, tv, a) => {
+                var sb = new StringBuilder ();
+                for (int i = 0; i < a.length; i++) {
+                    if (i > 0) sb.append_c (' ');
+                    sb.append (a[i].to_js_string ());
+                }
+                this.append_debug (@"[js:err] $(sb.str)");
+                return JSValue.undefined ();
+            });
+            win_obj.set_own_property (ctx.atoms.intern ("console"), JSValue.from_object (con_obj));
+        }
+
+        private static string css_prop_from_camel (string js_name) {
+            var sb = new StringBuilder ();
+            for (int i = 0; i < js_name.length; i++) {
+                char c = js_name[i];
+                if (c >= 'A' && c <= 'Z') {
+                    sb.append_c ('-');
+                    sb.append_c ((char) (c + 32));
+                } else {
+                    sb.append_c (c);
+                }
+            }
+            return sb.str;
+        }
+
+        private static string set_inline_style_prop (string cur_style, string prop, string val) {
+            string p_low = DomNode.ascii_lower (prop.strip ());
+            var sb = new StringBuilder ();
+            string[] parts = cur_style.split (";");
+            for (int i = 0; i < parts.length; i++) {
+                string d = parts[i].strip ();
+                if (d.length == 0) continue;
+                int colon = d.index_of_char (':');
+                if (colon > 0) {
+                    string k = DomNode.ascii_lower (d.substring (0, colon).strip ());
+                    if (k == p_low) continue;
+                }
+                if (sb.len > 0) sb.append ("; ");
+                sb.append (d);
+            }
+            if (val.strip ().length > 0) {
+                if (sb.len > 0) sb.append ("; ");
+                sb.append (p_low);
+                sb.append (": ");
+                sb.append (val.strip ());
+            }
+            return sb.str;
+        }
+
+        private static string get_inline_style_prop (string cur_style, string prop) {
+            string p_low = DomNode.ascii_lower (prop.strip ());
+            string[] parts = cur_style.split (";");
+            for (int i = 0; i < parts.length; i++) {
+                string d = parts[i].strip ();
+                int colon = d.index_of_char (':');
+                if (colon > 0) {
+                    string k = DomNode.ascii_lower (d.substring (0, colon).strip ());
+                    if (k == p_low) return d.substring (colon + 1).strip ();
+                }
+            }
+            return "";
         }
 
         private JSObject wrap_element (DomNode node) {
@@ -211,6 +356,158 @@ namespace PWeb {
                 return JSValue.undefined ();
             }, ctx.function_proto);
             obj.define_accessor (ctx.atoms.intern ("textContent"), tc_get, tc_set);
+            obj.define_accessor (ctx.atoms.intern ("innerText"), tc_get, tc_set);
+
+            var ih_get = JSObject.new_native_func ("get innerHTML", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_string ("");
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                return JSValue.from_string (dn.inner_html ());
+            }, ctx.function_proto);
+            var ih_set = JSObject.new_native_func ("set innerHTML", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                dn.set_inner_html (Builtins.arg_at (a, 0).to_js_string ());
+                return JSValue.undefined ();
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("innerHTML"), ih_get, ih_set);
+
+            var id_get = JSObject.new_native_func ("get id", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_string ("");
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                string? v = dn.get_attr_exact ("id");
+                return JSValue.from_string ((v != null) ? (!) v : "");
+            }, ctx.function_proto);
+            var id_set = JSObject.new_native_func ("set id", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                dn.set_attribute ("id", Builtins.arg_at (a, 0).to_js_string ());
+                return JSValue.undefined ();
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("id"), id_get, id_set);
+
+            var cn_get = JSObject.new_native_func ("get className", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_string ("");
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                string? v = dn.get_attr_exact ("class");
+                return JSValue.from_string ((v != null) ? (!) v : "");
+            }, ctx.function_proto);
+            var cn_set = JSObject.new_native_func ("set className", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                dn.set_attribute ("class", Builtins.arg_at (a, 0).to_js_string ());
+                return JSValue.undefined ();
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("className"), cn_get, cn_set);
+
+            var val_get = JSObject.new_native_func ("get value", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_string ("");
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                string? v = dn.get_attr_exact ("value");
+                return JSValue.from_string ((v != null) ? (!) v : "");
+            }, ctx.function_proto);
+            var val_set = JSObject.new_native_func ("set value", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                dn.set_attribute ("value", Builtins.arg_at (a, 0).to_js_string ());
+                return JSValue.undefined ();
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("value"), val_get, val_set);
+
+            var ch_get = JSObject.new_native_func ("get children", (c, tv, a) => {
+                var arr = JSObject.new_array (ctx.array_proto);
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_object (arr);
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                int idx = 0;
+                for (int i = 0; i < dn.children.length; i++) {
+                    if (dn.children[i].node_type == NodeType.ELEMENT)
+                        arr.set_element (idx++, JSValue.from_object (this.wrap_element (dn.children[i])));
+                }
+                return JSValue.from_object (arr);
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("children"), ch_get, null);
+
+            var pn_get = JSObject.new_native_func ("get parentNode", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                return (dn.parent != null) ? JSValue.from_object (this.wrap_element ((!) dn.parent)) : JSValue.null_val ();
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("parentNode"), pn_get, null);
+            obj.define_accessor (ctx.atoms.intern ("parentElement"), pn_get, null);
+
+            var ns_get = JSObject.new_native_func ("get nextElementSibling", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                var sib = dn.next_element_sibling ();
+                return (sib != null) ? JSValue.from_object (this.wrap_element ((!) sib)) : JSValue.null_val ();
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("nextElementSibling"), ns_get, null);
+
+            var cl_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            cl_obj.native_data = node;
+            Builtins.def_fn (ctx, cl_obj, "add", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                for (int i = 0; i < a.length; i++) dn.add_class (a[i].to_js_string ());
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, cl_obj, "remove", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                for (int i = 0; i < a.length; i++) dn.remove_class (a[i].to_js_string ());
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, cl_obj, "contains", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_bool (false);
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                return JSValue.from_bool (dn.has_class (Builtins.arg_at (a, 0).to_js_string ()));
+            });
+            Builtins.def_fn (ctx, cl_obj, "toggle", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_bool (false);
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                return JSValue.from_bool (dn.toggle_class (Builtins.arg_at (a, 0).to_js_string ()));
+            });
+            obj.set_own_property (ctx.atoms.intern ("classList"), JSValue.from_object (cl_obj));
+
+            var st_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            st_obj.native_data = node;
+            Builtins.def_fn (ctx, st_obj, "setProperty", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                string prop = Builtins.arg_at (a, 0).to_js_string ();
+                string val = Builtins.arg_at (a, 1).to_js_string ();
+                string? cur = dn.get_attr_exact ("style");
+                dn.set_attribute ("style", WebView.set_inline_style_prop ((cur != null) ? (!) cur : "", prop, val));
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, st_obj, "getPropertyValue", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_string ("");
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                string? cur = dn.get_attr_exact ("style");
+                return JSValue.from_string (WebView.get_inline_style_prop ((cur != null) ? (!) cur : "", Builtins.arg_at (a, 0).to_js_string ()));
+            });
+            string[] style_props = {
+                "display", "visibility", "color", "backgroundColor", "background",
+                "fontSize", "width", "height", "margin", "padding", "border", "textAlign"
+            };
+            for (int si = 0; si < style_props.length; si++) {
+                string js_p = style_props[si];
+                string css_p = WebView.css_prop_from_camel (js_p);
+                var sg = JSObject.new_native_func ("get " + js_p, (c, tv, a) => {
+                    if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_string ("");
+                    var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                    string? cur = dn.get_attr_exact ("style");
+                    return JSValue.from_string (WebView.get_inline_style_prop ((cur != null) ? (!) cur : "", css_p));
+                }, ctx.function_proto);
+                var ss = JSObject.new_native_func ("set " + js_p, (c, tv, a) => {
+                    if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                    var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                    string? cur = dn.get_attr_exact ("style");
+                    dn.set_attribute ("style", WebView.set_inline_style_prop ((cur != null) ? (!) cur : "", css_p, Builtins.arg_at (a, 0).to_js_string ()));
+                    return JSValue.undefined ();
+                }, ctx.function_proto);
+                st_obj.define_accessor (ctx.atoms.intern (js_p), sg, ss);
+            }
+            obj.set_own_property (ctx.atoms.intern ("style"), JSValue.from_object (st_obj));
 
             Builtins.def_fn (ctx, obj, "getAttribute", (c, tv, a) => {
                 if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
@@ -224,6 +521,17 @@ namespace PWeb {
                 dn.set_attribute (Builtins.arg_at (a, 0).to_js_string (), Builtins.arg_at (a, 1).to_js_string ());
                 return JSValue.undefined ();
             });
+            Builtins.def_fn (ctx, obj, "hasAttribute", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_bool (false);
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                return JSValue.from_bool (dn.has_attribute (Builtins.arg_at (a, 0).to_js_string ()));
+            });
+            Builtins.def_fn (ctx, obj, "removeAttribute", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                dn.remove_attribute (Builtins.arg_at (a, 0).to_js_string ());
+                return JSValue.undefined ();
+            });
             Builtins.def_fn (ctx, obj, "appendChild", (c, tv, a) => {
                 if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
                 var ch_v = Builtins.arg_at (a, 0);
@@ -232,6 +540,37 @@ namespace PWeb {
                 var ch = (DomNode) ((!) ((!) ch_v.obj_val).native_data);
                 dn.append_child (ch);
                 return ch_v;
+            });
+            Builtins.def_fn (ctx, obj, "removeChild", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var ch_v = Builtins.arg_at (a, 0);
+                if (!ch_v.is_object () || ((!) ch_v.obj_val).native_data == null) return ch_v;
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                var ch = (DomNode) ((!) ((!) ch_v.obj_val).native_data);
+                dn.remove_child (ch);
+                return ch_v;
+            });
+            Builtins.def_fn (ctx, obj, "remove", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                if (dn.parent != null) ((!) dn.parent).remove_child (dn);
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, obj, "querySelector", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                var found = dn.query_selector (Builtins.arg_at (a, 0).to_js_string ());
+                return (found != null) ? JSValue.from_object (this.wrap_element ((!) found)) : JSValue.null_val ();
+            });
+            Builtins.def_fn (ctx, obj, "querySelectorAll", (c, tv, a) => {
+                var arr = JSObject.new_array (ctx.array_proto);
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_object (arr);
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                var list = dn.query_selector_all (Builtins.arg_at (a, 0).to_js_string ());
+                for (int i = 0; i < list.length; i++) {
+                    arr.set_element (i, JSValue.from_object (this.wrap_element (list[i])));
+                }
+                return JSValue.from_object (arr);
             });
             Builtins.def_fn (ctx, obj, "addEventListener", (c, tv, a) => {
                 if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();

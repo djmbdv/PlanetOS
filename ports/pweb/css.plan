@@ -50,6 +50,15 @@ namespace PWeb {
         public double min_height = -1.0;
         public string box_sizing = "content-box";
         public string overflow = "visible";
+        public bool visibility_hidden = false;
+        public double opacity = 1.0;
+        public string text_transform = "none";
+        public string position = "static";
+        public double pos_top = 0.0;
+        public bool has_top = false;
+        public double pos_left = 0.0;
+        public bool has_left = false;
+        public int z_index = 0;
 
         public string flex_direction = "row";
         public string justify_content = "flex-start";
@@ -106,6 +115,8 @@ namespace PWeb {
                 st.text_align = p.text_align;
                 st.font_family = p.font_family;
                 st.line_height = p.line_height;
+                st.visibility_hidden = p.visibility_hidden;
+                st.text_transform = p.text_transform;
             }
             return st;
         }
@@ -758,6 +769,37 @@ namespace PWeb {
                 string vl = DomNode.ascii_lower (v.strip ());
                 if (vl == "hidden" || vl == "clip") st.overflow = "hidden";
                 else if (vl == "visible") st.overflow = "visible";
+            } else if (p == "visibility") {
+                string vl = DomNode.ascii_lower (v.strip ());
+                if (vl == "hidden" || vl == "collapse") st.visibility_hidden = true;
+                else if (vl == "visible") st.visibility_hidden = false;
+            } else if (p == "opacity") {
+                double op = double.parse (v.strip ());
+                if (op < 0.0) op = 0.0;
+                if (op > 1.0) op = 1.0;
+                st.opacity = op;
+            } else if (p == "text-transform") {
+                string vl = DomNode.ascii_lower (v.strip ());
+                if (vl == "uppercase" || vl == "lowercase" || vl == "capitalize" || vl == "none") {
+                    st.text_transform = vl;
+                }
+            } else if (p == "position") {
+                string vl = DomNode.ascii_lower (v.strip ());
+                if (vl == "static" || vl == "relative" || vl == "absolute" || vl == "fixed") {
+                    st.position = vl;
+                }
+            } else if (p == "top") {
+                if (DomNode.ascii_lower (v.strip ()) != "auto") {
+                    st.pos_top = parse_px (v, 0.0, st.font_size);
+                    st.has_top = true;
+                }
+            } else if (p == "left") {
+                if (DomNode.ascii_lower (v.strip ()) != "auto") {
+                    st.pos_left = parse_px (v, 0.0, st.font_size);
+                    st.has_left = true;
+                }
+            } else if (p == "z-index") {
+                st.z_index = int.parse (v.strip ());
             } else if (p == "flex-direction") {
                 st.flex_direction = DomNode.ascii_lower (v.strip ());
             } else if (p == "justify-content") {
