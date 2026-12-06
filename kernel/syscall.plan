@@ -650,23 +650,42 @@ namespace Planet.Kernel {
     // (the entry is marked and nothing else was touched). Phase D enforces:
     // - data region separation: buffer must sit past header + descriptor table
     // - mapped/writable user-range check matching direction
-    // Reads `sectors` 512-byte sectors from VirtioBlk at `lba` into a user
-    // buffer `user_va` by bouncing through IO_SCRATCH (16 KiB), so DMA works
-    // even when `user_va` is backed by non-contiguous or >4 GiB frames.
+    private static bool blk_is_present () {
+        return VirtioBlk.is_present () || Nvme.is_present ()
+            || Ahci.is_present () || (Ata.as_block_dev () != null);
+    }
+
+    private static bool blk_read_dev (int lba, int dst, int sectors) {
+        if (VirtioBlk.is_present ())
+            return VirtioBlk.read (lba, dst, sectors);
+        if (Nvme.is_present ())
+            return Nvme.read_sectors ((uint64) lba, sectors, dst);
+        if (Ahci.is_present ())
+            return Ahci.read_sectors ((uint64) lba, sectors, dst);
+        var ata = Ata.as_block_dev ();
+        if (ata != null)
+            return ((!) ata).read_sectors ((uint64) lba, sectors, dst);
+        return false;
+    }
+
+    // Reads `sectors` 512-byte sectors from the active block device at `lba`
+    // into a user buffer `user_va` by bouncing through IO_SCRATCH (16 KiB), so
+    // DMA works even when `user_va` is backed by non-contiguous or >4 GiB frames.
     private static bool blk_read_user (int lba, int user_va, int sectors) {
         if (lba < 0 || sectors <= 0)
             return false;
+        spin_lock (KernelLayout.TICK + 0x34);
+        defer spin_unlock (KernelLayout.TICK + 0x34);
         int done = 0;
         while (done < sectors) {
             int chunk = sectors - done;
             if (chunk > 32)
                 chunk = 32; // 32 * 512 = 16 KiB == KernelLayout.IO_SCRATCH_SIZE
-            if (!VirtioBlk.read (lba + done, KernelLayout.IO_SCRATCH, chunk))
+            if (!blk_read_dev (lba + done, KernelLayout.IO_SCRATCH, chunk))
                 return false;
             int bytes = chunk * 512;
             int dst = user_va + done * 512;
-            for (int i = 0; i < bytes; i += 8)
-                mmio_write64 (dst + i, mmio_read64 (KernelLayout.IO_SCRATCH + i));
+            GLib.Memory.copy (dst, KernelLayout.IO_SCRATCH, (size_t) bytes);
             done = done + chunk;
         }
         return true;
@@ -1726,7 +1745,7 @@ namespace Planet.Kernel {
                     return fail (E_BAD_HANDLE);
                 if (a2 != 0 && a2 != 1 && a2 != 2)
                     return fail (E_INVAL);
-                if (a2 == 1 && !VirtioBlk.is_present ())
+                if (a2 == 1 && !blk_is_present ())
                     return fail (E_IO);
                 if (a2 == 2 && !Net.is_present ())
                     return fail (E_IO);
@@ -1804,9 +1823,16 @@ namespace Planet.Kernel {
                 ok ();
                 return a2 * 512;
             case 68: // SYS_BLK_STATS() -> late << 24 | wakes << 16 | capacity in MiB
-                return (VirtioBlk.irq_late () << 24)
-                    | ((VirtioBlk.irq_wakes () << 16) & 0xFF0000)
-                    | ((VirtioBlk.capacity_sectors () / 2048) & 0xFFFF);
+                if (VirtioBlk.is_present ()) {
+                    return (VirtioBlk.irq_late () << 24)
+                        | ((VirtioBlk.irq_wakes () << 16) & 0xFF0000)
+                        | ((VirtioBlk.capacity_sectors () / 2048) & 0xFFFF);
+                }
+                if (Nvme.is_present ())
+                    return (int) ((Nvme.capacity_sectors () / 2048) & 0xFFFF);
+                if (Ahci.is_present ())
+                    return (int) ((Ahci.capacity_sectors () / 2048) & 0xFFFF);
+                return (Ata.total_sectors () / 2048) & 0xFFFF;
             case 69: // SYS_NET_MAC(out_buf) -> 0 | -1
                 if (!Net.is_present ())
                     return fail (E_IO);
@@ -2197,6 +2223,7 @@ namespace Planet.Kernel {
 
     public sealed class Syscalls : Object {
         public static void init () {
+            mmio_write32 (KernelLayout.TICK + 0x34, 0);
             mmio_write64 (KernelLayout.COPY_VARS + 0, 0);
             mmio_write64 (KernelLayout.COPY_VARS + 8, 0);
             mmio_write64 (KernelLayout.COPY_VARS + 16, 0);
