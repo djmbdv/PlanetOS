@@ -122,6 +122,8 @@ namespace Planet.Kernel {
         public static bool mount () {
             var dev = Ata.as_block_dev ();
             if (dev == null)
+                dev = Nvme.as_block_dev ();
+            if (dev == null)
                 return false;
             return mount_dev ((!) dev);
         }

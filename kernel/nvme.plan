@@ -1,0 +1,398 @@
+// NVMe (NVM Express 1.4) PCIe storage controller driver for PlanetOS.
+// Discovers PCI class 01:08:02 via ECAM/PCI, maps BAR0 uncacheable via Vmm,
+// initializes Admin + I/O Submission/Completion queues in PMM frames,
+// identifies namespace 1, and exposes a 64-bit LBA BlockDev.
+
+namespace Planet.Kernel {
+
+    [AsmBody(@"
+        mov (%rdi), %eax
+        ret
+    ")]
+    private extern uint32 nvme_rd32 (uint64 addr);
+
+    [AsmBody(@"
+        mov %esi, (%rdi)
+        ret
+    ")]
+    private extern void nvme_wr32 (uint64 addr, uint32 val);
+
+    [AsmBody(@"
+        mov (%rdi), %rax
+        ret
+    ")]
+    private extern uint64 nvme_rd64 (uint64 addr);
+
+    [AsmBody(@"
+        mov %rsi, (%rdi)
+        ret
+    ")]
+    private extern void nvme_wr64 (uint64 addr, uint64 val);
+
+    [AsmBody(@"
+        .byte 0xf3, 0x90
+        ret
+    ")]
+    private extern void nvme_pause ();
+
+    public sealed class Nvme : Object {
+        // NVMe controller register offsets
+        private const uint64 REG_CAP  = 0x00;
+        private const uint64 REG_VS   = 0x08;
+        private const uint64 REG_CC   = 0x14;
+        private const uint64 REG_CSTS = 0x1C;
+        private const uint64 REG_AQA  = 0x24;
+        private const uint64 REG_ASQ  = 0x28;
+        private const uint64 REG_ACQ  = 0x30;
+
+        // Admin opcodes
+        private const uint32 ADM_DELETE_SQ = 0x00;
+        private const uint32 ADM_CREATE_SQ = 0x01;
+        private const uint32 ADM_DELETE_CQ = 0x04;
+        private const uint32 ADM_CREATE_CQ = 0x05;
+        private const uint32 ADM_IDENTIFY  = 0x06;
+
+        // NVM I/O opcodes
+        private const uint32 NVM_FLUSH = 0x00;
+        private const uint32 NVM_WRITE = 0x01;
+        private const uint32 NVM_READ  = 0x02;
+
+        private const int Q_DEPTH = 64;
+        private const int POLL_ITERS = 20000000;
+
+        private static bool nvme_present = false;
+        private static uint64 mmio_base = 0;
+        private static int dstrd_bytes = 4;
+        private static int q_depth = 64;
+
+        private static uint64 asq_pa = 0;
+        private static uint64 acq_pa = 0;
+        private static int asq_tail = 0;
+        private static int acq_head = 0;
+        private static uint32 acq_phase = 1;
+
+        private static uint64 io_sq_pa = 0;
+        private static uint64 io_cq_pa = 0;
+        private static int io_sq_tail = 0;
+        private static int io_cq_head = 0;
+        private static uint32 io_cq_phase = 1;
+
+        private static uint32 next_cid = 1;
+        private static uint64 ns_blocks = 0;
+        private static int ns_lba_bytes = 512;
+        private static uint64 total_sectors_512 = 0;
+        private static int io_bounce_pa = 0;
+        private static NvmeBlockDev? nvme_blk_dev;
+
+        [AlwaysInline]
+        private static void ring_sq_doorbell (int qid, int tail) {
+            uint64 off = (uint64) 0x1000 + (uint64) (qid * 2) * (uint64) dstrd_bytes;
+            nvme_wr32 (mmio_base + off, (uint32) tail);
+        }
+
+        [AlwaysInline]
+        private static void ring_cq_doorbell (int qid, int head) {
+            uint64 off = (uint64) 0x1000 + (uint64) (qid * 2 + 1) * (uint64) dstrd_bytes;
+            nvme_wr32 (mmio_base + off, (uint32) head);
+        }
+
+        private static bool wait_csts_rdy (uint32 want) {
+            for (int i = 0; i < POLL_ITERS; i++) {
+                uint32 csts = nvme_rd32 (mmio_base + REG_CSTS);
+                if ((csts & 2u) != 0)
+                    return false; // CSTS.CFS (Controller Fatal Status)
+                if ((csts & 1u) == want)
+                    return true;
+                nvme_pause ();
+            }
+            return false;
+        }
+
+        private static void write_sqe (uint64 sq_pa, int idx,
+                                       uint32 cdw0, uint32 nsid,
+                                       uint64 prp1, uint64 prp2,
+                                       uint32 cdw10, uint32 cdw11, uint32 cdw12) {
+            uint64 entry = sq_pa + (uint64) (idx * 64);
+            GLib.Memory.set ((int) entry, 0, 64);
+            nvme_wr32 (entry + 0, cdw0);
+            nvme_wr32 (entry + 4, nsid);
+            nvme_wr64 (entry + 24, prp1);
+            nvme_wr64 (entry + 32, prp2);
+            nvme_wr32 (entry + 40, cdw10);
+            nvme_wr32 (entry + 44, cdw11);
+            nvme_wr32 (entry + 48, cdw12);
+        }
+
+        private static bool submit_cmd (uint64 sq_pa, uint64 cq_pa, int qid,
+                                        ref int sq_tail, ref int cq_head, ref uint32 cq_phase,
+                                        uint32 opcode, uint32 nsid,
+                                        uint64 prp1, uint64 prp2,
+                                        uint32 cdw10, uint32 cdw11, uint32 cdw12) {
+            uint32 cid = next_cid;
+            next_cid = (next_cid + 1u) & 0xFFFFu;
+            if (next_cid == 0)
+                next_cid = 1;
+            uint32 cdw0 = (opcode & 0xFFu) | (cid << 16);
+
+            write_sqe (sq_pa, sq_tail, cdw0, nsid, prp1, prp2, cdw10, cdw11, cdw12);
+            sq_tail = (sq_tail + 1) % q_depth;
+            ring_sq_doorbell (qid, sq_tail);
+
+            uint64 cqe = cq_pa + (uint64) (cq_head * 16);
+            bool done = false;
+            uint32 dw3 = 0;
+            for (int i = 0; i < POLL_ITERS; i++) {
+                dw3 = nvme_rd32 (cqe + 12);
+                if (((dw3 >> 16) & 1u) == cq_phase) {
+                    done = true;
+                    break;
+                }
+                nvme_pause ();
+            }
+            if (!done)
+                return false;
+
+            uint32 status = (dw3 >> 17) & 0x7FFFu;
+            cq_head = cq_head + 1;
+            if (cq_head >= q_depth) {
+                cq_head = 0;
+                cq_phase = cq_phase ^ 1u;
+            }
+            ring_cq_doorbell (qid, cq_head);
+            return status == 0;
+        }
+
+        private static bool submit_admin (uint32 opcode, uint32 nsid,
+                                          uint64 prp1, uint64 prp2,
+                                          uint32 cdw10, uint32 cdw11, uint32 cdw12) {
+            return submit_cmd (asq_pa, acq_pa, 0,
+                               ref asq_tail, ref acq_head, ref acq_phase,
+                               opcode, nsid, prp1, prp2, cdw10, cdw11, cdw12);
+        }
+
+        public static bool init () {
+            if (nvme_present)
+                return true;
+            int idx = Pci.find_by_class (0x01, 0x08, 0x02);
+            if (idx < 0)
+                return false;
+
+            Pci.enable_bus_master (idx);
+            uint64 bar0 = Pci.read_bar64 (idx, 0);
+            if (bar0 == 0)
+                return false;
+
+            uint64 va = Vmm.map_mmio_region (bar0, 0x4000);
+            if (va == 0)
+                return false;
+            mmio_base = va;
+
+            uint64 cap = nvme_rd64 (mmio_base + REG_CAP);
+            int mqes = (int) (cap & (uint64) 0xFFFF) + 1;
+            int dstrd = (int) ((cap >> 32) & (uint64) 0x0F);
+            dstrd_bytes = 4 << dstrd;
+            q_depth = (mqes < Q_DEPTH) ? mqes : Q_DEPTH;
+            if (q_depth < 2)
+                return false;
+
+            // Reset controller (CC.EN = 0) and wait for CSTS.RDY = 0
+            nvme_wr32 (mmio_base + REG_CC, 0u);
+            if (!wait_csts_rdy (0u))
+                return false;
+
+            int asq_f = Pmm.alloc_frame ();
+            int acq_f = Pmm.alloc_frame ();
+            int id_buf = Pmm.alloc_frame ();
+            int iosq_f = Pmm.alloc_frame ();
+            int iocq_f = Pmm.alloc_frame ();
+            io_bounce_pa = Pmm.alloc_frame ();
+            if (asq_f == 0 || acq_f == 0 || id_buf == 0 || iosq_f == 0 || iocq_f == 0 || io_bounce_pa == 0)
+                return false;
+            defer Pmm.free_frame (id_buf);
+
+            asq_pa = (uint64) asq_f;
+            acq_pa = (uint64) acq_f;
+            io_sq_pa = (uint64) iosq_f;
+            io_cq_pa = (uint64) iocq_f;
+            asq_tail = 0;
+            acq_head = 0;
+            acq_phase = 1u;
+            io_sq_tail = 0;
+            io_cq_head = 0;
+            io_cq_phase = 1u;
+
+            uint32 aqa = (uint32) (((q_depth - 1) << 16) | (q_depth - 1));
+            nvme_wr32 (mmio_base + REG_AQA, aqa);
+            nvme_wr64 (mmio_base + REG_ASQ, asq_pa);
+            nvme_wr64 (mmio_base + REG_ACQ, acq_pa);
+
+            // CC: EN=1, CSS=0 (NVM), MPS=0 (4 KiB), IOSQES=6 (64B), IOCQES=4 (16B)
+            uint32 cc = 1u | (6u << 16) | (4u << 20);
+            nvme_wr32 (mmio_base + REG_CC, cc);
+            if (!wait_csts_rdy (1u))
+                return false;
+
+            // Identify Controller (CNS = 1)
+            if (!submit_admin (ADM_IDENTIFY, 0u, (uint64) id_buf, 0u, 1u, 0u, 0u))
+                return false;
+
+            // Identify Namespace 1 (CNS = 0)
+            GLib.Memory.set (id_buf, 0, 4096);
+            if (!submit_admin (ADM_IDENTIFY, 1u, (uint64) id_buf, 0u, 0u, 0u, 0u))
+                return false;
+
+            ns_blocks = nvme_rd64 ((uint64) id_buf + 0);
+            uint32 flbas = nvme_rd32 ((uint64) id_buf + 24) >> 16;
+            int lba_idx = (int) (flbas & 0x0Fu);
+            uint32 lbaf = nvme_rd32 ((uint64) id_buf + 128 + (uint64) (lba_idx * 4));
+            int lbads = (int) ((lbaf >> 16) & 0xFFu);
+            ns_lba_bytes = (lbads >= 9 && lbads <= 12) ? (1 << lbads) : 512;
+            total_sectors_512 = ns_blocks * (uint64) (ns_lba_bytes / 512);
+
+            // Create I/O Completion Queue 1 (PC = 1)
+            uint32 cq_cdw10 = 1u | ((uint32) (q_depth - 1) << 16);
+            if (!submit_admin (ADM_CREATE_CQ, 0u, io_cq_pa, 0u, cq_cdw10, 1u, 0u))
+                return false;
+
+            // Create I/O Submission Queue 1 (PC = 1, CQID = 1)
+            uint32 sq_cdw10 = 1u | ((uint32) (q_depth - 1) << 16);
+            uint32 sq_cdw11 = 1u | (1u << 16);
+            if (!submit_admin (ADM_CREATE_SQ, 0u, io_sq_pa, 0u, sq_cdw10, sq_cdw11, 0u))
+                return false;
+
+            nvme_present = true;
+            nvme_blk_dev = new NvmeBlockDev (total_sectors_512);
+            return true;
+        }
+
+        public static bool is_present () { return nvme_present; }
+        public static uint64 capacity_sectors () { return total_sectors_512; }
+        public static int lba_bytes () { return ns_lba_bytes; }
+        public static BlockDev? as_block_dev () { return nvme_blk_dev; }
+
+        private static bool io_rw_lba (bool is_write, uint64 lba, int nblocks, int buf_addr) {
+            if (!nvme_present || io_bounce_pa == 0 || nblocks <= 0)
+                return false;
+            int max_per_page = 4096 / ns_lba_bytes;
+            int done = 0;
+            while (done < nblocks) {
+                int chunk = nblocks - done;
+                if (chunk > max_per_page)
+                    chunk = max_per_page;
+                int bytes = chunk * ns_lba_bytes;
+                if (is_write)
+                    GLib.Memory.copy (io_bounce_pa, buf_addr + done * ns_lba_bytes, (size_t) bytes);
+
+                uint64 cur_lba = lba + (uint64) done;
+                uint32 cdw10 = (uint32) (cur_lba & (uint64) 0xFFFFFFFF);
+                uint32 cdw11 = (uint32) ((cur_lba >> 32) & (uint64) 0xFFFFFFFF);
+                uint32 cdw12 = (uint32) (chunk - 1);
+                uint32 op = is_write ? NVM_WRITE : NVM_READ;
+
+                if (!submit_cmd (io_sq_pa, io_cq_pa, 1,
+                                 ref io_sq_tail, ref io_cq_head, ref io_cq_phase,
+                                 op, 1u, (uint64) io_bounce_pa, 0u, cdw10, cdw11, cdw12))
+                    return false;
+
+                if (!is_write)
+                    GLib.Memory.copy (buf_addr + done * ns_lba_bytes, io_bounce_pa, (size_t) bytes);
+                done = done + chunk;
+            }
+            return true;
+        }
+
+        public static bool read_sectors (uint64 lba512, int count, int buf_addr) {
+            if (!nvme_present || count <= 0 || buf_addr == 0)
+                return false;
+            if (lba512 + (uint64) count > total_sectors_512)
+                return false;
+            if (ns_lba_bytes == 512)
+                return io_rw_lba (false, lba512, count, buf_addr);
+
+            // 4 KiB native namespace: read aligned 4 KiB blocks into bounce and slice 512B sectors
+            int secs_per_lba = ns_lba_bytes / 512;
+            int done = 0;
+            while (done < count) {
+                uint64 cur_s = lba512 + (uint64) done;
+                uint64 nlba = cur_s / (uint64) secs_per_lba;
+                int sec_off = (int) (cur_s % (uint64) secs_per_lba);
+                if (!submit_cmd (io_sq_pa, io_cq_pa, 1,
+                                 ref io_sq_tail, ref io_cq_head, ref io_cq_phase,
+                                 NVM_READ, 1u, (uint64) io_bounce_pa, 0u,
+                                 (uint32) (nlba & (uint64) 0xFFFFFFFF),
+                                 (uint32) ((nlba >> 32) & (uint64) 0xFFFFFFFF), 0u))
+                    return false;
+                int take = secs_per_lba - sec_off;
+                if (take > count - done)
+                    take = count - done;
+                GLib.Memory.copy (buf_addr + done * 512, io_bounce_pa + sec_off * 512, (size_t) (take * 512));
+                done = done + take;
+            }
+            return true;
+        }
+
+        public static bool write_sectors (uint64 lba512, int count, int buf_addr) {
+            if (!nvme_present || count <= 0 || buf_addr == 0)
+                return false;
+            if (lba512 + (uint64) count > total_sectors_512)
+                return false;
+            if (ns_lba_bytes == 512)
+                return io_rw_lba (true, lba512, count, buf_addr);
+
+            int secs_per_lba = ns_lba_bytes / 512;
+            int done = 0;
+            while (done < count) {
+                uint64 cur_s = lba512 + (uint64) done;
+                uint64 nlba = cur_s / (uint64) secs_per_lba;
+                int sec_off = (int) (cur_s % (uint64) secs_per_lba);
+                int take = secs_per_lba - sec_off;
+                if (take > count - done)
+                    take = count - done;
+                if (sec_off > 0 || take < secs_per_lba) {
+                    if (!submit_cmd (io_sq_pa, io_cq_pa, 1,
+                                     ref io_sq_tail, ref io_cq_head, ref io_cq_phase,
+                                     NVM_READ, 1u, (uint64) io_bounce_pa, 0u,
+                                     (uint32) (nlba & (uint64) 0xFFFFFFFF),
+                                     (uint32) ((nlba >> 32) & (uint64) 0xFFFFFFFF), 0u))
+                        return false;
+                }
+                GLib.Memory.copy (io_bounce_pa + sec_off * 512, buf_addr + done * 512, (size_t) (take * 512));
+                if (!submit_cmd (io_sq_pa, io_cq_pa, 1,
+                                 ref io_sq_tail, ref io_cq_head, ref io_cq_phase,
+                                 NVM_WRITE, 1u, (uint64) io_bounce_pa, 0u,
+                                 (uint32) (nlba & (uint64) 0xFFFFFFFF),
+                                 (uint32) ((nlba >> 32) & (uint64) 0xFFFFFFFF), 0u))
+                    return false;
+                done = done + take;
+            }
+            return true;
+        }
+
+        public static bool flush () {
+            if (!nvme_present)
+                return true;
+            return submit_cmd (io_sq_pa, io_cq_pa, 1,
+                               ref io_sq_tail, ref io_cq_head, ref io_cq_phase,
+                               NVM_FLUSH, 1u, 0u, 0u, 0u, 0u, 0u);
+        }
+    }
+
+    public sealed class NvmeBlockDev : BlockDev {
+        public NvmeBlockDev (uint64 sectors) {
+            this.sector_count = sectors;
+            this.dev_id = "nvme0n1";
+        }
+
+        public override bool read_sectors (uint64 lba, int count, int buf_addr) {
+            return Nvme.read_sectors (lba, count, buf_addr);
+        }
+
+        public override bool write_sectors (uint64 lba, int count, int buf_addr) {
+            return Nvme.write_sectors (lba, count, buf_addr);
+        }
+
+        public override bool flush () {
+            return Nvme.flush ();
+        }
+    }
+}

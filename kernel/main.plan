@@ -144,6 +144,10 @@ int main () {
     if (ata_ok)
         print (@"ata:sectors=$(Ata.total_sectors ()) lba48=$(Ata.has_lba48 () ? 1 : 0)\n");
 
+    bool nvme_ok = Nvme.init ();
+    if (nvme_ok && Nvme.is_present ())
+        print (@"nvme:sectors=$(Nvme.capacity_sectors ()) lba=$(Nvme.lba_bytes ())\n");
+
     // C2: the virtio-blk path is the IRQ-driven one; ATA stays as the fallback
     // for images that do not expose the device.
     bool blk_ok = VirtioBlk.init ();

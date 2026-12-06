@@ -597,6 +597,7 @@ if (-not $NoBuild) {
         (Join-Path $KernelDir 'mouse.plan'),
         (Join-Path $KernelDir 'blockdev.plan'),
         (Join-Path $KernelDir 'ata.plan'),
+        (Join-Path $KernelDir 'nvme.plan'),
         (Join-Path $KernelDir 'xfs.plan'),
         (Join-Path $KernelDir 'vfs.plan'),
         (Join-Path $KernelDir 'syscall.plan'),
