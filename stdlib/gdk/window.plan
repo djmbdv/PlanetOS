@@ -489,10 +489,10 @@ namespace Gdk {
             if (planes < 2)
                 return false
             int seq = Unsafe.peek32 (comp_shm + SharedSurface.OFF_SEQ)
-            if (seq > 0) {
+            if (seq > 1) {
                 int ack_addr = comp_shm + SharedSurface.OFF_FB_ACK
                 int guard = 0
-                while (Unsafe.peek32 (ack_addr) < seq) {
+                while (Unsafe.peek32 (ack_addr) < seq - 1) {
                     if (guard++ >= 50)
                         break
                     Sys.wait_addr_at (ack_addr, Unsafe.peek32 (ack_addr), 16)
