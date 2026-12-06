@@ -242,12 +242,15 @@ namespace PWeb {
             relayout ();
         }
 
+        private const int MAX_IMG_DIM = 4096;
+        private const int64 MAX_IMG_PIXELS = 16777216;
+
         /**
          * Returns resolved URLs for all external <link rel="stylesheet"> tags.
          */
         public GenericArray<string> collect_stylesheet_urls () {
             var urls = new GenericArray<string> ();
-            if (document == null || !base_href.has_prefix ("http")) return urls;
+            if (document == null || base_href.has_prefix ("about:")) return urls;
             var links = new GenericArray<DomNode> ();
             ((!) document).collect_by_tag ("link", links);
             for (int i = 0; i < links.length; i++) {
@@ -281,7 +284,7 @@ namespace PWeb {
             ((!) document).collect_by_tag ("script", scripts);
             for (int i = 0; i < scripts.length; i++) {
                 string? src_attr = scripts[i].get_attribute ("src");
-                if (src_attr != null && ((!) src_attr).length > 0 && base_href.has_prefix ("http")) {
+                if (src_attr != null && ((!) src_attr).strip ().length > 0 && !base_href.has_prefix ("about:")) {
                     urls.add (resolve_url (base_href, ((!) src_attr).strip ()));
                 } else {
                     urls.add ("");
@@ -313,15 +316,11 @@ namespace PWeb {
                     }
                 }
                 if (tasks.length == 1) {
-                try {
-                    var sess = new Soup.Session ();
-                    var msg = new Soup.Message ("GET", tasks[0].url);
-                    var body = sess.send_and_read (msg);
-                    if (msg.status_code >= 200 && msg.status_code < 400 && body.get_size () > 0) {
-                        tasks[0].text_data = TextCodec.decode (body.get_data (), "utf-8");
-                    }
-                } catch (IOError e) {}
-            } else if (tasks.length > 1) {
+                    try {
+                        var data = fetch_bytes! (session, tasks[0].url);
+                        tasks[0].text_data = TextCodec.decode (data, "utf-8");
+                    } catch {}
+                } else if (tasks.length > 1) {
                     fetch_texts_parallel (tasks);
                 }
                 for (int i = 0; i < scripts.length; i++) {
@@ -386,6 +385,48 @@ namespace PWeb {
             relayout ();
         }
 
+        private static uint8[] fetch_bytes! (Soup.Session sess, string url) {
+            try {
+                var msg = new Soup.Message ("GET", url);
+                var body = sess.send_and_read (msg);
+                if (msg.status_code < 200 || msg.status_code >= 400) throws -2;
+                if (body.get_size () == 0) throws -3;
+                return body.get_data ();
+            } catch (IOError e) {
+                throws -1;
+            }
+        }
+
+        private static void run_fetch_tasks (GenericArray<FetchTask> tasks, Soup.Session? single_sess = null) {
+            if (tasks.length == 0) return;
+            if (tasks.length == 1) {
+                try {
+                    var sess = (single_sess != null) ? (!) single_sess : new Soup.Session ();
+                    var data = fetch_bytes! (sess, tasks[0].url);
+                    tasks[0].text_data = TextCodec.decode (data, "utf-8");
+                } catch {}
+                return;
+            }
+            int workers = (tasks.length < 4) ? tasks.length : 4;
+            var threads = new GenericArray<Thread> ();
+            for (int w = 0; w < workers; w++) {
+                int wid = w;
+                var t = new Thread ("pweb_fetch", () => {
+                    var wsess = new Soup.Session ();
+                    for (int idx = wid; idx < tasks.length; idx += workers) {
+                        try {
+                            var data = WebView.fetch_bytes! (wsess, tasks[idx].url);
+                            tasks[idx].text_data = TextCodec.decode (data, "utf-8");
+                        } catch {}
+                    }
+                });
+                threads.add (t);
+            }
+            for (int w = 0; w < threads.length; w++) {
+                threads[w].join ();
+            }
+        }
+
         /**
          * Fetches a list of URLs in parallel (up to 4 worker threads).
          * Empty string entries are skipped and yield null in the output array.
@@ -401,38 +442,7 @@ namespace PWeb {
                     tasks.add (new FetchTask (urls[i]));
                 }
             }
-            if (tasks.length == 1) {
-                try {
-                    var sess = new Soup.Session ();
-                    var msg = new Soup.Message ("GET", tasks[0].url);
-                    var body = sess.send_and_read (msg);
-                    if (msg.status_code >= 200 && msg.status_code < 400 && body.get_size () > 0) {
-                        tasks[0].text_data = TextCodec.decode (body.get_data (), "utf-8");
-                    }
-                } catch (IOError e) {}
-            } else if (tasks.length > 1) {
-                int workers = (tasks.length < 4) ? tasks.length : 4;
-                var threads = new GenericArray<Thread> ();
-                for (int w = 0; w < workers; w++) {
-                    int wid = w;
-                    var t = new Thread ("pweb_fetch", () => {
-                        var wsess = new Soup.Session ();
-                        for (int idx = wid; idx < tasks.length; idx += workers) {
-                            try {
-                                var msg = new Soup.Message ("GET", tasks[idx].url);
-                                var body = wsess.send_and_read (msg);
-                                if (msg.status_code >= 200 && msg.status_code < 400 && body.get_size () > 0) {
-                                    tasks[idx].text_data = TextCodec.decode (body.get_data (), "utf-8");
-                                }
-                            } catch (IOError e) {}
-                        }
-                    });
-                    threads.add (t);
-                }
-                for (int w = 0; w < threads.length; w++) {
-                    threads[w].join ();
-                }
-            }
+            run_fetch_tasks (tasks);
             for (int i = 0; i < urls.length; i++) {
                 int tidx = idx_map[i];
                 if (tidx >= 0 && tasks[tidx].text_data != null) {
@@ -445,38 +455,7 @@ namespace PWeb {
         }
 
         private void fetch_texts_parallel (GenericArray<FetchTask> tasks) {
-            if (tasks.length == 0) return;
-            if (tasks.length == 1) {
-                try {
-                    var msg = new Soup.Message ("GET", tasks[0].url);
-                    var body = session.send_and_read (msg);
-                    if (msg.status_code >= 200 && msg.status_code < 400 && body.get_size () > 0) {
-                        tasks[0].text_data = TextCodec.decode (body.get_data (), "utf-8");
-                    }
-                } catch (IOError e) {}
-                return;
-            }
-            int workers = (tasks.length < 4) ? tasks.length : 4;
-            var threads = new GenericArray<Thread> ();
-            for (int w = 0; w < workers; w++) {
-                int wid = w;
-                var t = new Thread ("pweb_fetch", () => {
-                    var wsess = new Soup.Session ();
-                    for (int idx = wid; idx < tasks.length; idx += workers) {
-                        try {
-                            var msg = new Soup.Message ("GET", tasks[idx].url);
-                            var body = wsess.send_and_read (msg);
-                            if (msg.status_code >= 200 && msg.status_code < 400 && body.get_size () > 0) {
-                                tasks[idx].text_data = TextCodec.decode (body.get_data (), "utf-8");
-                            }
-                        } catch (IOError e) {}
-                    }
-                });
-                threads.add (t);
-            }
-            for (int w = 0; w < threads.length; w++) {
-                threads[w].join ();
-            }
+            run_fetch_tasks (tasks, session);
         }
 
         private static void decode_image_into_task (uint8[] data, string hint_url, FetchTask task) {
@@ -503,11 +482,33 @@ namespace PWeb {
             }
         }
 
+        private static (bool, string, bool, string) parse_data_uri (string s) {
+            if (!s.has_prefix ("data:")) return (false, "", false, "");
+            int comma = s.index_of_char (',');
+            if (comma < 0) return (false, "", false, "");
+            string meta = DomNode.ascii_lower (s.substring (5, comma - 5));
+            bool is_b64 = meta.has_suffix (";base64");
+            string mime = is_b64 ? meta.substring (0, meta.length - 7) : meta;
+            int semi = mime.index_of_char (';');
+            if (semi >= 0) mime = mime.substring (0, semi);
+            return (true, mime, is_b64, s.substring (comma + 1));
+        }
+
+        private static ImageSurface create_surface_from_argb! (int[] argb, int w, int h) {
+            if (w <= 0 || h <= 0 || w > MAX_IMG_DIM || h > MAX_IMG_DIM) throws -1;
+            if ((int64) w * (int64) h > MAX_IMG_PIXELS) throws -2;
+            var surf = new ImageSurface (Format.ARGB32, w, h);
+            errdefer surf.destroy ();
+            if (!surf.is_valid () || surf.buf_addr == 0) throws -3;
+            StbImage.copy_argb_to_buf (argb, surf.buf_addr, w * h);
+            return surf;
+        }
+
         private ImageSurface? materialize_task_surface (FetchTask task) {
             if (task.img_surface != null) return task.img_surface;
             if (task.svg_text != null) {
+                defer task.svg_text = null;
                 var s = SvgRenderer.render_to_surface ((!) task.svg_text);
-                task.svg_text = null;
                 if (s != null) {
                     owned_images.add ((!) s);
                     task.img_surface = s;
@@ -515,17 +516,14 @@ namespace PWeb {
                 }
                 return null;
             }
-            if (task.argb_data != null && task.img_w > 0 && task.img_h > 0) {
-                var surf = new ImageSurface (Format.ARGB32, task.img_w, task.img_h);
-                if (surf.is_valid () && surf.buf_addr != 0) {
-                    StbImage.copy_argb_to_buf ((!) task.argb_data, surf.buf_addr, task.img_w * task.img_h);
-                    task.argb_data = null;
+            if (task.argb_data != null) {
+                defer task.argb_data = null;
+                try {
+                    var surf = create_surface_from_argb! ((!) task.argb_data, task.img_w, task.img_h);
                     owned_images.add (surf);
                     task.img_surface = surf;
                     return surf;
-                }
-                surf.destroy ();
-                task.argb_data = null;
+                } catch {}
             }
             return null;
         }
@@ -549,20 +547,24 @@ namespace PWeb {
                 string s = ((!) src).strip ();
                 if (s.length == 0) continue;
 
-                if (s.has_prefix ("data:image/svg+xml")) {
-                    int comma = s.index_of_char (',');
-                    if (comma >= 0) {
-                        string svg_raw = s.substring (comma + 1);
+                var (is_data, mime, is_b64, payload) = parse_data_uri (s);
+                if (is_data) {
+                    if (mime == "image/svg+xml") {
+                        string svg_raw = is_b64 ? TextCodec.decode (Base64.decode (payload), "utf-8") : payload;
                         var svg_surf = SvgRenderer.render_to_surface (svg_raw);
                         if (svg_surf != null) {
                             owned_images.add ((!) svg_surf);
                             node.img_surface = svg_surf;
                         }
+                    } else if (is_b64) {
+                        var tmp = new FetchTask (s);
+                        decode_image_into_task (Base64.decode (payload), "data:" + mime, tmp);
+                        node.img_surface = materialize_task_surface (tmp);
                     }
                     continue;
                 }
 
-                string url = base_href.has_prefix ("http") ? resolve_url (base_href, s) : s;
+                string url = base_href.has_prefix ("about:") ? s : resolve_url (base_href, s);
                 var cached = img_cache.get (url);
                 if (cached != null) {
                     node.img_surface = cached;
@@ -593,12 +595,10 @@ namespace PWeb {
             if (u.has_prefix ("http://") || u.has_prefix ("https://")) {
                 try {
                     var wsess = (sess != null) ? (!) sess : new Soup.Session ();
-                    var imsg = new Soup.Message ("GET", u);
-                    var ibody = wsess.send_and_read (imsg);
-                    if (imsg.status_code >= 200 && imsg.status_code < 400 && ibody.get_size () > 0) {
-                        decode_image_into_task (ibody.get_data (), u, task);
-                    }
-                } catch (IOError e) {}
+                    var data = fetch_bytes! (wsess, u);
+                    if (batch.cancelled) return;
+                    decode_image_into_task (data, u, task);
+                } catch {}
             } else {
                 uint8[] fdata;
                 if (FileUtils.get_data (u, out fdata)) {
@@ -778,9 +778,14 @@ namespace PWeb {
         }
 
         public static string resolve_url (string base_url, string rel) {
-            if (rel.has_prefix ("http://") || rel.has_prefix ("https://")) return rel;
+            if (rel.has_prefix ("http://") || rel.has_prefix ("https://") || rel.has_prefix ("data:")) return rel;
             int sc = base_url.index_of ("://");
-            if (sc < 0) return rel;
+            if (sc < 0) {
+                if (rel.has_prefix ("/")) return rel;
+                string r = rel.has_prefix ("./") ? rel.substring (2) : rel;
+                int last_sl = base_url.last_index_of_char ('/');
+                return (last_sl >= 0) ? (base_url.substring (0, last_sl + 1) + r) : r;
+            }
             if (rel.has_prefix ("//")) return base_url.substring (0, sc) + ":" + rel;
             int sl = base_url.index_of_char ('/', sc + 3);
             string origin = (sl >= 0) ? base_url.substring (0, sl) : base_url;

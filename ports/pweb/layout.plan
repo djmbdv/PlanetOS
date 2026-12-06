@@ -633,9 +633,7 @@ namespace PWeb {
             return cur_y;
         }
 
-        private static void layout_img_box (DomNode img, CssStyle cst, LayoutBox parent_box,
-                                            double content_x, double content_w,
-                                            ref double inline_x, ref double cur_y, ref double line_h) {
+        private static (double, double) measure_img_size (DomNode img, CssStyle cst, double content_w) {
             double nat_w = (img.img_surface != null) ? (double) ((!) img.img_surface).width : 32.0;
             double nat_h = (img.img_surface != null) ? (double) ((!) img.img_surface).height : 24.0;
             if (nat_w <= 0.0) nat_w = 32.0;
@@ -665,6 +663,13 @@ namespace PWeb {
                 iw = content_w;
                 ih = ih * sc;
             }
+            return (iw, ih);
+        }
+
+        private static void layout_img_box (DomNode img, CssStyle cst, LayoutBox parent_box,
+                                            double content_x, double content_w,
+                                            ref double inline_x, ref double cur_y, ref double line_h) {
+            var (iw, ih) = measure_img_size (img, cst, content_w);
             if (inline_x + iw > content_x + content_w && inline_x > content_x) {
                 cur_y += line_h;
                 inline_x = content_x;
