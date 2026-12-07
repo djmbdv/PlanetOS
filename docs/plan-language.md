@@ -301,7 +301,46 @@ In `.plan` files, trailing `;` may be omitted at the end of a line (`expect_semi
 
 ---
 
-## 5. `c2plan` Integration (C -> Plan)
+## 5. Hashed Strings (`hstring`)
+
+`hstring` (and nullable `hstring?`) is a first-class immutable string type in Plan designed for **O(1) inequality checks** and **O(1) hash-table lookups** on x86-64-v3 (`SSE4.2` + `SSE2`), without penalizing plain `string` allocations.
+
+### Memory Layout (16-Byte Header)
+`hstring` shares the same 16-byte header size and ARC/allocator metadata as `string`, splitting the 8-byte metadata slot at `+8` into two 32-bit fields:
+
+| Offset | Size | Field | Notes |
+|---|---|---|---|
+| `+0` | 4B | `refcount` | `0` for static `.rodata` literals, `>= 1` on heap |
+| `+4` | 4B | `alloc_meta` | ARC/GC `elem_ref \| size_class \| magic` |
+| `+8` | 4B | `len` (`uint32`) | UTF-8 byte count (zero-extended on `.length`) |
+| `+12` | 4B | `hash` (`uint32`) | Castagnoli CRC32C (`0x82F63B78`, init `0`) |
+| `+16` | N+1 | `data` | UTF-8 bytes + trailing `0x00` |
+
+### Compile-Time Literal Hashing & O(1) Comparison
+- **Literal assignment (`hstring h = "example"`):** `planc` precomputes CRC32C at compile time and emits the `hstring` in `.rodata` (`emitter.add_hstring`), incurring **zero runtime hashing cost**.
+- **Literal comparison (`h == "string"` / `switch (h)`):** `planc` packs `(len | hash << 32)` into a 64-bit immediate and performs a single 64-bit `cmp` against `[h + 8]` (`emit_hstr_tag_check`), rejecting mismatches in **O(1)** before verifying bytes with SSE2 (`16B/iter`) + qword (`8B/iter`).
+- **`.hash` & `.length`:** `h.hash` reads `[h + 12]` in 1 instruction; `h.length` reads `[h + 8]` (32-bit zero-extended).
+
+### `string` Interop, Concatenation & `HashTable<hstring, V>`
+- **Implicit conversion & casts:** `hstring` converts seamlessly to/from `string` in assignments, returns, function arguments, `(hstring) s`, `(string) h`, and `h == s` comparisons (`__planc_hstr_from_str`, `__planc_str_from_hstr`, `__planc_hstr_eq_str`).
+- **Concatenation (`h1 + h2`, `h + "lit"`):** `__planc_hstr_concat` copies both operands, seeds `edx` with `h1.hash`, and extends the CRC32C over `h2`'s bytes via hardware `crc32q`/`crc32b` without re-reading `h1`.
+- **Hash tables (`stdlib/glib/hashtable.vala`):** Use `new HashTable<hstring, V> (hstr_hash, hstr_equal)` for O(1) `hstr_hash` (`(uint) s.hash`) and 64-bit tag fast-path equality.
+- **`plan2vala` Stage-0 support:** `tools/plan2vala` lowers `hstring` / `hstring?` / `hstring[]` to `string` / `string?` / `string[]` and `h.hash` to `GLib.str_hash (h)` for `valac` compatibility.
+
+```plan
+hstring tag = "background-color"
+if (tag == "background-color") { ... }   // O(1) 64-bit (len+hash) tag check
+hstring hover = tag + "-hover"           // extends CRC32C over "-hover"
+uint32 h = hover.hash                    // 1-instruction read at [hover + 12]
+string plain = (string) hover            // converts back to 64-bit-len string
+
+var attrs = new HashTable<hstring, string> (hstr_hash, hstr_equal)
+attrs.insert ("href", "https://planetos.dev")
+```
+
+---
+
+## 6. `c2plan` Integration (C -> Plan)
 
 The `tools/c2plan` C-to-Plan translator emits Plan code by default (`.plan` output, `[Wrap]` on translated functions, `loop`/`loop (n)`/`inverse_foreach` optimizations, and optional semicolons), and supports `--vala` for legacy `.vala` compatibility output:
 ```sh
@@ -311,7 +350,7 @@ planc --target=windows -O2 output.plan -o output.exe
 
 ---
 
-## 6. Summary of Targets
+## 7. Summary of Targets
 
 | Target Flag | Output Format | Runtime / Imports |
 |---|---|---|
