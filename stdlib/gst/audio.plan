@@ -342,9 +342,13 @@ namespace Gst {
         public Pad src_pad;
         private Caps in_caps = new Caps ("audio/x-raw", "S16LE", 48000, 2, 16);
         private bool has_prev = false;
-        private int16 prev_l = 0;
-        private int16 prev_r = 0;
-        private uint64 phase_q16 = 0;
+        private int16 prev_l0 = 0;
+        private int16 prev_l1 = 0;
+        private int16 prev_l2 = 0;
+        private int16 prev_r0 = 0;
+        private int16 prev_r1 = 0;
+        private int16 prev_r2 = 0;
+        private uint64 phase_q24 = 0;
         private uint8[] out_tmp = new uint8[8192];
 
         public AudioConvert (string name = "audioconvert") {
@@ -359,10 +363,27 @@ namespace Gst {
             if (ev.event_type == EventType.CAPS && ev.caps != null) {
                 in_caps = (!) ev.caps;
                 has_prev = false;
-                phase_q16 = 0;
+                phase_q24 = 0;
                 return src_pad.push_event (Event.new_caps (src_pad.caps));
             }
             return base.handle_sink_event (pad, ev);
+        }
+
+        private static int16 catmull_rom (int16 y0, int16 y1, int16 y2, int16 y3, float t) {
+            float f0 = (float) y0;
+            float f1 = (float) y1;
+            float f2 = (float) y2;
+            float f3 = (float) y3;
+            float a0 = -0.5f * f0 + 1.5f * f1 - 1.5f * f2 + 0.5f * f3;
+            float a1 = f0 - 2.5f * f1 + 2.0f * f2 - 0.5f * f3;
+            float a2 = -0.5f * f0 + 0.5f * f2;
+            float val = ((a0 * t + a1) * t + a2) * t + f1;
+            if (val >= 32766.5f) return 32767;
+            if (val <= -32767.5f) return -32768;
+            int16 s = (int16) val;
+            if (val > 0.0f) s += (int16) ((val - (float) s >= 0.5f) ? 1 : 0);
+            else s -= (int16) (((float) s - val >= 0.5f) ? 1 : 0);
+            return s;
         }
 
         public override FlowReturn chain (Pad pad, Buffer buf) {
@@ -377,48 +398,78 @@ namespace Gst {
             if (in_frames <= 0)
                 return FlowReturn.OK;
 
-            int max_out = (int) ((((int64) in_frames * 48000L) / (int64) in_rate) + 2);
+            int max_out = (int) ((((int64) in_frames * 48000L) / (int64) in_rate) + 4);
             if (max_out * 4 > out_tmp.length)
                 out_tmp = new uint8[max_out * 4];
             var src = buf.data;
-            uint64 step_q16 = ((uint64) in_rate << 16) / 48000UL;
-            uint64 limit_q16 = (uint64) in_frames << 16;
+            uint64 step_q24 = ((uint64) in_rate << 24) / 48000UL;
+            uint64 limit_q24 = (uint64) in_frames << 24;
+            const float INV_Q24 = 1.0f / 16777216.0f;
 
             int of = 0;
-            if (bps == 2 && ch == 2) {
-                int16 f0_l = (int16) ((uint16) src[0] | ((uint16) src[1] << 8));
-                int16 f0_r = (int16) ((uint16) src[2] | ((uint16) src[3] << 8));
+            if (bps == 2 && ch == 2 && in_frames >= 3) {
                 if (!has_prev) {
-                    prev_l = f0_l;
-                    prev_r = f0_r;
+                    prev_l0 = (int16) ((uint16) src[0] | ((uint16) src[1] << 8));
+                    prev_r0 = (int16) ((uint16) src[2] | ((uint16) src[3] << 8));
+                    prev_l1 = prev_l0;
+                    prev_r1 = prev_r0;
+                    prev_l2 = prev_l0;
+                    prev_r2 = prev_r0;
+                    phase_q24 = 2UL << 24;
                     has_prev = true;
                 }
-                while (phase_q16 < limit_q16 && of < max_out) {
-                    int idx = (int) (phase_q16 >> 16);
-                    int frac = (int) (phase_q16 & 0xFFFFUL);
-                    int16 l0 = prev_l;
-                    int16 r0 = prev_r;
-                    if (idx > 0) {
-                        int p0 = (idx - 1) * 4;
-                        l0 = (int16) ((uint16) src[p0] | ((uint16) src[p0 + 1] << 8));
-                        r0 = (int16) ((uint16) src[p0 + 2] | ((uint16) src[p0 + 3] << 8));
+                while (phase_q24 < limit_q24 && of < max_out) {
+                    int idx = (int) (phase_q24 >> 24);
+                    float t = (float) (phase_q24 & 0xFFFFFFUL) * INV_Q24;
+                    int16 l0, l1, l2, l3, r0, r1, r2, r3;
+                    if (idx == 0) {
+                        l0 = prev_l0; l1 = prev_l1; l2 = prev_l2;
+                        r0 = prev_r0; r1 = prev_r1; r2 = prev_r2;
+                        l3 = (int16) ((uint16) src[0] | ((uint16) src[1] << 8));
+                        r3 = (int16) ((uint16) src[2] | ((uint16) src[3] << 8));
+                    } else if (idx == 1) {
+                        l0 = prev_l1; l1 = prev_l2;
+                        r0 = prev_r1; r1 = prev_r2;
+                        l2 = (int16) ((uint16) src[0] | ((uint16) src[1] << 8));
+                        r2 = (int16) ((uint16) src[2] | ((uint16) src[3] << 8));
+                        l3 = (int16) ((uint16) src[4] | ((uint16) src[5] << 8));
+                        r3 = (int16) ((uint16) src[6] | ((uint16) src[7] << 8));
+                    } else if (idx == 2) {
+                        l0 = prev_l2; r0 = prev_r2;
+                        l1 = (int16) ((uint16) src[0] | ((uint16) src[1] << 8));
+                        r1 = (int16) ((uint16) src[2] | ((uint16) src[3] << 8));
+                        l2 = (int16) ((uint16) src[4] | ((uint16) src[5] << 8));
+                        r2 = (int16) ((uint16) src[6] | ((uint16) src[7] << 8));
+                        l3 = (int16) ((uint16) src[8] | ((uint16) src[9] << 8));
+                        r3 = (int16) ((uint16) src[10] | ((uint16) src[11] << 8));
+                    } else {
+                        int p = (idx - 3) * 4;
+                        l0 = (int16) ((uint16) src[p + 0] | ((uint16) src[p + 1] << 8));
+                        r0 = (int16) ((uint16) src[p + 2] | ((uint16) src[p + 3] << 8));
+                        l1 = (int16) ((uint16) src[p + 4] | ((uint16) src[p + 5] << 8));
+                        r1 = (int16) ((uint16) src[p + 6] | ((uint16) src[p + 7] << 8));
+                        l2 = (int16) ((uint16) src[p + 8] | ((uint16) src[p + 9] << 8));
+                        r2 = (int16) ((uint16) src[p + 10] | ((uint16) src[p + 11] << 8));
+                        l3 = (int16) ((uint16) src[p + 12] | ((uint16) src[p + 13] << 8));
+                        r3 = (int16) ((uint16) src[p + 14] | ((uint16) src[p + 15] << 8));
                     }
-                    int p1 = idx * 4;
-                    int16 l1 = (int16) ((uint16) src[p1] | ((uint16) src[p1 + 1] << 8));
-                    int16 r1 = (int16) ((uint16) src[p1 + 2] | ((uint16) src[p1 + 3] << 8));
-                    int16 l = (int16) ((int) l0 + ((((int) l1 - (int) l0) * frac) >> 16));
-                    int16 r = (int16) ((int) r0 + ((((int) r1 - (int) r0) * frac) >> 16));
+                    int16 l = catmull_rom (l0, l1, l2, l3, t);
+                    int16 r = catmull_rom (r0, r1, r2, r3, t);
                     int doff = of * 4;
                     out_tmp[doff + 0] = (uint8) (l & 0xFF);
                     out_tmp[doff + 1] = (uint8) ((l >> 8) & 0xFF);
                     out_tmp[doff + 2] = (uint8) (r & 0xFF);
                     out_tmp[doff + 3] = (uint8) ((r >> 8) & 0xFF);
                     of++;
-                    phase_q16 += step_q16;
+                    phase_q24 += step_q24;
                 }
-                int plast = (in_frames - 1) * 4;
-                prev_l = (int16) ((uint16) src[plast] | ((uint16) src[plast + 1] << 8));
-                prev_r = (int16) ((uint16) src[plast + 2] | ((uint16) src[plast + 3] << 8));
+                int pl = (in_frames - 3) * 4;
+                prev_l0 = (int16) ((uint16) src[pl + 0] | ((uint16) src[pl + 1] << 8));
+                prev_r0 = (int16) ((uint16) src[pl + 2] | ((uint16) src[pl + 3] << 8));
+                prev_l1 = (int16) ((uint16) src[pl + 4] | ((uint16) src[pl + 5] << 8));
+                prev_r1 = (int16) ((uint16) src[pl + 6] | ((uint16) src[pl + 7] << 8));
+                prev_l2 = (int16) ((uint16) src[pl + 8] | ((uint16) src[pl + 9] << 8));
+                prev_r2 = (int16) ((uint16) src[pl + 10] | ((uint16) src[pl + 11] << 8));
             } else {
                 int16 first_l = (bps == 1)
                     ? (int16) (((int) src[0] - 128) << 8)
@@ -427,15 +478,15 @@ namespace Gst {
                     ? ((bps == 1) ? (int16) (((int) src[1] - 128) << 8) : (int16) ((uint16) src[2] | ((uint16) src[3] << 8)))
                     : first_l;
                 if (!has_prev) {
-                    prev_l = first_l;
-                    prev_r = first_r;
+                    prev_l2 = first_l;
+                    prev_r2 = first_r;
                     has_prev = true;
                 }
-                while (phase_q16 < limit_q16 && of < max_out) {
-                    int idx = (int) (phase_q16 >> 16);
-                    int frac = (int) (phase_q16 & 0xFFFFUL);
-                    int16 l0 = prev_l;
-                    int16 r0 = prev_r;
+                while (phase_q24 < limit_q24 && of < max_out) {
+                    int idx = (int) (phase_q24 >> 24);
+                    int frac = (int) ((phase_q24 >> 8) & 0xFFFFUL);
+                    int16 l0 = prev_l2;
+                    int16 r0 = prev_r2;
                     if (idx > 0) {
                         int p0 = (idx - 1) * frame_bytes;
                         if (bps == 1) {
@@ -464,18 +515,18 @@ namespace Gst {
                     out_tmp[doff + 2] = (uint8) (r & 0xFF);
                     out_tmp[doff + 3] = (uint8) ((r >> 8) & 0xFF);
                     of++;
-                    phase_q16 += step_q16;
+                    phase_q24 += step_q24;
                 }
                 int plast = (in_frames - 1) * frame_bytes;
                 if (bps == 1) {
-                    prev_l = (int16) (((int) src[plast] - 128) << 8);
-                    prev_r = (ch >= 2) ? (int16) (((int) src[plast + 1] - 128) << 8) : prev_l;
+                    prev_l2 = (int16) (((int) src[plast] - 128) << 8);
+                    prev_r2 = (ch >= 2) ? (int16) (((int) src[plast + 1] - 128) << 8) : prev_l2;
                 } else {
-                    prev_l = (int16) ((uint16) src[plast] | ((uint16) src[plast + 1] << 8));
-                    prev_r = (ch >= 2) ? (int16) ((uint16) src[plast + 2] | ((uint16) src[plast + 3] << 8)) : prev_l;
+                    prev_l2 = (int16) ((uint16) src[plast] | ((uint16) src[plast + 1] << 8));
+                    prev_r2 = (ch >= 2) ? (int16) ((uint16) src[plast + 2] | ((uint16) src[plast + 3] << 8)) : prev_l2;
                 }
             }
-            phase_q16 -= limit_q16;
+            phase_q24 -= limit_q24;
             if (of <= 0)
                 return FlowReturn.OK;
             return src_pad.push (Buffer.new_wrapped_copy (out_tmp, 0, of * 4));
@@ -520,10 +571,10 @@ namespace Gst {
             var out_b = new Buffer.allocate (n);
             var src = buf.data;
             var dst = out_b.data;
-            int gain_q12 = mute ? 0 : (int) (volume * 4096.0);
+            int gain_q16 = mute ? 0 : (int) (volume * 65536.0 + 0.5);
             for (int i = 0; i < n; i += 2) {
                 int16 s = (int16) ((uint16) src[i] | ((uint16) src[i + 1] << 8));
-                int scaled = ((int) s * gain_q12) >> 12;
+                int scaled = ((int) s * gain_q16 + 32768) >> 16;
                 if (scaled > 32767) scaled = 32767;
                 if (scaled < -32768) scaled = -32768;
                 dst[i] = (uint8) (scaled & 0xFF);
@@ -581,15 +632,16 @@ namespace Gst {
             while (off < len) {
                 if (!active)
                     return FlowReturn.FLUSHING;
+                int rem = len - off;
+                int to_send = (rem > 65536) ? 65536 : rem;
                 int w = 0;
                 if (off == 0) {
-                    w = Sys.audio_write (buf.data, len);
+                    w = Sys.audio_write (buf.data, to_send);
                 } else {
-                    int rem = len - off;
-                    if (rem > tail_buf.length)
-                        tail_buf = new uint8[rem];
-                    Memory.copy (Sys.byte_arr_addr (tail_buf), Sys.byte_arr_addr (buf.data) + off, (size_t) rem);
-                    w = Sys.audio_write (tail_buf, rem);
+                    if (to_send > tail_buf.length)
+                        tail_buf = new uint8[to_send];
+                    Memory.copy (Sys.byte_arr_addr (tail_buf), Sys.byte_arr_addr (buf.data) + off, (size_t) to_send);
+                    w = Sys.audio_write (tail_buf, to_send);
                 }
                 if (w < 0)
                     return FlowReturn.ERROR;

@@ -660,7 +660,7 @@ namespace Gst {
                 int ist = (((hdr[3] & 0x10) != 0) && ch != 0) ? 1 : 0;
                 int sfc = ((int) gr.scalefac_compress) >> ist;
                 int k = ist * 12;
-                while (sfc >= 0) {
+                while (sfc >= 0 && k + 3 < 24) {
                     int modprod = 1;
                     for (int i = 3; i >= 0; i--) {
                         int m = (int) SCF_MOD[k + i];
@@ -722,7 +722,10 @@ namespace Gst {
             int off_dst = 0;
 
             uint8[] bs_buf = (!) bs.buf;
+            int bs_max = bs_buf.length;
             int off_bs = bs.base_byte + (bs.pos >> 3);
+            if (off_bs + 4 > bs_max)
+                return;
             uint32 bs_cache = (((((((uint32) bs_buf[off_bs + 0] * 256u) + (uint32) bs_buf[off_bs + 1]) * 256u) + (uint32) bs_buf[off_bs + 2]) * 256u) + (uint32) bs_buf[off_bs + 3]) << (uint32) (bs.pos & 7);
             int bs_sh = (bs.pos & 7) - 8;
             off_bs += 4;
@@ -756,7 +759,7 @@ namespace Gst {
                                     lsb += (int) (bs_cache >> (uint32) (32 - linbits));
                                     bs_cache <<= (uint32) linbits;
                                     bs_sh += linbits;
-                                    while (bs_sh >= 0) {
+                                    while (bs_sh >= 0 && off_bs < bs_max) {
                                         bs_cache |= ((uint32) bs_buf[off_bs++]) << (uint32) bs_sh;
                                         bs_sh -= 8;
                                     }
@@ -771,11 +774,11 @@ namespace Gst {
                                 off_dst++;
                                 leaf >>= 4;
                             }
-                            while (bs_sh >= 0) {
+                            while (bs_sh >= 0 && off_bs < bs_max) {
                                 bs_cache |= ((uint32) bs_buf[off_bs++]) << (uint32) bs_sh;
                                 bs_sh -= 8;
                             }
-                        } while (--pairs != 0);
+                        } while (--pairs != 0 && off_dst + 1 < 576);
                         big_val_cnt -= np;
                     } while (big_val_cnt > 0 && --sfb_cnt >= 0);
                 } else {
@@ -804,18 +807,18 @@ namespace Gst {
                                 off_dst++;
                                 leaf >>= 4;
                             }
-                            while (bs_sh >= 0) {
+                            while (bs_sh >= 0 && off_bs < bs_max) {
                                 bs_cache |= ((uint32) bs_buf[off_bs++]) << (uint32) bs_sh;
                                 bs_sh -= 8;
                             }
-                        } while (--pairs != 0);
+                        } while (--pairs != 0 && off_dst + 1 < 576);
                         big_val_cnt -= np;
                     } while (big_val_cnt > 0 && --sfb_cnt >= 0);
                 }
             }
 
             uint8[] cb_count1 = (gr_info.count1_table != 0) ? HUFF_TAB33 : HUFF_TAB32;
-            for (np = 1 - big_val_cnt; ; off_dst += 4) {
+            for (np = 1 - big_val_cnt; off_dst + 3 < 576; off_dst += 4) {
                 int leaf = (int) cb_count1[(int) (bs_cache >> 28)];
                 if ((leaf & 8) == 0)
                     leaf = (int) cb_count1[(int) ((uint32) (leaf >> 3) + ((bs_cache << 4) >> (uint32) (32 - (leaf & 3))))];
@@ -855,7 +858,7 @@ namespace Gst {
                     bs_cache <<= 1;
                     bs_sh += 1;
                 }
-                while (bs_sh >= 0) {
+                while (bs_sh >= 0 && off_bs < bs_max) {
                     bs_cache |= ((uint32) bs_buf[off_bs++]) << (uint32) bs_sh;
                     bs_sh -= 8;
                 }
@@ -1132,6 +1135,8 @@ namespace Gst {
             var s = scratch;
             int frame_bytes = (bs.limit - bs.pos) / 8;
             int bytes_have = (reserv > main_data_begin) ? main_data_begin : reserv;
+            if (frame_bytes < 0 || bytes_have < 0 || bytes_have + frame_bytes + 4 > s.maindata.length)
+                return 0;
             if (bytes_have > 0)
                 Memory.copy (Sys.byte_arr_addr (s.maindata), Sys.byte_arr_addr (reserv_buf) + (reserv - bytes_have), (size_t) bytes_have);
             if (frame_bytes > 0)

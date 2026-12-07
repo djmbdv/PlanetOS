@@ -98,6 +98,8 @@ namespace Gst {
             }
 
             compact_acc (pos);
+            if (!flush && pos == 0 && acc_len > 8192)
+                compact_acc (acc_len - 2048);
             return last_fr;
         }
 

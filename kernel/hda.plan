@@ -645,7 +645,7 @@ namespace Planet.Kernel {
             }
             total_written += (uint64) to_write;
 
-            if (!stream_running && (total_written - total_played) >= 8192UL) {
+            if (!stream_running && (total_written - total_played) >= 4096UL) {
                 // Stream 1 (bits 23:20 = 1), RUN (bit 1 = 1)
                 sd_wr32 (SD_CTL, (1u << 20) | 0x02u);
                 stream_running = true;
