@@ -119,9 +119,13 @@ namespace PJS {
         public static bool rec_persist = false;
 
         // Property storage indexed by atom ID via GLib.HashTable + insertion order list
-        private HashTable<int, JSPropertySlot?> props;
-        private int[] prop_order;
-        public JSPropertySlot[] prop_slots;
+        // Property storage indexed by atom ID. Allocated lazily: a fresh object
+        // (the vast majority) pays nothing until its first property. The flat
+        // arrays serve lookups up to 8 props; a HashTable is built only when an
+        // object grows past that, so simple objects never allocate one.
+        private HashTable<int, JSPropertySlot?>? props = null;
+        private int[]? prop_order = null;
+        public JSPropertySlot[]? prop_slots = null;
         private int prop_count = 0;
         private int prop_cap = 0;
         public int shape_id = 1;
@@ -200,10 +204,6 @@ namespace PJS {
             this.class_id = class_id;
             this.proto = proto;
             this.obj_id = next_obj_id++;
-            this.props = new HashTable<int, JSPropertySlot?> (int_hash, int_equal);
-            this.prop_cap = 8;
-            this.prop_order = new int[prop_cap];
-            this.prop_slots = new JSPropertySlot[prop_cap];
             this.shape_id = 1;
             if (JSObject.rec != null) {
                 if (JSObject.rec_persist) JSObject.rec.track_persist (this);
@@ -236,13 +236,16 @@ namespace PJS {
 
         [NoAlloc]
         public JSPropertySlot? get_own_slot (int atom) {
-            if (prop_count <= 8) {
-                for (int i = 0; i < prop_count; i++) {
-                    if (prop_order[i] == atom) return prop_slots[i];
-                }
+            if (props != null)
+                return ((!) props).lookup (atom);
+            if (prop_order == null)
                 return null;
+            var po = (!) prop_order;
+            var ps = (!) prop_slots;
+            for (int i = 0; i < prop_count; i++) {
+                if (po[i] == atom) return ps[i];
             }
-            return props.lookup (atom);
+            return null;
         }
 
         [NoAlloc]
@@ -282,13 +285,20 @@ namespace PJS {
                 slot.val = val;
                 return;
             }
+            if (prop_order == null) {
+                prop_cap = 4;
+                prop_order = new int[prop_cap];
+                prop_slots = new JSPropertySlot[prop_cap];
+            }
             if (prop_count >= prop_cap) {
                 int new_cap = prop_cap * 2;
                 var next = new int[new_cap];
                 var next_slots = new JSPropertySlot[new_cap];
+                var old_o = (!) prop_order;
+                var old_s = (!) prop_slots;
                 for (int i = 0; i < prop_count; i++) {
-                    next[i] = prop_order[i];
-                    next_slots[i] = prop_slots[i];
+                    next[i] = old_o[i];
+                    next_slots[i] = old_s[i];
                 }
                 prop_order = next;
                 prop_slots = next_slots;
@@ -297,10 +307,22 @@ namespace PJS {
             int idx = prop_count;
             var nslot = new JSPropertySlot (atom, val, flags);
             nslot.slot_idx = idx;
-            prop_order[idx] = atom;
-            prop_slots[idx] = nslot;
+            var po = (!) prop_order;
+            var ps = (!) prop_slots;
+            po[idx] = atom;
+            ps[idx] = nslot;
             prop_count++;
-            props.insert (atom, nslot);
+            if (props != null) {
+                ((!) props).insert (atom, nslot);
+            } else if (prop_count > 32) {
+                // Past the linear-scan fast path: build the index once. The
+                // threshold is high enough that most builtin objects (whose
+                // prototypes have many methods) still avoid a HashTable, which
+                // cuts per-realm HashTable churn significantly.
+                var ph = new HashTable<int, JSPropertySlot?> (int_hash, int_equal);
+                for (int i = 0; i < prop_count; i++) ph.insert (po[i], ps[i]);
+                props = ph;
+            }
             shape_id = transition_shape (shape_id, atom);
         }
 
@@ -308,13 +330,15 @@ namespace PJS {
             var slot = get_own_slot (atom);
             if (slot == null) return true;
             if ((((!) slot).flags & (int) JSPropFlags.CONFIGURABLE) == 0) return false;
-            props.remove (atom);
+            if (props != null) ((!) props).remove (atom);
+            var po = (!) prop_order;
+            var ps = (!) prop_slots;
             for (int i = 0; i < prop_count; i++) {
-                if (prop_order[i] == atom) {
+                if (po[i] == atom) {
                     for (int j = i + 1; j < prop_count; j++) {
-                        prop_order[j - 1] = prop_order[j];
-                        prop_slots[j - 1] = prop_slots[j];
-                        prop_slots[j - 1].slot_idx = j - 1;
+                        po[j - 1] = po[j];
+                        ps[j - 1] = ps[j];
+                        ps[j - 1].slot_idx = j - 1;
                     }
                     prop_count--;
                     break;
@@ -396,10 +420,12 @@ namespace PJS {
         }
 
         public int[] own_enumerable_atoms () {
+            if (prop_count == 0) return new int[0];
+            var po = (!) prop_order;
             var res = new int[prop_count];
             int n = 0;
             for (int i = 0; i < prop_count; i++) {
-                int atom = prop_order[i];
+                int atom = po[i];
                 var slot = get_own_slot (atom);
                 if (slot != null && (((!) slot).flags & (int) JSPropFlags.ENUMERABLE) != 0) {
                     res[n++] = atom;
@@ -419,27 +445,45 @@ namespace PJS {
         }
 
         public GenericArray<int> own_atoms () {
-            return props.get_keys ();
+            var res = new GenericArray<int> ();
+            if (prop_order != null) {
+                var po = (!) prop_order;
+                for (int i = 0; i < prop_count; i++) res.add (po[i]);
+            }
+            return res;
         }
 
         public void remove_own_prop (int atom) {
-            if (props.remove (atom)) {
-                for (int i = 0; i < prop_count; i++) {
-                    if (prop_order[i] == atom) {
-                        for (int j = i; j + 1 < prop_count; j++) {
-                            prop_order[j] = prop_order[j + 1];
-                        }
-                        break;
-                    }
-                }
-                if (prop_count > 0) prop_count--;
+            if (prop_order == null) return;
+            bool found = false;
+            if (props != null) {
+                if (((!) props).remove (atom)) found = true;
             }
+            var po = (!) prop_order;
+            var ps = (!) prop_slots;
+            for (int i = 0; i < prop_count; i++) {
+                if (po[i] == atom) {
+                    found = true;
+                    for (int j = i; j + 1 < prop_count; j++) {
+                        po[j] = po[j + 1];
+                        ps[j] = ps[j + 1];
+                    }
+                    break;
+                }
+            }
+            if (found && prop_count > 0) prop_count--;
         }
 
         public void clear_refs () {
             proto = null;
-            props.remove_all ();
+            if (props != null) ((!) props).remove_all ();
+            // props and prop_slots both hold a ref to every slot; remove_all()
+            // drops the hash's ref, dropping the arrays releases the other,
+            // freeing the slots (and the getter/setter objects they pin).
+            prop_slots = null;
+            prop_order = null;
             prop_count = 0;
+            prop_cap = 0;
             elements = null;
             elem_count = 0;
             native_fn = null;
@@ -448,6 +492,7 @@ namespace PJS {
             map_table = null;
             map_keys = null;
             map_raw_keys = null;
+            buf_data = null;
             promise_thens = null;
             promise_catches = null;
             promise_targets = null;
@@ -541,7 +586,7 @@ namespace PJS {
             job_queue = new GenericArray<JSJobItem> ();
             timers = new GenericArray<JSTimerItem> ();
             call_stack = new GenericArray<string> ();
-            vm_stack = new JSValue[16384];
+            vm_stack = new JSValue[1024];
             vm_sp = 0;
             module_sources = new HashTable<string, string> (str_hash, str_equal);
             module_cache = new HashTable<string, JSObject?> (str_hash, str_equal);
@@ -712,7 +757,8 @@ namespace PJS {
             job_queue = new GenericArray<JSJobItem> ();
             timers = new GenericArray<JSTimerItem> ();
             call_stack = new GenericArray<string> ();
-            vm_stack = new JSValue[16384];
+            // Keep the frame stack: the VM grows it on demand, so reuse the
+            // buffer across navigations instead of reallocating it each load.
             vm_sp = 0;
         }
 
@@ -768,6 +814,11 @@ namespace PJS {
             timer_runner = null;
             module_loader = null;
             current_exception = JSValue.undefined ();
+            // Release the large buffers too so a torn-down engine returns its
+            // memory even if only the object shell is collected later.
+            vm_stack = new JSValue[0];
+            vm_sp = 0;
+            argv = new string[0];
         }
     }
 }

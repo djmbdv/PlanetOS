@@ -73,9 +73,21 @@ namespace PJS {
     public sealed class JSValuePool : Object {
         public static JSObject[]? objs;
         public static int n_objs;
+        // Shared tombstone placed in freed object slots so the pool drops its
+        // strong ref (freeing the object) without a nullable element array.
+        public static JSObject? tomb;
+        // Per-handle owner (a realm/engine id) plus a free list, so one engine can
+        // reclaim exactly its own handles on dispose without touching a sibling
+        // engine's live handles. Owner -1 marks a permanent slot (never freed).
+        public static int[]? obj_owner;
+        public static int[]? obj_free;
+        public static int n_obj_free = 0;
 
         public static string[]? strs;
         public static int n_strs;
+        public static int[]? str_owner;
+        public static int[]? str_free;
+        public static int n_str_free = 0;
 
         public static JSRope[]? ropes;
         public static int n_ropes;
@@ -86,23 +98,84 @@ namespace PJS {
         public static string[]? sym_descs;
         public static int n_syms;
 
+        // Owner stamped on every handle allocated while an engine is executing.
+        public static int current_owner = 0;
+        // Monotonic id source: each realm and each page load takes a fresh id so
+        // release_object_owner/release_string_owner can free exactly that band.
+        public static int next_owner_id = 1;
+
+        private static JSObject get_tomb () {
+            if (tomb == null) {
+                var prev = JSObject.rec;
+                JSObject.rec = null;
+                tomb = new JSObject (JSClassId.OBJECT, null);
+                JSObject.rec = prev;
+            }
+            return (!) tomb;
+        }
+
         public static int alloc_obj (JSObject o) {
             if (o.pool_id >= 0) return o.pool_id;
             if (objs == null) {
-                objs = new JSObject?[256];
+                objs = new JSObject[256];
+                obj_owner = new int[256];
+                obj_free = new int[256];
                 n_objs = 0;
+                n_obj_free = 0;
             }
-            var arr = (!) objs;
-            if (n_objs >= arr.length) {
-                var na = new JSObject[arr.length * 2];
-                for (int i = 0; i < n_objs; i++) na[i] = arr[i];
-                objs = na;
-                arr = na;
+            int id;
+            if (n_obj_free > 0) {
+                id = ((!) obj_free)[--n_obj_free];
+            } else {
+                var arr = (!) objs;
+                if (n_objs >= arr.length) {
+                    int nc = arr.length * 2;
+                    var na = new JSObject[nc];
+                    for (int i = 0; i < n_objs; i++) na[i] = arr[i];
+                    objs = na;
+                    var no = new int[nc];
+                    var ow = (!) obj_owner;
+                    for (int i = 0; i < n_objs; i++) no[i] = ow[i];
+                    obj_owner = no;
+                    var nf = new int[nc];
+                    var fo = (!) obj_free;
+                    for (int i = 0; i < n_obj_free; i++) nf[i] = fo[i];
+                    obj_free = nf;
+                }
+                id = n_objs++;
             }
-            int id = n_objs++;
-            arr[id] = o;
+            ((!) objs)[id] = o;
+            ((!) obj_owner)[id] = current_owner;
             o.pool_id = id;
             return id;
+        }
+
+        // Frees every object handle owned by `owner` (an engine id). Slots go to a
+        // free list and are reused by later allocations; the ids stay stable so a
+        // sibling engine's handles are untouched.
+        public static void release_object_owner (int owner) {
+            if (objs == null) return;
+            var arr = (!) objs;
+            var own = (!) obj_owner;
+            var t = get_tomb ();
+            for (int i = 0; i < n_objs; i++) {
+                if (arr[i] != t && arr[i] != null && own[i] == owner) {
+                    arr[i].pool_id = -1;
+                    arr[i] = t;
+                    push_obj_free (i);
+                }
+            }
+        }
+
+        private static void push_obj_free (int id) {
+            var free = (!) obj_free;
+            if (n_obj_free >= free.length) {
+                var nf = new int[free.length * 2];
+                for (int k = 0; k < n_obj_free; k++) nf[k] = free[k];
+                obj_free = nf;
+                free = nf;
+            }
+            free[n_obj_free++] = id;
         }
 
         public static int alloc_str (string s) {
@@ -115,6 +188,11 @@ namespace PJS {
                     a[1 + c] = sb.str;
                 }
                 strs = a;
+                str_owner = new int[256];
+                str_free = new int[256];
+                n_str_free = 0;
+                var ow = (!) str_owner;
+                for (int i = 0; i < 129; i++) ow[i] = -1; // ASCII shortcuts are permanent
                 n_strs = 129;
             }
             if (s.length == 0) return 0;
@@ -122,16 +200,53 @@ namespace PJS {
                 int ch = (int) (uint8) s[0];
                 if (ch >= 0 && ch < 128) return 1 + ch;
             }
-            var arr = (!) strs;
-            if (n_strs >= arr.length) {
-                var na = new string[arr.length * 2];
-                for (int i = 0; i < n_strs; i++) na[i] = arr[i];
-                strs = na;
-                arr = na;
+            int id;
+            if (n_str_free > 0) {
+                id = ((!) str_free)[--n_str_free];
+            } else {
+                var arr = (!) strs;
+                if (n_strs >= arr.length) {
+                    int nc = arr.length * 2;
+                    var na = new string[nc];
+                    for (int i = 0; i < n_strs; i++) na[i] = arr[i];
+                    strs = na;
+                    var no = new int[nc];
+                    var ow = (!) str_owner;
+                    for (int i = 0; i < n_strs; i++) no[i] = ow[i];
+                    str_owner = no;
+                    var nf = new int[nc];
+                    var fo = (!) str_free;
+                    for (int i = 0; i < n_str_free; i++) nf[i] = fo[i];
+                    str_free = nf;
+                }
+                id = n_strs++;
             }
-            int id = n_strs++;
-            arr[id] = s;
+            ((!) strs)[id] = s;
+            ((!) str_owner)[id] = current_owner;
             return id;
+        }
+
+        public static void release_string_owner (int owner) {
+            if (strs == null) return;
+            var arr = (!) strs;
+            var own = (!) str_owner;
+            for (int i = 129; i < n_strs; i++) { // never recycle the ASCII block
+                if (arr[i] != null && own[i] == owner) {
+                    arr[i] = "";
+                    push_str_free (i);
+                }
+            }
+        }
+
+        private static void push_str_free (int id) {
+            var free = (!) str_free;
+            if (n_str_free >= free.length) {
+                var nf = new int[free.length * 2];
+                for (int k = 0; k < n_str_free; k++) nf[k] = free[k];
+                str_free = nf;
+                free = nf;
+            }
+            free[n_str_free++] = id;
         }
 
         public static int alloc_rope (JSRope r) {
@@ -183,6 +298,30 @@ namespace PJS {
                 arr = na;
             }
             arr[sym_id] = desc;
+        }
+
+        // Drops every handle the pool holds. The pool is append-only and keeps
+        // strong refs to every boxed object/string/rope/bigint, so without this
+        // ARC can never free them and a process that builds many engines (one per
+        // page load) leaks the whole realm each time. Only safe once the owning
+        // realm is fully torn down and no live JSValue still references an id.
+        public static void reset () {
+            objs = null;
+            n_objs = 0;
+            obj_owner = null;
+            obj_free = null;
+            n_obj_free = 0;
+            strs = null;
+            n_strs = 0;
+            str_owner = null;
+            str_free = null;
+            n_str_free = 0;
+            ropes = null;
+            n_ropes = 0;
+            bigints = null;
+            n_bigints = 0;
+            sym_descs = null;
+            n_syms = 0;
         }
     }
 
@@ -268,7 +407,16 @@ namespace PJS {
 
         public JSObject? obj_val {
             get {
-                if ((raw >> 48) == 0xfff9UL) return ((!) JSValuePool.objs)[(int) (uint32) raw];
+                if ((raw >> 48) == 0xfff9UL) {
+                    var a = JSValuePool.objs;
+                    if (a == null) return null;
+                    int id = (int) (uint32) raw;
+                    var ar = (!) a;
+                    if (id < 0 || id >= ar.length) return null;
+                    var v = ar[id];
+                    if (JSValuePool.tomb != null && v == (!) JSValuePool.tomb) return null;
+                    return v;
+                }
                 return null;
             }
         }

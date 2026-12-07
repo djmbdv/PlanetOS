@@ -12,16 +12,24 @@ namespace PJS {
         // a long-lived interpreter (qjs) keeps plain ARC lifetime; a browser that
         // builds an engine per page turns it on to avoid leaking cyclic graphs.
         public bool arena = false;
+        // Handle-pool ownership ids: the persistent realm (builtins) and the
+        // current page. Releasing a band frees only that engine's/page's handles.
+        public int realm_id = 0;
+        public int page_id = 0;
 
         public Engine (bool enable_node = false, bool arena = false) {
             this.arena = arena;
+            realm_id = JSValuePool.next_owner_id++;
+            page_id = JSValuePool.next_owner_id++;
             ctx = new JSContext ();
             var prev_rec = JSObject.rec;
             var prev_persist = JSObject.rec_persist;
+            var prev_owner = JSValuePool.current_owner;
             if (arena) {
                 JSObject.rec = ctx;
                 JSObject.rec_persist = true;
             }
+            JSValuePool.current_owner = realm_id;
             try {
                 Builtins.install (ctx);
                 node_enabled = enable_node;
@@ -33,6 +41,7 @@ namespace PJS {
                     JSObject.rec = prev_rec;
                     JSObject.rec_persist = prev_persist;
                 }
+                JSValuePool.current_owner = prev_owner;
             }
             if (arena) ctx.snapshot_builtins ();
         }
@@ -40,6 +49,7 @@ namespace PJS {
         // Long-lived realm window: objects created here (builtins, host DOM
         // bindings) survive reset_page() and are only freed by dispose().
         public void begin_persist () {
+            JSValuePool.current_owner = realm_id;
             if (arena) {
                 JSObject.rec = ctx;
                 JSObject.rec_persist = true;
@@ -51,10 +61,12 @@ namespace PJS {
                 JSObject.rec = null;
                 JSObject.rec_persist = false;
             }
+            JSValuePool.current_owner = 0;
         }
 
         // Per-page window for objects created outside eval().
         public void begin_page () {
+            JSValuePool.current_owner = page_id;
             if (arena) {
                 JSObject.rec = ctx;
                 JSObject.rec_persist = false;
@@ -66,12 +78,17 @@ namespace PJS {
                 JSObject.rec = null;
                 JSObject.rec_persist = false;
             }
+            JSValuePool.current_owner = 0;
         }
 
         // Reclaims the previous page's objects and globals while keeping the
         // builtin realm, so one engine can serve many navigations without churn.
         public void reset_page () {
             if (!arena) return;
+            // Free the handles the previous page boxed, then start a new page band.
+            JSValuePool.release_object_owner (page_id);
+            JSValuePool.release_string_owner (page_id);
+            page_id = JSValuePool.next_owner_id++;
             ctx.reset_globals ();
             ctx.reset_page ();
         }
@@ -86,10 +103,12 @@ namespace PJS {
         public int64 step_jobs () {
             var prev_rec = JSObject.rec;
             var prev_persist = JSObject.rec_persist;
+            var prev_owner = JSValuePool.current_owner;
             if (arena) {
                 JSObject.rec = ctx;
                 JSObject.rec_persist = false;
             }
+            JSValuePool.current_owner = page_id;
             try {
                 return ctx.step_jobs ();
             } finally {
@@ -97,6 +116,7 @@ namespace PJS {
                     JSObject.rec = prev_rec;
                     JSObject.rec_persist = prev_persist;
                 }
+                JSValuePool.current_owner = prev_owner;
             }
         }
 
@@ -116,10 +136,12 @@ namespace PJS {
             ctx.steps_executed = 0;
             var prev_rec = JSObject.rec;
             var prev_persist = JSObject.rec_persist;
+            var prev_owner = JSValuePool.current_owner;
             if (arena) {
                 JSObject.rec = ctx;
                 JSObject.rec_persist = false;
             }
+            JSValuePool.current_owner = page_id;
             try {
                 var comp = new Compiler (ctx, source);
                 var bc = comp.compile_program ();
@@ -137,6 +159,7 @@ namespace PJS {
                     JSObject.rec = prev_rec;
                     JSObject.rec_persist = prev_persist;
                 }
+                JSValuePool.current_owner = prev_owner;
             }
         }
 
@@ -145,10 +168,12 @@ namespace PJS {
             if (node_enabled) {
                 var prev_rec = JSObject.rec;
                 var prev_persist = JSObject.rec_persist;
+                var prev_owner = JSValuePool.current_owner;
                 if (arena) {
                     JSObject.rec = ctx;
                     JSObject.rec_persist = false;
                 }
+                JSValuePool.current_owner = page_id;
                 try {
                     var res = NodeExt.js_require (ctx, JSValue.undefined (), JSValue.arr1 (JSValue.from_string (abs_path)));
                     if (!res.is_exception ()) {
@@ -160,6 +185,7 @@ namespace PJS {
                         JSObject.rec = prev_rec;
                         JSObject.rec_persist = prev_persist;
                     }
+                    JSValuePool.current_owner = prev_owner;
                 }
             }
             string contents;
@@ -176,6 +202,15 @@ namespace PJS {
         public void dispose () {
             if (JSObject.rec == ctx) JSObject.rec = null;
             ctx.dispose ();
+            // Free exactly this engine's handle bands (persistent realm + current
+            // page). A sibling engine's handles carry different owner ids and are
+            // left untouched, so the browser can keep several realms alive.
+            if (arena) {
+                JSValuePool.release_object_owner (realm_id);
+                JSValuePool.release_string_owner (realm_id);
+                JSValuePool.release_object_owner (page_id);
+                JSValuePool.release_string_owner (page_id);
+            }
         }
     }
 }
