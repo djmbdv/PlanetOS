@@ -2019,8 +2019,18 @@ namespace PJS {
                     }
                     int atom = ctx.atoms.intern (cur.text);
                     advance ();
-                    if (match (TokKind.ASSIGN)) {
-                        parse_assign ();
+                    if (is_assign_op (cur.kind)) {
+                        TokKind op = cur.kind;
+                        advance ();
+                        if (op == TokKind.ASSIGN) {
+                            parse_assign ();
+                        } else {
+                            fc.bc.emit_op (OpCode.DUP);
+                            fc.bc.emit_op (OpCode.GET_PROP);
+                            fc.bc.emit_i32 ((int32) atom);
+                            parse_assign ();
+                            emit_compound_op (op);
+                        }
                         fc.bc.emit_op (OpCode.SET_PROP);
                         fc.bc.emit_i32 ((int32) atom);
                         return;
@@ -2044,8 +2054,27 @@ namespace PJS {
                 } else if (match (TokKind.LBRACKET)) {
                     parse_expression ();
                     expect (TokKind.RBRACKET, "Expected ']'");
-                    if (match (TokKind.ASSIGN)) {
+                    if (is_assign_op (cur.kind)) {
+                        TokKind op = cur.kind;
+                        advance ();
+                        if (op == TokKind.ASSIGN) {
+                            parse_assign ();
+                            fc.bc.emit_op (OpCode.SET_ELEM);
+                            return;
+                        }
+                        int tmp_idx = fc.declare_var (ctx.atoms.intern (@"__ca_i_$(fc.bc.code_len)"), false, false);
+                        fc.bc.emit_op (OpCode.SET_LOCAL);
+                        fc.bc.emit_u16 ((uint16) tmp_idx);
+                        fc.bc.emit_op (OpCode.POP);
+                        fc.bc.emit_op (OpCode.DUP);
+                        fc.bc.emit_op (OpCode.GET_LOCAL);
+                        fc.bc.emit_u16 ((uint16) tmp_idx);
+                        fc.bc.emit_op (OpCode.GET_ELEM);
                         parse_assign ();
+                        emit_compound_op (op);
+                        fc.bc.emit_op (OpCode.GET_LOCAL);
+                        fc.bc.emit_u16 ((uint16) tmp_idx);
+                        fc.bc.emit_op (OpCode.SWAP);
                         fc.bc.emit_op (OpCode.SET_ELEM);
                         return;
                     } else {
@@ -2086,6 +2115,23 @@ namespace PJS {
                         fc.bc.emit_op (OpCode.SET_GLOBAL);
                         fc.bc.emit_i32 (atom);
                         fc.bc.emit_op (OpCode.POP);
+                    } else if (clen >= 5 && fc.bc.code[clen - 5] == (uint8) OpCode.GET_PROP) {
+                        int32 atom = fc.bc.read_i32 (clen - 4);
+                        fc.bc.code_len -= 5;
+                        int tmp_old = fc.declare_var (ctx.atoms.intern (@"__po_$(fc.bc.code_len)"), false, false);
+                        fc.bc.emit_op (OpCode.DUP);
+                        fc.bc.emit_op (OpCode.GET_PROP);
+                        fc.bc.emit_i32 (atom);
+                        fc.bc.emit_op (OpCode.SET_LOCAL);
+                        fc.bc.emit_u16 ((uint16) tmp_old);
+                        fc.bc.emit_op (OpCode.PUSH_INT);
+                        fc.bc.emit_i32 (1);
+                        fc.bc.emit_op (is_inc ? OpCode.ADD : OpCode.SUB);
+                        fc.bc.emit_op (OpCode.SET_PROP);
+                        fc.bc.emit_i32 (atom);
+                        fc.bc.emit_op (OpCode.POP);
+                        fc.bc.emit_op (OpCode.GET_LOCAL);
+                        fc.bc.emit_u16 ((uint16) tmp_old);
                     } else {
                         fail ("Invalid postfix increment/decrement target");
                     }
