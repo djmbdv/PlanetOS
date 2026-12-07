@@ -150,7 +150,7 @@ namespace PJS {
                     JSObject.rec_persist = false;
                 }
                 try {
-                    var res = NodeExt.js_require (ctx, JSValue.undefined (), new JSValue[] { JSValue.from_string (abs_path) });
+                    var res = NodeExt.js_require (ctx, JSValue.undefined (), JSValue.arr1 (JSValue.from_string (abs_path)));
                     if (!res.is_exception ()) {
                         ctx.drain_jobs ();
                     }

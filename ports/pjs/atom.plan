@@ -28,6 +28,7 @@ namespace PJS {
         public int atom_byteLength = 0;
         public int atom_buffer = 0;
         public int atom_apply = 0;
+        public int atom_push = 0;
 
         public JSAtomTable () {
             map = new HashTable<hstring, int> (hstr_hash, hstr_equal);
@@ -53,6 +54,7 @@ namespace PJS {
             atom_byteLength = intern ("byteLength");
             atom_buffer = intern ("buffer");
             atom_apply = intern ("apply");
+            atom_push = intern ("push");
         }
 
         public int intern (hstring s) {

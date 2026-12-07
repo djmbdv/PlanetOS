@@ -3,11 +3,19 @@
 // process, path, fs, buffer, os, events, crypto (both 'name' and 'node:name').
 
 using GLib;
+#if !LINUX
 using Soup;
+#endif
 
 namespace PJS {
 
     public sealed class NodeExt : Object {
+
+        private static JSValue[] arr5 (JSValue a, JSValue b, JSValue c, JSValue d, JSValue e) {
+            var r = new JSValue[5];
+            r[0] = a; r[1] = b; r[2] = c; r[3] = d; r[4] = e;
+            return r;
+        }
 
         public static void install (JSContext ctx) {
             install_process (ctx);
@@ -216,7 +224,7 @@ namespace PJS {
             string resolved = (!) resolved_opt;
             if (ctx.cjs_cache.contains (resolved)) {
                 var cached = ctx.cjs_cache.lookup (resolved);
-                if (cached != null) return (!) cached;
+                if (cached != null) return ((!) cached).val;
             }
             string src;
             if (!FileUtils.get_contents (resolved, out src)) {
@@ -227,9 +235,9 @@ namespace PJS {
                 var parse_fn = json_obj.is_object ()
                     ? ((!) json_obj.obj_val).get_property (ctx.atoms, ctx.atoms.intern ("parse"))
                     : JSValue.undefined ();
-                var jval = VM.call_value (ctx, parse_fn, json_obj, new JSValue[] { JSValue.from_string (src) });
+                var jval = VM.call_value (ctx, parse_fn, json_obj, JSValue.arr1 (JSValue.from_string (src)));
                 if (!jval.is_exception ()) {
-                    ctx.cjs_cache.insert (resolved, jval);
+                    ctx.cjs_cache.insert (resolved, new JSBox (jval));
                 }
                 return jval;
             }
@@ -246,7 +254,7 @@ namespace PJS {
             mod_obj.set_own_property (ctx.atoms.intern ("loaded"), JSValue.from_bool (false));
 
             // Pre-cache module.exports for circular requires
-            ctx.cjs_cache.insert (resolved, JSValue.from_object (exports_obj));
+            ctx.cjs_cache.insert (resolved, new JSBox (JSValue.from_object (exports_obj)));
 
             string wrapped = "(function(exports, require, module, __filename, __dirname) {\n" + src + "\n})";
             var comp = new Compiler (ctx, wrapped);
@@ -264,13 +272,7 @@ namespace PJS {
             string mod_dir = path_dirname (resolved);
             string saved_dir = ctx.current_module_dir;
             ctx.current_module_dir = mod_dir;
-            var call_res = VM.call_value (ctx, fn_val, JSValue.from_object (exports_obj), new JSValue[] {
-                JSValue.from_object (exports_obj),
-                req_fn,
-                JSValue.from_object (mod_obj),
-                JSValue.from_string (resolved),
-                JSValue.from_string (mod_dir)
-            });
+            var call_res = VM.call_value (ctx, fn_val, JSValue.from_object (exports_obj), NodeExt.arr5 (JSValue.from_object (exports_obj), req_fn, JSValue.from_object (mod_obj), JSValue.from_string (resolved), JSValue.from_string (mod_dir)));
             ctx.current_module_dir = saved_dir;
             if (call_res.is_exception ()) {
                 ctx.cjs_cache.remove (resolved);
@@ -278,7 +280,7 @@ namespace PJS {
             }
             mod_obj.set_own_property (ctx.atoms.intern ("loaded"), JSValue.from_bool (true));
             var final_exp = mod_obj.get_property (ctx.atoms, ctx.atoms.intern ("exports"));
-            ctx.cjs_cache.insert (resolved, final_exp);
+            ctx.cjs_cache.insert (resolved, new JSBox (final_exp));
             return final_exp;
         }
 
@@ -343,7 +345,11 @@ namespace PJS {
             });
             Builtins.def_fn (ctx, proc, "exit", (c, tv, a) => {
                 int code = (a.length > 0) ? a[0].to_int32 () : 0;
+#if LINUX
+                Sys.exit (code);
+#else
                 Process.exit (code);
+#endif
                 return JSValue.undefined ();
             });
 
@@ -647,6 +653,21 @@ namespace PJS {
         }
 
         private static JSValue js_fs_stat_sync (JSContext ctx, JSValue this_val, JSValue[] args) {
+#if LINUX
+            string p = resolve_fs_path (ctx, Builtins.arg_at (args, 0));
+            int sz = 0;
+            int kind = Sys.stat_ex (p, out sz);
+            if (kind == 0) {
+                return ctx.throw_error ("Error", @"ENOENT: no such file or directory '$(p)'");
+            }
+            bool is_dir = (kind == 2);
+            bool is_reg = (kind == 1);
+            var st = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            st.set_own_property (ctx.atoms.intern ("size"), JSValue.from_int (sz));
+            Builtins.def_fn (ctx, st, "isFile", (c, tv, a) => JSValue.from_bool (is_reg));
+            Builtins.def_fn (ctx, st, "isDirectory", (c, tv, a) => JSValue.from_bool (is_dir));
+            return JSValue.from_object (st);
+#else
             string p = resolve_fs_path (ctx, Builtins.arg_at (args, 0));
             var f = File.new_for_path (p);
             try {
@@ -662,9 +683,13 @@ namespace PJS {
             } catch (IOError e) {
                 return ctx.throw_error ("Error", @"ENOENT: no such file or directory '$(p)'");
             }
+#endif
         }
 
         private static JSValue js_fs_readdir_sync (JSContext ctx, JSValue this_val, JSValue[] args) {
+#if LINUX
+            return ctx.throw_error ("Error", "readdirSync not implemented on Linux build");
+#else
             string p = resolve_fs_path (ctx, Builtins.arg_at (args, 0));
             var f = File.new_for_path (p);
             try {
@@ -682,9 +707,17 @@ namespace PJS {
             } catch (IOError e) {
                 return ctx.throw_error ("Error", @"ENOENT: cannot open directory '$(p)'");
             }
+#endif
         }
 
         private static JSValue js_fs_mkdir_sync (JSContext ctx, JSValue this_val, JSValue[] args) {
+#if LINUX
+            string p = resolve_fs_path (ctx, Builtins.arg_at (args, 0));
+            if (Sys.mkdir (p) < 0 && Sys.stat (p) != 2) {
+                return ctx.throw_error ("Error", @"EIO: mkdir failed '$(p)'");
+            }
+            return JSValue.undefined ();
+#else
             string p = resolve_fs_path (ctx, Builtins.arg_at (args, 0));
             bool rec = false;
             if (args.length > 1 && args[1].is_object ()) {
@@ -701,9 +734,17 @@ namespace PJS {
                 }
                 return ctx.throw_error ("Error", @"EIO: mkdir failed '$(p)'");
             }
+#endif
         }
 
         private static JSValue js_fs_unlink_sync (JSContext ctx, JSValue this_val, JSValue[] args) {
+#if LINUX
+            string p = resolve_fs_path (ctx, Builtins.arg_at (args, 0));
+            if (Sys.unlink (p) < 0) {
+                return ctx.throw_error ("Error", @"ENOENT: unlink failed '$(p)'");
+            }
+            return JSValue.undefined ();
+#else
             string p = resolve_fs_path (ctx, Builtins.arg_at (args, 0));
             var f = File.new_for_path (p);
             try {
@@ -712,9 +753,18 @@ namespace PJS {
             } catch (IOError e) {
                 return ctx.throw_error ("Error", @"ENOENT: unlink failed '$(p)'");
             }
+#endif
         }
 
         private static JSValue js_fs_rename_sync (JSContext ctx, JSValue this_val, JSValue[] args) {
+#if LINUX
+            string old_p = resolve_fs_path (ctx, Builtins.arg_at (args, 0));
+            string new_p = resolve_fs_path (ctx, Builtins.arg_at (args, 1));
+            if (Sys.rename (old_p, new_p) < 0) {
+                return ctx.throw_error ("Error", @"EIO: rename failed '$(old_p)'");
+            }
+            return JSValue.undefined ();
+#else
             string old_p = resolve_fs_path (ctx, Builtins.arg_at (args, 0));
             string new_p = resolve_fs_path (ctx, Builtins.arg_at (args, 1));
             var src = File.new_for_path (old_p);
@@ -725,6 +775,7 @@ namespace PJS {
             } catch (IOError e) {
                 return ctx.throw_error ("Error", @"EIO: rename failed '$(old_p)'");
             }
+#endif
         }
 
         private static JSValue wrap_fs_promise (JSContext ctx, JSNativeFunc sync_fn, JSValue[] args) {
@@ -747,7 +798,11 @@ namespace PJS {
             Builtins.def_fn (ctx, fs_obj, "appendFileSync", js_fs_append_sync);
             Builtins.def_fn (ctx, fs_obj, "existsSync", (c, tv, a) => {
                 string p = NodeExt.resolve_fs_path (c, Builtins.arg_at (a, 0));
+#if LINUX
+                return JSValue.from_bool (Sys.stat (p) != 0);
+#else
                 return JSValue.from_bool (File.new_for_path (p).query_exists ());
+#endif
             });
             Builtins.def_fn (ctx, fs_obj, "statSync", js_fs_stat_sync);
             Builtins.def_fn (ctx, fs_obj, "readdirSync", js_fs_readdir_sync);
@@ -942,6 +997,12 @@ namespace PJS {
                 }
             }
 
+#if LINUX
+            var err = new JSObject (JSClassId.ERROR, ctx.error_proto);
+            err.set_own_property (ctx.atoms.atom_name, JSValue.from_string ("Error"));
+            err.set_own_property (ctx.atoms.atom_message, JSValue.from_string ("fetch is only available on PlanetOS"));
+            Builtins.promise_reject (ctx, p, JSValue.from_object (err));
+#else
             try {
                 var sess = new Soup.Session ();
                 var msg = new Soup.Message (method, url);
@@ -982,7 +1043,7 @@ namespace PJS {
                     var jp = Builtins.new_promise (c);
                     var json_obj = c.global_obj.get_property (c.atoms, c.atoms.intern ("JSON"));
                     var parse_fn = ((!) json_obj.obj_val).get_property (c.atoms, c.atoms.intern ("parse"));
-                    var jv = VM.call_value (c, parse_fn, json_obj, new JSValue[] { JSValue.from_string (text_body) });
+                    var jv = VM.call_value (c, parse_fn, json_obj, JSValue.arr1 (JSValue.from_string (text_body)));
                     if (jv.is_exception ()) {
                         var ex = c.current_exception;
                         c.has_exception = false;
@@ -1009,27 +1070,35 @@ namespace PJS {
                 err.set_own_property (ctx.atoms.atom_message, JSValue.from_string (e.message));
                 Builtins.promise_reject (ctx, p, JSValue.from_object (err));
             }
+#endif
             return JSValue.from_object (p);
         }
 
         private static JSValue js_http_request (JSContext ctx, JSValue this_val, JSValue[] args) {
             string url = Builtins.arg_at (args, 0).to_js_string ();
-            JSValue cb = JSValue.undefined ();
+            var cb_box = new JSBox (JSValue.undefined ());
             if (args.length > 1 && args[1].is_object () && ((!) args[1].obj_val).class_id == JSClassId.FUNCTION) {
-                cb = args[1];
+                cb_box.val = args[1];
             } else if (args.length > 2 && args[2].is_object () && ((!) args[2].obj_val).class_id == JSClassId.FUNCTION) {
-                cb = args[2];
+                cb_box.val = args[2];
             }
 
             var req_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
-            JSValue err_cb = JSValue.undefined ();
+            var err_cb_box = new JSBox (JSValue.undefined ());
             Builtins.def_fn (ctx, req_obj, "on", (c, tv, a) => {
                 if (Builtins.arg_at (a, 0).to_js_string () == "error") {
-                    err_cb = Builtins.arg_at (a, 1);
+                    err_cb_box.val = Builtins.arg_at (a, 1);
                 }
                 return tv;
             });
             Builtins.def_fn (ctx, req_obj, "end", (c, tv, a) => {
+#if LINUX
+                if (err_cb_box.val.is_object ()) {
+                    var eo = new JSObject (JSClassId.ERROR, c.error_proto);
+                    eo.set_own_property (c.atoms.atom_message, JSValue.from_string ("http.request is only available on PlanetOS"));
+                    VM.call_value (c, err_cb_box.val, JSValue.undefined (), JSValue.arr1 (JSValue.from_object (eo)));
+                }
+#else
                 try {
                     var sess = new Soup.Session ();
                     var msg = new Soup.Message ("GET", url);
@@ -1048,31 +1117,32 @@ namespace PJS {
                     }
                     res_obj.set_own_property (c.atoms.intern ("headers"), JSValue.from_object (hobj));
 
-                    JSValue data_cb = JSValue.undefined ();
-                    JSValue end_cb = JSValue.undefined ();
+                    var data_cb_box = new JSBox (JSValue.undefined ());
+                    var end_cb_box = new JSBox (JSValue.undefined ());
                     Builtins.def_fn (c, res_obj, "on", (c2, tv2, a2) => {
                         string ev = Builtins.arg_at (a2, 0).to_js_string ();
                         var fn = Builtins.arg_at (a2, 1);
-                        if (ev == "data") data_cb = fn;
-                        else if (ev == "end") end_cb = fn;
+                        if (ev == "data") data_cb_box.val = fn;
+                        else if (ev == "end") end_cb_box.val = fn;
                         return tv2;
                     });
-                    if (cb.is_object ()) {
-                        VM.call_value (c, cb, JSValue.undefined (), new JSValue[] { JSValue.from_object (res_obj) });
+                    if (cb_box.val.is_object ()) {
+                        VM.call_value (c, cb_box.val, JSValue.undefined (), JSValue.arr1 (JSValue.from_object (res_obj)));
                     }
-                    if (data_cb.is_object ()) {
-                        VM.call_value (c, data_cb, JSValue.from_object (res_obj), new JSValue[] { JSValue.from_string (text_body) });
+                    if (data_cb_box.val.is_object ()) {
+                        VM.call_value (c, data_cb_box.val, JSValue.from_object (res_obj), JSValue.arr1 (JSValue.from_string (text_body)));
                     }
-                    if (end_cb.is_object ()) {
-                        VM.call_value (c, end_cb, JSValue.from_object (res_obj), new JSValue[0]);
+                    if (end_cb_box.val.is_object ()) {
+                        VM.call_value (c, end_cb_box.val, JSValue.from_object (res_obj), new JSValue[0]);
                     }
                 } catch (IOError e) {
-                    if (err_cb.is_object ()) {
+                    if (err_cb_box.val.is_object ()) {
                         var eo = new JSObject (JSClassId.ERROR, c.error_proto);
                         eo.set_own_property (c.atoms.atom_message, JSValue.from_string (e.message));
-                        VM.call_value (c, err_cb, JSValue.undefined (), new JSValue[] { JSValue.from_object (eo) });
+                        VM.call_value (c, err_cb_box.val, JSValue.undefined (), JSValue.arr1 (JSValue.from_object (eo)));
                     }
                 }
+#endif
                 return tv;
             });
             return JSValue.from_object (req_obj);

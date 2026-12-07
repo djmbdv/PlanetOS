@@ -99,8 +99,8 @@ namespace PWeb {
         public double viewport_height = 600.0;
         public double scroll_y = 0.0;
         private GenericArray<ClickBinding> click_listeners;
-        private HashMap<string, ImageSurface?> img_cache;
-        private HashMap<string, bool> loaded_font_urls;
+        private HashTable<hstring, ImageSurface?> img_cache;
+        private HashTable<hstring, bool> loaded_font_urls;
         private GenericArray<CssFontFace> pending_font_faces;
         private GenericArray<ImageSurface> owned_images;
         private int64 owned_image_pixels = 0;
@@ -123,8 +123,8 @@ namespace PWeb {
         public WebView () {
             session = new Soup.Session ();
             click_listeners = new GenericArray<ClickBinding> ();
-            img_cache = new HashMap<string, ImageSurface?> ();
-            loaded_font_urls = new HashMap<string, bool> ();
+            img_cache = new HashTable<hstring, ImageSurface?> (hstr_hash, hstr_equal);
+            loaded_font_urls = new HashTable<hstring, bool> (hstr_hash, hstr_equal);
             pending_font_faces = new GenericArray<CssFontFace> ();
             owned_images = new GenericArray<ImageSurface> ();
             debug_lines = new GenericArray<string> ();
@@ -673,7 +673,7 @@ namespace PWeb {
                 owned_images[i].destroy ();
             }
             owned_images = new GenericArray<ImageSurface> ();
-            img_cache = new HashMap<string, ImageSurface?> ();
+            img_cache = new HashTable<hstring, ImageSurface?> (hstr_hash, hstr_equal);
             owned_image_pixels = 0;
             if (document != null) ((!) document).clear_subtree_refs ();
             document = null;
@@ -1086,7 +1086,7 @@ namespace PWeb {
                 if (snode.img_surface != null) continue;
                 string svg_xml = snode.outer_html ();
                 if (svg_xml.length == 0 || svg_xml.length > Soup.MAX_RESPONSE_BODY_BYTES) continue;
-                var cached_svg = img_cache.get (svg_xml);
+                var cached_svg = img_cache.lookup (svg_xml);
                 if (cached_svg != null) {
                     snode.img_surface = cached_svg;
                     continue;
@@ -1094,12 +1094,12 @@ namespace PWeb {
                 var svg_surf = SvgRenderer.render_to_surface (svg_xml);
                 if (svg_surf != null && retain_image_surface ((!) svg_surf)) {
                     snode.img_surface = svg_surf;
-                    img_cache.set (svg_xml, svg_surf);
+                    img_cache.insert (svg_xml, svg_surf);
                 }
             }
             if (imgs.length == 0) return batch;
 
-            var task_map = new HashMap<string, int> ();
+            var task_map = new HashTable<hstring, int> (hstr_hash, hstr_equal);
             for (int i = 0; i < imgs.length; i++) {
                 var node = imgs[i];
                 if (node.img_surface != null) continue;
@@ -1108,7 +1108,7 @@ namespace PWeb {
                 string s = ((!) src).strip ();
                 if (s.length == 0 || s.length > Soup.MAX_RESPONSE_BODY_BYTES) continue;
 
-                var cached_any = img_cache.get (s);
+                var cached_any = img_cache.lookup (s);
                 if (cached_any != null) {
                     node.img_surface = cached_any;
                     continue;
@@ -1122,7 +1122,7 @@ namespace PWeb {
                         if (svg_surf != null) {
                             if (retain_image_surface ((!) svg_surf)) {
                                 node.img_surface = svg_surf;
-                                img_cache.set (s, svg_surf);
+                                img_cache.insert (s, svg_surf);
                             }
                         }
                     } else if (is_b64) {
@@ -1131,27 +1131,27 @@ namespace PWeb {
                         var surf = materialize_task_surface (tmp);
                         if (surf != null) {
                             node.img_surface = surf;
-                            img_cache.set (s, surf);
+                            img_cache.insert (s, surf);
                         }
                     }
                     continue;
                 }
 
                 string url = base_href.has_prefix ("about:") ? s : resolve_url (base_href, s);
-                var cached = img_cache.get (url);
+                var cached = img_cache.lookup (url);
                 if (cached != null) {
                     node.img_surface = cached;
                     continue;
                 }
 
                 int tidx = -1;
-                if (task_map.has_key (url)) {
-                    tidx = task_map.get (url);
+                if (task_map.contains (url)) {
+                    tidx = task_map.lookup (url);
                 } else {
                     if (batch.tasks.length >= MAX_EXTERNAL_IMAGE_RESOURCES) continue;
                     tidx = batch.tasks.length;
                     batch.tasks.add (new FetchTask (url));
-                    task_map.set (url, tidx);
+                    task_map.insert (url, tidx);
                 }
                 batch.pending_nodes.add (node);
                 batch.pending_task_idx.add (tidx);
@@ -1207,7 +1207,7 @@ namespace PWeb {
                 if (task.done && !task.applied) {
                     var surf = materialize_task_surface (task);
                     if (surf != null) {
-                        img_cache.set (task.url, (!) surf);
+                        img_cache.insert (task.url, (!) surf);
                         changed = true;
                         append_debug (@"[img] OK $(task.img_w)x$(task.img_h) ($(task.byte_len) B) $(task.url)");
                     } else {
@@ -1267,11 +1267,11 @@ namespace PWeb {
                 var ff = faces[i];
                 string resolved = resolve_url (base_href, ff.src_url);
                 string key = ff.family + "|" + resolved;
-                if (loaded_font_urls.has_key (key)) continue;
+                if (loaded_font_urls.contains (key)) continue;
 
                 var (is_data, _, is_b64, payload) = parse_data_uri (resolved);
                 if (is_data && is_b64) {
-                    loaded_font_urls.set (key, true);
+                    loaded_font_urls.insert (key, true);
                     uint8[] fbytes = Base64.decode (payload);
                     if (fbytes.length > 0 && FontRegistry.load_font_from_bytes (ff.family, fbytes)) {
                         loaded_any = true;
@@ -1285,7 +1285,7 @@ namespace PWeb {
                         pending_font_faces.add (new CssFontFace (ff.family, resolved));
                         continue;
                     }
-                    loaded_font_urls.set (key, true);
+                    loaded_font_urls.insert (key, true);
                     try {
                         uint8[] fbytes = fetch_bytes! (use_sess, resolved, cancellable);
                         if (fbytes.length > 0 && FontRegistry.load_font_from_bytes (ff.family, fbytes)) {

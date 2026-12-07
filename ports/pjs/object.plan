@@ -92,6 +92,7 @@ namespace PJS {
     public sealed class JSPropertySlot : Object {
         public int atom = 0;
         public int flags = JSPropFlags.DEFAULT;
+        public int slot_idx = -1;
         public JSValue val = JSValue.undefined ();
         public JSObject? getter = null;
         public JSObject? setter = null;
@@ -108,6 +109,7 @@ namespace PJS {
         public JSObject? proto = null;
         public bool extensible = true;
         public int obj_id = 0;
+        public int pool_id = -1;
         private static int next_obj_id = 1;
         // Arena recording hook: while non-null, every JSObject constructed is
         // registered on that context's arena so dispose() (or reset_page()) can
@@ -119,8 +121,31 @@ namespace PJS {
         // Property storage indexed by atom ID via GLib.HashTable + insertion order list
         private HashTable<int, JSPropertySlot?> props;
         private int[] prop_order;
+        public JSPropertySlot[] prop_slots;
         private int prop_count = 0;
         private int prop_cap = 0;
+        public int shape_id = 1;
+        private static int next_shape_id = 2;
+        private static HashTable<int, HashTable<int, int>?>? shape_transitions;
+
+        private static int transition_shape (int cur_shape, int atom) {
+            if (shape_transitions == null) {
+                shape_transitions = new HashTable<int, HashTable<int, int>?> (int_hash, int_equal);
+            }
+            var tbl = (!) shape_transitions;
+            var sub = tbl.lookup (cur_shape);
+            if (sub == null) {
+                sub = new HashTable<int, int> (int_hash, int_equal);
+                tbl.insert (cur_shape, sub);
+            }
+            var st = (!) sub;
+            if (st.contains (atom)) {
+                return st.lookup (atom);
+            }
+            int ns = next_shape_id++;
+            st.insert (atom, ns);
+            return ns;
+        }
 
         // Fast dense array storage (for JSClassId.ARRAY)
         public JSValue[]? elements = null;
@@ -135,7 +160,7 @@ namespace PJS {
         public bool is_constructor = true;
 
         // Map / Set storage (for JSClassId.MAP / JSClassId.SET)
-        public HashTable<string, JSValue?>? map_table = null;
+        public HashTable<string, JSBox?>? map_table = null;
         public string[]? map_keys = null;
         public JSValue[]? map_raw_keys = null;
         public int map_count = 0;
@@ -178,6 +203,8 @@ namespace PJS {
             this.props = new HashTable<int, JSPropertySlot?> (int_hash, int_equal);
             this.prop_cap = 8;
             this.prop_order = new int[prop_cap];
+            this.prop_slots = new JSPropertySlot[prop_cap];
+            this.shape_id = 1;
             if (JSObject.rec != null) {
                 if (JSObject.rec_persist) JSObject.rec.track_persist (this);
                 else JSObject.rec.track (this);
@@ -209,6 +236,12 @@ namespace PJS {
 
         [NoAlloc]
         public JSPropertySlot? get_own_slot (int atom) {
+            if (prop_count <= 8) {
+                for (int i = 0; i < prop_count; i++) {
+                    if (prop_order[i] == atom) return prop_slots[i];
+                }
+                return null;
+            }
             return props.lookup (atom);
         }
 
@@ -242,41 +275,52 @@ namespace PJS {
         }
 
         public void set_own_property (int atom, JSValue val, int flags = JSPropFlags.DEFAULT) {
-            if (props.contains (atom)) {
-                var slot = props.lookup (atom);
-                if (slot != null) {
-                    if ((((!) slot).flags & (int) JSPropFlags.WRITABLE) == 0) return;
-                    ((!) slot).val = val;
-                    return;
-                }
+            var existing = get_own_slot (atom);
+            if (existing != null) {
+                var slot = (!) existing;
+                if ((slot.flags & (int) JSPropFlags.WRITABLE) == 0) return;
+                slot.val = val;
+                return;
             }
             if (prop_count >= prop_cap) {
                 int new_cap = prop_cap * 2;
                 var next = new int[new_cap];
+                var next_slots = new JSPropertySlot[new_cap];
                 for (int i = 0; i < prop_count; i++) {
                     next[i] = prop_order[i];
+                    next_slots[i] = prop_slots[i];
                 }
                 prop_order = next;
+                prop_slots = next_slots;
                 prop_cap = new_cap;
             }
-            prop_order[prop_count++] = atom;
-            props.insert (atom, new JSPropertySlot (atom, val, flags));
+            int idx = prop_count;
+            var nslot = new JSPropertySlot (atom, val, flags);
+            nslot.slot_idx = idx;
+            prop_order[idx] = atom;
+            prop_slots[idx] = nslot;
+            prop_count++;
+            props.insert (atom, nslot);
+            shape_id = transition_shape (shape_id, atom);
         }
 
         public bool delete_own_property (int atom) {
-            if (!props.contains (atom)) return true;
-            var slot = props.lookup (atom);
-            if (slot != null && ((((!) slot).flags & (int) JSPropFlags.CONFIGURABLE) == 0)) return false;
+            var slot = get_own_slot (atom);
+            if (slot == null) return true;
+            if ((((!) slot).flags & (int) JSPropFlags.CONFIGURABLE) == 0) return false;
             props.remove (atom);
             for (int i = 0; i < prop_count; i++) {
                 if (prop_order[i] == atom) {
                     for (int j = i + 1; j < prop_count; j++) {
                         prop_order[j - 1] = prop_order[j];
+                        prop_slots[j - 1] = prop_slots[j];
+                        prop_slots[j - 1].slot_idx = j - 1;
                     }
                     prop_count--;
                     break;
                 }
             }
+            shape_id = next_shape_id++;
             return true;
         }
 
@@ -348,7 +392,7 @@ namespace PJS {
                 return JSValue.undefined ();
             }
             var arr = (!) elements;
-            return (arr[idx] != null) ? arr[idx] : JSValue.undefined ();
+            return arr[idx];
         }
 
         public int[] own_enumerable_atoms () {
@@ -440,7 +484,7 @@ namespace PJS {
         public JSObject buffer_proto;
         public HashTable<string, string> module_sources;
         public HashTable<string, JSObject?> module_cache;
-        public HashTable<string, JSValue?> cjs_cache;
+        public HashTable<string, JSBox?> cjs_cache;
         public HashTable<string, JSObject?> builtin_modules;
         public string current_module_dir = "/";
         public string cwd = "/";
@@ -465,8 +509,11 @@ namespace PJS {
         public HashTable<int, bool>? builtin_atoms = null;
         public GenericArray<JSTimerItem> timers;
         public GenericArray<string> call_stack;
+        public JSValue[] vm_stack;
+        public int vm_sp = 0;
         public int next_timer_id = 1;
         public JSNativeFunc? timer_runner = null;
+        public JSObject? array_push_fn = null;
 
         public JSContext () {
             atoms = new JSAtomTable ();
@@ -494,9 +541,11 @@ namespace PJS {
             job_queue = new GenericArray<JSJobItem> ();
             timers = new GenericArray<JSTimerItem> ();
             call_stack = new GenericArray<string> ();
+            vm_stack = new JSValue[16384];
+            vm_sp = 0;
             module_sources = new HashTable<string, string> (str_hash, str_equal);
             module_cache = new HashTable<string, JSObject?> (str_hash, str_equal);
-            cjs_cache = new HashTable<string, JSValue?> (str_hash, str_equal);
+            cjs_cache = new HashTable<string, JSBox?> (str_hash, str_equal);
             builtin_modules = new HashTable<string, JSObject?> (str_hash, str_equal);
             argv = new string[0];
             sym_registry = new HashTable<string, int> (str_hash, str_equal);
@@ -663,6 +712,8 @@ namespace PJS {
             job_queue = new GenericArray<JSJobItem> ();
             timers = new GenericArray<JSTimerItem> ();
             call_stack = new GenericArray<string> ();
+            vm_stack = new JSValue[16384];
+            vm_sp = 0;
         }
 
         public void dispose () {

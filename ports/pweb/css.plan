@@ -86,7 +86,7 @@ namespace PWeb {
         public string grid_template_columns = "";
         public string grid_column = "";
 
-        public HashMap<string, string>? vars = null;
+        public HashTable<hstring, string>? vars = null;
         public weak CssStyle? parent_style = null;
 
         private static RGBA? s_def_color;
@@ -116,17 +116,17 @@ namespace PWeb {
             border_left_color = border_color;
         }
 
-        public void set_var (string name, string val) {
-            if (vars == null) vars = new HashMap<string, string> ();
-            ((!) vars).set (name, val);
+        public void set_var (hstring name, string val) {
+            if (vars == null) vars = new HashTable<hstring, string> (hstr_hash, hstr_equal);
+            ((!) vars).insert (name, val);
         }
 
-        public string? get_var (string name) {
+        public string? get_var (hstring name) {
             CssStyle? cur = this;
             while (cur != null) {
                 var c = (!) cur;
-                if (c.vars != null && ((!) c.vars).has_key (name)) {
-                    return ((!) c.vars).get (name);
+                if (c.vars != null && ((!) c.vars).contains (name)) {
+                    return ((!) c.vars).lookup (name);
                 }
                 cur = c.parent_style;
             }

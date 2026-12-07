@@ -29,8 +29,8 @@ namespace GLib {
     private class KfGroup : Object {
         public string name;
         public GenericArray<KfEntry> entries;
-        private GLib.HashTable<string, int> index =
-            new GLib.HashTable<string, int> (GLib.str_hash, GLib.str_equal);
+        private GLib.HashTable<hstring, int> index =
+            new GLib.HashTable<hstring, int> (GLib.hstr_hash, GLib.hstr_equal);
 
         public KfGroup (string n) {
             name = n;
@@ -38,7 +38,7 @@ namespace GLib {
         }
 
         private void rebuild_index () {
-            index = new GLib.HashTable<string, int> (GLib.str_hash, GLib.str_equal);
+            index = new GLib.HashTable<hstring, int> (GLib.hstr_hash, GLib.hstr_equal);
             for (int i = 0; i < entries.length; i++)
                 index.insert (entries[i].key, i);
         }
@@ -47,7 +47,7 @@ namespace GLib {
             if (index.size () != entries.length)
                 rebuild_index ();
             int i = -1;
-            string orig = "";
+            hstring orig = "";
             if (!index.lookup_extended (key, out orig, out i))
                 return -1;
             return i;
@@ -66,15 +66,15 @@ namespace GLib {
 
     public class KeyFile : Object {
         private GenericArray<KfGroup> groups;
-        private GLib.HashTable<string, int> group_index =
-            new GLib.HashTable<string, int> (GLib.str_hash, GLib.str_equal);
+        private GLib.HashTable<hstring, int> group_index =
+            new GLib.HashTable<hstring, int> (GLib.hstr_hash, GLib.hstr_equal);
 
         public KeyFile () {
             groups = new GenericArray<KfGroup> ();
         }
 
         private void rebuild_group_index () {
-            group_index = new GLib.HashTable<string, int> (GLib.str_hash, GLib.str_equal);
+            group_index = new GLib.HashTable<hstring, int> (GLib.hstr_hash, GLib.hstr_equal);
             for (int i = 0; i < groups.length; i++)
                 group_index.insert (groups[i].name, i);
         }
@@ -83,7 +83,7 @@ namespace GLib {
             if (group_index.size () != groups.length)
                 rebuild_group_index ();
             int i = -1;
-            string orig = "";
+            hstring orig = "";
             if (!group_index.lookup_extended (group_name, out orig, out i))
                 return -1;
             return i;

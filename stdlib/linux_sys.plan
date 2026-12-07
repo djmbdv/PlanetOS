@@ -1,0 +1,308 @@
+#if LINUX
+namespace Planet {
+    public class Sys {
+        public const int MAX_PATH = 512;
+        public const int MAX_IO = 65536;
+        public const int MAX_FDS = 1024;
+        public const int USER_MIN_ADDR = 0x1000;
+        public const int USER_MAX_ADDR = 0x7fffffff;
+        public const int MAX_KLOG_RECORDS = 1024;
+
+        public const int EIO = 5;
+        public const int EBADF = 9;
+        public const int ENOENT = 2;
+        public const int EACCES = 13;
+        public const int EEXIST = 17;
+        public const int ENOTDIR = 20;
+        public const int EISDIR = 21;
+        public const int EINVAL = 22;
+        public const int ENOSPC = 28;
+        public const int EPIPE = 32;
+        public const int ETIMEDOUT = 110;
+
+        public const int MOD_SHIFT = 1;
+        public const int MOD_CTRL = 2;
+        public const int MOD_ALT = 4;
+        public const int MOD_SUPER = 8;
+        public const int MAX_ALLOC_PAGES = 4096;
+        public const int ABI_VERSION = 2;
+
+        // Linux x86-64 syscall: rax=num, rdi=a0, rsi=a1, rdx=a2, r10=a3, r8=a4, r9=a5
+        [AsmBody(@"
+            mov %rdi, %rax
+            mov %rsi, %rdi
+            mov %rdx, %rsi
+            mov %rcx, %rdx
+            mov %r8, %r10
+            mov %r9, %r8
+            xor %r9d, %r9d
+            syscall
+            ret
+        ")]
+        private static extern int64 __lsys5 (int64 num, int64 a0, int64 a1, int64 a2, int64 a3, int64 a4);
+
+        [AsmBody(@"
+            rdtsc
+            shl $32, %rdx
+            or %rdx, %rax
+            ret
+        ")]
+        private static extern uint64 __sys_rdtsc ();
+
+        [AsmBody(@"
+            add $16, %rdi
+            mov %rdi, %rax
+            ret
+        ")]
+        private static extern int64 __str_ptr (string s);
+
+        [AsmBody(@"
+            add $16, %rdi
+            mov %rdi, %rax
+            ret
+        ")]
+        private static extern int64 __arr_ptr (uint8[] a);
+
+        [AsmBody(@"
+            add $16, %rdi
+            mov %rdi, %rax
+            ret
+        ")]
+        private static extern int64 __iarr_ptr (int[] a);
+
+        [AsmBody(@"
+            add $16, %rdi
+            mov %rdi, %rax
+            ret
+        ")]
+        private static extern int64 __darr_ptr (double[] a);
+
+        private static uint8[] cstr_buf (string s) {
+            var b = new uint8[s.length + 1];
+            for (int i = 0; i < s.length; i++) {
+                b[i] = s[i];
+            }
+            b[s.length] = 0;
+            return b;
+        }
+
+        private static int64 rd_i64 (uint8[] b, int off) {
+            uint64 v = 0;
+            for (int i = 0; i < 8; i++) {
+                v = v | ((uint64) b[off + i] << (i * 8));
+            }
+            return (int64) v;
+        }
+
+        private static void wr_i64 (uint8[] b, int off, int64 v) {
+            uint64 u = (uint64) v;
+            for (int i = 0; i < 8; i++) {
+                b[off + i] = (uint8) ((u >> (i * 8)) & 0xff);
+            }
+        }
+
+        public static int sys (int num, int a0, int a1, int a2) { return -1; }
+        public static int sys4 (int num, int a0, int a1, int a2, int a3) { return -1; }
+
+        public static void exit (int code) {
+            __lsys5 (231, (int64) code, 0, 0, 0, 0);
+        }
+
+        public static int console_write (uint8[] buf, int count) {
+            if (count <= 0 || count > buf.length) return 0;
+            return (int) __lsys5 (1, 1, __arr_ptr (buf), (int64) count, 0, 0);
+        }
+
+        public static int ticks () {
+            var ts = new uint8[16];
+            int64 r = __lsys5 (228, 1, __arr_ptr (ts), 0, 0, 0); // clock_gettime(CLOCK_MONOTONIC)
+            if (r < 0) return 0;
+            int64 sec = rd_i64 (ts, 0);
+            int64 nsec = rd_i64 (ts, 8);
+            return (int) (sec * 1000 + nsec / 1000000);
+        }
+
+        public static uint64 rdtsc () {
+            return __sys_rdtsc ();
+        }
+
+        public static int rtc_time () {
+            var ts = new uint8[16];
+            int64 r = __lsys5 (228, 0, __arr_ptr (ts), 0, 0, 0); // clock_gettime(CLOCK_REALTIME)
+            if (r < 0) return 0;
+            return (int) rd_i64 (ts, 0);
+        }
+
+        public static int tid () {
+            return (int) __lsys5 (186, 0, 0, 0, 0, 0); // gettid
+        }
+
+        public static string getenv (string key) { return ""; }
+        public static int setenv (string key, string val) { return 0; }
+        public static int unsetenv (string key) { return 0; }
+
+        public static int yield_cpu () {
+            return (int) __lsys5 (24, 0, 0, 0, 0, 0); // sched_yield
+        }
+
+        public static int read_key () {
+            var b = new uint8[1];
+            int64 r = __lsys5 (0, 0, __arr_ptr (b), 1, 0, 0);
+            if (r <= 0) return -1;
+            return (int) b[0];
+        }
+
+        public static int key_mods () { return 0; }
+        public static bool mod_alt () { return false; }
+        public static bool mod_super () { return false; }
+        public static bool mod_ctrl () { return false; }
+
+        public static int alloc_pages (int pages) {
+            if (pages <= 0 || pages > MAX_ALLOC_PAGES) return -1;
+            int64 sz = (int64) pages * 4096;
+            // mmap(0, sz, PROT_READ|PROT_WRITE=3, MAP_PRIVATE|MAP_ANONYMOUS|MAP_32BIT=0x62, -1, 0)
+            int64 p = __lsys5 (9, 0, sz, 3, 0x62, -1);
+            if (p < 0 || p > 0x7fffffff) return -1;
+            return (int) p;
+        }
+
+        public static int free_page (int addr) {
+            if (addr <= 0) return -1;
+            return (int) __lsys5 (11, (int64) addr, 4096, 0, 0, 0);
+        }
+
+        public static int free_pages () { return 65536; }
+        public static int mem_total () { return 262144; }
+
+        public static int open (string path) {
+            if (path.length == 0) return -1;
+            var cb = cstr_buf (path);
+            return (int) __lsys5 (2, __arr_ptr (cb), 0, 0, 0, 0); // O_RDONLY=0
+        }
+
+        public static int create (string path) {
+            if (path.length == 0) return -1;
+            var cb = cstr_buf (path);
+            return (int) __lsys5 (2, __arr_ptr (cb), 0x241, 420, 0, 0); // O_WRONLY|O_CREAT|O_TRUNC, 0644
+        }
+
+        public static int close (int fd) {
+            if (fd < 3) return -1;
+            return (int) __lsys5 (3, (int64) fd, 0, 0, 0, 0);
+        }
+
+        public static int read (int fd, uint8[] buf, int count) {
+            if (fd < 0 || count < 0 || count > buf.length) return -1;
+            if (count == 0) return 0;
+            return (int) __lsys5 (0, (int64) fd, __arr_ptr (buf), (int64) count, 0, 0);
+        }
+
+        public static int read_into (int fd, uint8[] buf, int offset, int count) {
+            if (fd < 0 || offset < 0 || count < 0 || count > buf.length - offset) return -1;
+            if (count == 0) return 0;
+            return (int) __lsys5 (0, (int64) fd, __arr_ptr (buf) + offset, (int64) count, 0, 0);
+        }
+
+        public static int write_from (int fd, uint8[] buf, int offset, int count) {
+            if (fd < 0 || offset < 0 || count < 0 || count > buf.length - offset) return -1;
+            if (count == 0) return 0;
+            return (int) __lsys5 (1, (int64) fd, __arr_ptr (buf) + offset, (int64) count, 0, 0);
+        }
+
+        public static int write (int fd, uint8[] buf, int count) {
+            if (fd < 0 || count < 0 || count > buf.length) return -1;
+            if (count == 0) return 0;
+            return (int) __lsys5 (1, (int64) fd, __arr_ptr (buf), (int64) count, 0, 0);
+        }
+
+        public static int write_str (int fd, string s, int count) {
+            if (fd < 0 || count < 0 || count > s.length) return -1;
+            if (count == 0) return 0;
+            return (int) __lsys5 (1, (int64) fd, __str_ptr (s), (int64) count, 0, 0);
+        }
+
+        public static int file_size (int fd) {
+            if (fd < 3) return -1;
+            int64 cur = __lsys5 (8, (int64) fd, 0, 1, 0, 0); // SEEK_CUR
+            if (cur < 0) return -1;
+            int64 end = __lsys5 (8, (int64) fd, 0, 2, 0, 0); // SEEK_END
+            __lsys5 (8, (int64) fd, cur, 0, 0, 0); // SEEK_SET
+            return (int) end;
+        }
+
+        public static int seek (int fd, int offset) {
+            return (int) __lsys5 (8, (int64) fd, (int64) offset, 0, 0, 0);
+        }
+
+        public static int errno_code () { return EIO; }
+        public static string strerror (int err) { return "error"; }
+
+        public static int stat_ex (string path, out int size) {
+            size = 0;
+            if (path.length == 0) return 0;
+            var cb = cstr_buf (path);
+            var st = new uint8[144];
+            int64 r = __lsys5 (4, __arr_ptr (cb), __arr_ptr (st), 0, 0, 0);
+            if (r < 0) return 0;
+            uint32 mode = (uint32) st[24] | ((uint32) st[25] << 8)
+                        | ((uint32) st[26] << 16) | ((uint32) st[27] << 24);
+            size = (int) rd_i64 (st, 48);
+            uint32 fmt = mode & 0xf000;
+            if (fmt == 0x4000) return 2;
+            if (fmt == 0x8000) return 1;
+            return 0;
+        }
+
+        public static int stat (string path) {
+            int sz = 0;
+            return stat_ex (path, out sz);
+        }
+
+        public static int unlink (string path) {
+            var cb = cstr_buf (path);
+            return (int) __lsys5 (87, __arr_ptr (cb), 0, 0, 0, 0);
+        }
+
+        public static int mkdir (string path) {
+            var cb = cstr_buf (path);
+            return (int) __lsys5 (83, __arr_ptr (cb), 493, 0, 0, 0);
+        }
+
+        public static int rename (string old_path, string new_path) {
+            var c1 = cstr_buf (old_path);
+            var c2 = cstr_buf (new_path);
+            return (int) __lsys5 (82, __arr_ptr (c1), __arr_ptr (c2), 0, 0, 0);
+        }
+
+        public static int readdir_path (string path, uint8[] buf, int max_bytes) {
+            return -1;
+        }
+
+        public static int sleep_ms (int ms) {
+            if (ms <= 0) return 0;
+            var ts = new uint8[16];
+            wr_i64 (ts, 0, (int64) (ms / 1000));
+            wr_i64 (ts, 8, (int64) (ms % 1000) * 1000000);
+            return (int) __lsys5 (35, __arr_ptr (ts), 0, 0, 0, 0);
+        }
+
+        public static int wait_addr (int[] word, int expected, int timeout_ms) { return 0; }
+        public static int wake_addr (int[] word, int count) { return 0; }
+        public static int wait_addr_at (int addr, int expected, int timeout_ms) { return 0; }
+        public static int wake_addr_at (int addr, int count) { return 0; }
+
+        public static int int_arr_addr (int[] a) { return (int) __iarr_ptr (a); }
+        public static int double_arr_addr (double[] a) { return (int) __darr_ptr (a); }
+        public static int str_addr (string s) { return (int) __str_ptr (s); }
+        public static int byte_arr_addr (uint8[] a) { return (int) __arr_ptr (a); }
+
+        public static int klog_write (int cat, int level, string msg) { return 0; }
+        public static int klog_set_level (int level) { return 0; }
+        public static int klog_set_category (int cat, bool on) { return 0; }
+        public static int klog_clear () { return 0; }
+        public static int klog_state () { return 0; }
+        public static int klog_total () { return 0; }
+        public static int abi_version () { return ABI_VERSION; }
+    }
+}
+#endif

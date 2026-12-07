@@ -30,20 +30,20 @@ namespace GLib {
      */
     public class BookmarkFile : Object {
         private GenericArray<BookmarkItem> items = new GenericArray<BookmarkItem> ();
-        private HashTable<string, int> index =
-            new HashTable<string, int> (GLib.str_hash, GLib.str_equal);
+        private HashTable<hstring, int> index =
+            new HashTable<hstring, int> (GLib.hstr_hash, GLib.hstr_equal);
 
         public BookmarkFile () {}
 
         private void reindex () {
-            index = new HashTable<string, int> (GLib.str_hash, GLib.str_equal);
+            index = new HashTable<hstring, int> (GLib.hstr_hash, GLib.hstr_equal);
             for (int i = 0; i < items.length; i++)
                 index.insert (items[i].uri, i);
         }
 
         private int find (string uri) {
             int i = -1;
-            string orig = "";
+            hstring orig = "";
             if (!index.lookup_extended (uri, out orig, out i))
                 return -1;
             return i;
@@ -78,7 +78,7 @@ namespace GLib {
                 throw new BookmarkFileError.INVALID_VALUE (e.message);
             }
             items = new GenericArray<BookmarkItem> ();
-            index = new HashTable<string, int> (GLib.str_hash, GLib.str_equal);
+            index = new HashTable<hstring, int> (GLib.hstr_hash, GLib.hstr_equal);
             var groups = kf.get_groups ();
             for (int g = 0; g < groups.length; g++) {
                 string group = groups[g];
@@ -284,7 +284,7 @@ namespace GLib {
 
         public void remove_all () {
             items = new GenericArray<BookmarkItem> ();
-            index = new HashTable<string, int> (GLib.str_hash, GLib.str_equal);
+            index = new HashTable<hstring, int> (GLib.hstr_hash, GLib.hstr_equal);
         }
     }
 }

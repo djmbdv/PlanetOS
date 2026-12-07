@@ -91,6 +91,7 @@ namespace PJSTest {
             failed++;
         }
 
+#if !LINUX
         // Test 4: Soup-backed fetch() and node:http.get() over loopback
         try {
             var lis = new SocketListener ();
@@ -160,6 +161,7 @@ namespace PJSTest {
             print (@"FAIL [node_fetch_and_http]: $(e.message)\n");
             failed++;
         }
+#endif
 
         // Test 5: Engine.set_max_steps() infinite-loop guard for pweb
         eng.set_max_steps (500);

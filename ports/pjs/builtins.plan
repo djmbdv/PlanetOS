@@ -351,8 +351,8 @@ namespace PJS {
             if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.FUNCTION) {
                 return ctx.throw_error ("TypeError", "Function.prototype.bind called on non-function");
             }
-            var target_fn = this_val;
-            var bound_this = arg_at (args, 0);
+            var target_box = new JSBox (this_val);
+            var bound_this_box = new JSBox (arg_at (args, 0));
             int bound_n = (args.length > 1) ? args.length - 1 : 0;
             var bound_args = new JSValue[bound_n];
             for (int i = 0; i < bound_n; i++) {
@@ -362,7 +362,7 @@ namespace PJS {
                 var all = new JSValue[bound_args.length + call_args.length];
                 for (int i = 0; i < bound_args.length; i++) all[i] = bound_args[i];
                 for (int i = 0; i < call_args.length; i++) all[bound_args.length + i] = call_args[i];
-                return VM.call_value (c, target_fn, bound_this, all);
+                return VM.call_value (c, target_box.val, bound_this_box.val, all);
             }, ctx.function_proto);
             return JSValue.from_object (wrapper);
         }
@@ -730,9 +730,7 @@ namespace PJS {
             if (idx < 0) return JSValue.from_string (s);
             string repl_s;
             if (is_fn) {
-                var r = VM.call_value (ctx, repl_v, JSValue.undefined (), new JSValue[] {
-                    JSValue.from_string (search), JSValue.from_int (idx), JSValue.from_string (s)
-                });
+                var r = VM.call_value (ctx, repl_v, JSValue.undefined (), JSValue.arr3 (JSValue.from_string (search), JSValue.from_int (idx), JSValue.from_string (s)));
                 if (r.is_exception ()) return r;
                 repl_s = r.to_js_string ();
             } else {
@@ -1164,7 +1162,7 @@ namespace PJS {
                     while (i < mid && j < right) {
                         double diff = 0.0;
                         if (has_cmp) {
-                            var cr = VM.call_value (ctx, cmp, JSValue.undefined (), new JSValue[] { work[i], work[j] });
+                            var cr = VM.call_value (ctx, cmp, JSValue.undefined (), JSValue.arr2 (work[i], work[j]));
                             if (cr.is_exception ()) return cr;
                             diff = cr.to_number ();
                         } else {
@@ -1211,7 +1209,7 @@ namespace PJS {
                 acc = arr.get_element (start--);
             }
             for (int i = start; i >= 0; i--) {
-                var argv = new JSValue[] { acc, arr.get_element (i), JSValue.from_int (i), this_val };
+                var argv = JSValue.arr4 (acc, arr.get_element (i), JSValue.from_int (i), this_val);
                 acc = VM.call_value (ctx, cb, JSValue.undefined (), argv);
                 if (acc.is_exception ()) return acc;
             }
@@ -1695,6 +1693,7 @@ namespace PJS {
 
             // Array & Array.prototype
             def_fn (ctx, ctx.array_proto, "push", js_arr_push);
+            ctx.array_push_fn = ctx.array_proto.get_property (ctx.atoms, ctx.atoms.atom_push).obj_val;
             def_fn (ctx, ctx.array_proto, "pop", js_arr_pop);
             def_fn (ctx, ctx.array_proto, "shift", js_arr_shift);
             def_fn (ctx, ctx.array_proto, "unshift", js_arr_unshift);
@@ -1918,7 +1917,7 @@ namespace PJS {
         }
 
         private static void map_init_storage (JSObject obj) {
-            obj.map_table = new HashTable<string, JSValue?> (str_hash, str_equal);
+            obj.map_table = new HashTable<string, JSBox?> (str_hash, str_equal);
             obj.map_keys = new string[8];
             obj.map_raw_keys = new JSValue[8];
             obj.map_count = 0;
@@ -1927,8 +1926,9 @@ namespace PJS {
         private static void map_put (JSObject obj, JSValue key, JSValue val) {
             string k = map_key_of (key);
             var tbl = (!) obj.map_table;
-            if (tbl.contains (k)) {
-                tbl.insert (k, val);
+            var existing = tbl.lookup (k);
+            if (existing != null) {
+                ((!) existing).val = val;
                 return;
             }
             var keys = (!) obj.map_keys;
@@ -1949,7 +1949,7 @@ namespace PJS {
             keys[obj.map_count] = k;
             raw[obj.map_count] = key;
             obj.map_count++;
-            tbl.insert (k, val);
+            tbl.insert (k, new JSBox (val));
         }
 
         private static JSValue js_map_ctor (JSContext ctx, JSValue this_val, JSValue[] args) {
@@ -1985,7 +1985,7 @@ namespace PJS {
             var tbl = (!) m.map_table;
             if (!tbl.contains (k)) return JSValue.undefined ();
             var v = tbl.lookup (k);
-            return (v != null) ? (!) v : JSValue.undefined ();
+            return (v != null) ? ((!) v).val : JSValue.undefined ();
         }
 
         private static JSValue js_map_has (JSContext ctx, JSValue this_val, JSValue[] args) {
@@ -2042,7 +2042,7 @@ namespace PJS {
             for (int i = 0; i < m.map_count; i++) {
                 var v = tbl.lookup (keys[i]);
                 var argv = new JSValue[3];
-                argv[0] = (v != null) ? (!) v : JSValue.undefined ();
+                argv[0] = (v != null) ? ((!) v).val : JSValue.undefined ();
                 argv[1] = raw[i];
                 argv[2] = this_val;
                 var r = VM.call_value (ctx, cb, JSValue.undefined (), argv);
@@ -2070,7 +2070,7 @@ namespace PJS {
             var tbl = (!) m.map_table;
             for (int i = 0; i < m.map_count; i++) {
                 var v = tbl.lookup (keys[i]);
-                out_arr.set_element (i, (v != null) ? (!) v : JSValue.undefined ());
+                out_arr.set_element (i, (v != null) ? ((!) v).val : JSValue.undefined ());
             }
             return JSValue.from_object (out_arr);
         }
@@ -2206,10 +2206,10 @@ namespace PJS {
             string s = this_val.to_js_string ();
             var arg0 = arg_at (args, 0);
             if (arg0.is_object () && ((!) arg0.obj_val).class_id == JSClassId.REGEXP) {
-                return js_regexp_exec (ctx, arg0, new JSValue[] { JSValue.from_string (s) });
+                return js_regexp_exec (ctx, arg0, JSValue.arr1 (JSValue.from_string (s)));
             }
-            var re_val = js_regexp_ctor (ctx, JSValue.undefined (), new JSValue[] { arg0 });
-            return js_regexp_exec (ctx, re_val, new JSValue[] { JSValue.from_string (s) });
+            var re_val = js_regexp_ctor (ctx, JSValue.undefined (), JSValue.arr1 (arg0));
+            return js_regexp_exec (ctx, re_val, JSValue.arr1 (JSValue.from_string (s)));
         }
 
         // ---- Promise (§25.4, Microtask Job Queue §8.4) ----
@@ -2224,13 +2224,14 @@ namespace PJS {
         }
 
         private static void schedule_reaction (JSContext ctx, JSObject? handler, JSObject target, bool is_reject, JSValue val) {
+            var val_box = new JSBox (val);
             ctx.enqueue_job ((c, tv, a) => {
                 if (handler == null) {
-                    if (is_reject) Builtins.promise_reject (c, target, val);
-                    else Builtins.promise_resolve (c, target, val);
+                    if (is_reject) Builtins.promise_reject (c, target, val_box.val);
+                    else Builtins.promise_resolve (c, target, val_box.val);
                     return JSValue.undefined ();
                 }
-                var res = VM.call_value (c, JSValue.from_object ((!) handler), JSValue.undefined (), new JSValue[] { val });
+                var res = VM.call_value (c, JSValue.from_object ((!) handler), JSValue.undefined (), JSValue.arr1 (val_box.val));
                 if (res.is_exception ()) {
                     var err = c.current_exception;
                     c.has_exception = false;
@@ -2316,7 +2317,7 @@ namespace PJS {
                 Builtins.promise_reject (c, p, Builtins.arg_at (a, 0));
                 return JSValue.undefined ();
             }, ctx.function_proto);
-            var argv = new JSValue[] { JSValue.from_object (res_fn), JSValue.from_object (rej_fn) };
+            var argv = JSValue.arr2 (JSValue.from_object (res_fn), JSValue.from_object (rej_fn));
             var r = VM.call_value (ctx, exec, JSValue.undefined (), argv);
             if (r.is_exception ()) {
                 var err = ctx.current_exception;
@@ -2350,7 +2351,7 @@ namespace PJS {
         }
 
         private static JSValue js_promise_catch (JSContext ctx, JSValue this_val, JSValue[] args) {
-            return js_promise_then (ctx, this_val, new JSValue[] { JSValue.undefined (), arg_at (args, 0) });
+            return js_promise_then (ctx, this_val, JSValue.arr2 (JSValue.undefined (), arg_at (args, 0)));
         }
 
         public static JSValue js_promise_static_resolve (JSContext ctx, JSValue this_val, JSValue[] args) {
@@ -2374,8 +2375,10 @@ namespace PJS {
                         Builtins.promise_reject (c, p, Builtins.arg_at (a, 0));
                         return JSValue.undefined ();
                     }, ctx.function_proto);
+                    var then_box = new JSBox (then_v);
+                    var v_box = new JSBox (v);
                     ctx.enqueue_job ((c, tv, a) => {
-                        var r = VM.call_value (c, then_v, v, new JSValue[] { JSValue.from_object (res_fn), JSValue.from_object (rej_fn) });
+                        var r = VM.call_value (c, then_box.val, v_box.val, JSValue.arr2 (JSValue.from_object (res_fn), JSValue.from_object (rej_fn)));
                         if (r.is_exception ()) {
                             var err = c.current_exception;
                             c.has_exception = false;
@@ -2413,7 +2416,7 @@ namespace PJS {
             int[] rem = { total };
             for (int i = 0; i < total; i++) {
                 int idx = i;
-                var item = js_promise_static_resolve (ctx, JSValue.undefined (), new JSValue[] { arr.get_element (i) });
+                var item = js_promise_static_resolve (ctx, JSValue.undefined (), JSValue.arr1 (arr.get_element (i)));
                 var on_ok = JSObject.new_native_func ("all_ok", (c, tv, a) => {
                     results.set_element (idx, Builtins.arg_at (a, 0));
                     rem[0]--;
@@ -2426,7 +2429,7 @@ namespace PJS {
                     Builtins.promise_reject (c, out_p, Builtins.arg_at (a, 0));
                     return JSValue.undefined ();
                 }, ctx.function_proto);
-                js_promise_then (ctx, item, new JSValue[] { JSValue.from_object (on_ok), JSValue.from_object (on_err) });
+                js_promise_then (ctx, item, JSValue.arr2 (JSValue.from_object (on_ok), JSValue.from_object (on_err)));
             }
             return JSValue.from_object (out_p);
         }
@@ -2447,8 +2450,8 @@ namespace PJS {
                 return JSValue.undefined ();
             }, ctx.function_proto);
             for (int i = 0; i < arr.elem_count; i++) {
-                var item = js_promise_static_resolve (ctx, JSValue.undefined (), new JSValue[] { arr.get_element (i) });
-                js_promise_then (ctx, item, new JSValue[] { JSValue.from_object (on_ok), JSValue.from_object (on_err) });
+                var item = js_promise_static_resolve (ctx, JSValue.undefined (), JSValue.arr1 (arr.get_element (i)));
+                js_promise_then (ctx, item, JSValue.arr2 (JSValue.from_object (on_ok), JSValue.from_object (on_err)));
             }
             return JSValue.from_object (out_p);
         }
@@ -2846,7 +2849,7 @@ namespace PJS {
         }
 
         private static JSValue js_reflect_apply (JSContext ctx, JSValue this_val, JSValue[] args) {
-            return js_fn_apply (ctx, arg_at (args, 0), new JSValue[] { arg_at (args, 1), arg_at (args, 2) });
+            return js_fn_apply (ctx, arg_at (args, 0), JSValue.arr2 (arg_at (args, 1), arg_at (args, 2)));
         }
 
         private static JSValue js_reflect_construct (JSContext ctx, JSValue this_val, JSValue[] args) {
@@ -3171,7 +3174,7 @@ namespace PJS {
                 promise_reject (ctx, p, err);
                 return JSValue.from_object (p);
             }
-            return js_promise_static_resolve (ctx, JSValue.undefined (), new JSValue[] { res });
+            return js_promise_static_resolve (ctx, JSValue.undefined (), JSValue.arr1 (res));
         }
 
         private static JSValue js_object_get_own_descs (JSContext ctx, JSValue this_val, JSValue[] args) {
@@ -3182,7 +3185,7 @@ namespace PJS {
                 var atoms = obj.own_enumerable_atoms ();
                 for (int i = 0; i < atoms.length; i++) {
                     var k = JSValue.from_string (ctx.atoms.get_name (atoms[i]));
-                    out_obj.set_own_property (atoms[i], js_object_get_own_desc (ctx, JSValue.undefined (), new JSValue[] { target, k }));
+                    out_obj.set_own_property (atoms[i], js_object_get_own_desc (ctx, JSValue.undefined (), JSValue.arr2 (target, k)));
                 }
             }
             return JSValue.from_object (out_obj);
@@ -3249,7 +3252,7 @@ namespace PJS {
             string s = this_val.to_js_string ();
             var re_v = arg_at (args, 0);
             if (!re_v.is_object () || ((!) re_v.obj_val).class_id != JSClassId.REGEXP) {
-                re_v = js_regexp_ctor (ctx, JSValue.undefined (), new JSValue[] { re_v, JSValue.from_string ("g") });
+                re_v = js_regexp_ctor (ctx, JSValue.undefined (), JSValue.arr2 (re_v, JSValue.from_string ("g")));
             }
             var re = (!) ((!) re_v.obj_val).regex_val;
             var out_arr = JSObject.new_array (ctx.array_proto);
@@ -3305,21 +3308,22 @@ namespace PJS {
         private static JSValue js_promise_finally (JSContext ctx, JSValue this_val, JSValue[] args) {
             var on_fin = arg_at (args, 0);
             if (!on_fin.is_object () || ((!) on_fin.obj_val).class_id != JSClassId.FUNCTION) {
-                return js_promise_then (ctx, this_val, new JSValue[] { on_fin, on_fin });
+                return js_promise_then (ctx, this_val, JSValue.arr2 (on_fin, on_fin));
             }
+            var fin_box = new JSBox (on_fin);
             var ok_fn = JSObject.new_native_func ("fin_ok", (c, tv, a) => {
-                var r = VM.call_value (c, on_fin, JSValue.undefined (), new JSValue[0]);
+                var r = VM.call_value (c, fin_box.val, JSValue.undefined (), new JSValue[0]);
                 if (r.is_exception ()) return r;
                 return Builtins.arg_at (a, 0);
             }, ctx.function_proto);
             var err_fn = JSObject.new_native_func ("fin_err", (c, tv, a) => {
-                var r = VM.call_value (c, on_fin, JSValue.undefined (), new JSValue[0]);
+                var r = VM.call_value (c, fin_box.val, JSValue.undefined (), new JSValue[0]);
                 if (r.is_exception ()) return r;
                 c.current_exception = Builtins.arg_at (a, 0);
                 c.has_exception = true;
                 return JSValue.exception ();
             }, ctx.function_proto);
-            return js_promise_then (ctx, this_val, new JSValue[] { JSValue.from_object (ok_fn), JSValue.from_object (err_fn) });
+            return js_promise_then (ctx, this_val, JSValue.arr2 (JSValue.from_object (ok_fn), JSValue.from_object (err_fn)));
         }
 
         private static JSValue js_promise_all_settled (JSContext ctx, JSValue this_val, JSValue[] args) {
@@ -3339,7 +3343,7 @@ namespace PJS {
             int[] rem = { total };
             for (int i = 0; i < total; i++) {
                 int idx = i;
-                var item = js_promise_static_resolve (ctx, JSValue.undefined (), new JSValue[] { arr.get_element (i) });
+                var item = js_promise_static_resolve (ctx, JSValue.undefined (), JSValue.arr1 (arr.get_element (i)));
                 var on_ok = JSObject.new_native_func ("as_ok", (c, tv, a) => {
                     var res_o = new JSObject (JSClassId.OBJECT, c.object_proto);
                     res_o.set_own_property (c.atoms.intern ("status"), JSValue.from_string ("fulfilled"));
@@ -3358,7 +3362,7 @@ namespace PJS {
                     if (rem[0] == 0) Builtins.promise_resolve (c, out_p, JSValue.from_object (results));
                     return JSValue.undefined ();
                 }, ctx.function_proto);
-                js_promise_then (ctx, item, new JSValue[] { JSValue.from_object (on_ok), JSValue.from_object (on_err) });
+                js_promise_then (ctx, item, JSValue.arr2 (JSValue.from_object (on_ok), JSValue.from_object (on_err)));
             }
             return JSValue.from_object (out_p);
         }

@@ -1,5 +1,6 @@
-// PlanetOS JS Engine (PJS) - Core JSValue representation
-// Inspired by QuickJS, built natively in Plan using GLib.
+// PlanetOS JS Engine (PJS) - NaN-boxed 64-bit JSValue representation
+// Zero-allocation value type for primitives (int, float, bool, undefined, null)
+// with ARC-safe handle pools for heap-managed objects, strings, ropes, and BigInts.
 
 using GLib;
 
@@ -19,105 +20,340 @@ namespace PJS {
         TDZ = 10
     }
 
-    public sealed class JSValue : Object {
-        public JSTag tag = JSTag.UNDEFINED;
-        public int32 int_val = 0;
-        public double float_val = 0.0;
-        public bool bool_val = false;
-        public string str_val = "";
-        public JSObject? obj_val = null;
-        public BigInt? bigint_val = null;
+    public sealed class JSBox : Object {
+        public JSValue val;
+        public JSBox (JSValue v) { this.val = v; }
+    }
 
-        public JSValue () {}
+    public sealed class JSRope : Object {
+        public string? flat = null;
+        public JSRope? left = null;
+        public JSRope? right = null;
+        public int len = 0;
 
-        private static JSValue? _undef;
-        private static JSValue? _null;
-        private static JSValue? _exc;
-        private static JSValue? _tdz;
-        private static JSValue? _true;
-        private static JSValue? _false;
-        private static JSValue[]? _small_ints;
+        public JSRope.from_str (string s) {
+            this.flat = s;
+            this.len = s.length;
+        }
+
+        public JSRope.concat (JSRope l, JSRope r) {
+            this.left = l;
+            this.right = r;
+            this.len = l.len + r.len;
+        }
+
+        public string flatten () {
+            if (flat != null) return (!) flat;
+            var stack = new JSRope?[64];
+            int sp = 0;
+            stack[sp++] = this;
+            var sb = new StringBuilder ();
+            while (sp > 0) {
+                var cur = (!) stack[--sp];
+                if (cur.flat != null) {
+                    sb.append ((!) cur.flat);
+                } else {
+                    if (sp + 2 >= stack.length) {
+                        var ns = new JSRope?[stack.length * 2];
+                        for (int i = 0; i < sp; i++) ns[i] = stack[i];
+                        stack = ns;
+                    }
+                    if (cur.right != null) stack[sp++] = cur.right;
+                    if (cur.left != null) stack[sp++] = cur.left;
+                }
+            }
+            string res = sb.str;
+            flat = res;
+            left = null;
+            right = null;
+            return res;
+        }
+    }
+
+    public sealed class JSValuePool : Object {
+        public static JSObject[]? objs;
+        public static int n_objs;
+
+        public static string[]? strs;
+        public static int n_strs;
+
+        public static JSRope[]? ropes;
+        public static int n_ropes;
+
+        public static BigInt[]? bigints;
+        public static int n_bigints;
+
+        public static string[]? sym_descs;
+        public static int n_syms;
+
+        public static int alloc_obj (JSObject o) {
+            if (o.pool_id >= 0) return o.pool_id;
+            if (objs == null) {
+                objs = new JSObject?[256];
+                n_objs = 0;
+            }
+            var arr = (!) objs;
+            if (n_objs >= arr.length) {
+                var na = new JSObject[arr.length * 2];
+                for (int i = 0; i < n_objs; i++) na[i] = arr[i];
+                objs = na;
+                arr = na;
+            }
+            int id = n_objs++;
+            arr[id] = o;
+            o.pool_id = id;
+            return id;
+        }
+
+        public static int alloc_str (string s) {
+            if (strs == null) {
+                var a = new string[256];
+                a[0] = "";
+                for (int c = 0; c < 128; c++) {
+                    var sb = new StringBuilder ();
+                    sb.append_c ((char) c);
+                    a[1 + c] = sb.str;
+                }
+                strs = a;
+                n_strs = 129;
+            }
+            if (s.length == 0) return 0;
+            if (s.length == 1) {
+                int ch = (int) (uint8) s[0];
+                if (ch >= 0 && ch < 128) return 1 + ch;
+            }
+            var arr = (!) strs;
+            if (n_strs >= arr.length) {
+                var na = new string[arr.length * 2];
+                for (int i = 0; i < n_strs; i++) na[i] = arr[i];
+                strs = na;
+                arr = na;
+            }
+            int id = n_strs++;
+            arr[id] = s;
+            return id;
+        }
+
+        public static int alloc_rope (JSRope r) {
+            if (ropes == null) {
+                ropes = new JSRope?[128];
+                n_ropes = 0;
+            }
+            var arr = (!) ropes;
+            if (n_ropes >= arr.length) {
+                var na = new JSRope[arr.length * 2];
+                for (int i = 0; i < n_ropes; i++) na[i] = arr[i];
+                ropes = na;
+                arr = na;
+            }
+            int id = n_ropes++;
+            arr[id] = r;
+            return id;
+        }
+
+        public static int alloc_bigint (BigInt b) {
+            if (bigints == null) {
+                bigints = new BigInt?[64];
+                n_bigints = 0;
+            }
+            var arr = (!) bigints;
+            if (n_bigints >= arr.length) {
+                var na = new BigInt[arr.length * 2];
+                for (int i = 0; i < n_bigints; i++) na[i] = arr[i];
+                bigints = na;
+                arr = na;
+            }
+            int id = n_bigints++;
+            arr[id] = b;
+            return id;
+        }
+
+        public static void set_sym_desc (int sym_id, string desc) {
+            if (sym_descs == null) {
+                sym_descs = new string[64];
+                n_syms = 64;
+            }
+            var arr = (!) sym_descs;
+            if (sym_id >= arr.length) {
+                int nc = arr.length * 2;
+                while (nc <= sym_id) nc *= 2;
+                var na = new string[nc];
+                for (int i = 0; i < arr.length; i++) na[i] = arr[i];
+                sym_descs = na;
+                arr = na;
+            }
+            arr[sym_id] = desc;
+        }
+    }
+
+    public struct JSValue {
+        public uint64 raw;
+
+        // Tag encoding in top 16 bits (disjoint from all shifted IEEE-754 doubles):
+        //   0x0000 -> UNDEFINED (raw == 0)
+        //   0x0001 -> INT (low 32 bits = int32)
+        //   0x0002 -> BOOL (low bit = 0/1)
+        //   0x0003 -> NULL
+        //   0x0004 -> EXCEPTION
+        //   0x0005 -> TDZ
+        //   0x0006 -> SYMBOL (low 32 bits = sym_id)
+        //   0x0007 -> BIGINT (low 32 bits = pool id)
+        //   0x0008..0xFFF8 -> FLOAT (raw = double_bits + 0x0008000000000000)
+        //   0xFFF9 -> OBJECT (low 32 bits = pool id)
+        //   0xFFFA -> STRING (low 32 bits = pool id)
+        //   0xFFFB -> ROPE (low 32 bits = rope pool id)
+        private const uint64 FLOAT_OFFSET = 0x0008000000000000UL;
+        private const uint64 CANON_NAN    = 0x7ff8000000000000UL;
+        private const uint64 TAG_INT      = 0x0001000000000000UL;
+        private const uint64 TAG_BOOL     = 0x0002000000000000UL;
+        private const uint64 TAG_NULL     = 0x0003000000000000UL;
+        private const uint64 TAG_EXC      = 0x0004000000000000UL;
+        private const uint64 TAG_TDZ      = 0x0005000000000000UL;
+        private const uint64 TAG_SYM      = 0x0006000000000000UL;
+        private const uint64 TAG_BIGINT   = 0x0007000000000000UL;
+        private const uint64 TAG_OBJ      = 0xfff9000000000000UL;
+        private const uint64 TAG_STR      = 0xfffa000000000000UL;
+        private const uint64 TAG_ROPE     = 0xfffb000000000000UL;
+
+        public JSTag tag {
+            get {
+                uint64 hi = raw >> 48;
+                if (hi == 0x0000UL) return JSTag.UNDEFINED;
+                if (hi == 0x0001UL) return JSTag.INT;
+                if (hi == 0x0002UL) return JSTag.BOOL;
+                if (hi == 0x0003UL) return JSTag.NULL;
+                if (hi == 0x0004UL) return JSTag.EXCEPTION;
+                if (hi == 0x0005UL) return JSTag.TDZ;
+                if (hi == 0x0006UL) return JSTag.SYMBOL;
+                if (hi == 0x0007UL) return JSTag.BIGINT;
+                if (hi == 0xfff9UL) return JSTag.OBJECT;
+                if (hi == 0xfffaUL || hi == 0xfffbUL) return JSTag.STRING;
+                return JSTag.FLOAT;
+            }
+        }
+
+        public int32 int_val {
+            get { return (int32) (uint32) raw; }
+        }
+
+        public bool bool_val {
+            get { return (raw & 1UL) != 0UL; }
+        }
+
+        public double float_val {
+            get { return Math.bits_to_dbl (raw - FLOAT_OFFSET); }
+        }
+
+        public string str_val {
+            get {
+                uint64 hi = raw >> 48;
+                if (hi == 0xfffaUL) return ((!) JSValuePool.strs)[(int) (uint32) raw];
+                if (hi == 0xfffbUL) return ((!) ((!) JSValuePool.ropes)[(int) (uint32) raw]).flatten ();
+                if (hi == 0x0006UL && JSValuePool.sym_descs != null) {
+                    int id = (int) (uint32) raw;
+                    if (id < ((!) JSValuePool.sym_descs).length) return ((!) JSValuePool.sym_descs)[id];
+                }
+                return "";
+            }
+        }
+
+        public int str_len {
+            get {
+                uint64 hi = raw >> 48;
+                if (hi == 0xfffaUL) return ((!) JSValuePool.strs)[(int) (uint32) raw].length;
+                if (hi == 0xfffbUL) return ((!) ((!) JSValuePool.ropes)[(int) (uint32) raw]).len;
+                return 0;
+            }
+        }
+
+        public JSObject? obj_val {
+            get {
+                if ((raw >> 48) == 0xfff9UL) return ((!) JSValuePool.objs)[(int) (uint32) raw];
+                return null;
+            }
+        }
+
+        public BigInt? bigint_val {
+            get {
+                if ((raw >> 48) == 0x0007UL) return ((!) JSValuePool.bigints)[(int) (uint32) raw];
+                return null;
+            }
+        }
 
         public static JSValue undefined () {
-            if (_undef == null) {
-                var v = new JSValue ();
-                v.tag = JSTag.UNDEFINED;
-                _undef = v;
-            }
-            return (!) _undef;
+            JSValue v = JSValue ();
+            v.raw = 0UL;
+            return v;
         }
 
         public static JSValue null_val () {
-            if (_null == null) {
-                var v = new JSValue ();
-                v.tag = JSTag.NULL;
-                _null = v;
-            }
-            return (!) _null;
+            JSValue v = JSValue ();
+            v.raw = TAG_NULL;
+            return v;
         }
 
         public static JSValue exception () {
-            if (_exc == null) {
-                var v = new JSValue ();
-                v.tag = JSTag.EXCEPTION;
-                _exc = v;
-            }
-            return (!) _exc;
+            JSValue v = JSValue ();
+            v.raw = TAG_EXC;
+            return v;
         }
 
         public static JSValue tdz () {
-            if (_tdz == null) {
-                var v = new JSValue ();
-                v.tag = JSTag.TDZ;
-                _tdz = v;
-            }
-            return (!) _tdz;
+            JSValue v = JSValue ();
+            v.raw = TAG_TDZ;
+            return v;
         }
 
         public static JSValue from_bool (bool b) {
-            if (b) {
-                if (_true == null) {
-                    var v = new JSValue ();
-                    v.tag = JSTag.BOOL;
-                    v.bool_val = true;
-                    _true = v;
-                }
-                return (!) _true;
-            }
-            if (_false == null) {
-                var v = new JSValue ();
-                v.tag = JSTag.BOOL;
-                v.bool_val = false;
-                _false = v;
-            }
-            return (!) _false;
+            JSValue v = JSValue ();
+            v.raw = b ? (TAG_BOOL | 1UL) : TAG_BOOL;
+            return v;
         }
 
         public static JSValue from_int (int32 n) {
-            if (n >= -16 && n <= 255) {
-                if (_small_ints == null) {
-                    var arr = new JSValue[272];
-                    for (int i = 0; i < 272; i++) {
-                        var sv = new JSValue ();
-                        sv.tag = JSTag.INT;
-                        sv.int_val = (int32) (i - 16);
-                        arr[i] = sv;
-                    }
-                    _small_ints = arr;
-                }
-                return ((!) _small_ints)[n + 16];
-            }
-            var v = new JSValue ();
-            v.tag = JSTag.INT;
-            v.int_val = n;
+            JSValue v = JSValue ();
+            v.raw = TAG_INT | (uint64) (uint32) n;
             return v;
         }
 
         public static JSValue from_float (double d) {
-            var v = new JSValue ();
-            v.tag = JSTag.FLOAT;
-            v.float_val = d;
+            JSValue v = JSValue ();
+            if (Math.isnan (d) != 0) {
+                v.raw = CANON_NAN + FLOAT_OFFSET;
+            } else {
+                v.raw = Math.dbl_bits (d) + FLOAT_OFFSET;
+            }
             return v;
+        }
+
+        public static JSValue[] arr1 (JSValue a) {
+            var r = new JSValue[1];
+            r[0] = a;
+            return r;
+        }
+
+        public static JSValue[] arr2 (JSValue a, JSValue b) {
+            var r = new JSValue[2];
+            r[0] = a;
+            r[1] = b;
+            return r;
+        }
+
+        public static JSValue[] arr3 (JSValue a, JSValue b, JSValue c) {
+            var r = new JSValue[3];
+            r[0] = a;
+            r[1] = b;
+            r[2] = c;
+            return r;
+        }
+
+        public static JSValue[] arr4 (JSValue a, JSValue b, JSValue c, JSValue d) {
+            var r = new JSValue[4];
+            r[0] = a;
+            r[1] = b;
+            r[2] = c;
+            r[3] = d;
+            return r;
         }
 
         public static JSValue from_double (double d) {
@@ -125,110 +361,104 @@ namespace PJS {
         }
 
         public static JSValue from_string (string s) {
-            var v = new JSValue ();
-            v.tag = JSTag.STRING;
-            v.str_val = s;
+            JSValue v = JSValue ();
+            v.raw = TAG_STR | (uint64) (uint32) JSValuePool.alloc_str (s);
             return v;
         }
 
+        public static JSValue from_rope (JSRope r) {
+            JSValue v = JSValue ();
+            v.raw = TAG_ROPE | (uint64) (uint32) JSValuePool.alloc_rope (r);
+            return v;
+        }
+
+        public static JSValue concat_str_vals (JSValue a, JSValue b) {
+            JSRope ra = ((a.raw >> 48) == 0xfffbUL)
+                ? (!) ((!) JSValuePool.ropes)[(int) (uint32) a.raw]
+                : new JSRope.from_str (a.to_js_string ());
+            JSRope rb = ((b.raw >> 48) == 0xfffbUL)
+                ? (!) ((!) JSValuePool.ropes)[(int) (uint32) b.raw]
+                : new JSRope.from_str (b.to_js_string ());
+            if (ra.len + rb.len <= 24) {
+                return JSValue.from_string (ra.flatten () + rb.flatten ());
+            }
+            return JSValue.from_rope (new JSRope.concat (ra, rb));
+        }
+
         public static JSValue from_object (JSObject obj) {
-            var v = new JSValue ();
-            v.tag = JSTag.OBJECT;
-            v.obj_val = obj;
+            JSValue v = JSValue ();
+            v.raw = TAG_OBJ | (uint64) (uint32) JSValuePool.alloc_obj (obj);
             return v;
         }
 
         public static JSValue from_symbol (int32 sym_id, string desc = "") {
-            var v = new JSValue ();
-            v.tag = JSTag.SYMBOL;
-            v.int_val = sym_id;
-            v.str_val = desc;
+            JSValuePool.set_sym_desc ((int) sym_id, desc);
+            JSValue v = JSValue ();
+            v.raw = TAG_SYM | (uint64) (uint32) sym_id;
             return v;
         }
 
         public static JSValue from_bigint (BigInt b) {
-            var v = new JSValue ();
-            v.tag = JSTag.BIGINT;
-            v.bigint_val = b;
+            JSValue v = JSValue ();
+            v.raw = TAG_BIGINT | (uint64) (uint32) JSValuePool.alloc_bigint (b);
             return v;
         }
 
-        [NoAlloc] public bool is_undefined () { return tag == JSTag.UNDEFINED; }
-        [NoAlloc] public bool is_null () { return tag == JSTag.NULL; }
-        [NoAlloc] public bool is_nullish () { return tag == JSTag.UNDEFINED || tag == JSTag.NULL; }
-        [NoAlloc] public bool is_exception () { return tag == JSTag.EXCEPTION; }
-        [NoAlloc] public bool is_object () { return tag == JSTag.OBJECT && obj_val != null; }
-        [NoAlloc] public bool is_bool () { return tag == JSTag.BOOL; }
-        [NoAlloc] public bool is_number () { return tag == JSTag.INT || tag == JSTag.FLOAT; }
-        [NoAlloc] public bool is_string () { return tag == JSTag.STRING; }
-        [NoAlloc] public bool is_symbol () { return tag == JSTag.SYMBOL; }
-        [NoAlloc] public bool is_bigint () { return tag == JSTag.BIGINT && bigint_val != null; }
-        [NoAlloc] public bool is_tdz () { return tag == JSTag.TDZ; }
+        public bool is_undefined () { return raw == 0UL; }
+        public bool is_null () { return raw == TAG_NULL; }
+        public bool is_nullish () { return raw == 0UL || raw == TAG_NULL; }
+        public bool is_exception () { return raw == TAG_EXC; }
+        public bool is_object () { return (raw >> 48) == 0xfff9UL; }
+        public bool is_bool () { return (raw >> 48) == 0x0002UL; }
+        public bool is_int () { return (raw >> 48) == 0x0001UL; }
+        public bool is_number () {
+            uint64 hi = raw >> 48;
+            return hi == 0x0001UL || (hi >= 0x0008UL && hi <= 0xfff8UL);
+        }
+        public bool is_string () {
+            uint64 hi = raw >> 48;
+            return hi == 0xfffaUL || hi == 0xfffbUL;
+        }
+        public bool is_symbol () { return (raw >> 48) == 0x0006UL; }
+        public bool is_bigint () { return (raw >> 48) == 0x0007UL; }
+        public bool is_tdz () { return raw == TAG_TDZ; }
 
         public string to_property_key () {
-            if (tag == JSTag.SYMBOL) {
+            if (is_symbol ()) {
                 return @"@@sym:$(int_val)";
             }
             return to_js_string ();
         }
 
         public bool to_boolean () {
-            switch (tag) {
-                case JSTag.UNDEFINED:
-                case JSTag.NULL:
-                case JSTag.EXCEPTION:
-                case JSTag.TDZ:
-                    return false;
-                case JSTag.BOOL:
-                    return bool_val;
-                case JSTag.INT:
-                    return int_val != 0;
-                case JSTag.FLOAT:
-                    return !Math.isnan (float_val) && float_val != 0.0;
-                case JSTag.STRING:
-                    return str_val.length > 0;
-                case JSTag.OBJECT:
-                    return obj_val != null;
-                case JSTag.SYMBOL:
-                    return true;
-                case JSTag.BIGINT:
-                    return bigint_val != null && !((!) bigint_val).is_zero ();
-            }
-            return false;
+            uint64 hi = raw >> 48;
+            if (hi == 0x0001UL) return ((uint32) raw) != 0U;
+            if (hi == 0x0002UL) return (raw & 1UL) != 0UL;
+            if (hi == 0x0000UL || hi == 0x0003UL || hi == 0x0004UL || hi == 0x0005UL) return false;
+            if (hi == 0xfffaUL || hi == 0xfffbUL) return str_len > 0;
+            if (hi == 0xfff9UL || hi == 0x0006UL) return true;
+            if (hi == 0x0007UL) return !((!) bigint_val).is_zero ();
+            double d = float_val;
+            return !Math.isnan (d) && d != 0.0;
         }
 
         public double to_number () {
-            switch (tag) {
-                case JSTag.UNDEFINED:
-                    return 0.0 / 0.0; // NaN
-                case JSTag.NULL:
-                    return 0.0;
-                case JSTag.BOOL:
-                    return bool_val ? 1.0 : 0.0;
-                case JSTag.INT:
-                    return (double) int_val;
-                case JSTag.FLOAT:
-                    return float_val;
-                case JSTag.STRING:
-                    {
-                        string trimmed = str_val.strip ();
-                        if (trimmed.length == 0) {
-                            return 0.0;
-                        }
-                        if (trimmed == "Infinity" || trimmed == "+Infinity") {
-                            return 1.0 / 0.0;
-                        }
-                        if (trimmed == "-Infinity") {
-                            return -1.0 / 0.0;
-                        }
-                        return parse_js_float (trimmed);
-                    }
-                default:
-                    return 0.0 / 0.0;
+            uint64 hi = raw >> 48;
+            if (hi == 0x0001UL) return (double) (int32) (uint32) raw;
+            if (hi >= 0x0008UL && hi <= 0xfff8UL) return float_val;
+            if (hi == 0x0000UL) return 0.0 / 0.0;
+            if (hi == 0x0003UL) return 0.0;
+            if (hi == 0x0002UL) return ((raw & 1UL) != 0UL) ? 1.0 : 0.0;
+            if (hi == 0xfffaUL || hi == 0xfffbUL) {
+                string trimmed = str_val.strip ();
+                if (trimmed.length == 0) return 0.0;
+                if (trimmed == "Infinity" || trimmed == "+Infinity") return 1.0 / 0.0;
+                if (trimmed == "-Infinity") return -1.0 / 0.0;
+                return parse_js_float (trimmed);
             }
+            return 0.0 / 0.0;
         }
 
-        [NoAlloc]
         private static double parse_js_float (string s) {
             int n = s.length;
             int i = 0;
@@ -289,6 +519,7 @@ namespace PJS {
 
         // ES7 §7.1.5 ToInt32
         public int32 to_int32 () {
+            if ((raw >> 48) == 0x0001UL) return (int32) (uint32) raw;
             double number = to_number ();
             if (Math.isnan (number) || number == 0.0 || Math.isinf (number)) {
                 return 0;
@@ -339,51 +570,29 @@ namespace PJS {
 
         // ES7 §7.2.9 SameValue / §7.2.10 SameValueZero
         public static bool same_value (JSValue x, JSValue y, bool zero_equal = false) {
-            if (x.tag != y.tag) {
-                if (x.is_number () && y.is_number ()) {
-                    double dx = x.to_number ();
-                    double dy = y.to_number ();
-                    if (dx == dy) {
-                        if (!zero_equal && dx == 0.0) {
-                            return Math.signbit (dx) == Math.signbit (dy);
-                        }
-                        return true;
+            if (x.raw == y.raw && !x.is_number ()) return true;
+            if (x.is_number () && y.is_number ()) {
+                double dx = x.to_number ();
+                double dy = y.to_number ();
+                if (Math.isnan (dx) && Math.isnan (dy)) return true;
+                if (dx == dy) {
+                    if (!zero_equal && dx == 0.0) {
+                        return Math.signbit (dx) == Math.signbit (dy);
                     }
-                    return false;
+                    return true;
                 }
                 return false;
             }
+            if (x.tag != y.tag) return false;
             switch (x.tag) {
-                case JSTag.UNDEFINED:
-                case JSTag.NULL:
-                    return true;
-                case JSTag.BOOL:
-                    return x.bool_val == y.bool_val;
-                case JSTag.INT:
-                    return x.int_val == y.int_val;
-                case JSTag.FLOAT:
-                    {
-                        double dx = x.float_val;
-                        double dy = y.float_val;
-                        if (Math.isnan (dx) && Math.isnan (dy)) return true;
-                        if (dx == dy) {
-                            if (!zero_equal && dx == 0.0) {
-                                return Math.signbit (dx) == Math.signbit (dy);
-                            }
-                            return true;
-                        }
-                        return false;
-                    }
                 case JSTag.STRING:
                     return x.str_val == y.str_val;
                 case JSTag.OBJECT:
                     return x.obj_val == y.obj_val;
-                case JSTag.SYMBOL:
-                    return x.int_val == y.int_val;
                 case JSTag.BIGINT:
                     return x.bigint_val != null && y.bigint_val != null && ((!) x.bigint_val).equals ((!) y.bigint_val);
                 default:
-                    return false;
+                    return x.raw == y.raw;
             }
         }
 
@@ -400,33 +609,22 @@ namespace PJS {
 
         // ES7 §7.2.14 Strict Equality Comparison (===)
         public static bool strict_equals (JSValue x, JSValue y) {
-            if (x.tag != y.tag) {
-                if (x.is_number () && y.is_number ()) {
-                    return x.to_number () == y.to_number ();
+            if (x.raw == y.raw) {
+                if (x.tag == JSTag.FLOAT) {
+                    return !Math.isnan (x.float_val);
                 }
-                return false;
+                return true;
             }
-            switch (x.tag) {
-                case JSTag.UNDEFINED:
-                case JSTag.NULL:
-                    return true;
-                case JSTag.BOOL:
-                    return x.bool_val == y.bool_val;
-                case JSTag.INT:
-                    return x.int_val == y.int_val;
-                case JSTag.FLOAT:
-                    return x.float_val == y.float_val;
-                case JSTag.STRING:
-                    return x.str_val == y.str_val;
-                case JSTag.OBJECT:
-                    return x.obj_val == y.obj_val;
-                case JSTag.SYMBOL:
-                    return x.int_val == y.int_val;
-                case JSTag.BIGINT:
-                    return x.bigint_val != null && y.bigint_val != null && ((!) x.bigint_val).equals ((!) y.bigint_val);
-                default:
-                    return false;
+            if (x.is_number () && y.is_number ()) {
+                return x.to_number () == y.to_number ();
             }
+            if (x.is_string () && y.is_string ()) {
+                return x.str_val == y.str_val;
+            }
+            if (x.is_bigint () && y.is_bigint ()) {
+                return ((!) x.bigint_val).equals ((!) y.bigint_val);
+            }
+            return false;
         }
 
         // ES7 §7.2.13 Abstract Equality Comparison (==)
@@ -480,33 +678,21 @@ namespace PJS {
         }
 
         public string to_js_string () {
-            switch (tag) {
-                case JSTag.UNDEFINED:
-                    return "undefined";
-                case JSTag.NULL:
-                    return "null";
-                case JSTag.BOOL:
-                    return bool_val ? "true" : "false";
-                case JSTag.INT:
-                    return @"$(int_val)";
-                case JSTag.FLOAT:
-                    if (Math.isnan (float_val)) return "NaN";
-                    if (Math.isinf (float_val)) return (float_val > 0.0) ? "Infinity" : "-Infinity";
-                    if (float_val == 0.0) return "0";
-                    return @"$(float_val)";
-                case JSTag.STRING:
-                    return str_val;
-                case JSTag.OBJECT:
-                    return "[object Object]";
-                case JSTag.SYMBOL:
-                    return @"Symbol($(str_val))";
-                case JSTag.BIGINT:
-                    return bigint_val != null ? ((!) bigint_val).to_string () : "0";
-                case JSTag.EXCEPTION:
-                case JSTag.TDZ:
-                    return "<exception>";
-            }
-            return "";
+            uint64 hi = raw >> 48;
+            if (hi == 0x0001UL) return @"$((int32) (uint32) raw)";
+            if (hi == 0xfffaUL || hi == 0xfffbUL) return str_val;
+            if (hi == 0x0000UL) return "undefined";
+            if (hi == 0x0003UL) return "null";
+            if (hi == 0x0002UL) return ((raw & 1UL) != 0UL) ? "true" : "false";
+            if (hi == 0xfff9UL) return "[object Object]";
+            if (hi == 0x0006UL) return @"Symbol($(str_val))";
+            if (hi == 0x0007UL) return ((!) bigint_val).to_string ();
+            if (hi == 0x0004UL || hi == 0x0005UL) return "<exception>";
+            double d = float_val;
+            if (Math.isnan (d)) return "NaN";
+            if (Math.isinf (d)) return (d > 0.0) ? "Infinity" : "-Infinity";
+            if (d == 0.0) return "0";
+            return @"$(d)";
         }
     }
 }

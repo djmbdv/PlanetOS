@@ -114,12 +114,10 @@ namespace PJS {
 
     // Lexical closure cell (QuickJS JSVarRef equivalent)
     public sealed class JSVarRef : Object {
-        public JSValue val = JSValue.undefined ();
+        public JSValue val;
 
-        public JSVarRef (JSValue? initial = null) {
-            if (initial != null) {
-                this.val = (!) initial;
-            }
+        public JSVarRef (JSValue initial) {
+            this.val = initial;
         }
     }
 
@@ -133,6 +131,25 @@ namespace PJS {
         public bool is_generator = false;
         public bool is_async = false;
         public bool is_strict = false;
+        // 0 = unchecked, 1 = fast flat frame (no JSVarRef), 2 = needs JSVarRef
+        private int fast_frame_state = 0;
+
+        public bool is_fast_frame () {
+            if (fast_frame_state != 0) return fast_frame_state == 1;
+            if (is_generator || is_async || args_slot >= 0 || rest_param_slot >= 0) {
+                fast_frame_state = 2;
+                return false;
+            }
+            for (int i = 0; i < cpool_len; i++) {
+                var v = cpool[i];
+                if (v.is_object () && ((!) v.obj_val).js_func != null && ((!) ((!) v.obj_val).js_func).closure_count > 0) {
+                    fast_frame_state = 2;
+                    return false;
+                }
+            }
+            fast_frame_state = 1;
+            return true;
+        }
 
         public uint8[] code;
         public int code_len = 0;
@@ -144,6 +161,17 @@ namespace PJS {
 
         public JSClosureVarDef[] closure_vars;
         public int closure_count = 0;
+
+        // Inline cache arrays indexed by bytecode PC of GET_PROP / SET_PROP
+        public int[]? ic_shape = null;
+        public int[]? ic_slot_idx = null;
+
+        public void ensure_ic () {
+            if (ic_shape == null) {
+                ic_shape = new int[code_len];
+                ic_slot_idx = new int[code_len];
+            }
+        }
 
         public JSFunctionBytecode (string name = "<anonymous>") {
             this.func_name = name;
