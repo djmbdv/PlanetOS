@@ -6,7 +6,7 @@ using GLib;
 namespace PJS {
 
     public sealed class JSAtomTable : Object {
-        private HashTable<string, int> map;
+        private HashTable<hstring, int> map;
         private string[] names;
         private int count = 0;
         private int cap = 0;
@@ -30,7 +30,7 @@ namespace PJS {
         public int atom_apply = 0;
 
         public JSAtomTable () {
-            map = new HashTable<string, int> (str_hash, str_equal);
+            map = new HashTable<hstring, int> (hstr_hash, hstr_equal);
             cap = 128;
             names = new string[cap];
             // Reserve atom 0 as invalid/null atom
@@ -55,7 +55,7 @@ namespace PJS {
             atom_apply = intern ("apply");
         }
 
-        public int intern (string s) {
+        public int intern (hstring s) {
             if (map.contains (s)) {
                 return map.lookup (s);
             }
@@ -69,7 +69,7 @@ namespace PJS {
                 names = next;
                 cap = new_cap;
             }
-            names[id] = s;
+            names[id] = (string) s;
             count++;
             map.insert (s, id);
             return id;

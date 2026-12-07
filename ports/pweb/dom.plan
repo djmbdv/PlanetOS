@@ -15,9 +15,9 @@ namespace PWeb {
 
     public sealed class DomNode : Object {
         public NodeType node_type;
-        public string tag_name = "";
+        public hstring tag_name = "";
         public string text_content = "";
-        private HashTable<string, string>? attrs = null;
+        private HashTable<hstring, string>? attrs = null;
         public GenericArray<DomNode> children;
         public weak DomNode? parent = null;
         public CssStyle? computed_style = null;
@@ -25,7 +25,7 @@ namespace PWeb {
         public ImageSurface? img_surface = null;
         private AdaptiveRadixTree<DomNode>? id_index = null;
 
-        public DomNode (NodeType t, string tag = "") {
+        public DomNode (NodeType t, hstring tag = "") {
             this.node_type = t;
             this.tag_name = ascii_lower (tag);
             this.children = new GenericArray<DomNode> ();
@@ -90,8 +90,8 @@ namespace PWeb {
         }
 
         public void set_attribute (string name, string val) {
-            string k = ascii_lower (name);
-            if (attrs == null) attrs = new HashTable<string, string> (str_hash, str_equal);
+            hstring k = ascii_lower (name);
+            if (attrs == null) attrs = new HashTable<hstring, string> (hstr_hash, hstr_equal);
             var at = (!) attrs;
             string? old_id = (k == "id") ? at.lookup ("id") : null;
             at.insert (k, val);
@@ -107,7 +107,7 @@ namespace PWeb {
         }
 
         [NoAlloc]
-        public string? get_attr_exact (string lower_name) {
+        public string? get_attr_exact (hstring lower_name) {
             return (attrs != null) ? ((!) attrs).lookup (lower_name) : null;
         }
 
@@ -116,7 +116,7 @@ namespace PWeb {
         }
 
         public bool has_attribute (string name) {
-            return attrs != null && ((!) attrs).lookup (ascii_lower (name)) != null;
+            return attrs != null && ((!) attrs).contains (ascii_lower (name));
         }
 
         public void remove_attribute (string name) {
@@ -290,6 +290,12 @@ namespace PWeb {
             return sb.str;
         }
 
+        public string outer_html () {
+            var sb = new StringBuilder.sized (256);
+            append_serialized (sb);
+            return sb.str;
+        }
+
         public DomNode? find_first_tag (string lower_tag) {
             if (node_type == NodeType.ELEMENT && tag_name == lower_tag) return this;
             for (int i = 0; i < children.length; i++) {
@@ -431,6 +437,80 @@ namespace PWeb {
                 || t == "param" || t == "source" || t == "track" || t == "wbr";
         }
 
+        private static bool is_p_closing_tag (string t) {
+            return t == "address" || t == "article" || t == "aside" || t == "blockquote"
+                || t == "details" || t == "dialog" || t == "dd" || t == "div" || t == "dl"
+                || t == "dt" || t == "fieldset" || t == "figcaption" || t == "figure"
+                || t == "footer" || t == "form" || t == "h1" || t == "h2" || t == "h3"
+                || t == "h4" || t == "h5" || t == "h6" || t == "header" || t == "hgroup"
+                || t == "hr" || t == "li" || t == "main" || t == "menu" || t == "nav"
+                || t == "ol" || t == "p" || t == "pre" || t == "section" || t == "table"
+                || t == "ul";
+        }
+
+        private static void pop_tag_until (GenericArray<DomNode> stack, string target, string boundary_a = "", string boundary_b = "") {
+            for (int i = stack.length - 1; i >= 1; i--) {
+                string st = stack[i].tag_name;
+                if (st == target) {
+                    while (stack.length > i) stack.remove_index (stack.length - 1);
+                    return;
+                }
+                if ((boundary_a.length > 0 && st == boundary_a) || (boundary_b.length > 0 && st == boundary_b)) {
+                    return;
+                }
+            }
+        }
+
+        private static void apply_html5_implicit_close (GenericArray<DomNode> stack, string tname) {
+            if (is_p_closing_tag (tname)) {
+                pop_tag_until (stack, "p", "table", "template");
+            }
+            if (tname == "li") {
+                pop_tag_until (stack, "li", "ul", "ol");
+            } else if (tname == "dt" || tname == "dd") {
+                for (int i = stack.length - 1; i >= 1; i--) {
+                    string st = stack[i].tag_name;
+                    if (st == "dt" || st == "dd") {
+                        while (stack.length > i) stack.remove_index (stack.length - 1);
+                        break;
+                    }
+                    if (st == "dl") break;
+                }
+            } else if (tname == "option") {
+                pop_tag_until (stack, "option", "select", "optgroup");
+            } else if (tname == "optgroup") {
+                pop_tag_until (stack, "option", "select");
+                pop_tag_until (stack, "optgroup", "select");
+            } else if (tname == "td" || tname == "th") {
+                for (int i = stack.length - 1; i >= 1; i--) {
+                    string st = stack[i].tag_name;
+                    if (st == "td" || st == "th") {
+                        while (stack.length > i) stack.remove_index (stack.length - 1);
+                        break;
+                    }
+                    if (st == "tr" || st == "table") break;
+                }
+            } else if (tname == "tr") {
+                for (int i = stack.length - 1; i >= 1; i--) {
+                    string st = stack[i].tag_name;
+                    if (st == "tr") {
+                        while (stack.length > i) stack.remove_index (stack.length - 1);
+                        break;
+                    }
+                    if (st == "table" || st == "thead" || st == "tbody" || st == "tfoot") break;
+                }
+            } else if (tname == "thead" || tname == "tbody" || tname == "tfoot") {
+                for (int i = stack.length - 1; i >= 1; i--) {
+                    string st = stack[i].tag_name;
+                    if (st == "thead" || st == "tbody" || st == "tfoot") {
+                        while (stack.length > i) stack.remove_index (stack.length - 1);
+                        break;
+                    }
+                    if (st == "table") break;
+                }
+            }
+        }
+
         private static unichar lookup_named_entity (string name) {
             if (name == "amp") return '&';
             if (name == "lt") return '<';
@@ -476,6 +556,54 @@ namespace PWeb {
             if (name == "uarr") return 0x2191;
             if (name == "rarr") return 0x2192;
             if (name == "darr") return 0x2193;
+            if (name == "harr") return 0x2194;
+            if (name == "shy") return 0x00AD;
+            if (name == "ensp") return 0x2002;
+            if (name == "emsp") return 0x2003;
+            if (name == "thinsp") return 0x2009;
+            if (name == "zwnj") return 0x200C;
+            if (name == "zwj") return 0x200D;
+            if (name == "sect") return 0x00A7;
+            if (name == "para") return 0x00B6;
+            if (name == "plusmn") return 0x00B1;
+            if (name == "sup1") return 0x00B9;
+            if (name == "sup2") return 0x00B2;
+            if (name == "sup3") return 0x00B3;
+            if (name == "frac14") return 0x00BC;
+            if (name == "frac12") return 0x00BD;
+            if (name == "frac34") return 0x00BE;
+            if (name == "micro") return 0x00B5;
+            if (name == "agrave") return 0x00E0;
+            if (name == "egrave") return 0x00E8;
+            if (name == "igrave") return 0x00EC;
+            if (name == "ograve") return 0x00F2;
+            if (name == "ugrave") return 0x00F9;
+            if (name == "acirc") return 0x00E2;
+            if (name == "ecirc") return 0x00EA;
+            if (name == "icirc") return 0x00EE;
+            if (name == "ocirc") return 0x00F4;
+            if (name == "ucirc") return 0x00FB;
+            if (name == "auml") return 0x00E4;
+            if (name == "euml") return 0x00EB;
+            if (name == "iuml") return 0x00EF;
+            if (name == "ouml") return 0x00F6;
+            if (name == "ccedil") return 0x00E7;
+            if (name == "Ccedil") return 0x00C7;
+            if (name == "szlig") return 0x00DF;
+            if (name == "alpha") return 0x03B1;
+            if (name == "beta") return 0x03B2;
+            if (name == "gamma") return 0x03B3;
+            if (name == "delta") return 0x03B4;
+            if (name == "pi") return 0x03C0;
+            if (name == "sigma") return 0x03C3;
+            if (name == "omega") return 0x03C9;
+            if (name == "infin") return 0x221E;
+            if (name == "ne") return 0x2260;
+            if (name == "le") return 0x2264;
+            if (name == "ge") return 0x2265;
+            if (name == "minus") return 0x2212;
+            if (name == "check") return 0x2713;
+            if (name == "cross") return 0x2717;
             return 0;
         }
 
@@ -517,7 +645,13 @@ namespace PWeb {
                                 else { ok = false; break; }
                             }
                         }
-                        if (ok && val > 0 && val <= 0x10FFFF) cp = (unichar) val;
+                        if (ok) {
+                            if (val == 0 || val > 0x10FFFF || (val >= 0xD800 && val <= 0xDFFF)) {
+                                cp = (unichar) 0xFFFD;
+                            } else {
+                                cp = (unichar) val;
+                            }
+                        }
                     } else {
                         cp = lookup_named_entity (ent);
                     }
@@ -562,10 +696,21 @@ namespace PWeb {
                 p = lt + 1;
                 if (p >= n) break;
 
-                // Comment or DOCTYPE (zero-alloc check)
+                // Comment, CDATA, or DOCTYPE
                 if (p + 2 < n && html[p] == '!' && html[p + 1] == '-' && html[p + 2] == '-') {
                     int endc = html.index_of ("-->", p + 3);
                     p = (endc >= 0) ? (endc + 3) : n;
+                    continue;
+                }
+                if (p + 8 <= n && html[p] == '!' && html.substring (p, 8) == "![CDATA[") {
+                    int endcd = html.index_of ("]]>", p + 8);
+                    string cdata = (endcd >= 0) ? html.substring (p + 8, endcd - (p + 8)) : html.substring (p + 8);
+                    if (cdata.length > 0) {
+                        var tn = new DomNode (NodeType.TEXT);
+                        tn.text_content = cdata;
+                        stack[stack.length - 1].append_child (tn);
+                    }
+                    p = (endcd >= 0) ? (endcd + 3) : n;
                     continue;
                 }
                 if (html[p] == '!') {
@@ -580,6 +725,11 @@ namespace PWeb {
                     int endt = html.index_of_char ('>', p);
                     string cname = (endt >= 0) ? DomNode.ascii_lower (html.substring (p, endt - p).strip ()) : "";
                     p = (endt >= 0) ? (endt + 1) : n;
+                    // WHATWG §13.2.6.4.7: </br> is treated as <br>
+                    if (cname == "br") {
+                        stack[stack.length - 1].append_child (new DomNode (NodeType.ELEMENT, "br"));
+                        continue;
+                    }
                     for (int i = stack.length - 1; i >= 1; i--) {
                         if (stack[i].tag_name == cname) {
                             while (stack.length > i) stack.remove_index (stack.length - 1);
@@ -637,19 +787,23 @@ namespace PWeb {
                             aval = decode_entities (html.substring (vs, p - vs));
                         }
                     }
-                    if (aname.length > 0) elem.set_attribute (aname, aval);
+                    if (aname.length > 0 && !elem.has_attribute (aname)) elem.set_attribute (aname, aval);
                 }
 
+                apply_html5_implicit_close (stack, tname);
                 stack[stack.length - 1].append_child (elem);
 
-                // Raw text elements (<script> and <style>)
-                if (!self_close && (tname == "script" || tname == "style")) {
+                // RAWTEXT (<script>, <style>, <xmp>, <iframe >, <noembed>, <noframes>) and RCDATA (<title>, <textarea>)
+                bool is_raw = (tname == "script" || tname == "style" || tname == "xmp"
+                               || tname == "iframe" || tname == "noembed" || tname == "noframes");
+                bool is_rcdata = (tname == "title" || tname == "textarea");
+                if (!self_close && (is_raw || is_rcdata)) {
                     string close_tok = @"</$(tname)>";
                     int ce = find_close_ci (html, close_tok, p);
                     string raw = (ce >= 0) ? html.substring (p, ce - p) : html.substring (p);
                     if (raw.length > 0) {
                         var tn = new DomNode (NodeType.TEXT);
-                        tn.text_content = raw;
+                        tn.text_content = is_rcdata ? decode_entities (raw) : raw;
                         elem.append_child (tn);
                     }
                     p = (ce >= 0) ? (ce + close_tok.length) : n;

@@ -477,9 +477,9 @@ namespace Gio {
         private static int once_state = 0;
         private static Resolver? default_resolver;
 
-        private HashTable<string, int> cache_idx = new HashTable<string, int> (str_hash, str_equal);
+        private HashTable<hstring, int> cache_idx = new HashTable<hstring, int> (hstr_hash, hstr_equal);
         private GenericArray<DnsCacheEntry> cache_entries = new GenericArray<DnsCacheEntry> ();
-        private HashTable<string, string> hosts = new HashTable<string, string> (str_hash, str_equal);
+        private HashTable<hstring, string> hosts = new HashTable<hstring, string> (hstr_hash, hstr_equal);
         private int[] state_lock = new int[1];
         private string? dot_server_host = null;
         private uint16 dot_server_port = 853;
@@ -585,7 +585,7 @@ namespace Gio {
             defer unlock_state ();
             if (cache_entries.length >= 256) {
                 cache_entries = new GenericArray<DnsCacheEntry> ();
-                cache_idx = new HashTable<string, int> (str_hash, str_equal);
+                cache_idx = new HashTable<hstring, int> (hstr_hash, hstr_equal);
             }
             var ce = new DnsCacheEntry ();
             ce.addrs = safe_addrs;

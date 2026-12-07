@@ -148,14 +148,14 @@ namespace PJS {
         public int line = 1;
         public int col = 1;
         public bool can_regex = true;
-        private HashTable<string, TokKind> keywords;
+        private HashTable<hstring, TokKind> keywords;
 
         public string error_msg = "";
 
         public Lexer (string source) {
             this.src = source;
             this.len = source.length;
-            this.keywords = new HashTable<string, TokKind> (str_hash, str_equal);
+            this.keywords = new HashTable<hstring, TokKind> (hstr_hash, hstr_equal);
             init_keywords ();
         }
 

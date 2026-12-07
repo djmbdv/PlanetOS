@@ -73,13 +73,19 @@ namespace GLib {
     [NoAlloc]
     [AlwaysInline]
     public bool str_equal (string a, string b) {
-        if (a.length != b.length)
-            return false;
-        for (int i = 0; i < a.length; i++) {
-            if (a[i] != b[i])
-                return false;
-        }
-        return true;
+        return a == b;
+    }
+
+    [NoAlloc]
+    [AlwaysInline]
+    public uint hstr_hash (hstring s) {
+        return (uint) s.hash;
+    }
+
+    [NoAlloc]
+    [AlwaysInline]
+    public bool hstr_equal (hstring a, hstring b) {
+        return a == b;
     }
 
     [NoAlloc]

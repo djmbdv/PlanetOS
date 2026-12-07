@@ -10,6 +10,10 @@ namespace Gdk {
         public string stroke = "none";
         public double stroke_width = 1.0;
         public double opacity = 1.0;
+        public double tx = 0.0;
+        public double ty = 0.0;
+        public double sx_mul = 1.0;
+        public double sy_mul = 1.0;
 
         public SvgState copy () {
             var s = new SvgState ();
@@ -17,6 +21,10 @@ namespace Gdk {
             s.stroke = stroke;
             s.stroke_width = stroke_width;
             s.opacity = opacity;
+            s.tx = tx;
+            s.ty = ty;
+            s.sx_mul = sx_mul;
+            s.sy_mul = sy_mul;
             return s;
         }
     }
@@ -80,24 +88,55 @@ namespace Gdk {
             return double.parse ((!) s);
         }
 
-        private double sx (double x) { return (x - vb_x) * scale_x; }
-        private double sy (double y) { return (y - vb_y) * scale_y; }
+        private double sx (double x) {
+            var st = cur_state ();
+            return (x * st.sx_mul + st.tx - vb_x) * scale_x;
+        }
+        private double sy (double y) {
+            var st = cur_state ();
+            return (y * st.sy_mul + st.ty - vb_y) * scale_y;
+        }
+
+        private static string resolve_paint_color (string col) {
+            if (col == "currentColor" || col == "currentcolor") return "#111111";
+            return col;
+        }
 
         private void apply_paint (SvgState st, bool do_fill, bool do_stroke) {
             if (cr == null) return;
             var c = (!) cr;
             if (do_fill && st.fill != "none" && st.fill.length > 0) {
-                if (tmp_rgba.parse (st.fill)) {
+                if (tmp_rgba.parse (resolve_paint_color (st.fill))) {
                     c.set_source_rgba (tmp_rgba.red, tmp_rgba.green, tmp_rgba.blue, tmp_rgba.alpha * st.opacity);
                     c.fill ();
                 }
             }
             if (do_stroke && st.stroke != "none" && st.stroke.length > 0) {
-                if (tmp_rgba.parse (st.stroke)) {
+                if (tmp_rgba.parse (resolve_paint_color (st.stroke))) {
                     c.set_source_rgba (tmp_rgba.red, tmp_rgba.green, tmp_rgba.blue, tmp_rgba.alpha * st.opacity);
-                    c.set_line_width (st.stroke_width * scale_x);
+                    c.set_line_width (st.stroke_width * scale_x * st.sx_mul);
                     c.stroke ();
                 }
+            }
+        }
+
+        private static void apply_transform_attr (SvgState st, string tr) {
+            int pos = 0;
+            while (pos < tr.length) {
+                int lp = tr.index_of_char ('(', pos);
+                if (lp < 0) break;
+                int rp = tr.index_of_char (')', lp + 1);
+                if (rp < 0) break;
+                string fn = tr.substring (pos, lp - pos).strip ();
+                var nums = parse_num_list (tr.substring (lp + 1, rp - (lp + 1)));
+                if (fn.has_suffix ("translate") && nums.length >= 1) {
+                    st.tx += nums[0] * st.sx_mul;
+                    if (nums.length >= 2) st.ty += nums[1] * st.sy_mul;
+                } else if (fn.has_suffix ("scale") && nums.length >= 1) {
+                    st.sx_mul *= nums[0];
+                    st.sy_mul *= (nums.length >= 2) ? nums[1] : nums[0];
+                }
+                pos = rp + 1;
             }
         }
 
@@ -111,6 +150,8 @@ namespace Gdk {
             if (sw != null) st.stroke_width = parse_num (sw, 1.0);
             string? op = find_attr (anames, avals, "opacity");
             if (op != null) st.opacity *= parse_num (op, 1.0);
+            string? tr = find_attr (anames, avals, "transform");
+            if (tr != null) apply_transform_attr (st, (!) tr);
             stack.add (st);
 
             if (elem == "svg") {
@@ -158,14 +199,38 @@ namespace Gdk {
                 double y = parse_num (find_attr (anames, avals, "y"), 0.0);
                 double w = parse_num (find_attr (anames, avals, "width"), 0.0);
                 double h = parse_num (find_attr (anames, avals, "height"), 0.0);
-                c.rectangle (sx (x), sy (y), w * scale_x, h * scale_y);
+                double rx = parse_num (find_attr (anames, avals, "rx"), 0.0);
+                double ry = parse_num (find_attr (anames, avals, "ry"), 0.0);
+                double rad = (rx > 0.0) ? rx : ry;
+                if (rad > 0.0) {
+                    c.rounded_rectangle (sx (x), sy (y), w * scale_x * st.sx_mul, h * scale_y * st.sy_mul, rad * scale_x * st.sx_mul);
+                } else {
+                    c.rectangle (sx (x), sy (y), w * scale_x * st.sx_mul, h * scale_y * st.sy_mul);
+                }
                 apply_paint (st, true, true);
             } else if (elem == "circle") {
                 double cx = parse_num (find_attr (anames, avals, "cx"), 0.0);
                 double cy = parse_num (find_attr (anames, avals, "cy"), 0.0);
                 double r = parse_num (find_attr (anames, avals, "r"), 0.0);
-                c.arc (sx (cx), sy (cy), r * scale_x, 0.0, 6.283185307179586);
+                c.arc (sx (cx), sy (cy), r * scale_x * st.sx_mul, 0.0, 6.283185307179586);
                 apply_paint (st, true, true);
+            } else if (elem == "ellipse") {
+                double cx = parse_num (find_attr (anames, avals, "cx"), 0.0);
+                double cy = parse_num (find_attr (anames, avals, "cy"), 0.0);
+                double rx = parse_num (find_attr (anames, avals, "rx"), 0.0);
+                double ry = parse_num (find_attr (anames, avals, "ry"), 0.0);
+                if (rx > 0.0 && ry > 0.0) {
+                    int segs = 32;
+                    for (int si = 0; si < segs; si++) {
+                        double ang = (6.283185307179586 * (double) si) / (double) segs;
+                        double px = sx (cx + rx * Math.cos (ang));
+                        double py = sy (cy + ry * Math.sin (ang));
+                        if (si == 0) c.move_to (px, py);
+                        else c.line_to (px, py);
+                    }
+                    c.line_to (sx (cx + rx), sy (cy));
+                    apply_paint (st, true, true);
+                }
             } else if (elem == "line") {
                 double x1 = parse_num (find_attr (anames, avals, "x1"), 0.0);
                 double y1 = parse_num (find_attr (anames, avals, "y1"), 0.0);

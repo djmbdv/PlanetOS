@@ -118,10 +118,13 @@ namespace PWeb {
                         }
                     }
                 } else if (!box.is_text) {
+                    double min_dim = (box.width < box.height) ? box.width : box.height;
+                    double rad = (st.border_radius_pct >= 0.0) ? (min_dim * (st.border_radius_pct / 100.0)) : st.border_radius;
+                    if (rad > min_dim * 0.5) rad = min_dim * 0.5;
                     if (st.has_bg && box.width > 0.0 && box.height > 0.0) {
                         cr.set_source_rgba (st.background_color.red, st.background_color.green,
                                             st.background_color.blue, st.background_color.alpha * op);
-                        if (st.border_radius > 0.0) cr.rounded_rectangle (px, py, box.width, box.height, st.border_radius);
+                        if (rad > 0.0) cr.rounded_rectangle (px, py, box.width, box.height, rad);
                         else cr.rectangle (px, py, box.width, box.height);
                         cr.fill ();
                     }
@@ -132,7 +135,7 @@ namespace PWeb {
                         cr.set_source_rgba (st.border_top_color.red, st.border_top_color.green,
                                             st.border_top_color.blue, st.border_top_color.alpha * op);
                         cr.set_line_width (st.border_top_width);
-                        if (st.border_radius > 0.0) cr.rounded_rectangle (px, py, box.width, box.height, st.border_radius);
+                        if (rad > 0.0) cr.rounded_rectangle (px, py, box.width, box.height, rad);
                         else cr.rectangle (px, py, box.width, box.height);
                         cr.stroke ();
                     } else if (box.width > 0.0 && box.height > 0.0) {

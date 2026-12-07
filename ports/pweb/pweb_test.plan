@@ -678,6 +678,242 @@ line2</pre>
             failed++;
         }
 
+        // 18. Inline <svg> in HTML + SvgRenderer ellipse/rounded rect/transform/currentColor
+        var svg18 = SvgRenderer.render_to_surface ("""
+            <svg width="40" height="40" viewBox="0 0 40 40">
+              <g transform="translate(2, 2) scale(0.5)">
+                <rect x="0" y="0" width="20" height="20" rx="4" fill="currentColor"/>
+                <ellipse cx="30" cy="30" rx="10" ry="6" fill="#0088ff"/>
+              </g>
+            </svg>
+        """);
+        var wv18 = new WebView ();
+        wv18.load_html ("""
+            <html><body>
+              <svg id="insvg" width="28" height="28"><circle cx="14" cy="14" r="10" fill="#22aa44"/></svg>
+            </body></html>
+        """);
+        var insvg = (wv18.document != null) ? ((!) wv18.document).get_element_by_id ("insvg") : null;
+        bool svg18_ok = (svg18 != null && ((!) svg18).get_width () == 40 && ((!) svg18).get_height () == 40);
+        bool inline_svg_ok = (insvg != null && ((!) insvg).img_surface != null
+                              && ((!) ((!) insvg).img_surface).get_width () == 28
+                              && ((!) insvg).layout_box != null
+                              && ((!) ((!) insvg).layout_box).is_image);
+        if (svg18_ok && inline_svg_ok) {
+            print ("PASS [pweb_svg_inline_and_shapes]\n");
+            passed++;
+        } else {
+            print (@"FAIL [pweb_svg_inline_and_shapes]: svg18=$(svg18_ok) inline=$(inline_svg_ok)\n");
+            failed++;
+        }
+
+        // 19. PNG indexed palette + tRNS transparency chunk
+        uint8[] trns_png = {
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
+            0, 0, 0, 2, 0, 0, 0, 1, 8, 3, 0, 0, 0, 195, 252, 143, 184, 0,
+            0, 0, 6, 80, 76, 84, 69, 255, 0, 0, 0, 255, 0, 210, 135, 239,
+            113, 0, 0, 0, 2, 116, 82, 78, 83, 0, 255, 91, 145, 34, 181,
+            0, 0, 0, 11, 73, 68, 65, 84, 120, 156, 99, 96, 96, 4, 0, 0,
+            4, 0, 2, 191, 122, 63, 74, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130
+        };
+        int pw19 = 0;
+        int ph19 = 0;
+        int[]? pargb19 = StbImage.decode_argb (trns_png, out pw19, out ph19);
+        bool png19_ok = (pargb19 != null && pw19 == 2 && ph19 == 1 && ((!) pargb19).length == 2
+                         && ((((uint32) ((!) pargb19)[0]) >> 24) == 0)
+                         && ((((uint32) ((!) pargb19)[1]) >> 24) == 255));
+        if (png19_ok) {
+            print ("PASS [pweb_png_trns_palette]\n");
+            passed++;
+        } else {
+            print (@"FAIL [pweb_png_trns_palette]: w=$(pw19) h=$(ph19) null=$(pargb19 == null)\n");
+            failed++;
+        }
+
+        // 20. CSS-2026 / Simple.css selectors, :root vars, @media, !important, logical props & grid
+        var wv20 = new WebView ();
+        wv20.load_html ("""
+            <html>
+              <head><style>
+                :root { --bg: #ffffff; --accent: #0d47a1; --accent-bg: #f5f7ff; }
+                @media (prefers-color-scheme: dark) { :root { --bg: #212121; --accent: #ffb300; } }
+                body { display: grid; grid-template-columns: 1fr min(45rem, 90%) 1fr; margin: 0; background-color: var(--bg); }
+                body > * { grid-column: 2; }
+                body > header { grid-column: 1 / -1; background-color: var(--accent-bg); }
+                header nav ul { list-style-type: none; display: flex; }
+                header nav a { color: #333; }
+                nav a.current { color: var(--accent) !important; }
+                section + section { margin-top: 0; }
+                tr:nth-child(even) { background-color: var(--accent-bg); }
+                blockquote { border-inline-start: 4px solid var(--accent); margin-inline-start: 2rem; }
+                a[href^="https"]:not(.plain) { text-decoration-line: underline; }
+              </style></head>
+              <body>
+                <header id="hdr"><nav><ul id="navul"><li><a id="nava" class="current" href="https://simplecss.org/">Home</a></li></ul></nav></header>
+                <main id="mainc">
+                  <section id="s1">One</section>
+                  <section id="s2" style="margin-top: 20px;">Two</section>
+                  <blockquote id="bq">Quote</blockquote>
+                  <table><tr id="r1"><td>1</td></tr><tr id="r2"><td>2</td></tr></table>
+                </main>
+              </body>
+            </html>
+        """);
+        var doc20 = (!) wv20.document;
+        var hdr20 = doc20.get_element_by_id ("hdr");
+        var main20 = doc20.get_element_by_id ("mainc");
+        var nava20 = doc20.get_element_by_id ("nava");
+        var navul20 = doc20.get_element_by_id ("navul");
+        var r2_20 = doc20.get_element_by_id ("r2");
+        var bq20 = doc20.get_element_by_id ("bq");
+        bool grid20_ok = (hdr20 != null && main20 != null
+                          && ((!) hdr20).layout_box != null && ((!) main20).layout_box != null
+                          && ((!) ((!) hdr20).layout_box).width > ((!) ((!) main20).layout_box).width
+                          && ((!) ((!) main20).layout_box).x > 10.0);
+        bool sel20_ok = (nava20 != null && ((!) nava20).computed_style != null
+                         && ((!) ((!) nava20).computed_style).color.blue > 0.5f
+                         && ((!) ((!) nava20).computed_style).text_underline
+                         && navul20 != null && ((!) navul20).computed_style != null
+                         && ((!) ((!) navul20).computed_style).list_style_type == "none"
+                         && r2_20 != null && ((!) r2_20).computed_style != null
+                         && ((!) ((!) r2_20).computed_style).has_bg
+                         && bq20 != null && ((!) bq20).computed_style != null
+                         && ((!) ((!) bq20).computed_style).border_left_width == 4.0
+                         && ((!) ((!) bq20).computed_style).margin_left == 32.0);
+        if (grid20_ok && sel20_ok) {
+            print ("PASS [pweb_simplecss_2026]\n");
+            passed++;
+        } else {
+            print (@"FAIL [pweb_simplecss_2026]: grid=$(grid20_ok) sel=$(sel20_ok)\n");
+            failed++;
+        }
+
+        // 21. CSS-2026 calc()/clamp()/vw, float:right, border-radius %, <details>, :empty/:any-link
+        var wv21 = new WebView ();
+        wv21.load_html ("""
+            <html>
+              <head><style>
+                #box21 { width: calc(10rem + 40px); max-width: clamp(100px, 50vw, 300px); border-radius: 50%; }
+                aside { width: 30%; float: right; }
+                a:any-link { color: #1155cc; }
+                p:nth-of-type(2) { font-weight: bold; }
+                div:empty { height: 12px; }
+              </style></head>
+              <body>
+                <div id="box21">Box</div>
+                <aside id="as21">Aside</aside>
+                <p id="p1">First</p>
+                <p id="p2">Second</p>
+                <details id="det1"><summary id="sum1">Title</summary><p id="detp1">Hidden</p></details>
+                <details id="det2" open="open"><summary>Title</summary><p id="detp2">Shown</p></details>
+                <div id="emp21"></div>
+              </body>
+            </html>
+        """);
+        var doc21 = (!) wv21.document;
+        var box21 = doc21.get_element_by_id ("box21");
+        var as21 = doc21.get_element_by_id ("as21");
+        var p1_21 = doc21.get_element_by_id ("p1");
+        var p2_21 = doc21.get_element_by_id ("p2");
+        var detp1 = doc21.get_element_by_id ("detp1");
+        var detp2 = doc21.get_element_by_id ("detp2");
+        var emp21 = doc21.get_element_by_id ("emp21");
+        bool calc21_ok = (box21 != null && ((!) box21).computed_style != null
+                          && ((!) ((!) box21).computed_style).width == 200.0
+                          && ((!) ((!) box21).computed_style).max_width == 300.0
+                          && ((!) ((!) box21).computed_style).border_radius_pct == 50.0);
+        bool float21_ok = (as21 != null && p1_21 != null
+                           && ((!) as21).layout_box != null && ((!) p1_21).layout_box != null
+                           && ((!) ((!) as21).layout_box).x > ((!) ((!) p1_21).layout_box).x);
+        bool d1_ok = (detp1 != null && ((!) detp1).computed_style != null && ((!) ((!) detp1).computed_style).display == "none");
+        bool d2_ok = (detp2 != null && ((!) detp2).computed_style != null && ((!) ((!) detp2).computed_style).display == "block");
+        bool p2_ok = (p2_21 != null && ((!) p2_21).computed_style != null && ((!) ((!) p2_21).computed_style).font_bold);
+        bool e21_ok = (emp21 != null && ((!) emp21).computed_style != null && ((!) ((!) emp21).computed_style).height == 12.0);
+        bool det21_ok = d1_ok && d2_ok && p2_ok && e21_ok;
+        if (calc21_ok && float21_ok && det21_ok) {
+            print ("PASS [pweb_css2026_calc_float_details]\n");
+            passed++;
+        } else {
+            var det1_n = doc21.get_element_by_id ("det1");
+            bool d1c = (det1_n != null && ((!) det1_n).computed_style != null && ((!) ((!) det1_n).computed_style).details_closed);
+            bool d1o = (det1_n != null && ((!) det1_n).get_attribute ("open") != null);
+            string d1s = (detp1 != null && ((!) detp1).computed_style != null) ? ((!) ((!) detp1).computed_style).display : "null";
+            string d1p = (detp1 != null && ((!) detp1).parent != null) ? ((!) ((!) detp1).parent).tag_name : "null";
+            print (@"FAIL [pweb_css2026_calc_float_details]: calc=$(calc21_ok) float=$(float21_ok) d1=$(d1_ok)(disp=$(d1s),par=$(d1p),dc=$(d1c),do=$(d1o)) d2=$(d2_ok) p2=$(p2_ok) emp=$(e21_ok)\n");
+            failed++;
+        }
+
+        // 22. WHATWG HTML5 parsing: implicit closes, RCDATA, dup attrs, [hidden], entities
+        var wv22 = new WebView ();
+        wv22.load_html ("""
+            <html><body>
+              <p id="ip1">One<div id="idiv">Two</div>
+              <ul><li id="li1">A<li id="li2">B</ul>
+              <table><tr id="tr1"><td id="td1">1<td id="td2">2<tr id="tr2"><td id="td3">3</table>
+              <textarea id="ta22"><b>raw &amp; text</b></textarea>
+              <div id="dup22" data-x="first" data-x="second" hidden>Hidden</div>
+              <span id="ent22">&#0;&alpha;&frac12;</span>
+            </body></html>
+        """);
+        var doc22 = (!) wv22.document;
+        var ip1 = doc22.get_element_by_id ("ip1");
+        var idiv = doc22.get_element_by_id ("idiv");
+        var li1 = doc22.get_element_by_id ("li1");
+        var li2 = doc22.get_element_by_id ("li2");
+        var tr1_22 = doc22.get_element_by_id ("tr1");
+        var tr2_22 = doc22.get_element_by_id ("tr2");
+        var td1_22 = doc22.get_element_by_id ("td1");
+        var td2_22 = doc22.get_element_by_id ("td2");
+        var ta22 = doc22.get_element_by_id ("ta22");
+        var dup22 = doc22.get_element_by_id ("dup22");
+        var ent22 = doc22.get_element_by_id ("ent22");
+        bool imp22_ok = (ip1 != null && idiv != null && ((!) idiv).parent != ip1
+                         && li1 != null && li2 != null && ((!) li2).parent != li1
+                         && tr1_22 != null && tr2_22 != null && ((!) tr2_22).parent != tr1_22
+                         && td1_22 != null && td2_22 != null && ((!) td2_22).parent == tr1_22);
+        bool rc22_ok = (ta22 != null && ((!) ta22).children.length == 1
+                        && ((!) ta22).children[0].node_type == NodeType.TEXT
+                        && ((!) ta22).inner_text () == "<b>raw & text</b>");
+        bool attr22_ok = (dup22 != null && ((!) dup22).get_attribute ("data-x") == "first"
+                          && ((!) dup22).computed_style != null
+                          && ((!) ((!) dup22).computed_style).display == "none"
+                          && ent22 != null && ((!) ent22).inner_text ().index_of ("\uFFFD\u03B1\u00BD") >= 0);
+        if (imp22_ok && rc22_ok && attr22_ok) {
+            print ("PASS [pweb_html5_whatwg_conformance]\n");
+            passed++;
+        } else {
+            print (@"FAIL [pweb_html5_whatwg_conformance]: imp=$(imp22_ok) rc=$(rc22_ok) attr=$(attr22_ok)\n");
+            failed++;
+        }
+
+        // 23. Built-in hstring type: compile-time CRC32C, O(1) literal eq, string casts & concat
+        hstring hs1 = "background-color";
+        string ns1 = "background-color";
+        hstring hs2 = ns1;
+        hstring hs3 = hs1 + "-hover";
+        string ns2 = hs3;
+        var ht_hs = new HashTable<hstring, int> (hstr_hash, hstr_equal);
+        ht_hs.insert (hs1, 42);
+        ht_hs.insert (hs3, 99);
+        bool hs_ok = (hs1.length == 16 && hs1.hash != 0
+                      && hs1 == "background-color" && "background-color" == hs1
+                      && hs1 != "background-image"
+                      && hs2.hash == hs1.hash && hs2 == hs1
+                      && hs1 == ns1 && ns1 == hs1
+                      && hs3 == "background-color-hover"
+                      && ns2 == "background-color-hover"
+                      && ((string) hs1) == "background-color"
+                      && ((hstring) (ns1 + "-hover")).hash == hs3.hash
+                      && ht_hs.lookup (hs2) == 42
+                      && ht_hs.lookup ("background-color-hover") == 99);
+        if (hs_ok) {
+            print ("PASS [pweb_hstring_builtin]\n");
+            passed++;
+        } else {
+            print ("FAIL [pweb_hstring_builtin]\n");
+            failed++;
+        }
+
         print (@"PWeb Test Suite: $(passed) passed, $(failed) failed\n");
         if (failed == 0) {
             print ("ALL PWEB TESTS PASSED\n");

@@ -110,6 +110,7 @@ namespace Planc {
         private GenericArray<string> string_literals;
         private GenericArray<int> string_offsets;
         private StrIndexMap string_index = new StrIndexMap ();
+        private StrIndexMap hstring_index = new StrIndexMap ();
         public int rodata_bias { get; set; default = 0; }
         public bool target_windows { get; set; default = false; }
         // When set, the allocator's state block lives in a per-thread page
@@ -386,6 +387,44 @@ namespace Planc {
             data.u8 (0);
             // Offsets can be 0, so the index stores offset + 1.
             string_index.put (s, offset + 1);
+            return offset;
+        }
+
+        // Castagnoli CRC32C (bit-reflected polynomial 0x82F63B78, init=0) matching hardware crc32.
+        public uint32 crc32c_compute (string s) {
+            uint32 crc = 0;
+            for (int i = 0; i < s.length; i++) {
+                crc ^= (uint32) s[i];
+                for (int b = 0; b < 8; b++) {
+                    if ((crc & 1u) != 0)
+                        crc = (crc >> 1) ^ 0x82F63B78u;
+                    else
+                        crc >>= 1;
+                }
+            }
+            return crc;
+        }
+
+        // Hashed string literal layout in .rodata:
+        //   +0  uint32 refcount = 0 (static .rodata literal)
+        //   +4  uint32 magic    = 0
+        //   +8  uint32 length   (UTF-8 byte count)
+        //   +12 uint32 hash     (CRC32C precomputed at compile time)
+        //   +16 uint8  UTF-8 bytes..., 0x00
+        public int add_hstring (string s) {
+            int cached = hstring_index.lookup (s);
+            if (cached >= 0)
+                return cached - 1;
+            while (data.length % 8 != 0)
+                data.u8 (0);
+            var offset = rodata_bias + data.length;
+            data.u32le (0);
+            data.u32le (0);
+            data.u32le ((uint32) s.length);
+            data.u32le (crc32c_compute (s));
+            data.ascii (s);
+            data.u8 (0);
+            hstring_index.put (s, offset + 1);
             return offset;
         }
 
@@ -682,6 +721,23 @@ namespace Planc {
         public void load_rax_disp (int disp) {
             code.u8 (0x48); code.u8 (0x8B);
             emit_modrm_disp (0, 0, disp);
+        }
+
+        // mov eax, [rax + disp]              8B 40 d8 | 8B 80 d32
+        public void load_rax_disp32 (int disp) {
+            code.u8 (0x8B);
+            emit_modrm_disp (0, 0, disp);
+        }
+
+        // Emit inline O(1) header check for (hstring == literal):
+        // Expects hstring ptr in rax. Jumps to l_false if rax == null or [rax+8] != lit_tag.
+        public void emit_hstr_tag_check (uint64 lit_tag, Label l_false) {
+            code.u8 (0x48); code.u8 (0x85); code.u8 (0xC0); // test rax, rax
+            branch (BranchKind.JE, l_false);
+            code.u8 (0x4C); code.u8 (0x8B); code.u8 (0x40); code.u8 (0x08); // mov r8, [rax + 8]
+            code.u8 (0x49); code.u8 (0xB9); code.u64le (lit_tag); // movabs r9, lit_tag
+            code.u8 (0x4D); code.u8 (0x39); code.u8 (0xC8); // cmp r8, r9
+            branch (BranchKind.JNE, l_false);
         }
 
         // add rax, imm                       48 83 C0 imm8 | 48 05 imm32
@@ -1732,38 +1788,74 @@ namespace Planc {
         }
 
         // int64 __planc_str_eq(string* rdi, string* rsi) -> 0 or 1 in rax.
+        // Fast paths: pointer equality, length mismatch, SSE2 16B/iter, qword 8B/iter, byte tail.
         public void emit_rt_str_eq () {
+            var l_false = new_label ();
+            var l_true = new_label ();
+            code.u8 (0x48); code.u8 (0x39); code.u8 (0xF7); // cmp rdi, rsi
+            branch (BranchKind.JE, l_true);
+            code.u8 (0x48); code.u8 (0x85); code.u8 (0xFF); // test rdi, rdi
+            branch (BranchKind.JE, l_false);
+            code.u8 (0x48); code.u8 (0x85); code.u8 (0xF6); // test rsi, rsi
+            branch (BranchKind.JE, l_false);
+            code.u8 (0x4C); code.u8 (0x8B); code.u8 (0x47); code.u8 (0x08); // mov r8, [rdi + 8]
+            code.u8 (0x4C); code.u8 (0x3B); code.u8 (0x46); code.u8 (0x08); // cmp r8, [rsi + 8]
+            branch (BranchKind.JNE, l_false);
+            emit_str_bytes_cmp_body ();
+            bind (l_false);
+            xor_eax ();
+            ret ();
+            bind (l_true);
+            mov_eax (1);
+            ret ();
+        }
+
+        // Shared byte-comparison tail after length check (r8 = len, rdi/rsi = string ptrs).
+        private void emit_str_bytes_cmp_body () {
+            var l_sse = new_label ();
+            var l_qword_chk = new_label ();
+            var l_qword = new_label ();
             var l_loop = new_label ();
             var l_false = new_label ();
             var l_true = new_label ();
-            // cmp rdi, rsi                    48 39 F7
-            code.u8 (0x48); code.u8 (0x39); code.u8 (0xF7);
-            branch (BranchKind.JE, l_true);
-            // test rdi, rdi                   48 85 FF
-            code.u8 (0x48); code.u8 (0x85); code.u8 (0xFF);
-            branch (BranchKind.JE, l_false);
-            // test rsi, rsi                   48 85 F6
-            code.u8 (0x48); code.u8 (0x85); code.u8 (0xF6);
-            branch (BranchKind.JE, l_false);
-            // mov r8, [rdi + 8]               4C 8B 47 08
-            code.u8 (0x4C); code.u8 (0x8B); code.u8 (0x47); code.u8 (0x08);
-            // cmp r8, [rsi + 8]               4C 3B 46 08
-            code.u8 (0x4C); code.u8 (0x3B); code.u8 (0x46); code.u8 (0x08);
+            code.u8 (0x31); code.u8 (0xC9); // xor ecx, ecx
+            code.u8 (0x49); code.u8 (0x83); code.u8 (0xF8); code.u8 (0x10); // cmp r8, 16
+            branch (BranchKind.JB, l_qword_chk);
+            code.u8 (0x4D); code.u8 (0x89); code.u8 (0xC1); // mov r9, r8
+            code.u8 (0x49); code.u8 (0x83); code.u8 (0xE9); code.u8 (0x10); // sub r9, 16
+            bind (l_sse);
+            code.u8 (0xF3); code.u8 (0x0F); code.u8 (0x6F); code.u8 (0x44); code.u8 (0x0F); code.u8 (0x10);
+            code.u8 (0xF3); code.u8 (0x0F); code.u8 (0x6F); code.u8 (0x4C); code.u8 (0x0E); code.u8 (0x10);
+            code.u8 (0x66); code.u8 (0x0F); code.u8 (0x74); code.u8 (0xC1);
+            code.u8 (0x66); code.u8 (0x0F); code.u8 (0xD7); code.u8 (0xC0);
+            code.u8 (0x3D); code.u8 (0xFF); code.u8 (0xFF); code.u8 (0x00); code.u8 (0x00);
             branch (BranchKind.JNE, l_false);
-            // xor ecx, ecx                    31 C9
-            code.u8 (0x31); code.u8 (0xC9);
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xC1); code.u8 (0x10);
+            code.u8 (0x4C); code.u8 (0x39); code.u8 (0xC9);
+            branch (BranchKind.JBE, l_sse);
+
+            bind (l_qword_chk);
+            code.u8 (0x4D); code.u8 (0x89); code.u8 (0xC1);
+            code.u8 (0x49); code.u8 (0x29); code.u8 (0xC9);
+            code.u8 (0x49); code.u8 (0x83); code.u8 (0xF9); code.u8 (0x08);
+            branch (BranchKind.JB, l_loop);
+            bind (l_qword);
+            code.u8 (0x48); code.u8 (0x8B); code.u8 (0x44); code.u8 (0x0F); code.u8 (0x10);
+            code.u8 (0x48); code.u8 (0x3B); code.u8 (0x44); code.u8 (0x0E); code.u8 (0x10);
+            branch (BranchKind.JNE, l_false);
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xC1); code.u8 (0x08);
+            code.u8 (0x4D); code.u8 (0x89); code.u8 (0xC1);
+            code.u8 (0x49); code.u8 (0x29); code.u8 (0xC9);
+            code.u8 (0x49); code.u8 (0x83); code.u8 (0xF9); code.u8 (0x08);
+            branch (BranchKind.JAE, l_qword);
+
             bind (l_loop);
-            // cmp rcx, r8                     4C 39 C1
             code.u8 (0x4C); code.u8 (0x39); code.u8 (0xC1);
             branch (BranchKind.JE, l_true);
-            // movzx eax, byte ptr [rdi + rcx + 16]  0F B6 44 0F 10
             code.u8 (0x0F); code.u8 (0xB6); code.u8 (0x44); code.u8 (0x0F); code.u8 (0x10);
-            // movzx edx, byte ptr [rsi + rcx + 16]  0F B6 54 0E 10
             code.u8 (0x0F); code.u8 (0xB6); code.u8 (0x54); code.u8 (0x0E); code.u8 (0x10);
-            // cmp eax, edx                    39 D0
             code.u8 (0x39); code.u8 (0xD0);
             branch (BranchKind.JNE, l_false);
-            // inc rcx                         48 FF C1
             code.u8 (0x48); code.u8 (0xFF); code.u8 (0xC1);
             branch (BranchKind.JMP, l_loop);
             bind (l_false);
@@ -1772,6 +1864,75 @@ namespace Planc {
             bind (l_true);
             mov_eax (1);
             ret ();
+        }
+
+        // int64 __planc_hstr_eq(hstring* rdi, hstring* rsi) -> 0 or 1 in rax.
+        public void emit_rt_hstr_eq () {
+            var l_false = new_label ();
+            var l_true = new_label ();
+            code.u8 (0x48); code.u8 (0x39); code.u8 (0xF7);
+            branch (BranchKind.JE, l_true);
+            code.u8 (0x48); code.u8 (0x85); code.u8 (0xFF);
+            branch (BranchKind.JE, l_false);
+            code.u8 (0x48); code.u8 (0x85); code.u8 (0xF6);
+            branch (BranchKind.JE, l_false);
+            code.u8 (0x4C); code.u8 (0x8B); code.u8 (0x47); code.u8 (0x08);
+            code.u8 (0x4C); code.u8 (0x3B); code.u8 (0x46); code.u8 (0x08);
+            branch (BranchKind.JNE, l_false);
+            code.u8 (0x45); code.u8 (0x89); code.u8 (0xC0); // mov r8d, r8d
+            emit_str_bytes_cmp_body ();
+            bind (l_false);
+            xor_eax ();
+            ret ();
+            bind (l_true);
+            mov_eax (1);
+            ret ();
+        }
+
+        // int64 __planc_hstr_eq_str(hstring* rdi, string* rsi) -> 0 or 1 in rax.
+        public void emit_rt_hstr_eq_str () {
+            var l_false = new_label ();
+            var l_true = new_label ();
+            code.u8 (0x48); code.u8 (0x39); code.u8 (0xF7);
+            branch (BranchKind.JE, l_true);
+            code.u8 (0x48); code.u8 (0x85); code.u8 (0xFF);
+            branch (BranchKind.JE, l_false);
+            code.u8 (0x48); code.u8 (0x85); code.u8 (0xF6);
+            branch (BranchKind.JE, l_false);
+            code.u8 (0x44); code.u8 (0x8B); code.u8 (0x47); code.u8 (0x08);
+            code.u8 (0x4C); code.u8 (0x3B); code.u8 (0x46); code.u8 (0x08);
+            branch (BranchKind.JNE, l_false);
+            emit_str_bytes_cmp_body ();
+            bind (l_false);
+            xor_eax ();
+            ret ();
+            bind (l_true);
+            mov_eax (1);
+            ret ();
+        }
+
+        private void emit_crc32c_edx_rsi_rcx () {
+            var l_qword = new_label ();
+            var l_tail = new_label ();
+            var l_byte = new_label ();
+            var l_done = new_label ();
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xF9); code.u8 (0x08);
+            branch (BranchKind.JB, l_tail);
+            bind (l_qword);
+            code.u8 (0xF2); code.u8 (0x48); code.u8 (0x0F); code.u8 (0x38); code.u8 (0xF1); code.u8 (0x16);
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xC6); code.u8 (0x08);
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xE9); code.u8 (0x08);
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xF9); code.u8 (0x08);
+            branch (BranchKind.JAE, l_qword);
+            bind (l_tail);
+            code.u8 (0x48); code.u8 (0x85); code.u8 (0xC9);
+            branch (BranchKind.JE, l_done);
+            bind (l_byte);
+            code.u8 (0xF2); code.u8 (0x0F); code.u8 (0x38); code.u8 (0xF0); code.u8 (0x16);
+            code.u8 (0x48); code.u8 (0xFF); code.u8 (0xC6);
+            code.u8 (0x48); code.u8 (0xFF); code.u8 (0xC9);
+            branch (BranchKind.JNE, l_byte);
+            bind (l_done);
         }
 
         // Writes panic message to stderr and exits 134.
@@ -2916,6 +3077,128 @@ namespace Planc {
             code.u8 (0x41); code.u8 (0x5E); // pop r14
             code.u8 (0x41); code.u8 (0x5D); // pop r13
             code.u8 (0x41); code.u8 (0x5C); // pop r12
+            pop_reg (Reg.RBX);
+            leave ();
+            ret ();
+        }
+
+        // hstring* __planc_hstr_from_str(string* rdi)
+        public void emit_rt_hstr_from_str () {
+            var l_null = new_label ();
+            code.u8 (0x48); code.u8 (0x85); code.u8 (0xFF);
+            branch (BranchKind.JE, l_null);
+            push_rbp ();
+            mov_rsp_to_rbp ();
+            code.u8 (0x41); code.u8 (0x54);
+            code.u8 (0x41); code.u8 (0x55);
+            code.u8 (0x49); code.u8 (0x89); code.u8 (0xFC);
+            code.u8 (0x4D); code.u8 (0x8B); code.u8 (0x6C); code.u8 (0x24); code.u8 (0x08);
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0xEF);
+            code.u8 (0x48); code.u8 (0xFF); code.u8 (0xC7);
+            code.u8 (0x31); code.u8 (0xF6);
+            call_rel32 ("__planc_alloc");
+            code.u8 (0x44); code.u8 (0x89); code.u8 (0x68); code.u8 (0x08);
+            code.u8 (0x48); code.u8 (0x89); code.u8 (0xC7);
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xC7); code.u8 (0x10);
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0xE6);
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xC6); code.u8 (0x10);
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0xE9);
+            code.u8 (0x48); code.u8 (0xFF); code.u8 (0xC1);
+            code.u8 (0xF3); code.u8 (0xA4);
+            code.u8 (0x31); code.u8 (0xD2);
+            code.u8 (0x48); code.u8 (0x89); code.u8 (0xC6);
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xC6); code.u8 (0x10);
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0xE9);
+            emit_crc32c_edx_rsi_rcx ();
+            code.u8 (0x89); code.u8 (0x50); code.u8 (0x0C);
+            code.u8 (0x41); code.u8 (0x5D);
+            code.u8 (0x41); code.u8 (0x5C);
+            leave ();
+            ret ();
+            bind (l_null);
+            xor_eax ();
+            ret ();
+        }
+
+        // string* __planc_str_from_hstr(hstring* rdi)
+        public void emit_rt_str_from_hstr () {
+            var l_null = new_label ();
+            code.u8 (0x48); code.u8 (0x85); code.u8 (0xFF);
+            branch (BranchKind.JE, l_null);
+            push_rbp ();
+            mov_rsp_to_rbp ();
+            code.u8 (0x41); code.u8 (0x54);
+            code.u8 (0x41); code.u8 (0x55);
+            code.u8 (0x49); code.u8 (0x89); code.u8 (0xFC);
+            code.u8 (0x45); code.u8 (0x8B); code.u8 (0x6C); code.u8 (0x24); code.u8 (0x08);
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0xEF);
+            code.u8 (0x48); code.u8 (0xFF); code.u8 (0xC7);
+            code.u8 (0x31); code.u8 (0xF6);
+            call_rel32 ("__planc_alloc");
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0x68); code.u8 (0x08);
+            code.u8 (0x48); code.u8 (0x89); code.u8 (0xC7);
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xC7); code.u8 (0x10);
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0xE6);
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xC6); code.u8 (0x10);
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0xE9);
+            code.u8 (0x48); code.u8 (0xFF); code.u8 (0xC1);
+            code.u8 (0xF3); code.u8 (0xA4);
+            code.u8 (0x41); code.u8 (0x5D);
+            code.u8 (0x41); code.u8 (0x5C);
+            leave ();
+            ret ();
+            bind (l_null);
+            xor_eax ();
+            ret ();
+        }
+
+        // hstring* __planc_hstr_concat(hstring* rdi, hstring* rsi)
+        public void emit_rt_hstr_concat () {
+            push_rbp ();
+            mov_rsp_to_rbp ();
+            push_reg (Reg.RBX);
+            code.u8 (0x41); code.u8 (0x54);
+            code.u8 (0x41); code.u8 (0x55);
+            code.u8 (0x41); code.u8 (0x56);
+
+            code.u8 (0x49); code.u8 (0x89); code.u8 (0xFC);
+            code.u8 (0x49); code.u8 (0x89); code.u8 (0xF5);
+            code.u8 (0x45); code.u8 (0x8B); code.u8 (0x74); code.u8 (0x24); code.u8 (0x08);
+            code.u8 (0x41); code.u8 (0x8B); code.u8 (0x5D); code.u8 (0x08);
+
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0xF7);
+            code.u8 (0x48); code.u8 (0x01); code.u8 (0xDF);
+            code.u8 (0x48); code.u8 (0xFF); code.u8 (0xC7);
+            code.u8 (0x31); code.u8 (0xF6);
+            call_rel32 ("__planc_alloc");
+
+            code.u8 (0x44); code.u8 (0x89); code.u8 (0xF1);
+            code.u8 (0x01); code.u8 (0xD9);
+            code.u8 (0x89); code.u8 (0x48); code.u8 (0x08);
+
+            code.u8 (0x48); code.u8 (0x89); code.u8 (0xC7);
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xC7); code.u8 (0x10);
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0xE6);
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xC6); code.u8 (0x10);
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0xF1);
+            code.u8 (0xF3); code.u8 (0xA4);
+
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0xEE);
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xC6); code.u8 (0x10);
+            code.u8 (0x48); code.u8 (0x89); code.u8 (0xD9);
+            code.u8 (0xF3); code.u8 (0xA4);
+            code.u8 (0xC6); code.u8 (0x07); code.u8 (0x00);
+
+            code.u8 (0x41); code.u8 (0x8B); code.u8 (0x54); code.u8 (0x24); code.u8 (0x0C);
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0xEE);
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xC6); code.u8 (0x10);
+            code.u8 (0x48); code.u8 (0x89); code.u8 (0xD9);
+            emit_crc32c_edx_rsi_rcx ();
+            code.u8 (0x89); code.u8 (0x50); code.u8 (0x0C);
+
+            code.u8 (0x41); code.u8 (0x5E);
+            code.u8 (0x41); code.u8 (0x5D);
+            code.u8 (0x41); code.u8 (0x5C);
             pop_reg (Reg.RBX);
             leave ();
             ret ();

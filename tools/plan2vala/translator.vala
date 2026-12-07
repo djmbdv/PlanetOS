@@ -19,6 +19,7 @@ namespace Plan2Vala {
         private int n = 0;
         private bool strip_asm = true;
         private HashTable<string, bool> str_vars;
+        private HashTable<string, bool> hstring_vars;
         private HashTable<string, string> arr_elem_types;
         private HashTable<string, bool> view_ptr_vars;
         private HashTable<string, bool> emitted_tuples;
@@ -29,6 +30,7 @@ namespace Plan2Vala {
         public Translator (bool strip_asm = true) {
             this.strip_asm = strip_asm;
             str_vars = new HashTable<string, bool> (str_hash, str_equal);
+            hstring_vars = new HashTable<string, bool> (str_hash, str_equal);
             arr_elem_types = new HashTable<string, string> (str_hash, str_equal);
             view_ptr_vars = new HashTable<string, bool> (str_hash, str_equal);
         }
@@ -49,6 +51,7 @@ namespace Plan2Vala {
                 toks[i] = (Token) list[i];
             n = toks.length;
             str_vars = new HashTable<string, bool> (str_hash, str_equal);
+            hstring_vars = new HashTable<string, bool> (str_hash, str_equal);
             arr_elem_types = new HashTable<string, string> (str_hash, str_equal);
             view_ptr_vars = new HashTable<string, bool> (str_hash, str_equal);
             emitted_tuples = new HashTable<string, bool> (str_hash, str_equal);
@@ -770,19 +773,40 @@ namespace Plan2Vala {
                     param_pd = pd;
                 }
 
-                // Track `string x` / `string? x` and `T[] x` declarations.
-                if (t.kind == TokenKind.IDENTIFIER && t.text == "string") {
+                // Track `string x` / `hstring x` and `T[] x` declarations.
+                if (t.kind == TokenKind.IDENTIFIER && (t.text == "string" || t.text == "hstring")) {
                     int ni = i + 1;
                     if (ni < to && toks[ni].kind == TokenKind.QUESTION) ni++;
-                    if (ni < to && toks[ni].kind == TokenKind.IDENTIFIER)
+                    if (ni < to && toks[ni].kind == TokenKind.IDENTIFIER) {
                         str_vars.set (toks[ni].text, true);
+                        if (t.text == "hstring")
+                            hstring_vars.set (toks[ni].text, true);
+                    }
+                    if (t.text == "hstring" && (i == from || toks[i - 1].kind != TokenKind.DOT)) {
+                        sb.append ("string");
+                        if (i + 1 < to && needs_space (t, toks[i + 1])) sb.append (" ");
+                        i++;
+                        continue;
+                    }
+                }
+                // Translate `h.hash` on `hstring` variables -> `GLib.str_hash (h)`
+                if (t.kind == TokenKind.IDENTIFIER && hstring_vars.contains (t.text)
+                    && i + 2 < to && toks[i + 1].kind == TokenKind.DOT
+                    && toks[i + 2].kind == TokenKind.IDENTIFIER && toks[i + 2].text == "hash"
+                    && (i + 3 >= to || toks[i + 3].kind != TokenKind.LPAREN)) {
+                    sb.append ("GLib.str_hash (");
+                    sb.append (t.text);
+                    sb.append (")");
+                    i += 3;
+                    if (i < to && needs_space (toks[i - 1], toks[i])) sb.append (" ");
+                    continue;
                 }
                 if (t.kind == TokenKind.IDENTIFIER && i + 3 < to
                     && toks[i + 1].kind == TokenKind.LBRACKET && toks[i + 2].kind == TokenKind.RBRACKET) {
                     int ni = i + 3;
                     if (ni < to && toks[ni].kind == TokenKind.QUESTION) ni++;
                     if (ni < to && toks[ni].kind == TokenKind.IDENTIFIER)
-                        arr_elem_types.set (toks[ni].text, t.text);
+                        arr_elem_types.set (toks[ni].text, (t.text == "hstring") ? "string" : t.text);
                 }
 
                 // Strip Plan-only / Stage-0 attributes (`[AsmBody]`, `[Packed]`, `[NoAlloc]`, `[AlwaysInline]`, `[Wrap]`, `[CheckedOverflow]`, `[Arena]`).

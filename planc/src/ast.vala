@@ -1470,8 +1470,11 @@ namespace Planc {
         private static string mangle_type_arg (ValaType t, string tname) {
             if (t == ValaType.ARRAY)
                 return "arr_" + sanitize_ident (tname);
-            if (t == ValaType.STRING)
+            if (t == ValaType.STRING) {
+                if (tname == "hstring") return "hstring";
+                if (tname == "hstring?") return "hstring_q";
                 return (tname == "?" || tname == "string?") ? "string_q" : "string";
+            }
             if (t == ValaType.ERROR) {
                 if (tname == "" || tname == "Error")
                     return "Error";

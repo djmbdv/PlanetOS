@@ -93,8 +93,7 @@ namespace Planc {
             }
             if (is_int_type_name (text) || is_fp_type_name (text))
                 return true;
-            if (text == "bool" || text == "string" || text == "void")
-            if (text == "bool" || text == "string" || text == "void"
+            if (text == "bool" || text == "string" || text == "hstring" || text == "void"
                 || text == "Error" || text == "va_list"
                 || text == "GenericArray" || text == "Channel"
                 || text == "Mutex" || text == "Node")
@@ -109,7 +108,7 @@ namespace Planc {
                 || types_prog.find_error_domain (text) != null;
         }
 
-        private static bool is_reserved (string text) {            return is_int_type_name (text) || is_fp_type_name (text) || text == "bool" || text == "string"
+        private static bool is_reserved (string text) {            return is_int_type_name (text) || is_fp_type_name (text) || text == "bool" || text == "string" || text == "hstring"
                 || text == "var" || text == "void" || text == "new"
                 || text == "null" || text == "this" || text == "base"
                 || text == "is" || text == "as"
@@ -405,6 +404,11 @@ namespace Planc {
                 }
                 if (text == "string") {
                     t = ValaType.STRING;
+                    return true;
+                }
+                if (text == "hstring") {
+                    t = ValaType.STRING;
+                    tname = "hstring";
                     return true;
                 }
                 if (text == "Error") {
@@ -4610,7 +4614,7 @@ namespace Planc {
                     current = saved_cur;
                 }
             }
-            bool is_builtin_var = !escaped && (is_int_type_name (name) || is_fp_type_name (name) || name == "bool" || name == "string" || name == "var");
+            bool is_builtin_var = !escaped && (is_int_type_name (name) || is_fp_type_name (name) || name == "bool" || name == "string" || name == "hstring" || name == "var");
             bool is_named_type = !is_builtin_var && parse_type (name, out dt, out dt_name, escaped)
                                  && (dt != ValaType.VOID || current.kind == TokenKind.STAR)
                                  && (current.kind == TokenKind.IDENTIFIER
@@ -4636,6 +4640,9 @@ namespace Planc {
                     dt = ValaType.BOOL;
                 } else if (!escaped && name == "string") {
                     dt = ValaType.STRING;
+                } else if (!escaped && name == "hstring") {
+                    dt = ValaType.STRING;
+                    dt_name = "hstring";
                 }
                 if (!escaped && name == "var" && current.kind == TokenKind.LPAREN) {
                     advance (); // '('

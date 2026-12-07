@@ -4038,7 +4038,7 @@ int stbi__parse_png_file (stbi__png? z, int scan, int req_comp) {
                     if (first != 0) {
                         return stbi__err (("first not IHDR").data)
                     }
-                    if (z.idata != null) {
+                    if (ioff != 0) {
                         return stbi__err (("tRNS after IDAT").data)
                     }
                     if (pal_img_n != 0) 
@@ -4154,7 +4154,7 @@ int stbi__parse_png_file (stbi__png? z, int scan, int req_comp) {
                     if (scan != __anon_enum_8.STBI__SCAN_load) {
                         return 1
                     }
-                    if (z.idata == null) {
+                    if (ioff == 0) {
                         return stbi__err (("no IDAT").data)
                     }
                     bpl = (((s.img_x * ((uint32) z.depth)) + ((uint32) 7)) / ((uint32) 8))

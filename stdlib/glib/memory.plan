@@ -472,6 +472,8 @@ namespace GLib {
 #if KERNEL
             return __mem_cmp_scalar (s1, s2, n);
 #else
+            if (n < 32 || !avx2_available ())
+                return __mem_cmp_scalar (s1, s2, n);
             return __mem_cmp (s1, s2, n);
 #endif
         }

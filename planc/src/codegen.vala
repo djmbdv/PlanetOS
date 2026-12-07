@@ -53,6 +53,11 @@ namespace Planc {
 
         public bool need_write_str = false;
         public bool need_str_eq = false;
+        public bool need_hstr_eq = false;
+        public bool need_hstr_eq_str = false;
+        public bool need_hstr_from_str = false;
+        public bool need_str_from_hstr = false;
+        public bool need_hstr_concat = false;
         public bool need_write_int = false;
         public bool need_write_uint = false;
         public bool need_bounds_panic = false;
@@ -298,6 +303,11 @@ namespace Planc {
         // Runtime intrinsics emitted on demand at the end of .text.
         private bool need_write_str = false;
         private bool need_str_eq = false;
+        private bool need_hstr_eq = false;
+        private bool need_hstr_eq_str = false;
+        private bool need_hstr_from_str = false;
+        private bool need_str_from_hstr = false;
+        private bool need_hstr_concat = false;
         private bool need_write_int = false;
         private bool need_write_uint = false;
         private bool need_bounds_panic = false;
@@ -701,6 +711,8 @@ namespace Planc {
             mt_extra_funcs = new GenericArray<Function> ();
 
             need_write_str = false; need_str_eq = false; need_write_int = false;
+            need_hstr_eq = false; need_hstr_eq_str = false;
+            need_hstr_from_str = false; need_str_from_hstr = false; need_hstr_concat = false;
             need_write_uint = false; need_bounds_panic = false; need_alloc = false;
             need_ref = false; need_unref = false; need_str_concat = false;
             need_str_slice = false; need_str_strip = false; need_str_split = false; need_int_to_str = false; need_uint_to_str = false;
@@ -745,6 +757,9 @@ namespace Planc {
             r.extra_funcs = mt_extra_funcs;
 
             r.need_write_str = need_write_str; r.need_str_eq = need_str_eq;
+            r.need_hstr_eq = need_hstr_eq; r.need_hstr_eq_str = need_hstr_eq_str;
+            r.need_hstr_from_str = need_hstr_from_str; r.need_str_from_hstr = need_str_from_hstr;
+            r.need_hstr_concat = need_hstr_concat;
             r.need_write_int = need_write_int; r.need_write_uint = need_write_uint;
             r.need_bounds_panic = need_bounds_panic; r.need_alloc = need_alloc;
             r.need_ref = need_ref; r.need_unref = need_unref;
@@ -832,6 +847,11 @@ namespace Planc {
 
             if (r.need_write_str) need_write_str = true;
             if (r.need_str_eq) need_str_eq = true;
+            if (r.need_hstr_eq) need_hstr_eq = true;
+            if (r.need_hstr_eq_str) need_hstr_eq_str = true;
+            if (r.need_hstr_from_str) need_hstr_from_str = true;
+            if (r.need_str_from_hstr) need_str_from_hstr = true;
+            if (r.need_hstr_concat) need_hstr_concat = true;
             if (r.need_write_int) need_write_int = true;
             if (r.need_write_uint) need_write_uint = true;
             if (r.need_bounds_panic) need_bounds_panic = true;
@@ -3005,6 +3025,34 @@ namespace Planc {
                 var start = emitter.here ();
                 emitter.emit_rt_str_eq ();
                 symbols.add (new Symbol ("__planc_str_eq", start, emitter.here () - start));
+            }
+            if (need_hstr_eq) {
+                var start = emitter.here ();
+                emitter.emit_rt_hstr_eq ();
+                symbols.add (new Symbol ("__planc_hstr_eq", start, emitter.here () - start));
+            }
+            if (need_hstr_eq_str) {
+                var start = emitter.here ();
+                emitter.emit_rt_hstr_eq_str ();
+                symbols.add (new Symbol ("__planc_hstr_eq_str", start, emitter.here () - start));
+            }
+            if (need_hstr_from_str) {
+                need_alloc = true;
+                var start = emitter.here ();
+                emitter.emit_rt_hstr_from_str ();
+                symbols.add (new Symbol ("__planc_hstr_from_str", start, emitter.here () - start));
+            }
+            if (need_str_from_hstr) {
+                need_alloc = true;
+                var start = emitter.here ();
+                emitter.emit_rt_str_from_hstr ();
+                symbols.add (new Symbol ("__planc_str_from_hstr", start, emitter.here () - start));
+            }
+            if (need_hstr_concat) {
+                need_alloc = true;
+                var start = emitter.here ();
+                emitter.emit_rt_hstr_concat ();
+                symbols.add (new Symbol ("__planc_hstr_concat", start, emitter.here () - start));
             }
             if (need_write_int) {
                 var start = emitter.here ();
@@ -10101,6 +10149,36 @@ namespace Planc {
             }
         }
 
+        private static bool is_hstring_tn (string tn) {
+            return tn == "hstring" || tn == "hstring?";
+        }
+
+        private void gen_expr_as_string_kind (Expr e, bool want_hstr, out bool converted) throws SemanticError {
+            converted = false;
+            if (want_hstr && e is StringLiteral) {
+                emitter.lea_rax_rip (emitter.add_hstring (((StringLiteral) e).value));
+                converted = true;
+                return;
+            }
+            string at_name = "";
+            var at = expr_type_full (e, out at_name);
+            gen_expr (e);
+            if (at == ValaType.STRING) {
+                bool is_h = is_hstring_tn (at_name);
+                if (want_hstr && !is_h) {
+                    emitter.mov_rdi_rax ();
+                    need_hstr_from_str = true;
+                    call_aligned ("__planc_hstr_from_str");
+                    converted = true;
+                } else if (!want_hstr && is_h) {
+                    emitter.mov_rdi_rax ();
+                    need_str_from_hstr = true;
+                    call_aligned ("__planc_str_from_hstr");
+                    converted = true;
+                }
+            }
+        }
+
         private bool type_compatible (ValaType expected, string exp_name,
                                       ValaType actual, string act_name) {
             if (actual == ValaType.NULL)
@@ -10565,6 +10643,11 @@ namespace Planc {
                 return;
             }
             if (bare == "string") {
+                t = ValaType.STRING;
+                tn = n;
+                return;
+            }
+            if (bare == "hstring") {
                 t = ValaType.STRING;
                 tn = n;
                 return;
@@ -11589,6 +11672,8 @@ namespace Planc {
             }
             if (b.op == "+" && lt == ValaType.STRING && rt == ValaType.STRING
                 && !is_nullable_type (lt, lt_name) && !is_nullable_type (rt, rt_name)) {
+                if (is_hstring_tn (lt_name) || is_hstring_tn (rt_name))
+                    tname = "hstring";
                 return ValaType.STRING;
             }
             if (b.op == "==" || b.op == "!=") {
@@ -12172,6 +12257,10 @@ namespace Planc {
                 if (tt == ValaType.STRING) {
                     if (m.member == "length")
                         return ValaType.INT;
+                    if (m.member == "hash" && is_hstring_tn (tt_name)) {
+                        tname = "uint32";
+                        return ValaType.INT;
+                    }
                     if (m.member == "data") {
                         tname = "uint8";
                         return ValaType.ARRAY;
@@ -13672,12 +13761,17 @@ namespace Planc {
                 return;
             }
             var vt_expr = expr_type (val);
-            gen_expr (val);
+            bool f_conv = false;
+            if (op == "=" && ft == ValaType.STRING)
+                gen_expr_as_string_kind (val, is_hstring_tn (ft_name), out f_conv);
+            else
+                gen_expr (val);
             if (op == "=") {
                 // A compact value is owned by the program: never ref or unref
                 // it on assignment.
                 if (program_uses_heap && is_ref_type (ft) && !is_compact_type (ft, ft_name)) {
-                    consume_ref_expr (val);
+                    if (!f_conv)
+                        consume_ref_expr (val);
                     if (is_weak)
                         emit_convert_to_weak ();
                     emitter.pop_rcx ();
@@ -13971,21 +14065,26 @@ namespace Planc {
                             if (ridx >= 0 && !local_by_ref[ridx] && !local_unmanaged[ridx]
                                 && !local_is_compact[ridx] && !local_is_weak[ridx]
                                 && is_ref_type (local_types[ridx])
-                                && type_compatible (current.return_type, current.return_type_name, local_types[ridx], local_type_names[ridx])) {
+                                && type_compatible (current.return_type, current.return_type_name, local_types[ridx], local_type_names[ridx])
+                                && (current.return_type != ValaType.STRING || is_hstring_tn (current.return_type_name) == is_hstring_tn (local_type_names[ridx]))) {
                                 emitter.load_local (local_slots[ridx]);
                                 emitter.zero_local (local_slots[ridx]);
                                 rvo_moved = true;
                             }
                         }
                         if (!rvo_moved) {
-                            gen_expr (r.value);
+                            bool r_conv = false;
+                            if (current.return_type == ValaType.STRING)
+                                gen_expr_as_string_kind (r.value, is_hstring_tn (current.return_type_name), out r_conv);
+                            else
+                                gen_expr (r.value);
                             if (is_fp_type (current.return_type)) {
                                 emit_fp_coerce (rt, current.return_type);
                                 emitter.movq_rax_xmm (0);
                             } else if (current.return_type == ValaType.INT) {
                                 emit_int_narrow (current.return_type_name);
                             }
-                            if (is_ref_type (current.return_type))
+                            if (is_ref_type (current.return_type) && !r_conv)
                                 consume_ref_expr (r.value);
                         }
                         if (current.return_type == ValaType.STRUCT) {
@@ -14036,21 +14135,26 @@ namespace Planc {
                             if (ridx >= 0 && !local_by_ref[ridx] && !local_unmanaged[ridx]
                                 && !local_is_compact[ridx] && !local_is_weak[ridx]
                                 && is_ref_type (local_types[ridx])
-                                && type_compatible (current.return_type, current.return_type_name, local_types[ridx], local_type_names[ridx])) {
+                                && type_compatible (current.return_type, current.return_type_name, local_types[ridx], local_type_names[ridx])
+                                && (current.return_type != ValaType.STRING || is_hstring_tn (current.return_type_name) == is_hstring_tn (local_type_names[ridx]))) {
                                 emitter.load_local (local_slots[ridx]);
                                 emitter.zero_local (local_slots[ridx]);
                                 rvo_moved = true;
                             }
                         }
                         if (!rvo_moved) {
-                            gen_expr (r.value);
+                            bool r_conv = false;
+                            if (current.return_type == ValaType.STRING)
+                                gen_expr_as_string_kind (r.value, is_hstring_tn (current.return_type_name), out r_conv);
+                            else
+                                gen_expr (r.value);
                             if (is_fp_type (current.return_type)) {
                                 emit_fp_coerce (rt, current.return_type);
                                 emitter.movq_rax_xmm (0);
                             } else if (current.return_type == ValaType.INT) {
                                 emit_int_narrow (current.return_type_name);
                             }
-                            if (is_ref_type (current.return_type))
+                            if (is_ref_type (current.return_type) && !r_conv)
                                 consume_ref_expr (r.value);
                         }
                         if (current.return_type == ValaType.STRUCT) {
@@ -14250,15 +14354,20 @@ namespace Planc {
                     push_local (d.name, vtype, vtname, slot, true, true, false);
                 } else if (is_ref_type (vtype)) {
                     if (d.init != null) {
-                        gen_expr (d.init);
-                        if (!d.is_unowned)
+                        bool d_conv = false;
+                        if (vtype == ValaType.STRING)
+                            gen_expr_as_string_kind (d.init, is_hstring_tn (vtname), out d_conv);
+                        else
+                            gen_expr (d.init);
+                        if (!d.is_unowned && !d_conv)
                             consume_ref_expr (d.init);
                         if (d.is_weak)
                             emit_convert_to_weak ();
                         emitter.store_local (slot);
                         cleanup_expr_temps (d.init);
                     } else if (vtype == ValaType.STRING && !is_nullable_type (vtype, vtname)) {
-                        emitter.lea_rax_rip (emitter.add_string (""));
+                        int empty_off = is_hstring_tn (vtname) ? emitter.add_hstring ("") : emitter.add_string ("");
+                        emitter.lea_rax_rip (empty_off);
                         emitter.store_local (slot);
                     } else {
                         emitter.zero_local (slot);
@@ -14330,7 +14439,11 @@ namespace Planc {
                         emitter.load_local (local_slots[idx]);
                         emit_field_store (local_types[idx], local_type_names[idx], "=", a.value);
                     } else {
-                        gen_expr (a.value);
+                        bool a_conv = false;
+                        if (local_types[idx] == ValaType.STRING)
+                            gen_expr_as_string_kind (a.value, is_hstring_tn (local_type_names[idx]), out a_conv);
+                        else
+                            gen_expr (a.value);
                         if (local_types[idx] == ValaType.STRUCT) {
                             var n = type_slots (ValaType.STRUCT, local_type_names[idx]);
                             emitter.lea_rcx_rbp_disp (struct_base_disp (local_slots[idx], n));
@@ -14369,11 +14482,12 @@ namespace Planc {
                             // A temporary keeps its single reference so a borrow that
                             // outlives it leaks instead of dangling; --strict-ownership
                             // rejects that assignment outright.
-                            if (!(a.value is VarRef || a.value is MemberAccessExpr || a.value is IndexExpr))
+                            if (!a_conv && !(a.value is VarRef || a.value is MemberAccessExpr || a.value is IndexExpr))
                                 consume_ref_expr (a.value);
                             emitter.store_local (local_slots[idx]);
                         } else if (program_uses_heap && is_ref_type (local_types[idx]) && !local_is_compact[idx]) {
-                            consume_ref_expr (a.value);
+                            if (!a_conv)
+                                consume_ref_expr (a.value);
                             if (local_is_weak[idx])
                                 emit_convert_to_weak ();
                             emitter.push_rax ();
@@ -15556,11 +15670,31 @@ namespace Planc {
                                 @"switch case expects $(type_label (st, st_name)), got $(type_label (vt, vt_name)) at $(v.line):$(v.column)");
                         gen_expr (v);
                         if (st == ValaType.STRING) {
-                            emitter.mov_rsi_rax ();
-                            emitter.load_local (sw_slot);
-                            emitter.mov_rdi_rax ();
-                            need_str_eq = true;
-                            call_aligned ("__planc_str_eq");
+                            if (is_hstring_tn (st_name)) {
+                                if (v is StringLiteral) {
+                                    emitter.lea_rax_rip (emitter.add_hstring (((StringLiteral) v).value));
+                                } else if (!is_hstring_tn (vt_name)) {
+                                    emitter.mov_rdi_rax ();
+                                    need_hstr_from_str = true;
+                                    call_aligned ("__planc_hstr_from_str");
+                                }
+                                emitter.mov_rsi_rax ();
+                                emitter.load_local (sw_slot);
+                                emitter.mov_rdi_rax ();
+                                need_hstr_eq = true;
+                                call_aligned ("__planc_hstr_eq");
+                            } else {
+                                if (is_hstring_tn (vt_name)) {
+                                    emitter.mov_rdi_rax ();
+                                    need_str_from_hstr = true;
+                                    call_aligned ("__planc_str_from_hstr");
+                                }
+                                emitter.mov_rsi_rax ();
+                                emitter.load_local (sw_slot);
+                                emitter.mov_rdi_rax ();
+                                need_str_eq = true;
+                                call_aligned ("__planc_str_eq");
+                            }
                             emitter.push_rax ();
                             push_depth++;
                             cleanup_expr_temps (v);
@@ -16270,15 +16404,32 @@ namespace Planc {
                 return;
             }
             if (b.op == "+" && expr_type (b.left) == ValaType.STRING) {
-                gen_expr (b.left);
+                string lhs_tn = "";
+                string rhs_tn = "";
+                expr_type_full (b.left, out lhs_tn);
+                expr_type_full (b.right, out rhs_tn);
+                bool want_h = is_hstring_tn (lhs_tn) || is_hstring_tn (rhs_tn);
+                bool dummy_c = false;
+                if (want_h)
+                    gen_expr_as_string_kind (b.left, true, out dummy_c);
+                else
+                    gen_expr (b.left);
                 emitter.push_rax ();
                 push_depth++;
-                gen_expr (b.right);
+                if (want_h)
+                    gen_expr_as_string_kind (b.right, true, out dummy_c);
+                else
+                    gen_expr (b.right);
                 emitter.mov_rsi_rax ();
                 emitter.pop_reg (Reg.RDI);
                 push_depth--;
-                need_str_concat = true;
-                call_aligned ("__planc_str_concat");
+                if (want_h) {
+                    need_hstr_concat = true;
+                    call_aligned ("__planc_hstr_concat");
+                } else {
+                    need_str_concat = true;
+                    call_aligned ("__planc_str_concat");
+                }
                 if (b.ref_temp_slot >= 0)
                     emitter.store_local (b.ref_temp_slot);
                 return;
@@ -16486,10 +16637,71 @@ namespace Planc {
                 return;
             }
             if (is_str_cmp) {
-                emitter.mov_rdi_rax ();
-                emitter.mov_rsi_rcx ();
-                need_str_eq = true;
-                call_aligned ("__planc_str_eq");
+                bool lh = is_hstring_tn (lt_name);
+                bool rh = is_hstring_tn (rt_name);
+                if (lh && rh) {
+                    emitter.mov_rdi_rax ();
+                    emitter.mov_rsi_rcx ();
+                    need_hstr_eq = true;
+                    call_aligned ("__planc_hstr_eq");
+                } else if (lh && b.right is StringLiteral) {
+                    string lit = ((StringLiteral) b.right).value;
+                    uint64 lit_tag = ((uint64) emitter.crc32c_compute (lit) << 32) | (uint64) ((uint32) lit.length);
+                    var l_false = emitter.new_label ();
+                    var l_done = emitter.new_label ();
+                    emitter.emit_hstr_tag_check (lit_tag, l_false);
+                    if (lit.length == 0) {
+                        emitter.mov_eax (1);
+                        emitter.branch (BranchKind.JMP, l_done);
+                    } else {
+                        emitter.mov_rdi_rax ();
+                        emitter.lea_rax_rip (emitter.add_hstring (lit));
+                        emitter.mov_rsi_rax ();
+                        need_hstr_eq = true;
+                        call_aligned ("__planc_hstr_eq");
+                        emitter.branch (BranchKind.JMP, l_done);
+                    }
+                    emitter.bind (l_false);
+                    emitter.xor_eax ();
+                    emitter.bind (l_done);
+                } else if (rh && b.left is StringLiteral) {
+                    string lit = ((StringLiteral) b.left).value;
+                    uint64 lit_tag = ((uint64) emitter.crc32c_compute (lit) << 32) | (uint64) ((uint32) lit.length);
+                    var l_false = emitter.new_label ();
+                    var l_done = emitter.new_label ();
+                    emitter.mov_rax_rcx ();
+                    emitter.emit_hstr_tag_check (lit_tag, l_false);
+                    if (lit.length == 0) {
+                        emitter.mov_eax (1);
+                        emitter.branch (BranchKind.JMP, l_done);
+                    } else {
+                        emitter.mov_rdi_rax ();
+                        emitter.lea_rax_rip (emitter.add_hstring (lit));
+                        emitter.mov_rsi_rax ();
+                        need_hstr_eq = true;
+                        call_aligned ("__planc_hstr_eq");
+                        emitter.branch (BranchKind.JMP, l_done);
+                    }
+                    emitter.bind (l_false);
+                    emitter.xor_eax ();
+                    emitter.bind (l_done);
+                } else if (lh) {
+                    emitter.mov_rdi_rax ();
+                    emitter.mov_rsi_rcx ();
+                    need_hstr_eq_str = true;
+                    call_aligned ("__planc_hstr_eq_str");
+                } else if (rh) {
+                    emitter.mov_rsi_rax ();
+                    emitter.mov_rax_rcx ();
+                    emitter.mov_rdi_rax ();
+                    need_hstr_eq_str = true;
+                    call_aligned ("__planc_hstr_eq_str");
+                } else {
+                    emitter.mov_rdi_rax ();
+                    emitter.mov_rsi_rcx ();
+                    need_str_eq = true;
+                    call_aligned ("__planc_str_eq");
+                }
                 if (b.op == "!=")
                     emitter.xor_rax_one ();
                 return;
@@ -16747,6 +16959,25 @@ namespace Planc {
                     return;
                 }
                 if (tc.op == "cast" && tc.target_type == ValaType.STRING) {
+                    if (is_hstring_tn (tc.target_type_name)) {
+                        if (tc.operand is StringLiteral) {
+                            emitter.lea_rax_rip (emitter.add_hstring (((StringLiteral) tc.operand).value));
+                            return;
+                        }
+                        string ot_name = "";
+                        var ot = expr_type_full (tc.operand, out ot_name);
+                        gen_expr (tc.operand);
+                        if (ot == ValaType.STRING && !is_hstring_tn (ot_name)) {
+                            emitter.mov_rdi_rax ();
+                            need_hstr_from_str = true;
+                            call_aligned ("__planc_hstr_from_str");
+                            if (program_uses_heap && tc.ref_temp_slot >= 0) {
+                                emitter.store_local (tc.ref_temp_slot);
+                                add_live_ref_slot (tc.ref_temp_slot);
+                            }
+                        }
+                        return;
+                    }
                     string folded_s = "";
                     if (try_fold_string_cast (tc, out folded_s)) {
                         var offset = emitter.add_string (folded_s);
@@ -16756,7 +16987,15 @@ namespace Planc {
                     string ot_name = "";
                     var ot = expr_type_full (tc.operand, out ot_name);
                     gen_expr (tc.operand);
-                    if (ot == ValaType.ARRAY) {
+                    if (ot == ValaType.STRING && is_hstring_tn (ot_name)) {
+                        emitter.mov_rdi_rax ();
+                        need_str_from_hstr = true;
+                        call_aligned ("__planc_str_from_hstr");
+                        if (program_uses_heap && tc.ref_temp_slot >= 0) {
+                            emitter.store_local (tc.ref_temp_slot);
+                            add_live_ref_slot (tc.ref_temp_slot);
+                        }
+                    } else if (ot == ValaType.ARRAY) {
                         emitter.mov_rdi_rax ();
                         call_aligned ("__planc_bytes_cast_str");
                         if (program_uses_heap && tc.ref_temp_slot >= 0) {
@@ -17384,7 +17623,14 @@ namespace Planc {
                     }
                     gen_expr (m.target);
                     emit_null_check_if_nullable_at (tt, tt_name, m.line, m.column);
-                    emitter.load_rax_disp (8);
+                    if (tt == ValaType.STRING && is_hstring_tn (tt_name)) {
+                        if (m.member == "hash")
+                            emitter.load_rax_disp32 (12);
+                        else
+                            emitter.load_rax_disp32 (8);
+                    } else {
+                        emitter.load_rax_disp (8);
+                    }
                     return;
                 }
                 if (tt == ValaType.CLASS) {
@@ -20478,6 +20724,9 @@ namespace Planc {
                 emitter.movq_rax_xmm (0);
             } else if (p.param_type == ValaType.STRUCT && expr_type (arg) == ValaType.NULL) {
                 emitter.lea_rax_space (null_delegate_bss_offset, PatchSpace.BSS);
+            } else if (p.param_type == ValaType.STRING) {
+                bool dummy_c = false;
+                gen_expr_as_string_kind (arg, is_hstring_tn (p.type_name), out dummy_c);
             } else {
                 gen_expr (arg);
                 if (p.param_type == ValaType.INT)

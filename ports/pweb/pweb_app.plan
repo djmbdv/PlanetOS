@@ -509,6 +509,8 @@ namespace PWebApp {
         Gtk.init (args);
         Gtk.load_ttf ("Tahoma.ttf");
         TextHelper.load_mono_ttf ("Consolas-Regular.ttf");
+        Pango.FontRegistry.add_fallback_ttf ("LiberationSans-Regular.ttf");
+        Pango.FontRegistry.add_fallback_ttf ("Ubuntu-Regular.ttf");
 
         var win = new GtkWindow (1024, 680);
         win.set_title ("PlanetOS PWeb");

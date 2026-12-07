@@ -12,12 +12,12 @@ namespace Soup {
         public int timeout_ms = 12000;
         public TlsCertificateFlags tls_validation_flags = TlsCertificateFlags.VALIDATE_ALL;
         public CookieJar cookie_jar;
-        private HashTable<string, IOStream?> conn_pool;
+        private HashTable<hstring, IOStream?> conn_pool;
         private int state_lock = 0;
 
         public Session () {
             cookie_jar = new CookieJar ();
-            conn_pool = new HashTable<string, IOStream?> (str_hash, str_equal);
+            conn_pool = new HashTable<hstring, IOStream?> (hstr_hash, hstr_equal);
         }
 
         private void lock_state () {
@@ -59,7 +59,7 @@ namespace Soup {
                     try { ((!) s).close (); } catch (IOError e) {}
                 }
             });
-            conn_pool = new HashTable<string, IOStream?> (str_hash, str_equal);
+            conn_pool = new HashTable<hstring, IOStream?> (hstr_hash, hstr_equal);
         }
 
         public static string url_encode (string s) {

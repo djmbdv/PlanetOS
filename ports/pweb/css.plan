@@ -18,7 +18,7 @@ namespace PWeb {
     }
 
     public sealed class CssStyle : Object {
-        public string display = "inline";
+        public hstring display = "inline";
         public RGBA color;
         public RGBA background_color;
         public bool has_bg = false;
@@ -27,8 +27,8 @@ namespace PWeb {
         public bool font_italic = false;
         public bool text_underline = false;
         public bool text_strikethrough = false;
-        public string white_space = "normal";
-        public string font_family = "sans";
+        public hstring white_space = "normal";
+        public hstring font_family = "sans";
         public double line_height = 0.0;
         public double margin_top = 0.0;
         public double margin_right = 0.0;
@@ -46,7 +46,11 @@ namespace PWeb {
         public double border_bottom_width = 0.0;
         public double border_left_width = 0.0;
         public double border_radius = 0.0;
-        public string text_align = "left";
+        public double border_radius_pct = -1.0;
+        public hstring float_mode = "none";
+        public hstring clear_mode = "none";
+        public bool details_closed = false;
+        public hstring text_align = "left";
         public RGBA border_color;
         public RGBA border_top_color;
         public RGBA border_right_color;
@@ -59,25 +63,28 @@ namespace PWeb {
         public double max_width_pct = -1.0;
         public double height = -1.0;
         public double min_height = -1.0;
-        public string box_sizing = "content-box";
-        public string overflow = "visible";
+        public hstring box_sizing = "content-box";
+        public hstring overflow = "visible";
         public bool visibility_hidden = false;
         public double opacity = 1.0;
-        public string text_transform = "none";
-        public string position = "static";
+        public hstring text_transform = "none";
+        public hstring position = "static";
         public double pos_top = 0.0;
         public bool has_top = false;
         public double pos_left = 0.0;
         public bool has_left = false;
         public int z_index = 0;
 
-        public string flex_direction = "row";
-        public string justify_content = "flex-start";
-        public string align_items = "stretch";
-        public string flex_wrap = "nowrap";
+        public hstring flex_direction = "row";
+        public hstring justify_content = "flex-start";
+        public hstring align_items = "stretch";
+        public hstring flex_wrap = "nowrap";
         public double gap = 0.0;
         public double flex_grow = 0.0;
         public double flex_shrink = 1.0;
+        public hstring list_style_type = "disc";
+        public string grid_template_columns = "";
+        public string grid_column = "";
 
         public HashMap<string, string>? vars = null;
         public weak CssStyle? parent_style = null;
@@ -143,17 +150,20 @@ namespace PWeb {
                 st.line_height = p.line_height;
                 st.visibility_hidden = p.visibility_hidden;
                 st.text_transform = p.text_transform;
+                st.list_style_type = p.list_style_type;
             }
             return st;
         }
     }
 
     public sealed class CssDecl : Object {
-        public string prop;
+        public hstring prop;
         public string val;
-        public CssDecl (string p, string v) {
+        public bool important = false;
+        public CssDecl (hstring p, string v, bool imp = false) {
             this.prop = p;
             this.val = v;
+            this.important = imp;
         }
     }
 
@@ -167,40 +177,44 @@ namespace PWeb {
             this.selector = sel.strip ();
             this.order = order;
             this.decls = new GenericArray<CssDecl> ();
-            if (this.selector.has_prefix ("#")) this.specificity = 100;
-            else if (this.selector.has_prefix (".")) this.specificity = 10;
-            else if (this.selector.index_of_char ('.') > 0) this.specificity = 11;
-            else if (this.selector != "*") this.specificity = 1;
+            this.specificity = CssEngine.calc_specificity (this.selector);
         }
     }
 
     internal sealed class CssRuleIndex : Object {
-        public HashMap<string, GenericArray<CssRule>> by_id;
-        public HashMap<string, GenericArray<CssRule>> by_class;
-        public HashMap<string, GenericArray<CssRule>> by_tag;
+        public HashMap<hstring, GenericArray<CssRule>> by_id;
+        public HashMap<hstring, GenericArray<CssRule>> by_class;
+        public HashMap<hstring, GenericArray<CssRule>> by_tag;
         public GenericArray<CssRule> other;
 
         public CssRuleIndex (GenericArray<CssRule> rules) {
-            by_id = new HashMap<string, GenericArray<CssRule>> ();
-            by_class = new HashMap<string, GenericArray<CssRule>> ();
-            by_tag = new HashMap<string, GenericArray<CssRule>> ();
+            by_id = new HashMap<hstring, GenericArray<CssRule>> ();
+            by_class = new HashMap<hstring, GenericArray<CssRule>> ();
+            by_tag = new HashMap<hstring, GenericArray<CssRule>> ();
             other = new GenericArray<CssRule> ();
             for (int i = 0; i < rules.length; i++) {
                 var r = rules[i];
-                string s = r.selector;
-                if (s.has_prefix ("#") && s.length > 1) {
-                    add_bucket (by_id, s.substring (1), r);
-                } else if (s.has_prefix (".") && s.length > 1) {
-                    add_bucket (by_class, s.substring (1), r);
-                } else if (s != "*" && s.index_of_char ('.') < 0 && s.index_of_char ('#') < 0) {
-                    add_bucket (by_tag, DomNode.ascii_lower (s), r);
-                } else {
-                    other.add (r);
+                string right = CssEngine.extract_rightmost_compound (r.selector);
+                string key_id = CssEngine.extract_first_token (right, '#');
+                if (key_id.length > 0) {
+                    add_bucket (by_id, key_id, r);
+                    continue;
                 }
+                string key_cls = CssEngine.extract_first_token (right, '.');
+                if (key_cls.length > 0) {
+                    add_bucket (by_class, key_cls, r);
+                    continue;
+                }
+                string key_tag = CssEngine.extract_leading_tag (right);
+                if (key_tag.length > 0) {
+                    add_bucket (by_tag, key_tag, r);
+                    continue;
+                }
+                other.add (r);
             }
         }
 
-        private static void add_bucket (HashMap<string, GenericArray<CssRule>> map, string key, CssRule r) {
+        private static void add_bucket (HashMap<hstring, GenericArray<CssRule>> map, hstring key, CssRule r) {
             var arr = map.get (key);
             if (arr == null) {
                 arr = new GenericArray<CssRule> ();
@@ -213,14 +227,15 @@ namespace PWeb {
     public sealed class CssEngine : Object {
 
         [NoAlloc]
-        private static bool is_default_block (string tag) {
+        private static bool is_default_block (hstring tag) {
             return tag == "html" || tag == "body" || tag == "div" || tag == "p"
                 || tag == "h1" || tag == "h2" || tag == "h3" || tag == "h4" || tag == "h5" || tag == "h6"
-                || tag == "hgroup" || tag == "ul" || tag == "ol" || tag == "li"
+                || tag == "hgroup" || tag == "ul" || tag == "ol" || tag == "menu" || tag == "li"
                 || tag == "dl" || tag == "dt" || tag == "dd"
                 || tag == "section" || tag == "header" || tag == "footer" || tag == "main"
                 || tag == "article" || tag == "aside" || tag == "nav" || tag == "address"
                 || tag == "figure" || tag == "figcaption" || tag == "search"
+                || tag == "details" || tag == "summary" || tag == "dialog" || tag == "fieldset" || tag == "legend"
                 || tag == "pre" || tag == "blockquote" || tag == "hr" || tag == "form";
         }
 
@@ -241,6 +256,10 @@ namespace PWeb {
                 if (col > 0) {
                     string feat = cond.substring (0, col).strip ();
                     string val = cond.substring (col + 1).strip ();
+                    if (feat == "prefers-color-scheme") {
+                        if (val == "dark") return false;
+                        if (val == "light") return true;
+                    }
                     double px = parse_px (val, -1.0, 16.0);
                     if (feat == "min-width" && px >= 0.0 && viewport_w < px) return false;
                     if (feat == "max-width" && px >= 0.0 && viewport_w > px) return false;
@@ -256,6 +275,480 @@ namespace PWeb {
                 if (media_branch_matches (branches[i], viewport_w)) return true;
             }
             return false;
+        }
+
+        private static string strip_css_comments (string css) {
+            if (css.index_of ("/*") < 0) return css;
+            var sb = new StringBuilder ();
+            int i = 0;
+            int n = css.length;
+            uint8 quote = 0;
+            while (i < n) {
+                uint8 c = css[i];
+                if (quote != 0) {
+                    sb.append_c ((char) c);
+                    if (c == quote) quote = 0;
+                    i++;
+                    continue;
+                }
+                if (c == '"' || c == '\'') {
+                    quote = c;
+                    sb.append_c ((char) c);
+                    i++;
+                    continue;
+                }
+                if (c == '/' && i + 1 < n && css[i + 1] == '*') {
+                    int ec = css.index_of ("*/", i + 2);
+                    i = (ec >= 0) ? (ec + 2) : n;
+                    continue;
+                }
+                sb.append_c ((char) c);
+                i++;
+            }
+            return sb.str;
+        }
+
+        private static GenericArray<string> split_top_level (string s, char sep) {
+            var res = new GenericArray<string> ();
+            int start = 0;
+            int paren = 0;
+            int brack = 0;
+            uint8 quote = 0;
+            for (int i = 0; i <= s.length; i++) {
+                if (i < s.length) {
+                    uint8 c = s[i];
+                    if (quote != 0) {
+                        if (c == quote) quote = 0;
+                        continue;
+                    }
+                    if (c == '"' || c == '\'') { quote = c; continue; }
+                    if (c == '(') { paren++; continue; }
+                    if (c == ')' && paren > 0) { paren--; continue; }
+                    if (c == '[') { brack++; continue; }
+                    if (c == ']' && brack > 0) { brack--; continue; }
+                    if ((char) c != sep || paren > 0 || brack > 0) continue;
+                }
+                string part = s.substring (start, i - start).strip ();
+                if (part.length > 0) res.add (part);
+                start = i + 1;
+            }
+            return res;
+        }
+
+        private static int find_matching (string s, int open_idx, char open_c, char close_c) {
+            int depth = 1;
+            uint8 quote = 0;
+            for (int i = open_idx + 1; i < s.length; i++) {
+                uint8 c = s[i];
+                if (quote != 0) {
+                    if (c == quote) quote = 0;
+                    continue;
+                }
+                if (c == '"' || c == '\'') { quote = c; continue; }
+                if ((char) c == open_c) depth++;
+                else if ((char) c == close_c) {
+                    depth--;
+                    if (depth == 0) return i;
+                }
+            }
+            return -1;
+        }
+
+        private static bool is_ident_char (uint8 c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9') || c == '-' || c == '_';
+        }
+
+        public static string extract_rightmost_compound (string sel) {
+            int paren = 0;
+            int brack = 0;
+            uint8 quote = 0;
+            int last_split = -1;
+            for (int i = 0; i < sel.length; i++) {
+                uint8 c = sel[i];
+                if (quote != 0) {
+                    if (c == quote) quote = 0;
+                    continue;
+                }
+                if (c == '"' || c == '\'') { quote = c; continue; }
+                if (c == '(') { paren++; continue; }
+                if (c == ')' && paren > 0) { paren--; continue; }
+                if (c == '[') { brack++; continue; }
+                if (c == ']' && brack > 0) { brack--; continue; }
+                if (paren == 0 && brack == 0 && (c == ' ' || c == '\t' || c == '>' || c == '+' || c == '~')) {
+                    last_split = i;
+                }
+            }
+            return (last_split >= 0) ? sel.substring (last_split + 1).strip () : sel.strip ();
+        }
+
+        public static string extract_first_token (string compound, char prefix) {
+            int paren = 0;
+            int brack = 0;
+            for (int i = 0; i < compound.length; i++) {
+                uint8 c = compound[i];
+                if (c == '(') { paren++; continue; }
+                if (c == ')' && paren > 0) { paren--; continue; }
+                if (c == '[') { brack++; continue; }
+                if (c == ']' && brack > 0) { brack--; continue; }
+                if (paren == 0 && brack == 0 && (char) c == prefix) {
+                    int j = i + 1;
+                    while (j < compound.length && is_ident_char (compound[j])) j++;
+                    if (j > i + 1) return compound.substring (i + 1, j - (i + 1));
+                }
+            }
+            return "";
+        }
+
+        public static string extract_leading_tag (string compound) {
+            if (compound.length == 0) return "";
+            if (!is_ident_char (compound[0])) return "";
+            int j = 0;
+            while (j < compound.length && is_ident_char (compound[j])) j++;
+            return DomNode.ascii_lower (compound.substring (0, j));
+        }
+
+        public static int calc_specificity (string sel) {
+            int spec = 0;
+            int i = 0;
+            int n = sel.length;
+            uint8 quote = 0;
+            while (i < n) {
+                uint8 c = sel[i];
+                if (quote != 0) {
+                    if (c == quote) quote = 0;
+                    i++;
+                    continue;
+                }
+                if (c == '"' || c == '\'') { quote = c; i++; continue; }
+                if (c == ' ' || c == '\t' || c == '>' || c == '+' || c == '~' || c == '*') { i++; continue; }
+                if (c == '#') {
+                    spec += 10000;
+                    i++;
+                    while (i < n && is_ident_char (sel[i])) i++;
+                    continue;
+                }
+                if (c == '.') {
+                    spec += 100;
+                    i++;
+                    while (i < n && is_ident_char (sel[i])) i++;
+                    continue;
+                }
+                if (c == '[') {
+                    spec += 100;
+                    int endb = find_matching (sel, i, '[', ']');
+                    i = (endb >= 0) ? (endb + 1) : n;
+                    continue;
+                }
+                if (c == ':') {
+                    if (i + 1 < n && sel[i + 1] == ':') {
+                        spec += 1;
+                        i += 2;
+                        while (i < n && is_ident_char (sel[i])) i++;
+                        continue;
+                    }
+                    i++;
+                    int ns = i;
+                    while (i < n && is_ident_char (sel[i])) i++;
+                    string pname = DomNode.ascii_lower (sel.substring (ns, i - ns));
+                    if (i < n && sel[i] == '(') {
+                        int endp = find_matching (sel, i, '(', ')');
+                        string inner = (endp >= 0) ? sel.substring (i + 1, endp - i - 1) : "";
+                        i = (endp >= 0) ? (endp + 1) : n;
+                        if (pname == "where") {
+                            // :where() has 0 specificity
+                        } else if (pname == "not" || pname == "is") {
+                            spec += calc_specificity (inner);
+                        } else {
+                            spec += 100;
+                        }
+                    } else {
+                        spec += (pname == "before" || pname == "after") ? 1 : 100;
+                    }
+                    continue;
+                }
+                if (is_ident_char (c)) {
+                    spec += 1;
+                    while (i < n && is_ident_char (sel[i])) i++;
+                    continue;
+                }
+                i++;
+            }
+            return spec;
+        }
+
+        private static DomNode? prev_element_sibling (DomNode node) {
+            if (node.parent == null) return null;
+            var p = (!) node.parent;
+            DomNode? prev = null;
+            for (int i = 0; i < p.children.length; i++) {
+                var ch = p.children[i];
+                if (ch == node) return prev;
+                if (ch.node_type == NodeType.ELEMENT) prev = ch;
+            }
+            return null;
+        }
+
+        private static bool match_nth_expr (string expr, int idx) {
+            string s = DomNode.ascii_lower (expr.strip ());
+            if (s == "even") return (idx % 2) == 0;
+            if (s == "odd") return (idx % 2) == 1;
+            int npos = s.index_of_char ('n');
+            if (npos < 0) {
+                int target = int.parse (s);
+                return target > 0 && idx == target;
+            }
+            string a_str = s.substring (0, npos).strip ();
+            int a = 1;
+            if (a_str == "-") a = -1;
+            else if (a_str == "+" || a_str == "") a = 1;
+            else a = int.parse (a_str);
+            string b_str = s.substring (npos + 1).strip ();
+            int b = 0;
+            if (b_str.length > 0) {
+                var sb = new StringBuilder ();
+                for (int i = 0; i < b_str.length; i++) {
+                    if (b_str[i] != ' ' && b_str[i] != '\t') sb.append_c ((char) b_str[i]);
+                }
+                b = int.parse (sb.str);
+            }
+            if (a == 0) return idx == b;
+            int diff = idx - b;
+            if (a > 0) return diff >= 0 && (diff % a) == 0;
+            return diff <= 0 && ((-diff) % (-a)) == 0;
+        }
+
+        private static bool match_attr_sel (DomNode node, string cond) {
+            int eq = cond.index_of_char ('=');
+            if (eq < 0) {
+                return node.has_attribute (cond.strip ());
+            }
+            char op = '\0';
+            int name_end = eq;
+            if (eq > 0) {
+                uint8 prev = cond[eq - 1];
+                if (prev == '^' || prev == '$' || prev == '*' || prev == '~' || prev == '|') {
+                    op = (char) prev;
+                    name_end = eq - 1;
+                }
+            }
+            string aname = cond.substring (0, name_end).strip ();
+            string aval_want = unquote_css (cond.substring (eq + 1));
+            string? aval = node.get_attribute (aname);
+            if (aval == null) return false;
+            string actual = (!) aval;
+            if (op == '\0') return actual == aval_want;
+            if (op == '^') return aval_want.length > 0 && actual.has_prefix (aval_want);
+            if (op == '$') return aval_want.length > 0 && actual.has_suffix (aval_want);
+            if (op == '*') return aval_want.length > 0 && actual.index_of (aval_want) >= 0;
+            if (op == '~') {
+                var parts = actual.split (" ");
+                for (int i = 0; i < parts.length; i++) {
+                    if (parts[i].strip () == aval_want) return true;
+                }
+                return false;
+            }
+            if (op == '|') return actual == aval_want || actual.has_prefix (aval_want + "-");
+            return false;
+        }
+
+        private static bool match_pseudo_sel (DomNode node, string pname, string inner) {
+            if (pname == "before" || pname == "after" || pname == "backdrop"
+                || pname.has_prefix ("-webkit-") || pname.has_prefix ("-moz-")) {
+                return false;
+            }
+            if (pname == "root") return node.tag_name == "html";
+            if (pname == "first-child" || pname == "last-child" || pname == "only-child" || pname == "nth-child") {
+                if (node.parent == null) return false;
+                var p = (!) node.parent;
+                int elem_idx = 0;
+                int elem_total = 0;
+                for (int i = 0; i < p.children.length; i++) {
+                    if (p.children[i].node_type == NodeType.ELEMENT) {
+                        elem_total++;
+                        if (p.children[i] == node) elem_idx = elem_total;
+                    }
+                }
+                if (elem_idx == 0) return false;
+                if (pname == "first-child") return elem_idx == 1;
+                if (pname == "last-child") return elem_idx == elem_total;
+                if (pname == "only-child") return elem_total == 1;
+                return match_nth_expr (inner, elem_idx);
+            }
+            if (pname == "first-of-type" || pname == "last-of-type" || pname == "nth-of-type") {
+                if (node.parent == null) return false;
+                var p = (!) node.parent;
+                int type_idx = 0;
+                int type_total = 0;
+                for (int i = 0; i < p.children.length; i++) {
+                    var ch = p.children[i];
+                    if (ch.node_type == NodeType.ELEMENT && ch.tag_name == node.tag_name) {
+                        type_total++;
+                        if (ch == node) type_idx = type_total;
+                    }
+                }
+                if (type_idx == 0) return false;
+                if (pname == "first-of-type") return type_idx == 1;
+                if (pname == "last-of-type") return type_idx == type_total;
+                return match_nth_expr (inner, type_idx);
+            }
+            if (pname == "empty") {
+                for (int i = 0; i < node.children.length; i++) {
+                    var ch = node.children[i];
+                    if (ch.node_type == NodeType.ELEMENT) return false;
+                    if (ch.node_type == NodeType.TEXT && ch.text_content.strip ().length > 0) return false;
+                }
+                return true;
+            }
+            if (pname == "link" || pname == "any-link") {
+                return (node.tag_name == "a" || node.tag_name == "area") && node.get_attribute ("href") != null;
+            }
+            if (pname == "not") {
+                var list = split_top_level (inner, ',');
+                for (int i = 0; i < list.length; i++) {
+                    if (matches_selector (node, list[i])) return false;
+                }
+                return true;
+            }
+            if (pname == "where" || pname == "is") {
+                var list = split_top_level (inner, ',');
+                for (int i = 0; i < list.length; i++) {
+                    if (matches_selector (node, list[i])) return true;
+                }
+                return false;
+            }
+            if (pname == "disabled") return node.get_attribute ("disabled") != null;
+            if (pname == "enabled") {
+                string t = node.tag_name;
+                return (t == "button" || t == "input" || t == "select" || t == "textarea")
+                    && node.get_attribute ("disabled") == null;
+            }
+            if (pname == "checked") return node.get_attribute ("checked") != null;
+            return false;
+        }
+
+        private static bool matches_compound (DomNode node, string comp) {
+            if (node.node_type != NodeType.ELEMENT || comp.length == 0) return false;
+            int i = 0;
+            int n = comp.length;
+            if (comp[0] == '*') {
+                i = 1;
+            } else if (is_ident_char (comp[0])) {
+                int j = 0;
+                while (j < n && is_ident_char (comp[j])) j++;
+                if (!DomNode.str_eq_ci_slice (node.tag_name, comp, 0, j)) return false;
+                i = j;
+            }
+            while (i < n) {
+                uint8 c = comp[i];
+                if (c == '#') {
+                    int j = i + 1;
+                    while (j < n && is_ident_char (comp[j])) j++;
+                    string? iv = node.get_attr_exact ("id");
+                    if (iv == null || !DomNode.str_eq_slice ((!) iv, comp, i + 1, j - (i + 1))) return false;
+                    i = j;
+                } else if (c == '.') {
+                    int j = i + 1;
+                    while (j < n && is_ident_char (comp[j])) j++;
+                    if (!node.has_class_slice (comp, i + 1, j - (i + 1))) return false;
+                    i = j;
+                } else if (c == '[') {
+                    int endb = find_matching (comp, i, '[', ']');
+                    if (endb < 0) return false;
+                    if (!match_attr_sel (node, comp.substring (i + 1, endb - i - 1))) return false;
+                    i = endb + 1;
+                } else if (c == ':') {
+                    if (i + 1 < n && comp[i + 1] == ':') return false;
+                    i++;
+                    int ns = i;
+                    while (i < n && is_ident_char (comp[i])) i++;
+                    string pname = DomNode.ascii_lower (comp.substring (ns, i - ns));
+                    string inner = "";
+                    if (i < n && comp[i] == '(') {
+                        int endp = find_matching (comp, i, '(', ')');
+                        if (endp < 0) return false;
+                        inner = comp.substring (i + 1, endp - i - 1);
+                        i = endp + 1;
+                    }
+                    if (!match_pseudo_sel (node, pname, inner)) return false;
+                } else {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static bool match_parts_rtl (DomNode node, GenericArray<string> parts, GenericArray<char> combs, int idx) {
+            if (!matches_compound (node, parts[idx])) return false;
+            if (idx == 0) return true;
+            char comb = combs[idx - 1];
+            if (comb == '>') {
+                if (node.parent == null || ((!) node.parent).node_type != NodeType.ELEMENT) return false;
+                return match_parts_rtl ((!) node.parent, parts, combs, idx - 1);
+            }
+            if (comb == ' ') {
+                var anc = node.parent;
+                while (anc != null && ((!) anc).node_type == NodeType.ELEMENT) {
+                    if (match_parts_rtl ((!) anc, parts, combs, idx - 1)) return true;
+                    anc = ((!) anc).parent;
+                }
+                return false;
+            }
+            if (comb == '+') {
+                var prev = prev_element_sibling (node);
+                if (prev == null) return false;
+                return match_parts_rtl ((!) prev, parts, combs, idx - 1);
+            }
+            if (comb == '~') {
+                var prev = prev_element_sibling (node);
+                while (prev != null) {
+                    if (match_parts_rtl ((!) prev, parts, combs, idx - 1)) return true;
+                    prev = prev_element_sibling ((!) prev);
+                }
+                return false;
+            }
+            return false;
+        }
+
+        public static bool matches_selector (DomNode node, string sel) {
+            string s = sel.strip ();
+            if (s.length == 0) return false;
+            var parts = new GenericArray<string> ();
+            var combs = new GenericArray<char> ();
+            int i = 0;
+            int n = s.length;
+            int start = 0;
+            int paren = 0;
+            int brack = 0;
+            uint8 quote = 0;
+            while (i < n) {
+                uint8 c = s[i];
+                if (quote != 0) {
+                    if (c == quote) quote = 0;
+                    i++;
+                    continue;
+                }
+                if (c == '"' || c == '\'') { quote = c; i++; continue; }
+                if (c == '(') { paren++; i++; continue; }
+                if (c == ')' && paren > 0) { paren--; i++; continue; }
+                if (c == '[') { brack++; i++; continue; }
+                if (c == ']' && brack > 0) { brack--; i++; continue; }
+                if (paren == 0 && brack == 0 && (c == ' ' || c == '\t' || c == '>' || c == '+' || c == '~')) {
+                    if (i > start) parts.add (s.substring (start, i - start));
+                    char comb = ' ';
+                    while (i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '>' || s[i] == '+' || s[i] == '~')) {
+                        if (s[i] == '>' || s[i] == '+' || s[i] == '~') comb = (char) s[i];
+                        i++;
+                    }
+                    if (parts.length > combs.length) combs.add (comb);
+                    start = i;
+                    continue;
+                }
+                i++;
+            }
+            if (n > start) parts.add (s.substring (start, n - start));
+            if (parts.length == 0 || parts.length != combs.length + 1) return false;
+            return match_parts_rtl (node, parts, combs, parts.length - 1);
         }
 
         private static string unquote_css (string s) {
@@ -286,10 +779,11 @@ namespace PWeb {
             return "";
         }
 
-        public static GenericArray<CssRule> parse_stylesheet (string css, double viewport_w = 800.0,
+        public static GenericArray<CssRule> parse_stylesheet (string raw_css, double viewport_w = 800.0,
                                                               int depth = 0, GenericArray<CssFontFace>? font_faces = null) {
             var rules = new GenericArray<CssRule> ();
             if (depth >= 8) return rules;
+            string css = (depth == 0) ? strip_css_comments (raw_css) : raw_css;
             int p = 0;
             int n = css.length;
             int order = 0;
@@ -328,6 +822,14 @@ namespace PWeb {
                                     rules.add (sub_rules[i]);
                                 }
                             }
+                        } else if (at_hdr.has_prefix ("@supports")) {
+                            int inner_end = (q > lba + 1 && css[q - 1] == '}') ? (q - 1) : q;
+                            string inner_css = css.substring (lba + 1, inner_end - (lba + 1));
+                            var sub_rules = parse_stylesheet (inner_css, viewport_w, depth + 1, font_faces);
+                            for (int i = 0; i < sub_rules.length; i++) {
+                                sub_rules[i].order = order++;
+                                rules.add (sub_rules[i]);
+                            }
                         } else if (at_hdr.has_prefix ("@font-face") && font_faces != null) {
                             int inner_end = (q > lba + 1 && css[q - 1] == '}') ? (q - 1) : q;
                             string inner_css = css.substring (lba + 1, inner_end - (lba + 1));
@@ -356,7 +858,7 @@ namespace PWeb {
                 p = (rb < n) ? (rb + 1) : n;
 
                 var decls = parse_decls (body);
-                var sels = sel_list.split (",");
+                var sels = split_top_level (sel_list, ',');
                 for (int i = 0; i < sels.length; i++) {
                     string one = sels[i].strip ();
                     if (one.length > 0) {
@@ -394,8 +896,16 @@ namespace PWeb {
                     string raw_prop = item.substring (0, col).strip ();
                     string prop = raw_prop.has_prefix ("--") ? raw_prop : DomNode.ascii_lower (raw_prop);
                     string val = item.substring (col + 1).strip ();
+                    bool imp = false;
+                    if (val.length >= 10) {
+                        string vl = DomNode.ascii_lower (val);
+                        if (vl.has_suffix ("!important")) {
+                            imp = true;
+                            val = val.substring (0, val.length - 10).strip ();
+                        }
+                    }
                     if (prop.length > 0 && val.length > 0) {
-                        res.add (new CssDecl (prop, val));
+                        res.add (new CssDecl (prop, val, imp));
                     }
                 }
             }
@@ -407,14 +917,120 @@ namespace PWeb {
             return d.is_finite () ? d : def;
         }
 
-        private static double parse_px (string v, double def = 0.0, double em_base = 16.0) {
+        private static double eval_calc_term (string expr, ref int pos, double def, double em_base, double pct_base, double vw, double vh) {
+            int n = expr.length;
+            while (pos < n && (expr[pos] == ' ' || expr[pos] == '\t')) pos++;
+            if (pos >= n) return def;
+            if (expr[pos] == '(') {
+                pos++;
+                double v = eval_calc_add (expr, ref pos, def, em_base, pct_base, vw, vh);
+                while (pos < n && (expr[pos] == ' ' || expr[pos] == '\t')) pos++;
+                if (pos < n && expr[pos] == ')') pos++;
+                return v;
+            }
+            if (expr[pos] == '+' || expr[pos] == '-') {
+                bool neg = (expr[pos] == '-');
+                pos++;
+                double v = eval_calc_term (expr, ref pos, def, em_base, pct_base, vw, vh);
+                return neg ? -v : v;
+            }
+            int s = pos;
+            while (pos < n && expr[pos] != ' ' && expr[pos] != '\t' && expr[pos] != ')' && expr[pos] != '+' && expr[pos] != '*' && expr[pos] != '/') {
+                if (expr[pos] == '-' && pos > s) {
+                    // Stop before binary '-' if preceded by unit/digit
+                    uint8 prev = expr[pos - 1];
+                    if ((prev >= '0' && prev <= '9') || (prev >= 'a' && prev <= 'z') || prev == '%') break;
+                }
+                if (expr[pos] == '(') {
+                    int endp = find_matching (expr, pos, '(', ')');
+                    pos = (endp >= 0) ? (endp + 1) : n;
+                    continue;
+                }
+                pos++;
+            }
+            string tok = expr.substring (s, pos - s).strip ();
+            return parse_px (tok, def, em_base, pct_base, vw, vh);
+        }
+
+        private static double eval_calc_mul (string expr, ref int pos, double def, double em_base, double pct_base, double vw, double vh) {
+            double v = eval_calc_term (expr, ref pos, def, em_base, pct_base, vw, vh);
+            int n = expr.length;
+            while (pos < n) {
+                while (pos < n && (expr[pos] == ' ' || expr[pos] == '\t')) pos++;
+                if (pos >= n) break;
+                uint8 op = expr[pos];
+                if (op != '*' && op != '/') break;
+                pos++;
+                double rhs = eval_calc_term (expr, ref pos, 1.0, em_base, pct_base, vw, vh);
+                if (op == '*') v *= rhs;
+                else if (rhs != 0.0) v /= rhs;
+            }
+            return v;
+        }
+
+        private static double eval_calc_add (string expr, ref int pos, double def, double em_base, double pct_base, double vw, double vh) {
+            double v = eval_calc_mul (expr, ref pos, def, em_base, pct_base, vw, vh);
+            int n = expr.length;
+            while (pos < n) {
+                while (pos < n && (expr[pos] == ' ' || expr[pos] == '\t')) pos++;
+                if (pos >= n) break;
+                uint8 op = expr[pos];
+                if (op != '+' && op != '-') break;
+                pos++;
+                double rhs = eval_calc_mul (expr, ref pos, 0.0, em_base, pct_base, vw, vh);
+                if (op == '+') v += rhs;
+                else v -= rhs;
+            }
+            return v;
+        }
+
+        public static double eval_len (string v, double def = 0.0, double em_base = 16.0, double pct_base = -1.0,
+                                       double vw = 800.0, double vh = 600.0) {
+            return parse_px (v, def, em_base, pct_base, vw, vh);
+        }
+
+        private static double parse_px (string v, double def = 0.0, double em_base = 16.0, double pct_base = -1.0,
+                                        double vw = 800.0, double vh = 600.0) {
             string s = DomNode.ascii_lower (v.strip ());
             if (s.length == 0 || s == "auto") return def;
+            if (s.has_prefix ("calc(") && s.has_suffix (")")) {
+                string inner = s.substring (5, s.length - 6).strip ();
+                int pos = 0;
+                return eval_calc_add (inner, ref pos, def, em_base, pct_base, vw, vh);
+            }
+            if (s.has_prefix ("clamp(") && s.has_suffix (")")) {
+                var args = split_top_level (s.substring (6, s.length - 7), ',');
+                if (args.length == 3) {
+                    double mn = parse_px (args[0], def, em_base, pct_base, vw, vh);
+                    double val = parse_px (args[1], def, em_base, pct_base, vw, vh);
+                    double mx = parse_px (args[2], def, em_base, pct_base, vw, vh);
+                    if (val < mn) val = mn;
+                    if (val > mx) val = mx;
+                    return val;
+                }
+            }
+            if ((s.has_prefix ("min(") || s.has_prefix ("max(")) && s.has_suffix (")")) {
+                bool is_min = s.has_prefix ("min(");
+                var args = split_top_level (s.substring (4, s.length - 5), ',');
+                if (args.length > 0) {
+                    double best = parse_px (args[0], def, em_base, pct_base, vw, vh);
+                    for (int i = 1; i < args.length; i++) {
+                        double cand = parse_px (args[i], def, em_base, pct_base, vw, vh);
+                        if (is_min ? (cand < best) : (cand > best)) best = cand;
+                    }
+                    return best;
+                }
+            }
             if (s.has_suffix ("px")) return safe_double (s.substring (0, s.length - 2).strip (), def);
             if (s.has_suffix ("rem")) return safe_double (s.substring (0, s.length - 3).strip (), def / 16.0) * 16.0;
             if (s.has_suffix ("em")) return safe_double (s.substring (0, s.length - 2).strip (), def / em_base) * em_base;
             if (s.has_suffix ("pt")) return safe_double (s.substring (0, s.length - 2).strip (), def / 1.3333) * 1.3333;
-            if (s.has_suffix ("%")) return (safe_double (s.substring (0, s.length - 1).strip (), 0.0) / 100.0) * em_base;
+            if (s.has_suffix ("vw")) return (safe_double (s.substring (0, s.length - 2).strip (), 0.0) / 100.0) * vw;
+            if (s.has_suffix ("vh")) return (safe_double (s.substring (0, s.length - 2).strip (), 0.0) / 100.0) * vh;
+            if (s.has_suffix ("%")) {
+                double pb = (pct_base >= 0.0) ? pct_base : em_base;
+                return (safe_double (s.substring (0, s.length - 1).strip (), 0.0) / 100.0) * pb;
+            }
             return safe_double (s, def);
         }
 
@@ -667,7 +1283,7 @@ namespace PWeb {
         }
 
         private static void apply_decl (CssStyle st, CssDecl d) {
-            string p = d.prop;
+            hstring p = d.prop;
             if (p.has_prefix ("--")) {
                 st.set_var (p, d.val);
                 return;
@@ -676,11 +1292,15 @@ namespace PWeb {
             if (p == "display") {
                 st.display = DomNode.ascii_lower (v);
             } else if (p == "color") {
-                var c = new RGBA ();
-                if (parse_css_color (v, out c)) st.color = c;
+                if (DomNode.ascii_lower (v.strip ()) == "inherit" && st.parent_style != null) {
+                    st.color = ((!) st.parent_style).color;
+                } else {
+                    var c = new RGBA ();
+                    if (parse_css_color (v, out c)) st.color = c;
+                }
             } else if (p == "background-color") {
                 string vl = DomNode.ascii_lower (v.strip ());
-                if (vl == "transparent" || vl == "none") {
+                if (vl == "transparent" || vl == "none" || vl == "unset") {
                     st.has_bg = false;
                 } else {
                     var c = new RGBA ();
@@ -691,7 +1311,7 @@ namespace PWeb {
                 }
             } else if (p == "background") {
                 string vl = DomNode.ascii_lower (v.strip ());
-                if (vl == "transparent" || vl == "none") {
+                if (vl == "transparent" || vl == "none" || vl == "unset") {
                     st.has_bg = false;
                 } else {
                     var toks = split_ws_tokens (v);
@@ -705,12 +1325,20 @@ namespace PWeb {
                     }
                 }
             } else if (p == "font-size") {
-                apply_font_size (st, v);
+                if (DomNode.ascii_lower (v.strip ()) == "inherit" && st.parent_style != null) {
+                    st.font_size = ((!) st.parent_style).font_size;
+                } else {
+                    apply_font_size (st, v);
+                }
             } else if (p == "font-weight") {
                 string vl = DomNode.ascii_lower (v.strip ());
                 st.font_bold = (vl == "bold" || vl == "bolder" || int.parse (vl) >= 600);
             } else if (p == "font-family") {
-                apply_font_family (st, v);
+                if (DomNode.ascii_lower (v.strip ()) == "inherit" && st.parent_style != null) {
+                    st.font_family = ((!) st.parent_style).font_family;
+                } else {
+                    apply_font_family (st, v);
+                }
             } else if (p == "font-style") {
                 string vl = DomNode.ascii_lower (v.strip ());
                 st.font_italic = (vl == "italic" || vl == "oblique");
@@ -755,7 +1383,7 @@ namespace PWeb {
                     }
                 }
                 if (fam_sb.len > 0) apply_font_family (st, fam_sb.str);
-            } else if (p == "text-decoration") {
+            } else if (p == "text-decoration" || p == "text-decoration-line") {
                 string vl = DomNode.ascii_lower (v);
                 st.text_underline = (vl.index_of ("underline") >= 0);
                 st.text_strikethrough = (vl.index_of ("line-through") >= 0);
@@ -772,9 +1400,31 @@ namespace PWeb {
                 st.margin_right_auto = (DomNode.ascii_lower (v.strip ()) == "auto");
                 st.margin_right = parse_px (v, 0.0, st.font_size);
             } else if (p == "margin-bottom") { st.margin_bottom = parse_px (v, 0.0, st.font_size); }
-            else if (p == "margin-left") {
+            else if (p == "margin-left" || p == "margin-inline-start") {
                 st.margin_left_auto = (DomNode.ascii_lower (v.strip ()) == "auto");
                 st.margin_left = parse_px (v, 0.0, st.font_size);
+            } else if (p == "margin-inline-end") {
+                st.margin_right_auto = (DomNode.ascii_lower (v.strip ()) == "auto");
+                st.margin_right = parse_px (v, 0.0, st.font_size);
+            } else if (p == "margin-inline") {
+                var toks = split_ws_tokens (v);
+                if (toks.length >= 1) {
+                    st.margin_left_auto = (DomNode.ascii_lower (toks[0].strip ()) == "auto");
+                    st.margin_left = parse_px (toks[0], 0.0, st.font_size);
+                    string rtok = (toks.length >= 2) ? toks[1] : toks[0];
+                    st.margin_right_auto = (DomNode.ascii_lower (rtok.strip ()) == "auto");
+                    st.margin_right = parse_px (rtok, 0.0, st.font_size);
+                }
+            } else if (p == "margin-block-start") {
+                st.margin_top = parse_px (v, 0.0, st.font_size);
+            } else if (p == "margin-block-end") {
+                st.margin_bottom = parse_px (v, 0.0, st.font_size);
+            } else if (p == "margin-block") {
+                var toks = split_ws_tokens (v);
+                if (toks.length >= 1) {
+                    st.margin_top = parse_px (toks[0], 0.0, st.font_size);
+                    st.margin_bottom = parse_px ((toks.length >= 2) ? toks[1] : toks[0], 0.0, st.font_size);
+                }
             } else if (p == "padding") {
                 double pt; double pr; double pb; double pl; bool la; bool ra;
                 apply_box_4 (v, st.font_size, out pt, out pr, out pb, out pl, out la, out ra);
@@ -782,7 +1432,23 @@ namespace PWeb {
             } else if (p == "padding-top") { st.padding_top = parse_px (v, 0.0, st.font_size); }
             else if (p == "padding-right") { st.padding_right = parse_px (v, 0.0, st.font_size); }
             else if (p == "padding-bottom") { st.padding_bottom = parse_px (v, 0.0, st.font_size); }
-            else if (p == "padding-left") { st.padding_left = parse_px (v, 0.0, st.font_size); }
+            else if (p == "padding-left" || p == "padding-inline-start") { st.padding_left = parse_px (v, 0.0, st.font_size); }
+            else if (p == "padding-inline-end") { st.padding_right = parse_px (v, 0.0, st.font_size); }
+            else if (p == "padding-inline") {
+                var toks = split_ws_tokens (v);
+                if (toks.length >= 1) {
+                    st.padding_left = parse_px (toks[0], 0.0, st.font_size);
+                    st.padding_right = parse_px ((toks.length >= 2) ? toks[1] : toks[0], 0.0, st.font_size);
+                }
+            } else if (p == "padding-block-start") { st.padding_top = parse_px (v, 0.0, st.font_size); }
+            else if (p == "padding-block-end") { st.padding_bottom = parse_px (v, 0.0, st.font_size); }
+            else if (p == "padding-block") {
+                var toks = split_ws_tokens (v);
+                if (toks.length >= 1) {
+                    st.padding_top = parse_px (toks[0], 0.0, st.font_size);
+                    st.padding_bottom = parse_px ((toks.length >= 2) ? toks[1] : toks[0], 0.0, st.font_size);
+                }
+            }
             else if (p == "border-width") {
                 double bw = parse_px (v, 0.0, st.font_size);
                 st.border_width = bw;
@@ -792,8 +1458,22 @@ namespace PWeb {
             else if (p == "border-right-width") { st.border_right_width = parse_px (v, 0.0, st.font_size); }
             else if (p == "border-bottom-width") { st.border_bottom_width = parse_px (v, 0.0, st.font_size); }
             else if (p == "border-left-width") { st.border_left_width = parse_px (v, 0.0, st.font_size); }
-            else if (p == "border-radius") { st.border_radius = parse_px (v, 0.0, st.font_size); }
-            else if (p == "text-align") { st.text_align = DomNode.ascii_lower (v); }
+            else if (p == "border-radius") {
+                string vl = DomNode.ascii_lower (v.strip ());
+                if (vl.has_suffix ("%")) {
+                    st.border_radius_pct = safe_double (vl.substring (0, vl.length - 1).strip (), 0.0);
+                    st.border_radius = 0.0;
+                } else {
+                    st.border_radius_pct = -1.0;
+                    st.border_radius = parse_px (v, 0.0, st.font_size);
+                }
+            }
+            else if (p == "text-align") {
+                string ta = DomNode.ascii_lower (v.strip ());
+                if (ta == "start") ta = "left";
+                else if (ta == "end") ta = "right";
+                st.text_align = ta;
+            }
             else if (p == "border-color") {
                 var bc = new RGBA ();
                 if (parse_css_color (v, out bc)) {
@@ -839,7 +1519,7 @@ namespace PWeb {
                 parse_border_shorthand (v, st.font_size, out bw, out bc, out hc);
                 st.border_bottom_width = bw;
                 if (hc) st.border_bottom_color = bc;
-            } else if (p == "border-left") {
+            } else if (p == "border-left" || p == "border-inline-start") {
                 double bw; RGBA bc; bool hc;
                 parse_border_shorthand (v, st.font_size, out bw, out bc, out hc);
                 st.border_left_width = bw;
@@ -932,6 +1612,20 @@ namespace PWeb {
                 if (toks.length >= 2) {
                     st.flex_shrink = safe_double (toks[1].strip (), 1.0);
                 }
+            } else if (p == "list-style-type" || p == "list-style") {
+                string vl = DomNode.ascii_lower (v.strip ());
+                if (vl == "none" || vl.has_prefix ("none ")) st.list_style_type = "none";
+                else if (vl.length > 0) st.list_style_type = vl;
+            } else if (p == "grid-template-columns") {
+                st.grid_template_columns = v;
+            } else if (p == "grid-column") {
+                st.grid_column = v;
+            } else if (p == "float") {
+                string vl = DomNode.ascii_lower (v.strip ());
+                if (vl == "left" || vl == "right" || vl == "none") st.float_mode = vl;
+            } else if (p == "clear") {
+                string vl = DomNode.ascii_lower (v.strip ());
+                if (vl == "left" || vl == "right" || vl == "both" || vl == "none") st.clear_mode = vl;
             }
         }
 
@@ -983,7 +1677,7 @@ namespace PWeb {
             if (node.node_type == NodeType.DOCUMENT) {
                 st.display = "block";
             } else if (node.node_type == NodeType.ELEMENT) {
-                string t = node.tag_name;
+                hstring t = node.tag_name;
                 if (t == "head" || t == "script" || t == "style" || t == "meta" || t == "link"
                     || t == "title" || t == "base" || t == "template") {
                     st.display = "none";
@@ -1000,6 +1694,15 @@ namespace PWeb {
                 } else {
                     st.display = "inline";
                 }
+                if (node.has_attribute ("hidden")) {
+                    st.display = "none";
+                }
+                if (t == "details" && !node.has_attribute ("open")) {
+                    st.details_closed = true;
+                }
+                if (parent_style != null && ((!) parent_style).details_closed && t != "summary") {
+                    st.display = "none";
+                }
                 if (t == "h1") { st.font_size = 32.0; st.font_bold = true; st.margin_top = 14.0; st.margin_bottom = 10.0; }
                 else if (t == "h2") { st.font_size = 24.0; st.font_bold = true; st.margin_top = 12.0; st.margin_bottom = 8.0; }
                 else if (t == "h3") { st.font_size = 19.0; st.font_bold = true; st.margin_top = 10.0; st.margin_bottom = 6.0; }
@@ -1010,7 +1713,7 @@ namespace PWeb {
                 else if (t == "hr") { st.height = 1.0; st.margin_top = 8.0; st.margin_bottom = 8.0; st.has_bg = true; st.background_color = ua_color (ref ua_hr, "#cccccc"); }
                 else if (t == "pre") { st.font_family = "mono"; st.white_space = "pre"; st.margin_top = 8.0; st.margin_bottom = 8.0; }
                 else if (t == "blockquote") { st.margin_top = 8.0; st.margin_bottom = 8.0; st.margin_left = 24.0; st.margin_right = 24.0; }
-                else if (t == "ul" || t == "ol" || t == "dl") { st.margin_top = 8.0; st.margin_bottom = 8.0; st.padding_left = 24.0; }
+                else if (t == "ul" || t == "ol" || t == "menu" || t == "dl") { st.margin_top = 8.0; st.margin_bottom = 8.0; st.padding_left = 24.0; }
                 else if (t == "li") { st.margin_top = 2.0; st.margin_bottom = 2.0; }
                 else if (t == "dt") { st.font_bold = true; }
                 else if (t == "dd") { st.margin_left = 24.0; }
@@ -1036,7 +1739,9 @@ namespace PWeb {
                     var br = index.by_id.get ((!) nid);
                     if (br != null) {
                         var arr = (!) br;
-                        for (int i = 0; i < arr.length; i++) matched.add (arr[i]);
+                        for (int i = 0; i < arr.length; i++) {
+                            if (matches_selector (node, arr[i].selector)) matched.add (arr[i]);
+                        }
                     }
                 }
                 string? ncls = node.get_attribute ("class");
@@ -1049,7 +1754,9 @@ namespace PWeb {
                                 var br = index.by_class.get (cs.substring (s0, k - s0));
                                 if (br != null) {
                                     var arr = (!) br;
-                                    for (int i = 0; i < arr.length; i++) matched.add (arr[i]);
+                                    for (int i = 0; i < arr.length; i++) {
+                                        if (matches_selector (node, arr[i].selector)) matched.add (arr[i]);
+                                    }
                                 }
                             }
                             s0 = k + 1;
@@ -1059,10 +1766,12 @@ namespace PWeb {
                 var bt = index.by_tag.get (t);
                 if (bt != null) {
                     var arr = (!) bt;
-                    for (int i = 0; i < arr.length; i++) matched.add (arr[i]);
+                    for (int i = 0; i < arr.length; i++) {
+                        if (matches_selector (node, arr[i].selector)) matched.add (arr[i]);
+                    }
                 }
                 for (int i = 0; i < index.other.length; i++) {
-                    if (node.matches_simple (index.other[i].selector)) {
+                    if (matches_selector (node, index.other[i].selector)) {
                         matched.add (index.other[i]);
                     }
                 }
@@ -1078,7 +1787,12 @@ namespace PWeb {
                 }
                 for (int i = 0; i < matched.length; i++) {
                     for (int k = 0; k < matched[i].decls.length; k++) {
-                        apply_decl (st, matched[i].decls[k]);
+                        if (!matched[i].decls[k].important) apply_decl (st, matched[i].decls[k]);
+                    }
+                }
+                for (int i = 0; i < matched.length; i++) {
+                    for (int k = 0; k < matched[i].decls.length; k++) {
+                        if (matched[i].decls[k].important) apply_decl (st, matched[i].decls[k]);
                     }
                 }
 
@@ -1115,7 +1829,10 @@ namespace PWeb {
                 if (inl != null && ((!) inl).length > 0) {
                     var idecls = parse_decls ((!) inl);
                     for (int k = 0; k < idecls.length; k++) {
-                        apply_decl (st, idecls[k]);
+                        if (!idecls[k].important) apply_decl (st, idecls[k]);
+                    }
+                    for (int k = 0; k < idecls.length; k++) {
+                        if (idecls[k].important) apply_decl (st, idecls[k]);
                     }
                 }
             }

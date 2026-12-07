@@ -139,6 +139,7 @@ namespace Pango {
 
     private FontSlot? pango_sans_slot
     private FontSlot? pango_mono_slot
+    private GenericArray<FontSlot>? pango_fallback_slots
 
     public class FontRegistry : Object {
         private const int MAX_FONT_BYTES = 16 * 1024 * 1024
@@ -193,7 +194,17 @@ namespace Pango {
             return pango_mono_slot != null
         }
 
-        private static HashTable<string, FontSlot?>? pango_custom_slots
+        public static bool add_fallback_ttf (string path) {
+            var s = load_slot (path)
+            if (s == null) return false
+            if (pango_fallback_slots == null) {
+                pango_fallback_slots = new GenericArray<FontSlot> ()
+            }
+            ((!) pango_fallback_slots).add ((!) s)
+            return true
+        }
+
+        private static HashTable<hstring, FontSlot?>? pango_custom_slots
 
         private static string norm_family (string family) {
             var sb = new StringBuilder ()
@@ -215,7 +226,7 @@ namespace Pango {
             s.font = f
             s.cache = new GenericArray<GlyphEntry> ()
             if (pango_custom_slots == null) {
-                pango_custom_slots = new HashTable<string, FontSlot?> (str_hash, str_equal)
+                pango_custom_slots = new HashTable<hstring, FontSlot?> (hstr_hash, hstr_equal)
             }
             ((!) pango_custom_slots).insert (key, s)
             return true
@@ -311,6 +322,24 @@ namespace Pango {
                     if (fb_sft.lookup (cp, out fb_gid) == 0 && fb_gid != 0) {
                         sft = fb_sft
                         gid = fb_gid
+                    }
+                }
+                if (gid == 0 && pango_fallback_slots != null) {
+                    var fbs = (!) pango_fallback_slots
+                    for (int fi = 0; fi < fbs.length; fi++) {
+                        var fs = fbs[fi]
+                        if (fs.font == null) continue
+                        var fb_sft = new Sft ()
+                        fb_sft.font = fs.font
+                        fb_sft.x_scale = (double) size_px
+                        fb_sft.y_scale = (double) size_px
+                        fb_sft.flags = SFT_DOWNWARD_Y
+                        int fb_gid = 0
+                        if (fb_sft.lookup (cp, out fb_gid) == 0 && fb_gid != 0) {
+                            sft = fb_sft
+                            gid = fb_gid
+                            break
+                        }
                     }
                 }
             }

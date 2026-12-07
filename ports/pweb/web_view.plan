@@ -1079,6 +1079,24 @@ namespace PWeb {
             if (document == null) return batch;
             var imgs = new GenericArray<DomNode> ();
             ((!) document).collect_by_tag ("img", imgs);
+            var svgs = new GenericArray<DomNode> ();
+            ((!) document).collect_by_tag ("svg", svgs);
+            for (int i = 0; i < svgs.length; i++) {
+                var snode = svgs[i];
+                if (snode.img_surface != null) continue;
+                string svg_xml = snode.outer_html ();
+                if (svg_xml.length == 0 || svg_xml.length > Soup.MAX_RESPONSE_BODY_BYTES) continue;
+                var cached_svg = img_cache.get (svg_xml);
+                if (cached_svg != null) {
+                    snode.img_surface = cached_svg;
+                    continue;
+                }
+                var svg_surf = SvgRenderer.render_to_surface (svg_xml);
+                if (svg_surf != null && retain_image_surface ((!) svg_surf)) {
+                    snode.img_surface = svg_surf;
+                    img_cache.set (svg_xml, svg_surf);
+                }
+            }
             if (imgs.length == 0) return batch;
 
             var task_map = new HashMap<string, int> ();
@@ -1319,7 +1337,9 @@ namespace PWeb {
             var body = session.send_and_read (msg);
             if (msg.status_code >= 400)
                 throw new IOError.FAILED (@"HTTP $(msg.status_code) $(msg.reason_phrase)");
-            string html = TextCodec.decode (body.get_data (), "utf-8");
+            string enc = msg.get_response_charset ();
+            if (enc.length == 0) enc = "utf-8";
+            string html = TextCodec.decode (body.get_data (), enc);
             load_html (html, msg.uri);
             return true;
         }
@@ -1337,7 +1357,9 @@ namespace PWeb {
                     err = @"HTTP $(msg.status_code) $(msg.reason_phrase)";
                     return null;
                 }
-                return TextCodec.decode (body.get_data (), "utf-8");
+                string enc = msg.get_response_charset ();
+                if (enc.length == 0) enc = "utf-8";
+                return TextCodec.decode (body.get_data (), enc);
             } catch (IOError e) {
                 err = e.message;
                 return null;
