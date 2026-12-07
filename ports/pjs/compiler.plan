@@ -1897,7 +1897,12 @@ namespace PJS {
                 return;
             }
             if (match (TokKind.KW_TYPEOF)) {
+                int before = fc.bc.code_len;
                 parse_unary ();
+                int clen = fc.bc.code_len;
+                if (clen == before + 5 && fc.bc.code[clen - 5] == (uint8) OpCode.GET_GLOBAL) {
+                    fc.bc.code[clen - 5] = (uint8) OpCode.GET_GLOBAL_UNDEF;
+                }
                 fc.bc.emit_op (OpCode.TYPEOF);
                 return;
             }

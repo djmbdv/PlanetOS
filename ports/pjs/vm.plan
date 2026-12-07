@@ -952,6 +952,7 @@ namespace PJS {
                         }
                         break;
                     case OpCode.GET_GLOBAL:
+                    case OpCode.GET_GLOBAL_UNDEF:
                         {
                             int ic_pc = pc - 1;
                             int atom = (int) bc.read_i32 (pc);
@@ -964,6 +965,10 @@ namespace PJS {
                             }
                             var slot = gobj.get_own_slot (atom);
                             if (slot == null) {
+                                if (op == OpCode.GET_GLOBAL_UNDEF) {
+                                    stack[sp++] = JSValue.undefined ();
+                                    break;
+                                }
                                 ctx.throw_error ("ReferenceError", @"$(ctx.atoms.get_name (atom)) is not defined");
                                 if (catch_sp > 0) {
                                     var ce = ((!) catches)[--catch_sp];

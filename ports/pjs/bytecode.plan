@@ -26,6 +26,7 @@ namespace PJS {
         GET_VAR_REF,    // u16 idx
         SET_VAR_REF,    // u16 idx
         GET_GLOBAL,     // u32 atom
+        GET_GLOBAL_UNDEF, // u32 atom (returns undefined if missing, for typeof)
         SET_GLOBAL,     // u32 atom
         CLOSURE,        // u16 cpool_idx (JSFunctionBytecode)
 
