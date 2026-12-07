@@ -22,12 +22,39 @@ int main (string[] args) {
 
     var p = (!) pipe;
     var bus = p.get_bus ();
-    print (@"mp3play: playing $path\n");
+    print (@"mp3play: playing $path (press 'q' or Esc to stop)\n");
     p.set_state (State.PLAYING);
 
-    var msg = bus.timed_pop (-1, MessageType.EOS | MessageType.ERROR);
+    int[] poll_fds = new int[] { 0 };
+    uint8[] key_buf = new uint8[1];
+    bool user_stopped = false;
+    Message? msg = null;
+
+    while (true) {
+        msg = bus.timed_pop (40, MessageType.EOS | MessageType.ERROR);
+        if (msg != null)
+            break;
+
+        int k = Sys.read_key ();
+        if (k == 'q' || k == 'Q' || k == 3 || k == 27) {
+            user_stopped = true;
+            break;
+        }
+        if (Sys.poll (poll_fds, 0) > 0) {
+            if (Sys.read (0, key_buf, 1) > 0) {
+                uint8 b = key_buf[0];
+                if (b == 'q' || b == 'Q' || b == 3 || b == 27) {
+                    user_stopped = true;
+                    break;
+                }
+            }
+        }
+    }
+
     int rc = 0;
-    if (msg != null && ((!) msg).message_type == MessageType.ERROR) {
+    if (user_stopped) {
+        print ("mp3play: stopped\n");
+    } else if (msg != null && ((!) msg).message_type == MessageType.ERROR) {
         string err_str = ((!) msg).parse_error ();
         print (@"mp3play: error: $err_str\n");
         rc = 1;

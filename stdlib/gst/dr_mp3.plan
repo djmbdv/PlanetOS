@@ -397,6 +397,7 @@ namespace Gst {
 
     internal sealed class Mp3Scratch : Object {
         public Mp3Bitstream bs = new Mp3Bitstream ();
+        public Mp3Bitstream bs_frame = new Mp3Bitstream ();
         public uint8[] maindata = new uint8[511 + 2304];
         public Mp3GranuleInfo[] gr_info = new Mp3GranuleInfo[4];
         public float[][] grbuf = new float[][2];
@@ -405,6 +406,15 @@ namespace Gst {
         public float[] reorder_tmp = new float[576];
         public float[] dct_tmp = new float[32];
         public float[] qmf_lins = new float[33 * 64];
+        public int16[] pcm_i16 = new int16[2 * 2 * 576];
+        public uint8[] scf_size = new uint8[4];
+        public uint8[] iscf = new uint8[40];
+        public int[] max_band = new int[3];
+        public float[] co9 = new float[9];
+        public float[] si9 = new float[9];
+        public float[] short_tmp = new float[18];
+        public float[] co3 = new float[3];
+        public float[] si3 = new float[3];
 
         public Mp3Scratch () {
             for (int i = 0; i < 4; i++)
@@ -632,11 +642,11 @@ namespace Gst {
             return y;
         }
 
-        private static void l3_decode_scalefactors (uint8[] hdr, uint8[] ist_pos, Mp3Bitstream bs, Mp3GranuleInfo gr, float[] scf, int ch) {
+        private static void l3_decode_scalefactors (uint8[] hdr, uint8[] ist_pos, Mp3Bitstream bs, Mp3GranuleInfo gr, float[] scf, int ch, Mp3Scratch s) {
             int part_row = ((gr.n_short_sfb != 0) ? 1 : 0) + ((gr.n_long_sfb == 0) ? 1 : 0);
             int part_off = part_row * 28;
-            uint8[] scf_size = new uint8[4];
-            uint8[] iscf = new uint8[40];
+            uint8[] scf_size = s.scf_size;
+            uint8[] iscf = s.iscf;
             int scf_shift = (int) gr.scalefac_scale + 1;
             int scfsi = (int) gr.scfsi;
 
@@ -750,7 +760,7 @@ namespace Gst {
                                         bs_cache |= ((uint32) bs_buf[off_bs++]) << (uint32) bs_sh;
                                         bs_sh -= 8;
                                     }
-                                    dst[off_dst] = (one * l3_pow_43 (lsb)) * ((((int) bs_cache) < 0) ? -1.0f : 1.0f);
+                                    dst[off_dst] = (one * l3_pow_43 (lsb)) * (((bs_cache & 0x80000000u) != 0u) ? -1.0f : 1.0f);
                                 } else {
                                     dst[off_dst] = POW43_LUT[(int) ((uint32) (16 + lsb) - 16u * (bs_cache >> 31))] * one;
                                 }
@@ -820,12 +830,12 @@ namespace Gst {
                     one = scf[off_scf++];
                 }
                 if ((leaf & 128) != 0) {
-                    dst[off_dst + 0] = (((int) bs_cache) < 0) ? -one : one;
+                    dst[off_dst + 0] = ((bs_cache & 0x80000000u) != 0u) ? -one : one;
                     bs_cache <<= 1;
                     bs_sh += 1;
                 }
                 if ((leaf & 64) != 0) {
-                    dst[off_dst + 1] = (((int) bs_cache) < 0) ? -one : one;
+                    dst[off_dst + 1] = ((bs_cache & 0x80000000u) != 0u) ? -one : one;
                     bs_cache <<= 1;
                     bs_sh += 1;
                 }
@@ -836,12 +846,12 @@ namespace Gst {
                     one = scf[off_scf++];
                 }
                 if ((leaf & 32) != 0) {
-                    dst[off_dst + 2] = (((int) bs_cache) < 0) ? -one : one;
+                    dst[off_dst + 2] = ((bs_cache & 0x80000000u) != 0u) ? -one : one;
                     bs_cache <<= 1;
                     bs_sh += 1;
                 }
                 if ((leaf & 16) != 0) {
-                    dst[off_dst + 3] = (((int) bs_cache) < 0) ? -one : one;
+                    dst[off_dst + 3] = ((bs_cache & 0x80000000u) != 0u) ? -one : one;
                     bs_cache <<= 1;
                     bs_sh += 1;
                 }
@@ -889,11 +899,10 @@ namespace Gst {
             }
         }
 
-        private static void l3_intensity_stereo (float[] left, float[] right, uint8[] ist_pos, Mp3GranuleInfo[] gr, int gr_off, uint8[] hdr, int h_off) {
+        private static void l3_intensity_stereo (float[] left, float[] right, uint8[] ist_pos, Mp3GranuleInfo[] gr, int gr_off, uint8[] hdr, int h_off, int[] max_band) {
             var g = gr[gr_off];
             uint8[] sfb = (!) g.sfbtab;
             int sfb_off = g.sfbtab_off;
-            int[] max_band = new int[3];
             int n_sfb = (int) g.n_long_sfb + (int) g.n_short_sfb;
             int max_blocks = (g.n_short_sfb != 0) ? 3 : 1;
 
@@ -1009,10 +1018,10 @@ namespace Gst {
             y[8] = s4 + s7;
         }
 
-        private static void l3_imdct36 (float[] grbuf, int off_grbuf, float[] overlap, int off_overlap, int win_row, int nbands) {
+        private static void l3_imdct36 (float[] grbuf, int off_grbuf, float[] overlap, int off_overlap, int win_row, int nbands, Mp3Scratch s) {
             int win_off = win_row * 18;
-            float[] co = new float[9];
-            float[] si = new float[9];
+            float[] co = s.co9;
+            float[] si = s.si9;
             for (int j = 0; j < nbands; j++) {
                 co[0] = -grbuf[off_grbuf];
                 si[0] = grbuf[off_grbuf + 17];
@@ -1065,10 +1074,10 @@ namespace Gst {
             }
         }
 
-        private static void l3_imdct_short (float[] grbuf, int off_grbuf, float[] overlap, int off_overlap, int nbands) {
-            float[] tmp = new float[18];
-            float[] co = new float[3];
-            float[] si = new float[3];
+        private static void l3_imdct_short (float[] grbuf, int off_grbuf, float[] overlap, int off_overlap, int nbands, Mp3Scratch s) {
+            float[] tmp = s.short_tmp;
+            float[] co = s.co3;
+            float[] si = s.si3;
             for (; nbands > 0; nbands--) {
                 for (int k = 0; k < 18; k++) tmp[k] = grbuf[off_grbuf + k];
                 for (int k = 0; k < 6; k++) grbuf[off_grbuf + k] = overlap[off_overlap + k];
@@ -1089,18 +1098,18 @@ namespace Gst {
             }
         }
 
-        private static void l3_imdct_gr (float[] grbuf, float[] overlap, uint32 block_type, uint32 n_long_bands) {
+        private static void l3_imdct_gr (float[] grbuf, float[] overlap, uint32 block_type, uint32 n_long_bands, Mp3Scratch s) {
             int off_grbuf = 0;
             int off_overlap = 0;
             if (n_long_bands != 0) {
-                l3_imdct36 (grbuf, off_grbuf, overlap, off_overlap, 0, (int) n_long_bands);
+                l3_imdct36 (grbuf, off_grbuf, overlap, off_overlap, 0, (int) n_long_bands, s);
                 off_grbuf += 18 * (int) n_long_bands;
                 off_overlap += 9 * (int) n_long_bands;
             }
             if (block_type == 2u) {
-                l3_imdct_short (grbuf, off_grbuf, overlap, off_overlap, 32 - (int) n_long_bands);
+                l3_imdct_short (grbuf, off_grbuf, overlap, off_overlap, 32 - (int) n_long_bands, s);
             } else {
-                l3_imdct36 (grbuf, off_grbuf, overlap, off_overlap, (block_type == 3u) ? 1 : 0, 32 - (int) n_long_bands);
+                l3_imdct36 (grbuf, off_grbuf, overlap, off_overlap, (block_type == 3u) ? 1 : 0, 32 - (int) n_long_bands, s);
             }
         }
 
@@ -1136,12 +1145,12 @@ namespace Gst {
             for (int ch = 0; ch < nch; ch++) {
                 var g = s.gr_info[gr_off + ch];
                 int limit = s.bs.pos + (int) g.part_23_length;
-                l3_decode_scalefactors (header, s.ist_pos[ch], s.bs, g, s.scf, ch);
+                l3_decode_scalefactors (header, s.ist_pos[ch], s.bs, g, s.scf, ch, s);
                 l3_huffman (s.grbuf[ch], s.bs, g, s.scf, limit);
             }
 
             if ((header[3] & 0x10) != 0) {
-                l3_intensity_stereo (s.grbuf[0], s.grbuf[1], s.ist_pos[1], s.gr_info, gr_off, header, 0);
+                l3_intensity_stereo (s.grbuf[0], s.grbuf[1], s.ist_pos[1], s.gr_info, gr_off, header, 0, s.max_band);
             } else if ((header[3] & 0xE0) == 0x60) {
                 l3_midside_stereo (s.grbuf[0], s.grbuf[1], 0, 576);
             }
@@ -1156,7 +1165,7 @@ namespace Gst {
                     l3_reorder (s.grbuf[ch], n_long_bands * 18, s.reorder_tmp, (!) g0.sfbtab, g0.sfbtab_off + (int) g0.n_long_sfb);
                 }
                 l3_antialias (s.grbuf[ch], aa_bands);
-                l3_imdct_gr (s.grbuf[ch], mdct_overlap[ch], (uint32) g0.block_type, (uint32) n_long_bands);
+                l3_imdct_gr (s.grbuf[ch], mdct_overlap[ch], (uint32) g0.block_type, (uint32) n_long_bands, s);
                 l3_change_sign (s.grbuf[ch]);
             }
         }
@@ -1242,6 +1251,17 @@ namespace Gst {
             a += (z[off_z + 8 * 64] - z[off_z + 6 * 64]) * 37489.0f;
             a += z[off_z + 7 * 64] * 75038.0f;
             pcm[off_pcm] = scale_pcm (a);
+
+            int oz = off_z + 2;
+            a  = z[oz + 14 * 64] * 104.0f;
+            a += z[oz + 12 * 64] * 1567.0f;
+            a += z[oz + 10 * 64] * 9727.0f;
+            a += z[oz + 8 * 64] * 64019.0f;
+            a += z[oz + 6 * 64] * -9975.0f;
+            a += z[oz + 4 * 64] * -45.0f;
+            a += z[oz + 2 * 64] * 146.0f;
+            a += z[oz + 0 * 64] * -5.0f;
+            pcm[off_pcm + 16 * nch] = scale_pcm (a);
         }
 
         private static void synth (float[] xl, float[] xr, int off_x, int16[] dstl, int off_dstl, int nch, float[] lins, int off_lins) {
@@ -1264,8 +1284,6 @@ namespace Gst {
             synth_pair (dstl, off_dstl + 32 * nch, nch, lins, off_lins + 4 * 15 + 64);
 
             int w = 0;
-            float[] a = new float[4];
-            float[] b = new float[4];
             for (int i = 14; i >= 0; i--) {
                 lins[off_zlin + 4 * i + 0] = xl[off_x + 18 * (31 - i)];
                 lins[off_zlin + 4 * i + 1] = xr[off_x + 18 * (31 - i)];
@@ -1276,33 +1294,30 @@ namespace Gst {
                 lins[off_zlin + 4 * (i - 16) + 2] = xl[off_x + 18 * (1 + i)];
                 lins[off_zlin + 4 * (i - 16) + 3] = xr[off_x + 18 * (1 + i)];
 
-                for (int j = 0; j < 4; j++) {
-                    a[j] = 0.0f;
-                    b[j] = 0.0f;
-                }
+                var a = Simd.f32x4.splat (0.0f);
+                var b = Simd.f32x4.splat (0.0f);
                 int z_base = off_zlin + 4 * i;
                 for (int k = 0; k < 8; k++) {
-                    float w0 = QMF_WIN[w++];
-                    float w1 = QMF_WIN[w++];
+                    var w0 = Simd.f32x4.splat (QMF_WIN[w++]);
+                    var w1 = Simd.f32x4.splat (QMF_WIN[w++]);
                     int oz = z_base - k * 64;
                     int oy = z_base - (15 - k) * 64;
-                    bool flip = (k & 1) != 0;
-                    for (int j = 0; j < 4; j++) {
-                        float vz = lins[oz + j];
-                        float vy = lins[oy + j];
-                        b[j] += vz * w1 + vy * w0;
-                        a[j] += flip ? (vy * w1 - vz * w0) : (vz * w0 - vy * w1);
-                    }
+                    var vz = Simd.f32x4.make (lins[oz + 0], lins[oz + 1], lins[oz + 2], lins[oz + 3]);
+                    var vy = Simd.f32x4.make (lins[oy + 0], lins[oy + 1], lins[oy + 2], lins[oy + 3]);
+                    b = b.add (vz.mul (w1).add (vy.mul (w0)));
+                    a = ((k & 1) != 0)
+                        ? a.add (vy.mul (w1).sub (vz.mul (w0)))
+                        : a.add (vz.mul (w0).sub (vy.mul (w1)));
                 }
 
-                dstl[off_dstr + (15 - i) * nch] = scale_pcm (a[1]);
-                dstl[off_dstr + (17 + i) * nch] = scale_pcm (b[1]);
-                dstl[off_dstl + (15 - i) * nch] = scale_pcm (a[0]);
-                dstl[off_dstl + (17 + i) * nch] = scale_pcm (b[0]);
-                dstl[off_dstr + (47 - i) * nch] = scale_pcm (a[3]);
-                dstl[off_dstr + (49 + i) * nch] = scale_pcm (b[3]);
-                dstl[off_dstl + (47 - i) * nch] = scale_pcm (a[2]);
-                dstl[off_dstl + (49 + i) * nch] = scale_pcm (b[2]);
+                dstl[off_dstr + (15 - i) * nch] = scale_pcm (a.y);
+                dstl[off_dstr + (17 + i) * nch] = scale_pcm (b.y);
+                dstl[off_dstl + (15 - i) * nch] = scale_pcm (a.x);
+                dstl[off_dstl + (17 + i) * nch] = scale_pcm (b.x);
+                dstl[off_dstr + (47 - i) * nch] = scale_pcm (a.w);
+                dstl[off_dstr + (49 + i) * nch] = scale_pcm (b.w);
+                dstl[off_dstl + (47 - i) * nch] = scale_pcm (a.z);
+                dstl[off_dstl + (49 + i) * nch] = scale_pcm (b.z);
             }
         }
 
@@ -1401,7 +1416,7 @@ namespace Gst {
             info.layer = 4 - ((mp3[h_off + 1] >> 1) & 3);
             info.bitrate_kbps = (int) hdr_bitrate_kbps (mp3, h_off);
 
-            var bs_frame = new Mp3Bitstream ();
+            var bs_frame = scratch.bs_frame;
             bs_frame.init (mp3, h_off + 4, frame_size - 4);
             if ((mp3[h_off + 1] & 1) == 0)
                 bs_frame.get_bits (16);
@@ -1417,7 +1432,7 @@ namespace Gst {
 
             int success = l3_restore_reservoir (bs_frame, main_data_begin);
             if (success != 0 && pcm != null) {
-                int16[] pcm_i16 = new int16[2 * 2 * 576];
+                int16[] pcm_i16 = scratch.pcm_i16;
                 int off_pcm = 0;
                 int n_gr = ((mp3[h_off + 1] & 0x8) != 0) ? 2 : 1;
                 for (int igr = 0; igr < n_gr; igr++) {

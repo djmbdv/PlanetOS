@@ -262,6 +262,7 @@ mkdir -p "$LIBDIR/pjs"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio --import-lib=soup --format=dlib --image-base="$BASE_pjs" "${PJS_SRCS[@]}" -o "$LIBDIR/pjs/pjs.dlib"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe --import-lib=gio --import-lib=cairo --import-lib=gdk --import-lib=pango --import-lib=spirv --import-lib=venus --import-lib=gsk --import-lib=gtk "${COMPOSITOR_SRCS[@]}" -o "$OUT/compositor.elf"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gee --import-lib=gio --import-lib=spirv --import-lib=venus --import-lib=cairo --import-lib=gdk --import-lib=gsk --import-lib=pango --import-lib=gtk "$ROOT/user/pcm4.plan" -o "$OUT/pcm4.elf"
+run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gst "$ROOT/user/mp3play.plan" -o "$OUT/mp3play.elf"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe --import-lib=gee --import-lib=gio --import-lib=spirv --import-lib=venus --import-lib=cairo --import-lib=gdk --import-lib=gsk --import-lib=pango --import-lib=gtk "$ROOT/user/saturn.plan" -o "$OUT/saturn.elf"
 wait_wave
 
@@ -328,6 +329,7 @@ python3 "$ROOT/tools/mkdisk.py" "$OUT/disk.img" \
     --lib "$LIBDIR/pweb/pweb.dlib" --lib "$LIBDIR/pweb/pweb.hlib" \
     --add "quad_tex.spv=$OUT/quad_tex.spv" \
     --add "top.elf=$OUT/top.elf" \
+    --add "mp3play.elf=$OUT/mp3play.elf" \
     ${MK_ADD+"${MK_ADD[@]}"}
 else
     echo "Skipping build (--no-build)."

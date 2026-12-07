@@ -341,6 +341,11 @@ namespace Gst {
         public Pad sink_pad;
         public Pad src_pad;
         private Caps in_caps = new Caps ("audio/x-raw", "S16LE", 48000, 2, 16);
+        private bool has_prev = false;
+        private int16 prev_l = 0;
+        private int16 prev_r = 0;
+        private uint64 phase_q16 = 0;
+        private uint8[] out_tmp = new uint8[8192];
 
         public AudioConvert (string name = "audioconvert") {
             base (name);
@@ -353,6 +358,8 @@ namespace Gst {
         public override bool handle_sink_event (Pad pad, Event ev) {
             if (ev.event_type == EventType.CAPS && ev.caps != null) {
                 in_caps = (!) ev.caps;
+                has_prev = false;
+                phase_q16 = 0;
                 return src_pad.push_event (Event.new_caps (src_pad.caps));
             }
             return base.handle_sink_event (pad, ev);
@@ -370,36 +377,108 @@ namespace Gst {
             if (in_frames <= 0)
                 return FlowReturn.OK;
 
-            int out_frames = (int) (((int64) in_frames * 48000L) / (int64) in_rate);
-            if (out_frames <= 0)
-                return FlowReturn.OK;
-
-            var out_b = new Buffer.allocate (out_frames * 4);
+            int max_out = (int) ((((int64) in_frames * 48000L) / (int64) in_rate) + 2);
+            if (max_out * 4 > out_tmp.length)
+                out_tmp = new uint8[max_out * 4];
             var src = buf.data;
-            var dst = out_b.data;
+            uint64 step_q16 = ((uint64) in_rate << 16) / 48000UL;
+            uint64 limit_q16 = (uint64) in_frames << 16;
 
-            for (int of = 0; of < out_frames; of++) {
-                int inf = (int) (((int64) of * (int64) in_rate) / 48000L);
-                if (inf >= in_frames) inf = in_frames - 1;
-                int base_off = inf * frame_bytes;
-                int16 l = 0;
-                int16 r = 0;
-                if (bps == 1) {
-                    l = (int16) (((int) src[base_off] - 128) << 8);
-                    r = (ch >= 2) ? (int16) (((int) src[base_off + 1] - 128) << 8) : l;
-                } else {
-                    l = (int16) ((uint16) src[base_off] | ((uint16) src[base_off + 1] << 8));
-                    r = (ch >= 2)
-                        ? (int16) ((uint16) src[base_off + 2] | ((uint16) src[base_off + 3] << 8))
-                        : l;
+            int of = 0;
+            if (bps == 2 && ch == 2) {
+                int16 f0_l = (int16) ((uint16) src[0] | ((uint16) src[1] << 8));
+                int16 f0_r = (int16) ((uint16) src[2] | ((uint16) src[3] << 8));
+                if (!has_prev) {
+                    prev_l = f0_l;
+                    prev_r = f0_r;
+                    has_prev = true;
                 }
-                int doff = of * 4;
-                dst[doff + 0] = (uint8) (l & 0xFF);
-                dst[doff + 1] = (uint8) ((l >> 8) & 0xFF);
-                dst[doff + 2] = (uint8) (r & 0xFF);
-                dst[doff + 3] = (uint8) ((r >> 8) & 0xFF);
+                while (phase_q16 < limit_q16 && of < max_out) {
+                    int idx = (int) (phase_q16 >> 16);
+                    int frac = (int) (phase_q16 & 0xFFFFUL);
+                    int16 l0 = prev_l;
+                    int16 r0 = prev_r;
+                    if (idx > 0) {
+                        int p0 = (idx - 1) * 4;
+                        l0 = (int16) ((uint16) src[p0] | ((uint16) src[p0 + 1] << 8));
+                        r0 = (int16) ((uint16) src[p0 + 2] | ((uint16) src[p0 + 3] << 8));
+                    }
+                    int p1 = idx * 4;
+                    int16 l1 = (int16) ((uint16) src[p1] | ((uint16) src[p1 + 1] << 8));
+                    int16 r1 = (int16) ((uint16) src[p1 + 2] | ((uint16) src[p1 + 3] << 8));
+                    int16 l = (int16) ((int) l0 + ((((int) l1 - (int) l0) * frac) >> 16));
+                    int16 r = (int16) ((int) r0 + ((((int) r1 - (int) r0) * frac) >> 16));
+                    int doff = of * 4;
+                    out_tmp[doff + 0] = (uint8) (l & 0xFF);
+                    out_tmp[doff + 1] = (uint8) ((l >> 8) & 0xFF);
+                    out_tmp[doff + 2] = (uint8) (r & 0xFF);
+                    out_tmp[doff + 3] = (uint8) ((r >> 8) & 0xFF);
+                    of++;
+                    phase_q16 += step_q16;
+                }
+                int plast = (in_frames - 1) * 4;
+                prev_l = (int16) ((uint16) src[plast] | ((uint16) src[plast + 1] << 8));
+                prev_r = (int16) ((uint16) src[plast + 2] | ((uint16) src[plast + 3] << 8));
+            } else {
+                int16 first_l = (bps == 1)
+                    ? (int16) (((int) src[0] - 128) << 8)
+                    : (int16) ((uint16) src[0] | ((uint16) src[1] << 8));
+                int16 first_r = (ch >= 2)
+                    ? ((bps == 1) ? (int16) (((int) src[1] - 128) << 8) : (int16) ((uint16) src[2] | ((uint16) src[3] << 8)))
+                    : first_l;
+                if (!has_prev) {
+                    prev_l = first_l;
+                    prev_r = first_r;
+                    has_prev = true;
+                }
+                while (phase_q16 < limit_q16 && of < max_out) {
+                    int idx = (int) (phase_q16 >> 16);
+                    int frac = (int) (phase_q16 & 0xFFFFUL);
+                    int16 l0 = prev_l;
+                    int16 r0 = prev_r;
+                    if (idx > 0) {
+                        int p0 = (idx - 1) * frame_bytes;
+                        if (bps == 1) {
+                            l0 = (int16) (((int) src[p0] - 128) << 8);
+                            r0 = (ch >= 2) ? (int16) (((int) src[p0 + 1] - 128) << 8) : l0;
+                        } else {
+                            l0 = (int16) ((uint16) src[p0] | ((uint16) src[p0 + 1] << 8));
+                            r0 = (ch >= 2) ? (int16) ((uint16) src[p0 + 2] | ((uint16) src[p0 + 3] << 8)) : l0;
+                        }
+                    }
+                    int p1 = idx * frame_bytes;
+                    int16 l1 = 0;
+                    int16 r1 = 0;
+                    if (bps == 1) {
+                        l1 = (int16) (((int) src[p1] - 128) << 8);
+                        r1 = (ch >= 2) ? (int16) (((int) src[p1 + 1] - 128) << 8) : l1;
+                    } else {
+                        l1 = (int16) ((uint16) src[p1] | ((uint16) src[p1 + 1] << 8));
+                        r1 = (ch >= 2) ? (int16) ((uint16) src[p1 + 2] | ((uint16) src[p1 + 3] << 8)) : l1;
+                    }
+                    int16 l = (int16) ((int) l0 + ((((int) l1 - (int) l0) * frac) >> 16));
+                    int16 r = (int16) ((int) r0 + ((((int) r1 - (int) r0) * frac) >> 16));
+                    int doff = of * 4;
+                    out_tmp[doff + 0] = (uint8) (l & 0xFF);
+                    out_tmp[doff + 1] = (uint8) ((l >> 8) & 0xFF);
+                    out_tmp[doff + 2] = (uint8) (r & 0xFF);
+                    out_tmp[doff + 3] = (uint8) ((r >> 8) & 0xFF);
+                    of++;
+                    phase_q16 += step_q16;
+                }
+                int plast = (in_frames - 1) * frame_bytes;
+                if (bps == 1) {
+                    prev_l = (int16) (((int) src[plast] - 128) << 8);
+                    prev_r = (ch >= 2) ? (int16) (((int) src[plast + 1] - 128) << 8) : prev_l;
+                } else {
+                    prev_l = (int16) ((uint16) src[plast] | ((uint16) src[plast + 1] << 8));
+                    prev_r = (ch >= 2) ? (int16) ((uint16) src[plast + 2] | ((uint16) src[plast + 3] << 8)) : prev_l;
+                }
             }
-            return src_pad.push (out_b);
+            phase_q16 -= limit_q16;
+            if (of <= 0)
+                return FlowReturn.OK;
+            return src_pad.push (Buffer.new_wrapped_copy (out_tmp, 0, of * 4));
         }
     }
 
@@ -460,6 +539,8 @@ namespace Gst {
     public class HdaAudioSink : Element {
         public Pad sink_pad;
         public int bytes_written = 0;
+        private bool active = false;
+        private uint8[] tail_buf = new uint8[8192];
 
         public HdaAudioSink (string name = "autoaudiosink") {
             base (name);
@@ -470,8 +551,9 @@ namespace Gst {
         public override bool handle_sink_event (Pad pad, Event ev) {
             if (ev.event_type == EventType.EOS) {
                 if ((Sys.audio_info () & 1) != 0) {
-                    // Drain buffered audio (~85 ms) then stop the HDA DMA ring
-                    Sys.sleep_ms (90);
+                    // Drain buffered audio (up to ~340 ms for 64 KiB ring) then stop HDA
+                    for (int t = 0; t < 18 && active; t++)
+                        Sys.sleep_ms (20);
                     Sys.audio_stop ();
                 }
             }
@@ -479,26 +561,35 @@ namespace Gst {
         }
 
         public override StateChangeReturn change_state (State old_s, State new_s) {
-            if (old_s == State.PLAYING && (int) new_s < (int) State.PLAYING) {
-                Sys.audio_stop ();
+            if (new_s == State.PLAYING) {
+                active = true;
+            } else if ((int) new_s < (int) State.PLAYING) {
+                active = false;
+                if (old_s == State.PLAYING)
+                    Sys.audio_stop ();
             }
             return StateChangeReturn.SUCCESS;
         }
 
         public override FlowReturn chain (Pad pad, Buffer buf) {
+            if (!active)
+                return FlowReturn.FLUSHING;
             if ((Sys.audio_info () & 1) == 0)
                 return FlowReturn.ERROR;
             int len = buf.data.length & ~3;
             int off = 0;
             while (off < len) {
+                if (!active)
+                    return FlowReturn.FLUSHING;
                 int w = 0;
                 if (off == 0) {
                     w = Sys.audio_write (buf.data, len);
                 } else {
                     int rem = len - off;
-                    var tail = new uint8[rem];
-                    Memory.copy (Sys.byte_arr_addr (tail), Sys.byte_arr_addr (buf.data) + off, (size_t) rem);
-                    w = Sys.audio_write (tail, rem);
+                    if (rem > tail_buf.length)
+                        tail_buf = new uint8[rem];
+                    Memory.copy (Sys.byte_arr_addr (tail_buf), Sys.byte_arr_addr (buf.data) + off, (size_t) rem);
+                    w = Sys.audio_write (tail_buf, rem);
                 }
                 if (w < 0)
                     return FlowReturn.ERROR;

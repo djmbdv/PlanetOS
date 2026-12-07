@@ -91,9 +91,9 @@ namespace Planet.Kernel {
 
         // 48 kHz, 16-bit signed LE, 2 channels (0000_0000_0001_0001 = 0x0011)
         public const uint16 PCM_FMT_48K_16B_2CH = 0x0011;
-        private const int BDL_ENTRIES = 4;
+        private const int BDL_ENTRIES = 16;
         private const int BDL_BUF_BYTES = 4096;
-        private const int RING_BYTES = BDL_ENTRIES * BDL_BUF_BYTES; // 16 KiB
+        private const int RING_BYTES = BDL_ENTRIES * BDL_BUF_BYTES; // 64 KiB (~341 ms)
         private const int POLL_ITERS = 100000;
 
         private static bool hda_present = false;
@@ -116,6 +116,9 @@ namespace Planet.Kernel {
         private static int[]? pcm_pa;
         private static uint64[]? pcm_va;
         private static uint32 write_pos = 0; // byte offset in [0, RING_BYTES)
+        private static uint32 last_lpib = 0;
+        private static uint64 total_written = 0;
+        private static uint64 total_played = 0;
 
         // Discovered codec topology
         private static int active_codec = 0;
@@ -497,6 +500,9 @@ namespace Planet.Kernel {
             sd_wr32 (SD_BDPL, (uint32) ((uint64) bdl_pa & 0xFFFFFFFFUL));
             sd_wr32 (SD_BDPU, (uint32) ((uint64) bdl_pa >> 32));
             write_pos = 0;
+            last_lpib = 0;
+            total_written = 0;
+            total_played = 0;
             stream_running = false;
             return true;
         }
@@ -578,7 +584,11 @@ namespace Planet.Kernel {
                 return;
             sd_wr32 (SD_CTL, sd_rd32 (SD_CTL) & ~0x02u);
             stream_running = false;
-            write_pos = 0;
+            uint32 lpib = sd_rd32 (SD_LPIB) % (uint32) RING_BYTES;
+            last_lpib = lpib;
+            write_pos = lpib;
+            total_written = 0;
+            total_played = 0;
             if (pcm_va != null) {
                 for (int b = 0; b < BDL_ENTRIES; b++) {
                     uint64 va = pcm_va[b];
@@ -594,12 +604,24 @@ namespace Planet.Kernel {
             if (!hda_present || bytes <= 0 || pcm_va == null)
                 return -1;
 
-            uint32 lpib = sd_rd32 (SD_LPIB) % (uint32) RING_BYTES;
-            uint32 used = (write_pos >= lpib)
-                ? (write_pos - lpib)
-                : ((uint32) RING_BYTES - lpib + write_pos);
-            // Keep 1 KiB guard ahead of hardware read pointer
-            int free_bytes = RING_BYTES - (int) used - 1024;
+            uint32 cur_lpib = sd_rd32 (SD_LPIB) % (uint32) RING_BYTES;
+            if (stream_running) {
+                uint32 delta = (cur_lpib >= last_lpib)
+                    ? (cur_lpib - last_lpib)
+                    : ((uint32) RING_BYTES - last_lpib + cur_lpib);
+                total_played += (uint64) delta;
+            }
+            last_lpib = cur_lpib;
+
+            if (total_played > total_written) {
+                // Underrun recovery: snap write_pos just ahead of hardware read pointer
+                total_written = total_played;
+                write_pos = (cur_lpib + 1024u) % (uint32) RING_BYTES;
+            }
+
+            uint64 used64 = total_written - total_played;
+            int used = (used64 > (uint64) RING_BYTES) ? RING_BYTES : (int) used64;
+            int free_bytes = RING_BYTES - used - 1024;
             if (free_bytes <= 0)
                 return 0;
 
@@ -621,8 +643,9 @@ namespace Planet.Kernel {
                 write_pos = (write_pos + (uint32) chunk) % (uint32) RING_BYTES;
                 off += chunk;
             }
+            total_written += (uint64) to_write;
 
-            if (!stream_running) {
+            if (!stream_running && (total_written - total_played) >= 8192UL) {
                 // Stream 1 (bits 23:20 = 1), RUN (bit 1 = 1)
                 sd_wr32 (SD_CTL, (1u << 20) | 0x02u);
                 stream_running = true;

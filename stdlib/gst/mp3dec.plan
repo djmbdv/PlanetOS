@@ -11,8 +11,14 @@ namespace Gst {
     public class Mp3Dec : Element {
         public Pad sink_pad;
         public Pad src_pad;
-        private ByteArray mp3_acc = new ByteArray ();
-        private bool decoded = false;
+        private uint8[] acc_buf = new uint8[16384];
+        private int acc_len = 0;
+        private Mp3Decoder dec = new Mp3Decoder ();
+        private Mp3FrameInfo info = new Mp3FrameInfo ();
+        private uint8[] pcm_frame = new uint8[4608];
+        private bool caps_sent = false;
+        private bool id3_checked = false;
+        private int id3_skip_rem = 0;
 
         public Mp3Dec (string name = "mp3dec") {
             base (name);
@@ -22,13 +28,7 @@ namespace Gst {
             add_pad (src_pad);
         }
 
-        public override FlowReturn chain (Pad pad, Buffer buf) {
-            if (buf.data.length > 0)
-                mp3_acc.append (buf.data);
-            return FlowReturn.OK;
-        }
-
-        private static int skip_id3v2 (in uint8[] data, int len) {
+        private static int id3v2_size (in uint8[] data, int len) {
             if (len >= 10 && data[0] == 'I' && data[1] == 'D' && data[2] == '3') {
                 int sz = ((int) (data[6] & 0x7F) << 21)
                        | ((int) (data[7] & 0x7F) << 14)
@@ -36,33 +36,44 @@ namespace Gst {
                        | ((int) (data[9] & 0x7F));
                 int total = 10 + sz;
                 if ((data[5] & 0x10) != 0)
-                    total += 10; // ID3v2 footer
-                if (total <= len)
-                    return total;
+                    total += 10;
+                return total;
             }
             return 0;
         }
 
-        private FlowReturn decode_accumulated () {
-            if (decoded)
+        private void compact_acc (int consumed) {
+            if (consumed <= 0)
+                return;
+            int rem = acc_len - consumed;
+            if (rem > 0) {
+                Memory.copy (Sys.byte_arr_addr (acc_buf), Sys.byte_arr_addr (acc_buf) + consumed, (size_t) rem);
+                acc_len = rem;
+            } else {
+                acc_len = 0;
+            }
+        }
+
+        private FlowReturn decode_available (bool flush) {
+            if (!id3_checked && acc_len >= 10) {
+                id3_checked = true;
+                id3_skip_rem = id3v2_size (acc_buf, acc_len);
+            }
+            if (id3_skip_rem > 0 && acc_len > 0) {
+                int drop = (id3_skip_rem < acc_len) ? id3_skip_rem : acc_len;
+                compact_acc (drop);
+                id3_skip_rem -= drop;
+            }
+            if (id3_skip_rem > 0)
                 return FlowReturn.OK;
-            decoded = true;
-            if (mp3_acc.len <= 0)
-                return FlowReturn.OK;
 
-            var data = mp3_acc.data;
-            int total_len = mp3_acc.len;
-            int pos = skip_id3v2 (data, total_len);
+            int min_keep = flush ? 0 : 2048;
+            int total_len = acc_len;
+            int pos = 0;
+            FlowReturn last_fr = FlowReturn.OK;
 
-            var dec = new Mp3Decoder ();
-            var info = new Mp3FrameInfo ();
-
-            // Max 1152 samples * 2 channels * 2 bytes = 4608 bytes per MP3 frame
-            var pcm_frame = new uint8[4608];
-            bool caps_sent = false;
-
-            while (pos < total_len) {
-                int samples = dec.decode_frame (data, pos, total_len - pos, pcm_frame, info);
+            while (total_len - pos > min_keep) {
+                int samples = dec.decode_frame (acc_buf, pos, total_len - pos, pcm_frame, info);
                 if (info.frame_bytes <= 0)
                     break;
                 pos += info.frame_bytes;
@@ -80,26 +91,47 @@ namespace Gst {
                 int nbytes = samples * ch * 2;
                 if (nbytes > 0 && nbytes <= pcm_frame.length) {
                     var out_b = Buffer.new_wrapped_copy (pcm_frame, 0, nbytes);
-                    if (src_pad.push (out_b) != FlowReturn.OK)
+                    last_fr = src_pad.push (out_b);
+                    if (last_fr != FlowReturn.OK)
                         break;
                 }
             }
 
-            mp3_acc = new ByteArray ();
-            return FlowReturn.OK;
+            compact_acc (pos);
+            return last_fr;
+        }
+
+        public override FlowReturn chain (Pad pad, Buffer buf) {
+            int n = buf.data.length;
+            if (n > 0) {
+                if (acc_len + n > acc_buf.length) {
+                    int new_cap = acc_buf.length * 2;
+                    while (new_cap < acc_len + n)
+                        new_cap *= 2;
+                    var nb = new uint8[new_cap];
+                    if (acc_len > 0)
+                        Memory.copy (Sys.byte_arr_addr (nb), Sys.byte_arr_addr (acc_buf), (size_t) acc_len);
+                    acc_buf = nb;
+                }
+                Memory.copy (Sys.byte_arr_addr (acc_buf) + acc_len, Sys.byte_arr_addr (buf.data), (size_t) n);
+                acc_len += n;
+            }
+            return decode_available (false);
         }
 
         public override bool handle_sink_event (Pad pad, Event ev) {
-            if (ev.event_type == EventType.EOS) {
-                decode_accumulated ();
-            }
+            if (ev.event_type == EventType.EOS)
+                decode_available (true);
             return base.handle_sink_event (pad, ev);
         }
 
         public override StateChangeReturn change_state (State old_s, State new_s) {
             if (new_s == State.NULL) {
-                mp3_acc = new ByteArray ();
-                decoded = false;
+                acc_len = 0;
+                dec.reset ();
+                caps_sent = false;
+                id3_checked = false;
+                id3_skip_rem = 0;
             }
             return StateChangeReturn.SUCCESS;
         }
