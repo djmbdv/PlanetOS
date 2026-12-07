@@ -857,16 +857,35 @@ namespace Gio {
             this.st = new TlsRecordState ();
         }
 
-        private void read_exact (uint8[] dst) throws IOError {
+        private const int ERR_EOF = -1;
+        private const int ERR_TIMEOUT = -2;
+        private const int ERR_RECORD_LEN = -3;
+        private const int ERR_BAD_RECORD = -4;
+        private const int ERR_SEQ_OVERFLOW = -5;
+        private const int ERR_BAD_MAC = -6;
+
+        private void read_exact! (uint8[] dst) {
             int got = 0;
             int tries = 0;
             while (got < dst.length) {
-                int n = raw_in.read (dst[got:dst.length]);
+                int n = 0;
+                try {
+                    if (got == 0) {
+                        n = raw_in.read (dst);
+                    } else {
+                        var rem = new uint8[dst.length - got];
+                        n = raw_in.read (rem);
+                        if (n > 0)
+                            Memory.copy (Sys.byte_arr_addr (dst) + got, Sys.byte_arr_addr (rem), (size_t) n);
+                    }
+                } catch (IOError e) {
+                    throws ERR_EOF;
+                }
                 if (n < 0)
-                    throw new IOError.FAILED ("TLS unexpected EOF");
+                    throws ERR_EOF;
                 if (n == 0) {
                     if (++tries > 200)
-                        throw new IOError.TIMED_OUT ("TLS read timeout");
+                        throws ERR_TIMEOUT;
                     Sys.sleep_ms (5);
                     continue;
                 }
@@ -874,50 +893,73 @@ namespace Gio {
             }
         }
 
-        public uint8[]? read_decrypted_record (out uint8 inner_ctype) throws IOError {
-            inner_ctype = 0;
-            while (true) {
+        public (uint8, uint8[]) read_decrypted_record_t! () {
+            loop {
                 var hdr = new uint8[5];
-                read_exact (hdr);
+                read_exact! (hdr);
                 int rlen = ((int) hdr[3] << 8) | (int) hdr[4];
                 if (hdr[0] == 0x14) { // ChangeCipherSpec (RFC 8446 §5 middlebox compat)
-                    if (rlen > 0 && rlen <= 256)
-                        read_exact (new uint8[rlen]);
+                    if (rlen > 256)
+                        throws ERR_RECORD_LEN;
+                    if (rlen > 0)
+                        read_exact! (new uint8[rlen]);
                     continue;
                 }
                 if (hdr[0] == 0x15) { // Plaintext alert from peer
                     if (rlen > 0 && rlen <= 256)
-                        read_exact (new uint8[rlen]);
+                        read_exact! (new uint8[rlen]);
                     peer_eof = true;
-                    inner_ctype = 0x15;
-                    return null;
+                    return ((uint8) 0x15, new uint8[0]);
                 }
                 if (hdr[0] != 0x17)
-                    throw new IOError.FAILED (@"TLS expected ApplicationData record (got $(hdr[0]) $(hdr[1]) $(hdr[2]) len=$rlen)");
+                    throws ERR_BAD_RECORD;
                 if (rlen <= 16 || rlen > 16640)
-                    throw new IOError.FAILED ("TLS invalid record length");
+                    throws ERR_RECORD_LEN;
                 var ct_tag = new uint8[rlen];
-                read_exact (ct_tag);
+                read_exact! (ct_tag);
                 if (st.rx_seq == uint64.MAX)
-                    throw new IOError.FAILED ("TLS sequence number overflow");
+                    throws ERR_SEQ_OVERFLOW;
                 var nonce = st.make_nonce (st.rx_iv, st.rx_seq++);
                 uint8[]? pt = TlsCrypto.aead_open (st.rx_key, nonce, hdr, ct_tag);
                 if (pt == null)
-                    throw new IOError.FAILED ("TLS bad MAC");
+                    throws ERR_BAD_MAC;
                 var dec = (!) pt;
                 // Strip inner content type (TLS 1.3 RFC 8446 §5.2)
                 int inner_len = dec.length - 1;
                 while (inner_len > 0 && dec[inner_len] == 0)
                     inner_len--;
-                inner_ctype = dec[inner_len];
-                if (inner_ctype == 0x15) { // Alert (close_notify)
+                uint8 ctype = dec[inner_len];
+                if (ctype == 0x15) { // Alert (close_notify)
                     peer_eof = true;
-                    return null;
+                    return ((uint8) 0x15, new uint8[0]);
                 }
                 var payload = new uint8[inner_len];
                 if (inner_len > 0)
                     Memory.copy (Sys.byte_arr_addr (payload), Sys.byte_arr_addr (dec), (size_t) inner_len);
+                return (ctype, payload);
+            }
+        }
+
+        public uint8[]? read_decrypted_record (out uint8 inner_ctype) throws IOError {
+            inner_ctype = 0;
+            try {
+                var (ctype, payload) = read_decrypted_record_t! ();
+                inner_ctype = ctype;
+                if (ctype == 0x15)
+                    return null;
                 return payload;
+            } catch (int e) {
+                if (e == ERR_TIMEOUT)
+                    throw new IOError.TIMED_OUT ("TLS read timeout");
+                if (e == ERR_EOF)
+                    throw new IOError.FAILED ("TLS unexpected EOF");
+                if (e == ERR_RECORD_LEN)
+                    throw new IOError.FAILED ("TLS invalid record length");
+                if (e == ERR_SEQ_OVERFLOW)
+                    throw new IOError.FAILED ("TLS sequence number overflow");
+                if (e == ERR_BAD_MAC)
+                    throw new IOError.FAILED ("TLS bad MAC");
+                throw new IOError.FAILED ("TLS expected ApplicationData record");
             }
         }
 
@@ -1100,20 +1142,66 @@ namespace Gio {
             ba.append (src[off:off + n]);
         }
 
-        protected static uint8[] read_plain_record (InputStream ins, out uint8 rtype) throws IOError {
-            rtype = 0;
-            while (true) {
+        private const int HS_ERR_EOF = -1;
+        private const int HS_ERR_TIMEOUT = -2;
+        private const int HS_ERR_RECORD_LEN = -3;
+
+        protected static void read_all! (InputStream ins, uint8[] buf) {
+            int got = 0;
+            int tries = 0;
+            while (got < buf.length) {
+                int n = 0;
+                try {
+                    if (got == 0) {
+                        n = ins.read (buf);
+                    } else {
+                        var rem = new uint8[buf.length - got];
+                        n = ins.read (rem);
+                        if (n > 0)
+                            Memory.copy (Sys.byte_arr_addr (buf) + got, Sys.byte_arr_addr (rem), (size_t) n);
+                    }
+                } catch (IOError e) {
+                    throws HS_ERR_EOF;
+                }
+                if (n < 0)
+                    throws HS_ERR_EOF;
+                if (n == 0) {
+                    if (++tries > 200)
+                        throws HS_ERR_TIMEOUT;
+                    Sys.sleep_ms (5);
+                    continue;
+                }
+                got += n;
+            }
+        }
+
+        protected static (uint8, uint8[]) read_plain_record_t! (InputStream ins) {
+            loop {
                 var hdr = new uint8[5];
-                read_all (ins, hdr);
+                read_all! (ins, hdr);
                 int rlen = ((int) hdr[3] << 8) | (int) hdr[4];
                 if (rlen <= 0 || rlen > 16640)
-                    throw new IOError.FAILED ("TLS invalid plaintext record length");
+                    throws HS_ERR_RECORD_LEN;
                 var body = new uint8[rlen];
-                read_all (ins, body);
+                read_all! (ins, body);
                 if (hdr[0] == 0x14) // ChangeCipherSpec
                     continue;
-                rtype = hdr[0];
+                return (hdr[0], body);
+            }
+        }
+
+        protected static uint8[] read_plain_record (InputStream ins, out uint8 rtype) throws IOError {
+            rtype = 0;
+            try {
+                var (rt, body) = read_plain_record_t! (ins);
+                rtype = rt;
                 return body;
+            } catch (int e) {
+                if (e == HS_ERR_TIMEOUT)
+                    throw new IOError.TIMED_OUT ("TLS handshake timeout");
+                if (e == HS_ERR_EOF)
+                    throw new IOError.FAILED ("TLS handshake EOF");
+                throw new IOError.FAILED ("TLS invalid plaintext record length");
             }
         }
 
@@ -1166,23 +1254,6 @@ namespace Gio {
             int wrote = 0;
             if (!os.write_all (buf, out wrote))
                 throw new IOError.FAILED ("Failed to write TLS handshake");
-        }
-
-        protected static void read_all (InputStream ins, uint8[] buf) throws IOError {
-            int got = 0;
-            int tries = 0;
-            while (got < buf.length) {
-                int n = ins.read (buf[got:buf.length]);
-                if (n < 0)
-                    throw new IOError.FAILED ("TLS handshake EOF");
-                if (n == 0) {
-                    if (++tries > 200)
-                        throw new IOError.TIMED_OUT ("TLS handshake timeout");
-                    Sys.sleep_ms (5);
-                    continue;
-                }
-                got += n;
-            }
         }
 
         public override bool close (Cancellable? cancellable = null) throws IOError {

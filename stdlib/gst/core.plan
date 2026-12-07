@@ -1,0 +1,628 @@
+// GStreamer 1.0 core runtime in Plan for PlanetOS:
+//   Gst.State, FlowReturn, Caps, Buffer, Message, Bus, Pad, Element, Bin,
+//   Pipeline, ElementFactory, and Parse.launch().
+using GLib;
+using Gio;
+using Planet;
+
+namespace Gst {
+
+    public enum State {
+        VOID_PENDING = 0,
+        NULL = 1,
+        READY = 2,
+        PAUSED = 3,
+        PLAYING = 4
+    }
+
+    public enum StateChangeReturn {
+        FAILURE = 0,
+        SUCCESS = 1,
+        ASYNC = 2,
+        NO_PREROLL = 3
+    }
+
+    public enum FlowReturn {
+        OK = 0,
+        NOT_LINKED = -1,
+        FLUSHING = -2,
+        EOS = -3,
+        ERROR = -5,
+        NOT_SUPPORTED = -6
+    }
+
+    public enum PadDirection {
+        UNKNOWN = 0,
+        SRC = 1,
+        SINK = 2
+    }
+
+    public enum MessageType {
+        UNKNOWN = 0,
+        EOS = 1,
+        ERROR = 2,
+        WARNING = 4,
+        INFO = 8,
+        STATE_CHANGED = 64,
+        BUFFERING = 4096,
+        DURATION_CHANGED = 524288
+    }
+
+    public enum EventType {
+        UNKNOWN = 0,
+        EOS = 1,
+        CAPS = 2,
+        FLUSH_START = 3,
+        FLUSH_STOP = 4
+    }
+
+    private static bool _gst_initialized = false;
+
+    public static void init (ref string[]? args) {
+        _gst_initialized = true;
+    }
+
+    public static void init_check () {
+        _gst_initialized = true;
+    }
+
+    [NoAlloc]
+    [AlwaysInline]
+    public static bool is_initialized () {
+        return _gst_initialized;
+    }
+
+    public delegate bool BusFunc (Bus bus, Message msg);
+    public delegate Element? ElementFactoryCreate (string? name);
+
+    /**
+     * Media capabilities (format, sample rate, channels, bit depth).
+     */
+    public class Caps : Object {
+        public string media_type;
+        public string format;
+        public int rate;
+        public int channels;
+        public int depth;
+
+        public Caps (string media_type = "audio/x-raw", string format = "S16LE",
+                     int rate = 48000, int channels = 2, int depth = 16) {
+            this.media_type = media_type;
+            this.format = format;
+            this.rate = rate;
+            this.channels = channels;
+            this.depth = depth;
+        }
+
+        public static Caps new_empty_simple (string media_type) {
+            return new Caps (media_type, "", 0, 0, 0);
+        }
+
+        public static Caps new_any () {
+            return new Caps ("ANY", "", 0, 0, 0);
+        }
+
+        public static Caps from_string (in string str) {
+            // Simple parser for e.g. "audio/x-raw,format=S16LE,rate=44100,channels=2"
+            string[] parts = str.split (",");
+            string mt = (parts.length > 0) ? Str.strip (parts[0]) : "ANY";
+            string fmt = "S16LE";
+            int r = 48000;
+            int ch = 2;
+            int d = 16;
+            for (int i = 1; i < parts.length; i++) {
+                string kv = Str.strip (parts[i]);
+                int eq = kv.index_of_char ('=');
+                if (eq <= 0)
+                    continue;
+                string k = Str.strip (kv.substring (0, eq));
+                string v = Str.strip (kv.substring (eq + 1));
+                if (k == "format") {
+                    fmt = v;
+                    if (v == "U8" || v == "S8") d = 8;
+                    else if (v == "S16LE" || v == "S16BE") d = 16;
+                    else if (v == "S32LE" || v == "F32LE") d = 32;
+                } else if (k == "rate") {
+                    r = int.parse (v);
+                } else if (k == "channels") {
+                    ch = int.parse (v);
+                }
+            }
+            return new Caps (mt, fmt, r, ch, d);
+        }
+
+        [NoAlloc]
+        public bool is_compatible (in Caps other) {
+            if (media_type == "ANY" || other.media_type == "ANY")
+                return true;
+            if (media_type != other.media_type)
+                return false;
+            if (rate > 0 && other.rate > 0 && rate != other.rate)
+                return false;
+            if (channels > 0 && other.channels > 0 && channels != other.channels)
+                return false;
+            if (format.length > 0 && other.format.length > 0 && format != other.format)
+                return false;
+            return true;
+        }
+
+        public string to_string () {
+            if (media_type == "ANY")
+                return "ANY";
+            if (rate > 0)
+                return @"$media_type, format=$format, rate=$rate, channels=$channels";
+            return media_type;
+        }
+    }
+
+    /**
+     * Media data buffer with timestamps and zero-copy byte storage.
+     */
+    public class Buffer : Object {
+        public uint8[] data;
+        public uint64 pts = 0;
+        public uint64 dts = 0;
+        public uint64 duration = 0;
+        public uint64 offset = 0;
+
+        public Buffer () {
+            data = new uint8[0];
+        }
+
+        public Buffer.allocate (int size) {
+            data = (size > 0) ? new uint8[size] : new uint8[0];
+        }
+
+        public Buffer.wrapped (uint8[] raw) {
+            data = raw;
+        }
+
+        public static Buffer new_wrapped_copy (in uint8[] src, int off = 0, int len = -1) {
+            int n = (len < 0) ? (src.length - off) : len;
+            if (n <= 0 || off < 0 || off > src.length - n)
+                return new Buffer ();
+            var dst = new uint8[n];
+            Memory.copy (Sys.byte_arr_addr (dst), Sys.byte_arr_addr (src) + off, (size_t) n);
+            return new Buffer.wrapped (dst);
+        }
+
+        [NoAlloc]
+        [AlwaysInline]
+        public int get_size () {
+            return data.length;
+        }
+
+        public int extract (int off, uint8[] dest, int size) {
+            if (off < 0 || size <= 0 || off >= data.length)
+                return 0;
+            int avail = data.length - off;
+            int n = (size < avail) ? size : avail;
+            if (n > dest.length)
+                n = dest.length;
+            if (n > 0)
+                Memory.copy (Sys.byte_arr_addr (dest), Sys.byte_arr_addr (data) + off, (size_t) n);
+            return n;
+        }
+    }
+
+    public class Event : Object {
+        public EventType event_type;
+        public Caps? caps = null;
+
+        public Event (EventType t) {
+            this.event_type = t;
+        }
+
+        public static Event new_eos () {
+            return new Event (EventType.EOS);
+        }
+
+        public static Event new_caps (Caps c) {
+            var ev = new Event (EventType.CAPS);
+            ev.caps = c;
+            return ev;
+        }
+    }
+
+    public class Message : Object {
+        public MessageType message_type;
+        public Element? src;
+        public string text;
+        public State old_state = State.NULL;
+        public State new_state = State.NULL;
+
+        public Message (MessageType t, Element? src, string text = "") {
+            this.message_type = t;
+            this.src = src;
+            this.text = text;
+        }
+
+        public static Message new_eos (Element? src) {
+            return new Message (MessageType.EOS, src, "End of stream");
+        }
+
+        public static Message new_error (Element? src, string msg) {
+            return new Message (MessageType.ERROR, src, msg);
+        }
+
+        public static Message new_state_changed (Element? src, State old_s, State new_s) {
+            var m = new Message (MessageType.STATE_CHANGED, src, "");
+            m.old_state = old_s;
+            m.new_state = new_s;
+            return m;
+        }
+
+        public string parse_error () {
+            return text;
+        }
+    }
+
+    /**
+     * Thread-safe asynchronous message bus.
+     */
+    public class Bus : Object {
+        private GenericArray<Message> queue = new GenericArray<Message> ();
+        private int lock_word = 0;
+
+        private void lock_bus () {
+            while (!AtomicInt.compare_and_exchange (ref lock_word, 0, 1))
+                Sys.yield_cpu ();
+        }
+
+        private void unlock_bus () {
+            AtomicInt.set (ref lock_word, 0);
+        }
+
+        public bool post (Message msg) {
+            lock_bus ();
+            queue.add (msg);
+            unlock_bus ();
+            return true;
+        }
+
+        public bool have_pending () {
+            lock_bus ();
+            bool has = queue.length > 0;
+            unlock_bus ();
+            return has;
+        }
+
+        public Message? pop (MessageType types = (MessageType) 0x7FFFFFFF) {
+            lock_bus ();
+            for (int i = 0; i < queue.length; i++) {
+                var m = queue[i];
+                if (((int) m.message_type & (int) types) != 0) {
+                    queue.remove_index (i);
+                    unlock_bus ();
+                    return m;
+                }
+            }
+            unlock_bus ();
+            return null;
+        }
+
+        public Message? timed_pop (int timeout_ms, MessageType types = (MessageType) 0x7FFFFFFF) {
+            int waited = 0;
+            loop {
+                var m = pop (types);
+                if (m != null)
+                    return m;
+                if (timeout_ms >= 0 && waited >= timeout_ms)
+                    return null;
+                Sys.sleep_ms (5);
+                waited += 5;
+            }
+        }
+    }
+
+    /**
+     * Pad connecting Elements (SRC -> SINK).
+     */
+    public class Pad : Object {
+        public string name;
+        public PadDirection direction;
+        public unowned Element? parent_element = null;
+        public unowned Pad? peer = null;
+        public Caps caps;
+
+        public Pad (string name, PadDirection dir, Caps? caps = null) {
+            this.name = name;
+            this.direction = dir;
+            this.caps = (caps != null) ? ((!) caps) : Caps.new_any ();
+        }
+
+        [NoAlloc]
+        [AlwaysInline]
+        public bool is_linked () {
+            return peer != null;
+        }
+
+        public bool link (Pad sink) {
+            if (direction != PadDirection.SRC || sink.direction != PadDirection.SINK)
+                return false;
+            if (peer != null || sink.peer != null)
+                return false;
+            peer = sink;
+            sink.peer = this;
+            return true;
+        }
+
+        public void unlink (Pad sink) {
+            if (peer == sink) {
+                peer = null;
+                sink.peer = null;
+            }
+        }
+
+        public FlowReturn push (Buffer buf) {
+            if (peer == null)
+                return FlowReturn.NOT_LINKED;
+            var p = (!) peer;
+            if (p.parent_element == null)
+                return FlowReturn.ERROR;
+            return ((!) p.parent_element).chain (p, buf);
+        }
+
+        public bool push_event (Event ev) {
+            if (peer == null)
+                return false;
+            var p = (!) peer;
+            if (p.parent_element == null)
+                return false;
+            return ((!) p.parent_element).handle_sink_event (p, ev);
+        }
+    }
+
+    /**
+     * Base GStreamer pipeline element.
+     */
+    public class Element : Object {
+        public string name;
+        public State current_state = State.NULL;
+        public unowned Element? parent = null;
+        public Bus? bus = null;
+        private GenericArray<Pad> pads = new GenericArray<Pad> ();
+
+        public Element (string name = "element") {
+            this.name = name;
+        }
+
+        public void add_pad (Pad p) {
+            p.parent_element = this;
+            pads.add (p);
+        }
+
+        [NoAlloc]
+        public Pad? get_static_pad (in string pad_name) {
+            for (int i = 0; i < pads.length; i++) {
+                if (pads[i].name == pad_name)
+                    return pads[i];
+            }
+            return null;
+        }
+
+        public bool link (Element dest) {
+            Pad? src_pad = get_static_pad ("src");
+            Pad? sink_pad = dest.get_static_pad ("sink");
+            if (src_pad == null || sink_pad == null)
+                return false;
+            return ((!) src_pad).link ((!) sink_pad);
+        }
+
+        public void unlink (Element dest) {
+            Pad? src_pad = get_static_pad ("src");
+            Pad? sink_pad = dest.get_static_pad ("sink");
+            if (src_pad != null && sink_pad != null)
+                ((!) src_pad).unlink ((!) sink_pad);
+        }
+
+        public virtual bool set_property (in string prop, in string val) {
+            return false;
+        }
+
+        public virtual FlowReturn chain (Pad pad, Buffer buf) {
+            return FlowReturn.NOT_SUPPORTED;
+        }
+
+        public virtual bool handle_sink_event (Pad pad, Event ev) {
+            if (ev.event_type == EventType.EOS) {
+                Pad? src_pad = get_static_pad ("src");
+                if (src_pad != null && ((!) src_pad).is_linked ())
+                    return ((!) src_pad).push_event (ev);
+                post_message (Message.new_eos (this));
+                return true;
+            }
+            if (ev.event_type == EventType.CAPS) {
+                Pad? src_pad = get_static_pad ("src");
+                if (src_pad != null && ((!) src_pad).is_linked ())
+                    return ((!) src_pad).push_event (ev);
+                return true;
+            }
+            return false;
+        }
+
+        public virtual StateChangeReturn change_state (State old_s, State new_s) {
+            return StateChangeReturn.SUCCESS;
+        }
+
+        public virtual StateChangeReturn set_state (State target) {
+            if (current_state == target)
+                return StateChangeReturn.SUCCESS;
+            State old_s = current_state;
+            var res = change_state (old_s, target);
+            if (res == StateChangeReturn.FAILURE)
+                return StateChangeReturn.FAILURE;
+            current_state = target;
+            post_message (Message.new_state_changed (this, old_s, target));
+            return res;
+        }
+
+        [NoAlloc]
+        [AlwaysInline]
+        public State get_state () {
+            return current_state;
+        }
+
+        public void post_message (Message msg) {
+            if (bus != null) {
+                ((!) bus).post (msg);
+                return;
+            }
+            if (parent != null)
+                ((!) parent).post_message (msg);
+        }
+    }
+
+    /**
+     * Container Element managing child elements.
+     */
+    public class Bin : Element {
+        protected GenericArray<Element> children = new GenericArray<Element> ();
+
+        public Bin (string name = "bin") {
+            base (name);
+        }
+
+        public bool add (Element elem) {
+            for (int i = 0; i < children.length; i++) {
+                if (children[i] == elem)
+                    return false;
+            }
+            elem.parent = this;
+            children.add (elem);
+            return true;
+        }
+
+        [NoAlloc]
+        public Element? get_by_name (in string elem_name) {
+            for (int i = 0; i < children.length; i++) {
+                if (children[i].name == elem_name)
+                    return children[i];
+            }
+            return null;
+        }
+
+        public override StateChangeReturn set_state (State target) {
+            bool upward = ((int) target > (int) current_state);
+            if (upward) {
+                // Bring up sinks first, then sources
+                inverse_foreach (var child in children) {
+                    if (child.set_state (target) == StateChangeReturn.FAILURE)
+                        return StateChangeReturn.FAILURE;
+                }
+            } else {
+                foreach (var child in children) {
+                    if (child.set_state (target) == StateChangeReturn.FAILURE)
+                        return StateChangeReturn.FAILURE;
+                }
+            }
+            return base.set_state (target);
+        }
+    }
+
+    /**
+     * Top-level Bin with its own Bus.
+     */
+    public class Pipeline : Bin {
+        private Bus pipeline_bus = new Bus ();
+
+        public Pipeline (string name = "pipeline") {
+            base (name);
+            this.bus = pipeline_bus;
+        }
+
+        [NoAlloc]
+        [AlwaysInline]
+        public Bus get_bus () {
+            return pipeline_bus;
+        }
+    }
+
+    private class ElementFactoryEntry : Object {
+        public string name;
+        public ElementFactoryCreate fn;
+
+        public ElementFactoryEntry (string name, ElementFactoryCreate fn) {
+            this.name = name;
+            this.fn = fn;
+        }
+    }
+
+    /**
+     * Factory registry for creating built-in GStreamer elements by name.
+     */
+    public class ElementFactory : Object {
+        private static GenericArray<ElementFactoryEntry>? entries;
+
+        public static void register (string factory_name, ElementFactoryCreate fn) {
+            if (entries == null)
+                entries = new GenericArray<ElementFactoryEntry> ();
+            var list = (!) entries;
+            for (int i = 0; i < list.length; i++) {
+                if (list[i].name == factory_name) {
+                    list[i].fn = fn;
+                    return;
+                }
+            }
+            list.add (new ElementFactoryEntry (factory_name, fn));
+        }
+
+        public static Element? make (in string factory_name, string? elem_name = null) {
+            _register_builtins ();
+            if (entries == null)
+                return null;
+            var list = (!) entries;
+            for (int i = 0; i < list.length; i++) {
+                if (list[i].name == factory_name)
+                    return list[i].fn (elem_name);
+            }
+            return null;
+        }
+    }
+
+    /**
+     * gst-launch style pipeline parser: "elem1 prop=val ! elem2 ! elem3".
+     */
+    public class Parse : Object {
+        public static Pipeline? launch (in string description) {
+            var pipe = new Pipeline ("parsed-pipeline");
+            string[] stages = description.split ("!");
+            Element? prev = null;
+            int idx = 0;
+            for (int s = 0; s < stages.length; s++) {
+                string stage = Str.strip (stages[s]);
+                if (stage.length == 0)
+                    continue;
+                string[] tokens = stage.split (" ");
+                string fname = "";
+                Element? elem = null;
+                for (int t = 0; t < tokens.length; t++) {
+                    string tok = Str.strip (tokens[t]);
+                    if (tok.length == 0)
+                        continue;
+                    if (fname.length == 0) {
+                        fname = tok;
+                        elem = ElementFactory.make (fname, @"$(fname)$(idx++)");
+                        if (elem == null)
+                            return null;
+                    } else {
+                        int eq = tok.index_of_char ('=');
+                        if (eq > 0 && elem != null) {
+                            string k = Str.strip (tok.substring (0, eq));
+                            string v = Str.strip (tok.substring (eq + 1));
+                            ((!) elem).set_property (k, v);
+                        }
+                    }
+                }
+                if (elem != null) {
+                    var cur = (!) elem;
+                    pipe.add (cur);
+                    if (prev != null)
+                        ((!) prev).link (cur);
+                    prev = cur;
+                }
+            }
+            return pipe;
+        }
+    }
+}

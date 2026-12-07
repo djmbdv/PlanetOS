@@ -2037,6 +2037,23 @@ namespace Planet.Kernel {
             case 78: // SYS_MEM_TOTAL() -> total 4 KiB frames in physical memory
                 ok ();
                 return Pmm.total_frames ();
+            case 79: // SYS_AUDIO_WRITE(buf_ptr, bytes) -> bytes written | -1
+                if (!Hda.is_present ())
+                    return fail (E_NOENT);
+                if (a1 <= 0 || a1 > 65536 || !user_ok (a0, a1))
+                    return fail (E_INVAL);
+                int aw79 = Hda.write_pcm ((uint64) a0, a1);
+                if (aw79 < 0)
+                    return fail (E_IO);
+                ok ();
+                return aw79;
+            case 80: // SYS_AUDIO_INFO() -> status bitmask (bit0=present, bit1=running, bits31:16=lpib)
+                ok ();
+                return Hda.status ();
+            case 81: // SYS_AUDIO_STOP() -> 0
+                Hda.stop ();
+                ok ();
+                return 0;
             default:
                 return -1;
         }

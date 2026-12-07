@@ -1,0 +1,633 @@
+// Intel High Definition Audio (HDA) controller driver for PlanetOS.
+// Inspired by turbolent/IntelHDA (IntelHDA_reloc.tproj):
+//   - Discovers PCI class 04:03 (Intel HDA) via ECAM/PCI, maps BAR0 MMIO
+//   - Resets controller (GCTL), initializes CORB/RIRB command rings
+//   - Enumerates codecs, AFG, DAC (Audio Output) and Pin Complex widgets
+//   - Powers up and unmutes the output path (DAC -> [Mixer] -> Pin)
+//   - Drives Output Stream 0 via a 4-buffer (16 KiB) BDL DMA ring at 48 kHz,
+//     16-bit signed LE stereo PCM.
+
+namespace Planet.Kernel {
+
+    [AsmBody(@"
+        movzbl (%rdi), %eax
+        ret
+    ")]
+    private extern uint8 hda_mmio_rd8 (uint64 addr);
+
+    [AsmBody(@"
+        movzwl (%rdi), %eax
+        ret
+    ")]
+    private extern uint16 hda_mmio_rd16 (uint64 addr);
+
+    [AsmBody(@"
+        mov %sil, (%rdi)
+        ret
+    ")]
+    private extern void hda_mmio_wr8 (uint64 addr, uint8 val);
+
+    [AsmBody(@"
+        mov %si, (%rdi)
+        ret
+    ")]
+    private extern void hda_mmio_wr16 (uint64 addr, uint16 val);
+
+    public sealed class Hda : Object {
+        // HDA Controller MMIO registers (Intel HDA Spec §3.3)
+        private const uint64 REG_GCAP      = 0x00; // 16-bit
+        private const uint64 REG_GCTL      = 0x08; // 32-bit
+        private const uint64 REG_WAKEEN    = 0x0C; // 16-bit
+        private const uint64 REG_STATESTS  = 0x0E; // 16-bit
+        private const uint64 REG_INTCTL    = 0x20; // 32-bit
+        private const uint64 REG_INTSTS    = 0x24; // 32-bit
+        private const uint64 REG_CORBLBASE = 0x40; // 32-bit
+        private const uint64 REG_CORBUBASE = 0x44; // 32-bit
+        private const uint64 REG_CORBWP    = 0x48; // 16-bit
+        private const uint64 REG_CORBRP    = 0x4A; // 16-bit
+        private const uint64 REG_CORBCTL   = 0x4C; // 8-bit
+        private const uint64 REG_CORBSTS   = 0x4D; // 8-bit
+        private const uint64 REG_CORBSIZE  = 0x4E; // 8-bit
+        private const uint64 REG_RIRBLBASE = 0x50; // 32-bit
+        private const uint64 REG_RIRBUBASE = 0x54; // 32-bit
+        private const uint64 REG_RIRBWP    = 0x58; // 16-bit
+        private const uint64 REG_RINTCNT   = 0x5A; // 16-bit
+        private const uint64 REG_RIRBCTL   = 0x5C; // 8-bit
+        private const uint64 REG_RIRBSTS   = 0x5D; // 8-bit
+        private const uint64 REG_RIRBSIZE  = 0x5E; // 8-bit
+
+        // Stream Descriptor register offsets (relative to sd_base)
+        private const uint64 SD_CTL  = 0x00; // 24-bit control (32-bit access)
+        private const uint64 SD_STS  = 0x03; // 8-bit status
+        private const uint64 SD_LPIB = 0x04; // 32-bit link position in buffer
+        private const uint64 SD_CBL  = 0x08; // 32-bit cyclic buffer length
+        private const uint64 SD_LVI  = 0x0C; // 16-bit last valid index
+        private const uint64 SD_FIFOD = 0x10; // 16-bit FIFO size
+        private const uint64 SD_FMT  = 0x12; // 16-bit stream format
+        private const uint64 SD_BDPL = 0x18; // 32-bit BDL lower base
+        private const uint64 SD_BDPU = 0x1C; // 32-bit BDL upper base
+
+        // HDA Codec Verbs (§7.3)
+        private const uint32 VERB_GET_PARAM        = 0xF0000u;
+        private const uint32 VERB_GET_CONN_SELECT  = 0xF0100u;
+        private const uint32 VERB_SET_CONN_SELECT  = 0x70100u;
+        private const uint32 VERB_GET_CONN_LIST    = 0xF0200u;
+        private const uint32 VERB_SET_POWER_STATE  = 0x70500u;
+        private const uint32 VERB_SET_CHAN_STREAM  = 0x70600u;
+        private const uint32 VERB_SET_PIN_CTL      = 0x70700u;
+        private const uint32 VERB_SET_EAPD_BTL     = 0x70C00u;
+        private const uint32 VERB_GET_CONFIG_DEF   = 0xF1C00u;
+        private const uint32 VERB_SET_CONV_FMT     = 0x20000u;
+        private const uint32 VERB_SET_AMP_GAIN     = 0x30000u;
+
+        // HDA Codec Parameters (§7.3.4)
+        private const uint32 PARAM_VENDOR_ID       = 0x00u;
+        private const uint32 PARAM_NODE_COUNT      = 0x04u;
+        private const uint32 PARAM_FN_GROUP_TYPE   = 0x05u;
+        private const uint32 PARAM_WIDGET_CAP      = 0x09u;
+        private const uint32 PARAM_PIN_CAP         = 0x0Cu;
+        private const uint32 PARAM_CONN_LIST_LEN   = 0x0Eu;
+        private const uint32 PARAM_OUT_AMP_CAP     = 0x12u;
+
+        // 48 kHz, 16-bit signed LE, 2 channels (0000_0000_0001_0001 = 0x0011)
+        public const uint16 PCM_FMT_48K_16B_2CH = 0x0011;
+        private const int BDL_ENTRIES = 4;
+        private const int BDL_BUF_BYTES = 4096;
+        private const int RING_BYTES = BDL_ENTRIES * BDL_BUF_BYTES; // 16 KiB
+        private const int POLL_ITERS = 100000;
+
+        private static bool hda_present = false;
+        private static bool stream_running = false;
+        private static uint64 mmio_base = 0;
+        private static uint64 sd_base = 0;
+
+        // CORB / RIRB physical & virtual addresses (single 4 KiB page)
+        private static int corb_rirb_pa = 0;
+        private static uint64 corb_va = 0;
+        private static uint64 rirb_va = 0;
+        private static int corb_entries = 256;
+        private static int rirb_entries = 256;
+        private static int corb_wp = 0;
+        private static int rirb_rp = 0;
+
+        // BDL & PCM DMA ring
+        private static int bdl_pa = 0;
+        private static uint64 bdl_va = 0;
+        private static int[]? pcm_pa;
+        private static uint64[]? pcm_va;
+        private static uint32 write_pos = 0; // byte offset in [0, RING_BYTES)
+
+        // Discovered codec topology
+        private static int active_codec = 0;
+        private static int active_dac = 0;
+        private static int active_pin = 0;
+        private static uint32 codec_vendor = 0;
+
+        [AlwaysInline]
+        private static uint8 rd8 (uint64 off) {
+            return hda_mmio_rd8 (mmio_base + off);
+        }
+
+        [AlwaysInline]
+        private static uint16 rd16 (uint64 off) {
+            return hda_mmio_rd16 (mmio_base + off);
+        }
+
+        [AlwaysInline]
+        private static uint32 rd32 (uint64 off) {
+            return u64_rd32 (mmio_base + off);
+        }
+
+        [AlwaysInline]
+        private static void wr8 (uint64 off, uint8 val) {
+            hda_mmio_wr8 (mmio_base + off, val);
+        }
+
+        [AlwaysInline]
+        private static void wr16 (uint64 off, uint16 val) {
+            hda_mmio_wr16 (mmio_base + off, val);
+        }
+
+        [AlwaysInline]
+        private static void wr32 (uint64 off, uint32 val) {
+            u64_wr32 (mmio_base + off, val);
+        }
+
+        [AlwaysInline]
+        private static uint32 sd_rd32 (uint64 off) {
+            return u64_rd32 (sd_base + off);
+        }
+
+        [AlwaysInline]
+        private static uint16 sd_rd16 (uint64 off) {
+            return hda_mmio_rd16 (sd_base + off);
+        }
+
+        [AlwaysInline]
+        private static void sd_wr32 (uint64 off, uint32 val) {
+            u64_wr32 (sd_base + off, val);
+        }
+
+        [AlwaysInline]
+        private static void sd_wr16 (uint64 off, uint16 val) {
+            hda_mmio_wr16 (sd_base + off, val);
+        }
+
+        private static bool reset_controller () {
+            // Clear CRST (bit 0) and wait for hardware to acknowledge
+            wr32 (REG_GCTL, rd32 (REG_GCTL) & ~1u);
+            for (int i = 0; i < POLL_ITERS; i++) {
+                if ((rd32 (REG_GCTL) & 1u) == 0)
+                    break;
+                cpu_pause ();
+            }
+            if ((rd32 (REG_GCTL) & 1u) != 0)
+                return false;
+
+            // Set CRST (bit 0) to bring controller out of reset
+            wr32 (REG_GCTL, rd32 (REG_GCTL) | 1u);
+            for (int i = 0; i < POLL_ITERS; i++) {
+                if ((rd32 (REG_GCTL) & 1u) != 0)
+                    break;
+                cpu_pause ();
+            }
+            if ((rd32 (REG_GCTL) & 1u) == 0)
+                return false;
+
+            // Wait for codecs to assert STATESTS (spec requires >= 521 us)
+            for (int i = 0; i < 200000; i++)
+                cpu_pause ();
+            return true;
+        }
+
+        private static bool setup_corb_rirb () {
+            corb_rirb_pa = Pmm.alloc_frame ();
+            if (corb_rirb_pa <= 0)
+                return false;
+            uint64 page_va = (uint64) corb_rirb_pa;
+            for (int i = 0; i < 1024; i++)
+                u64_wr32 (page_va + (uint64) i * 4UL, 0u);
+            corb_va = page_va;
+            rirb_va = page_va + 2048UL;
+
+            // Stop CORB & RIRB DMA
+            wr8 (REG_CORBCTL, 0);
+            wr8 (REG_RIRBCTL, 0);
+            for (int i = 0; i < 100000; i++) {
+                if ((rd8 (REG_CORBCTL) & 0x02) == 0 && (rd8 (REG_RIRBCTL) & 0x02) == 0)
+                    break;
+                cpu_pause ();
+            }
+
+            // Pick supported CORB size (prefer 256, fallback 16, 2)
+            uint8 csz_cap = rd8 (REG_CORBSIZE);
+            if ((csz_cap & 0x40) != 0) {
+                corb_entries = 256;
+                wr8 (REG_CORBSIZE, 0x02);
+            } else if ((csz_cap & 0x20) != 0) {
+                corb_entries = 16;
+                wr8 (REG_CORBSIZE, 0x01);
+            } else {
+                corb_entries = 2;
+                wr8 (REG_CORBSIZE, 0x00);
+            }
+
+            uint8 rsz_cap = rd8 (REG_RIRBSIZE);
+            if ((rsz_cap & 0x40) != 0) {
+                rirb_entries = 256;
+                wr8 (REG_RIRBSIZE, 0x02);
+            } else if ((rsz_cap & 0x20) != 0) {
+                rirb_entries = 16;
+                wr8 (REG_RIRBSIZE, 0x01);
+            } else {
+                rirb_entries = 2;
+                wr8 (REG_RIRBSIZE, 0x00);
+            }
+
+            uint64 corb_pa = (uint64) corb_rirb_pa;
+            uint64 rirb_pa = corb_pa + 2048UL;
+            wr32 (REG_CORBLBASE, (uint32) (corb_pa & 0xFFFFFFFFUL));
+            wr32 (REG_CORBUBASE, (uint32) (corb_pa >> 32));
+            wr32 (REG_RIRBLBASE, (uint32) (rirb_pa & 0xFFFFFFFFUL));
+            wr32 (REG_RIRBUBASE, (uint32) (rirb_pa >> 32));
+
+            // Reset CORBRP (write 1 to bit 15, wait, write 0, wait)
+            wr16 (REG_CORBRP, 0x8000);
+            for (int i = 0; i < 100000; i++) {
+                if ((rd16 (REG_CORBRP) & 0x8000) != 0)
+                    break;
+                cpu_pause ();
+            }
+            wr16 (REG_CORBRP, 0x0000);
+            for (int i = 0; i < 100000; i++) {
+                if ((rd16 (REG_CORBRP) & 0x8000) == 0)
+                    break;
+                cpu_pause ();
+            }
+            wr16 (REG_CORBWP, 0);
+            corb_wp = 0;
+
+            // Reset RIRBWP (write 1 to bit 15)
+            wr16 (REG_RIRBWP, 0x8000);
+            rirb_rp = 0;
+            wr16 (REG_RINTCNT, 0x00FF);
+
+            // Enable CORB & RIRB DMA (no IRQ needed for init verbs)
+            wr8 (REG_CORBCTL, 0x02);
+            wr8 (REG_RIRBCTL, 0x02);
+            return true;
+        }
+
+        private static uint32 send_verb (int cad, int nid, uint32 verb_payload) {
+            uint32 cmd = (((uint32) cad & 0xFu) << 28)
+                       | (((uint32) nid & 0xFFu) << 20)
+                       | (verb_payload & 0xFFFFFu);
+            int next_wp = (corb_wp + 1) % corb_entries;
+            u64_wr32 (corb_va + (uint64) next_wp * 4UL, cmd);
+            corb_wp = next_wp;
+            wr16 (REG_CORBWP, (uint16) corb_wp);
+
+            for (int i = 0; i < POLL_ITERS; i++) {
+                int hw_wp = (int) (rd16 (REG_RIRBWP) & 0xFF);
+                while (rirb_rp != hw_wp) {
+                    rirb_rp = (rirb_rp + 1) % rirb_entries;
+                    uint64 entry_va = rirb_va + (uint64) rirb_rp * 8UL;
+                    uint32 resp_lo = u64_rd32 (entry_va);
+                    uint32 resp_hi = u64_rd32 (entry_va + 4UL);
+                    // Clear RIRBSTS (RW1C) so controller resets rirb_cnt and continues CORB
+                    wr8 (REG_RIRBSTS, 0x05);
+                    // Ignore unsolicited responses (bit 4 of resp_hi)
+                    if ((resp_hi & 0x10u) == 0)
+                        return resp_lo;
+                }
+                cpu_pause ();
+            }
+            return 0;
+        }
+
+        private static uint32 get_param (int cad, int nid, uint32 param_id) {
+            return send_verb (cad, nid, VERB_GET_PARAM | (param_id & 0xFFu));
+        }
+
+        private static void unmute_output_amp (int cad, int nid) {
+            uint32 cap = get_param (cad, nid, PARAM_OUT_AMP_CAP);
+            uint32 num_steps = (cap >> 8) & 0x7Fu;
+            // Choose ~75% gain (or 0 if fixed/no steps)
+            uint32 gain = (num_steps > 0) ? ((num_steps * 3u) / 4u) : 0u;
+            // Set Output Amp (bit 15=1), Left+Right (bits 13:12=11), unmute (bit 7=0)
+            send_verb (cad, nid, VERB_SET_AMP_GAIN | 0xB000u | (gain & 0x7Fu));
+        }
+
+        private static int get_conn_entry (int cad, int nid, int index) {
+            uint32 clen = get_param (cad, nid, PARAM_CONN_LIST_LEN);
+            bool long_form = (clen & 0x80u) != 0;
+            int n = (int) (clen & 0x7Fu);
+            if (index < 0 || index >= n)
+                return -1;
+            if (long_form) {
+                uint32 r = send_verb (cad, nid, VERB_GET_CONN_LIST | (uint32) (index & ~1));
+                int shift = (index & 1) * 16;
+                return (int) ((r >> shift) & 0x7FFFu);
+            }
+            uint32 r = send_verb (cad, nid, VERB_GET_CONN_LIST | (uint32) (index & ~3));
+            int shift = (index & 3) * 8;
+            return (int) ((r >> shift) & 0x7Fu);
+        }
+
+        private static int find_dac_for_widget (int cad, int nid, int w_start, int w_end, int depth) {
+            if (depth > 4 || nid < w_start || nid >= w_end)
+                return -1;
+            uint32 wcap = get_param (cad, nid, PARAM_WIDGET_CAP);
+            uint32 wtype = (wcap >> 20) & 0xFu;
+            if (wtype == 0x0u) // Audio Output (DAC)
+                return nid;
+            if (wtype == 0x2u || wtype == 0x3u || wtype == 0x4u) { // Mixer, Selector, or Pin
+                int nconn = (int) (get_param (cad, nid, PARAM_CONN_LIST_LEN) & 0x7Fu);
+                for (int i = 0; i < nconn; i++) {
+                    int src = get_conn_entry (cad, nid, i);
+                    if (src < 0)
+                        continue;
+                    int found = find_dac_for_widget (cad, src, w_start, w_end, depth + 1);
+                    if (found >= 0) {
+                        // Power up and route intermediate widget
+                        send_verb (cad, src, VERB_SET_POWER_STATE | 0u);
+                        if ((wcap & 0x100u) != 0) // Connection list present -> select index i
+                            send_verb (cad, nid, VERB_SET_CONN_SELECT | (uint32) (i & 0xFF));
+                        unmute_output_amp (cad, nid);
+                        return found;
+                    }
+                }
+            }
+            return -1;
+        }
+
+        private static bool configure_codec (int cad) {
+            codec_vendor = get_param (cad, 0, PARAM_VENDOR_ID);
+            uint32 root_nodes = get_param (cad, 0, PARAM_NODE_COUNT);
+            int fg_start = (int) ((root_nodes >> 16) & 0xFFu);
+            int fg_count = (int) (root_nodes & 0xFFu);
+
+            int afg_nid = -1;
+            for (int fg = fg_start; fg < fg_start + fg_count; fg++) {
+                uint32 ftype = get_param (cad, fg, PARAM_FN_GROUP_TYPE) & 0xFFu;
+                if (ftype == 0x01u) { // Audio Function Group
+                    afg_nid = fg;
+                    break;
+                }
+            }
+            if (afg_nid < 0)
+                return false;
+
+            // Power up AFG (D0)
+            send_verb (cad, afg_nid, VERB_SET_POWER_STATE | 0u);
+            for (int i = 0; i < 50000; i++)
+                cpu_pause ();
+
+            uint32 w_nodes = get_param (cad, afg_nid, PARAM_NODE_COUNT);
+            int w_start = (int) ((w_nodes >> 16) & 0xFFu);
+            int w_count = (int) (w_nodes & 0xFFu);
+            int w_end = w_start + w_count;
+
+            int fallback_dac = -1;
+            int fallback_pin = -1;
+            int chosen_pin = -1;
+            int chosen_dac = -1;
+
+            for (int nid = w_start; nid < w_end; nid++) {
+                uint32 wcap = get_param (cad, nid, PARAM_WIDGET_CAP);
+                uint32 wtype = (wcap >> 20) & 0xFu;
+                if (wtype == 0x0u && fallback_dac < 0) {
+                    fallback_dac = nid;
+                } else if (wtype == 0x4u) { // Pin Complex
+                    uint32 pcap = get_param (cad, nid, PARAM_PIN_CAP);
+                    if ((pcap & 0x10u) == 0) // Output Capable bit 4
+                        continue;
+                    if (fallback_pin < 0)
+                        fallback_pin = nid;
+                    uint32 cfg = send_verb (cad, nid, VERB_GET_CONFIG_DEF);
+                    uint32 port_conn = (cfg >> 30) & 0x3u;
+                    uint32 def_dev = (cfg >> 20) & 0xFu;
+                    // Prefer connected Line Out (0), Speaker (1), or HP Out (2)
+                    if (port_conn != 1u && (def_dev == 0u || def_dev == 1u || def_dev == 2u)) {
+                        int dac = find_dac_for_widget (cad, nid, w_start, w_end, 0);
+                        if (dac >= 0) {
+                            chosen_pin = nid;
+                            chosen_dac = dac;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (chosen_pin < 0)
+                chosen_pin = fallback_pin;
+            if (chosen_dac < 0)
+                chosen_dac = fallback_dac;
+            if (chosen_dac < 0 || chosen_pin < 0)
+                return false;
+
+            active_codec = cad;
+            active_dac = chosen_dac;
+            active_pin = chosen_pin;
+
+            // Power up and configure Pin Complex
+            send_verb (cad, active_pin, VERB_SET_POWER_STATE | 0u);
+            uint32 pin_cfg = send_verb (cad, active_pin, VERB_GET_CONFIG_DEF);
+            uint32 pin_dev = (pin_cfg >> 20) & 0xFu;
+            uint32 pin_ctl = (pin_dev == 2u) ? 0xC0u : 0x40u; // Out Enable (+ HP Enable if HP)
+            send_verb (cad, active_pin, VERB_SET_PIN_CTL | pin_ctl);
+            send_verb (cad, active_pin, VERB_SET_EAPD_BTL | 0x02u);
+            unmute_output_amp (cad, active_pin);
+
+            // Power up and configure DAC for Stream 1, Channel 0, 48kHz 16-bit 2ch
+            send_verb (cad, active_dac, VERB_SET_POWER_STATE | 0u);
+            send_verb (cad, active_dac, VERB_SET_CHAN_STREAM | 0x10u);
+            send_verb (cad, active_dac, VERB_SET_CONV_FMT | (uint32) PCM_FMT_48K_16B_2CH);
+            unmute_output_amp (cad, active_dac);
+            return true;
+        }
+
+        private static bool setup_output_stream (int iss) {
+            sd_base = mmio_base + 0x80UL + (uint64) iss * 0x20UL;
+
+            // Reset output stream descriptor
+            sd_wr32 (SD_CTL, sd_rd32 (SD_CTL) & ~0x02u); // clear RUN
+            sd_wr32 (SD_CTL, sd_rd32 (SD_CTL) | 0x01u);  // set SRST
+            for (int i = 0; i < 100000; i++) {
+                if ((sd_rd32 (SD_CTL) & 0x01u) != 0)
+                    break;
+                cpu_pause ();
+            }
+            sd_wr32 (SD_CTL, sd_rd32 (SD_CTL) & ~0x01u); // clear SRST
+            for (int i = 0; i < 100000; i++) {
+                if ((sd_rd32 (SD_CTL) & 0x01u) == 0)
+                    break;
+                cpu_pause ();
+            }
+
+            bdl_pa = Pmm.alloc_frame ();
+            if (bdl_pa <= 0)
+                return false;
+            bdl_va = (uint64) bdl_pa;
+
+            pcm_pa = new int[BDL_ENTRIES];
+            pcm_va = new uint64[BDL_ENTRIES];
+            for (int i = 0; i < BDL_ENTRIES; i++) {
+                int frame = Pmm.alloc_frame ();
+                if (frame <= 0)
+                    return false;
+                pcm_pa[i] = frame;
+                uint64 va = (uint64) frame;
+                pcm_va[i] = va;
+                for (int w = 0; w < 1024; w++)
+                    u64_wr32 (va + (uint64) w * 4UL, 0u);
+
+                // Write 16-byte BDL entry: addr64, len32, ioc32
+                uint64 e_va = bdl_va + (uint64) i * 16UL;
+                uint64 paddr = (uint64) frame;
+                u64_wr32 (e_va + 0UL, (uint32) (paddr & 0xFFFFFFFFUL));
+                u64_wr32 (e_va + 4UL, (uint32) (paddr >> 32));
+                u64_wr32 (e_va + 8UL, (uint32) BDL_BUF_BYTES);
+                u64_wr32 (e_va + 12UL, 0u);
+            }
+
+            sd_wr32 (SD_CBL, (uint32) RING_BYTES);
+            sd_wr16 (SD_LVI, (uint16) (BDL_ENTRIES - 1));
+            sd_wr16 (SD_FMT, PCM_FMT_48K_16B_2CH);
+            sd_wr32 (SD_BDPL, (uint32) ((uint64) bdl_pa & 0xFFFFFFFFUL));
+            sd_wr32 (SD_BDPU, (uint32) ((uint64) bdl_pa >> 32));
+            write_pos = 0;
+            stream_running = false;
+            return true;
+        }
+
+        public static bool init () {
+            int idx = Pci.find_by_class (0x04, 0x03, -1);
+            if (idx < 0)
+                return false;
+
+            Pci.enable_bus_master (idx);
+            uint64 bar0 = Pci.read_bar64 (idx, 0);
+            if (bar0 == 0) {
+                print ("hda:fail=bar0\n");
+                return false;
+            }
+
+            mmio_base = Vmm.map_mmio_region (bar0, 0x4000);
+            if (mmio_base == 0) {
+                print ("hda:fail=mmio\n");
+                return false;
+            }
+
+            uint16 gcap = rd16 (REG_GCAP);
+            int iss = (int) ((gcap >> 8) & 0x0Fu);
+            int oss = (int) ((gcap >> 12) & 0x0Fu);
+            if (oss <= 0) {
+                print (@"hda:fail=gcap($(gcap))\n");
+                return false;
+            }
+
+            if (!reset_controller ()) {
+                print ("hda:fail=reset\n");
+                return false;
+            }
+            if (!setup_corb_rirb ()) {
+                print ("hda:fail=corb\n");
+                return false;
+            }
+
+            uint16 statests = rd16 (REG_STATESTS);
+            bool codec_ok = false;
+            for (int cad = 0; cad < 15; cad++) {
+                if ((statests & (1 << cad)) != 0) {
+                    if (configure_codec (cad)) {
+                        codec_ok = true;
+                        break;
+                    }
+                }
+            }
+            if (!codec_ok) {
+                print (@"hda:fail=codec(statests=$(statests))\n");
+                return false;
+            }
+
+            if (!setup_output_stream (iss)) {
+                print ("hda:fail=stream\n");
+                return false;
+            }
+
+            hda_present = true;
+            return true;
+        }
+
+        public static bool is_present () { return hda_present; }
+        public static int codec_id () { return active_codec; }
+        public static int dac_nid () { return active_dac; }
+        public static int pin_nid () { return active_pin; }
+        public static uint32 vendor_id () { return codec_vendor; }
+
+        public static int status () {
+            if (!hda_present)
+                return 0;
+            uint32 lpib = sd_rd32 (SD_LPIB);
+            return 1 | (stream_running ? 2 : 0) | (((int) (lpib & 0xFFFFu)) << 16);
+        }
+
+        public static void stop () {
+            if (!hda_present)
+                return;
+            sd_wr32 (SD_CTL, sd_rd32 (SD_CTL) & ~0x02u);
+            stream_running = false;
+            write_pos = 0;
+            if (pcm_va != null) {
+                for (int b = 0; b < BDL_ENTRIES; b++) {
+                    uint64 va = pcm_va[b];
+                    for (int w = 0; w < 1024; w++)
+                        u64_wr32 (va + (uint64) w * 4UL, 0u);
+                }
+            }
+        }
+
+        // Writes 48 kHz 16-bit LE stereo PCM bytes from user/kernel VA into the
+        // BDL cyclic ring. Returns bytes written (0 if ring is currently full).
+        public static int write_pcm (uint64 src_va, int bytes) {
+            if (!hda_present || bytes <= 0 || pcm_va == null)
+                return -1;
+
+            uint32 lpib = sd_rd32 (SD_LPIB) % (uint32) RING_BYTES;
+            uint32 used = (write_pos >= lpib)
+                ? (write_pos - lpib)
+                : ((uint32) RING_BYTES - lpib + write_pos);
+            // Keep 1 KiB guard ahead of hardware read pointer
+            int free_bytes = RING_BYTES - (int) used - 1024;
+            if (free_bytes <= 0)
+                return 0;
+
+            int to_write = (bytes < free_bytes) ? bytes : free_bytes;
+            to_write = to_write & ~3; // align to 4-byte stereo frame
+            if (to_write <= 0)
+                return 0;
+
+            int off = 0;
+            while (off < to_write) {
+                int buf_idx = (int) (write_pos / (uint32) BDL_BUF_BYTES);
+                int buf_off = (int) (write_pos % (uint32) BDL_BUF_BYTES);
+                int chunk = BDL_BUF_BYTES - buf_off;
+                if (chunk > to_write - off)
+                    chunk = to_write - off;
+                uint64 dst_va = pcm_va[buf_idx] + (uint64) buf_off;
+                for (int i = 0; i < chunk; i += 4)
+                    u64_wr32 (dst_va + (uint64) i, u64_rd32 (src_va + (uint64) off + (uint64) i));
+                write_pos = (write_pos + (uint32) chunk) % (uint32) RING_BYTES;
+                off += chunk;
+            }
+
+            if (!stream_running) {
+                // Stream 1 (bits 23:20 = 1), RUN (bit 1 = 1)
+                sd_wr32 (SD_CTL, (1u << 20) | 0x02u);
+                stream_running = true;
+            }
+            return to_write;
+        }
+    }
+}

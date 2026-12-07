@@ -147,7 +147,15 @@ namespace Gio {
                         raw_len = rem;
                     }
                     if (raw_len < raw_buf.length) {
-                        int n = base_stream.read (raw_buf[raw_len:raw_buf.length], cancellable);
+                        int n = 0;
+                        if (raw_len == 0) {
+                            n = base_stream.read (raw_buf, cancellable);
+                        } else {
+                            var tmp = new uint8[raw_buf.length - raw_len];
+                            n = base_stream.read (tmp, cancellable);
+                            if (n > 0)
+                                Memory.copy (Sys.byte_arr_addr (raw_buf) + raw_len, Sys.byte_arr_addr (tmp), (size_t) n);
+                        }
                         if (n <= 0)
                             eof = true;
                         else

@@ -1,0 +1,107 @@
+// GStreamer 1.0 MP3 decoder element (Gst.Mp3Dec) powered by dr_mp3.plan.
+using GLib;
+using Planet;
+
+namespace Gst {
+
+    /**
+     * Decodes MPEG Audio Layer III (MP3) streams into raw S16LE PCM buffers
+     * with negotiated Caps (sample rate + channels) for AudioConvert -> HdaAudioSink.
+     */
+    public class Mp3Dec : Element {
+        public Pad sink_pad;
+        public Pad src_pad;
+        private ByteArray mp3_acc = new ByteArray ();
+        private bool decoded = false;
+
+        public Mp3Dec (string name = "mp3dec") {
+            base (name);
+            sink_pad = new Pad ("sink", PadDirection.SINK, new Caps ("audio/mpeg"));
+            src_pad = new Pad ("src", PadDirection.SRC, new Caps ("audio/x-raw", "S16LE", 44100, 2, 16));
+            add_pad (sink_pad);
+            add_pad (src_pad);
+        }
+
+        public override FlowReturn chain (Pad pad, Buffer buf) {
+            if (buf.data.length > 0)
+                mp3_acc.append (buf.data);
+            return FlowReturn.OK;
+        }
+
+        private static int skip_id3v2 (in uint8[] data, int len) {
+            if (len >= 10 && data[0] == 'I' && data[1] == 'D' && data[2] == '3') {
+                int sz = ((int) (data[6] & 0x7F) << 21)
+                       | ((int) (data[7] & 0x7F) << 14)
+                       | ((int) (data[8] & 0x7F) << 7)
+                       | ((int) (data[9] & 0x7F));
+                int total = 10 + sz;
+                if ((data[5] & 0x10) != 0)
+                    total += 10; // ID3v2 footer
+                if (total <= len)
+                    return total;
+            }
+            return 0;
+        }
+
+        private FlowReturn decode_accumulated () {
+            if (decoded)
+                return FlowReturn.OK;
+            decoded = true;
+            if (mp3_acc.len <= 0)
+                return FlowReturn.OK;
+
+            var data = mp3_acc.data;
+            int total_len = mp3_acc.len;
+            int pos = skip_id3v2 (data, total_len);
+
+            var dec = new Mp3Decoder ();
+            var info = new Mp3FrameInfo ();
+
+            // Max 1152 samples * 2 channels * 2 bytes = 4608 bytes per MP3 frame
+            var pcm_frame = new uint8[4608];
+            bool caps_sent = false;
+
+            while (pos < total_len) {
+                int samples = dec.decode_frame (data, pos, total_len - pos, pcm_frame, info);
+                if (info.frame_bytes <= 0)
+                    break;
+                pos += info.frame_bytes;
+                if (samples <= 0)
+                    continue;
+
+                int ch = (info.channels > 0) ? info.channels : 2;
+                int rate = (info.sample_rate > 0) ? info.sample_rate : 44100;
+                if (!caps_sent) {
+                    src_pad.caps = new Caps ("audio/x-raw", "S16LE", rate, ch, 16);
+                    src_pad.push_event (Event.new_caps (src_pad.caps));
+                    caps_sent = true;
+                }
+
+                int nbytes = samples * ch * 2;
+                if (nbytes > 0 && nbytes <= pcm_frame.length) {
+                    var out_b = Buffer.new_wrapped_copy (pcm_frame, 0, nbytes);
+                    if (src_pad.push (out_b) != FlowReturn.OK)
+                        break;
+                }
+            }
+
+            mp3_acc = new ByteArray ();
+            return FlowReturn.OK;
+        }
+
+        public override bool handle_sink_event (Pad pad, Event ev) {
+            if (ev.event_type == EventType.EOS) {
+                decode_accumulated ();
+            }
+            return base.handle_sink_event (pad, ev);
+        }
+
+        public override StateChangeReturn change_state (State old_s, State new_s) {
+            if (new_s == State.NULL) {
+                mp3_acc = new ByteArray ();
+                decoded = false;
+            }
+            return StateChangeReturn.SUCCESS;
+        }
+    }
+}

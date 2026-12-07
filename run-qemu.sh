@@ -30,11 +30,12 @@ GPU_MODE="gl"
 USE_KVM="auto"
 SMP_CPUS="1"
 STORAGE_MODE="ide"
-USB_MODE="0"
+USB_MODE="1"
 NET_MODE="virtio"
 ADD_FILES=()
 RUN_CMD=""
 RUN_SECONDS=60
+AUDIO_MODE="0"
 for arg in "$@"; do
     case "$arg" in
         --build-only) BUILD_ONLY=1 ;;
@@ -51,6 +52,7 @@ for arg in "$@"; do
         --smp=*)      SMP_CPUS="${arg#--smp=}" ;;
         --storage=*)  STORAGE_MODE="${arg#--storage=}" ;;
         --usb)        USB_MODE="1" ;;
+        --audio)      AUDIO_MODE="1" ;;
         --net=*)      NET_MODE="${arg#--net=}" ;;
         # --add=FILE puts an extra file in the image (a port's binary and its
         # data files) and --run=CMD types that command at the shell prompt.
@@ -107,6 +109,7 @@ GDK_SRCS=("$ROOT/tools/c2plan_rt.plan" "$ROOT/stdlib/gdk/rgba.plan" "$ROOT/stdli
 GSK_SRCS=("$ROOT/stdlib/gsk/path.plan" "$ROOT/stdlib/gsk/types.plan" "$ROOT/stdlib/gsk/nodes.plan" "$ROOT/stdlib/gsk/renderer.plan")
 GTK_SRCS=("$ROOT/stdlib/gtk/style.plan" "$ROOT/stdlib/gtk/text.plan" "$ROOT/stdlib/gtk/widget.plan" "$ROOT/stdlib/gtk/widgets.plan" "$ROOT/stdlib/gtk/container.plan" "$ROOT/stdlib/gtk/scrolled.plan" "$ROOT/stdlib/gtk/listview.plan" "$ROOT/stdlib/gtk/image.plan" "$ROOT/stdlib/gtk/layout.plan" "$ROOT/stdlib/gtk/textview.plan" "$ROOT/stdlib/gtk/popup.plan" "$ROOT/stdlib/gtk/window.plan")
 SOUP_SRCS=("$ROOT/stdlib/soup/status.plan" "$ROOT/stdlib/soup/headers.plan" "$ROOT/stdlib/soup/http1.plan" "$ROOT/stdlib/soup/h2.plan" "$ROOT/stdlib/soup/session.plan")
+GST_SRCS=("$ROOT/stdlib/gst/core.plan" "$ROOT/stdlib/gst/audio.plan" "$ROOT/stdlib/gst/dr_mp3.plan" "$ROOT/stdlib/gst/mp3dec.plan")
 PJS_SRCS=("$ROOT/ports/pjs/value.plan" "$ROOT/ports/pjs/atom.plan" "$ROOT/ports/pjs/object.plan" "$ROOT/ports/pjs/lexer.plan" "$ROOT/ports/pjs/bytecode.plan" "$ROOT/ports/pjs/vm.plan" "$ROOT/ports/pjs/compiler.plan" "$ROOT/ports/pjs/builtins.plan" "$ROOT/ports/pjs/node_ext.plan" "$ROOT/ports/pjs/engine.plan")
 PWEB_SRCS=("$ROOT/ports/pweb/dom.plan" "$ROOT/ports/pweb/css.plan" "$ROOT/ports/pweb/layout.plan" "$ROOT/ports/pweb/paint.plan" "$ROOT/ports/pweb/web_view.plan")
 COMPOSITOR_SRCS=("$ROOT/user/compositor/apps.plan" "$ROOT/user/compositor/win.plan" "$ROOT/user/compositor/wm.plan" "$ROOT/user/compositor/main.plan")
@@ -204,6 +207,7 @@ run_job "$PLANC" $OPT -D KERNEL --strict-ownership --freestanding \
     "$ROOT/kernel/rtc.plan" \
     "$ROOT/kernel/mouse.plan" \
     "$ROOT/kernel/xhci.plan" \
+    "$ROOT/kernel/hda.plan" \
     "$ROOT/kernel/blockdev.plan" \
     "$ROOT/kernel/ata.plan" \
     "$ROOT/kernel/nvme.plan" \
@@ -248,6 +252,8 @@ wait_wave
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio --import-lib=cairo --import-lib=gdk --import-lib=gsk --import-lib=pango --import-lib=spirv --import-lib=venus --format=dlib --image-base="$BASE_gtk" "${GTK_SRCS[@]}" -o "$LIBDIR/gtk/gtk.dlib"
 mkdir -p "$LIBDIR/soup"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio --format=dlib --image-base="$BASE_soup" "${SOUP_SRCS[@]}" -o "$LIBDIR/soup/soup.dlib"
+mkdir -p "$LIBDIR/gst"
+run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio --format=dlib --image-base="$BASE_gst" "${GST_SRCS[@]}" -o "$LIBDIR/gst/gst.dlib"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=spirv --import-lib=venus --import-lib=cairo --import-lib=gdk --import-lib=gsk "$ROOT/user/vk_demo.vala" -o "$OUT/vk_demo.elf"
 wait_wave
 
@@ -317,6 +323,7 @@ python3 "$ROOT/tools/mkdisk.py" "$OUT/disk.img" \
     --lib "$LIBDIR/gmodule/gmodule.dlib" --lib "$LIBDIR/gmodule/gmodule.hlib" \
     --lib "$LIBDIR/unsafe/unsafe.dlib" --lib "$LIBDIR/unsafe/unsafe.hlib" \
     --lib "$LIBDIR/soup/soup.dlib" --lib "$LIBDIR/soup/soup.hlib" \
+    --lib "$LIBDIR/gst/gst.dlib" --lib "$LIBDIR/gst/gst.hlib" \
     --lib "$LIBDIR/pjs/pjs.dlib" --lib "$LIBDIR/pjs/pjs.hlib" \
     --lib "$LIBDIR/pweb/pweb.dlib" --lib "$LIBDIR/pweb/pweb.hlib" \
     --add "quad_tex.spv=$OUT/quad_tex.spv" \
@@ -438,6 +445,16 @@ if [ "$USB_MODE" = "1" ]; then
     USB_ARGS=(-device "qemu-xhci,id=xhci" -device "usb-kbd,bus=xhci.0" -device "usb-mouse,bus=xhci.0")
 fi
 
+AUDIO_ARGS=()
+if [ "$AUDIO_MODE" = "1" ]; then
+    if [ "$DISPLAY_MODE" = "none" ]; then
+        AUDIO_BACKEND="none"
+    else
+        AUDIO_BACKEND="pa"
+    fi
+    AUDIO_ARGS=(-audiodev "${AUDIO_BACKEND},id=snd0" -device "ich9-intel-hda" -device "hda-duplex,audiodev=snd0")
+fi
+
 case "$NET_MODE" in
     virtio) NET_DEV="virtio-net-pci,netdev=net0" ;;
     e1000)  NET_DEV="e1000,netdev=net0" ;;
@@ -457,6 +474,7 @@ if [ -n "$RUN_CMD" ]; then
     -kernel "$OUT/planet-kernel" \
     "${STORAGE_ARGS[@]}" \
     "${USB_ARGS[@]}" \
+    "${AUDIO_ARGS[@]}" \
     -netdev user,id=net0 \
     -device "$NET_DEV" \
     "${GPU_ARGS[@]}" \
@@ -473,6 +491,7 @@ exec qemu-system-x86_64 \
     -kernel "$OUT/planet-kernel" \
     "${STORAGE_ARGS[@]}" \
     "${USB_ARGS[@]}" \
+    "${AUDIO_ARGS[@]}" \
     -netdev user,id=net0 \
     -device "$NET_DEV" \
     "${GPU_ARGS[@]}" \

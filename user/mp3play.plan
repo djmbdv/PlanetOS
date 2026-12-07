@@ -1,0 +1,39 @@
+// MP3 audio player for PlanetOS powered by Gst (dr_mp3 + AudioConvert + Intel HDA).
+using GLib;
+using Gst;
+using Planet;
+
+int main (string[] args) {
+    if (args.length < 2) {
+        print ("Usage: mp3play.elf <file.mp3>\n");
+        return 1;
+    }
+
+    string path = args[1];
+    string[]? gst_args = null;
+    Gst.init (ref gst_args);
+
+    string desc = @"filesrc location=$path ! mp3dec ! audioconvert ! volume volume=0.8 ! autoaudiosink";
+    var pipe = Parse.launch (desc);
+    if (pipe == null) {
+        print ("mp3play: failed to create GStreamer pipeline\n");
+        return 1;
+    }
+
+    var p = (!) pipe;
+    var bus = p.get_bus ();
+    print (@"mp3play: playing $path\n");
+    p.set_state (State.PLAYING);
+
+    var msg = bus.timed_pop (-1, MessageType.EOS | MessageType.ERROR);
+    int rc = 0;
+    if (msg != null && ((!) msg).message_type == MessageType.ERROR) {
+        string err_str = ((!) msg).parse_error ();
+        print (@"mp3play: error: $err_str\n");
+        rc = 1;
+    } else {
+        print ("mp3play: done\n");
+    }
+    p.set_state (State.NULL);
+    return rc;
+}

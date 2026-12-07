@@ -191,6 +191,11 @@ int main () {
         Klog.info (Klog.CAT_GPU, "no virtio-gpu device, using VGA");
     }
 
+    bool hda_ok = Hda.init ();
+    if (hda_ok && Hda.is_present ()) {
+        print (@"hda:present=1 codec=$(Hda.codec_id ()) dac=$(Hda.dac_nid ()) pin=$(Hda.pin_nid ())\n");
+    }
+
     bool xmounted = Xfs.mount ();
     if (!xmounted) {
         var mdev = MemBlockDev.boot_module ();

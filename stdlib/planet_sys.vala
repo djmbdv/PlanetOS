@@ -581,6 +581,20 @@ namespace Planet {
             return kind;
         }
 
+        public static int audio_write (uint8[] pcm, int bytes) {
+            if (bytes <= 0 || bytes > pcm.length)
+                return -1;
+            return __sys4 (79, __arr_data (pcm), bytes, 0, 0);
+        }
+
+        public static int audio_info () {
+            return __sys4 (80, 0, 0, 0, 0);
+        }
+
+        public static int audio_stop () {
+            return __sys4 (81, 0, 0, 0, 0);
+        }
+
         public static int protect_user_ro (int vaddr, int size) {
             if (vaddr < USER_MIN_ADDR || size <= 0 || size > 0x800000 || vaddr + size > USER_MAX_ADDR)
                 return -1;

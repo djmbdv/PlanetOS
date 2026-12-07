@@ -1,0 +1,593 @@
+// GStreamer 1.0 audio elements & Intel HDA sink in Plan for PlanetOS:
+//   AudioTestSrc, FileSrc, AppSrc, WavParse, AudioConvert, Volume,
+//   HdaAudioSink (autoaudiosink / hdaaudiosink), AppSink, FakeSink.
+using GLib;
+using Gio;
+using Planet;
+
+namespace Gst {
+
+    // 64-entry quarter/full-wave 16-bit sine LUT in .rodata (0..2*PI).
+    private const int[] SINE_LUT_64 = {
+            0,  3212,  6393,  9512, 12539, 15446, 18204, 20787,
+        23170, 25329, 27245, 28898, 30273, 31356, 32137, 32609,
+        32767, 32609, 32137, 31356, 30273, 28898, 27245, 25329,
+        23170, 20787, 18204, 15446, 12539,  9512,  6393,  3212,
+            0, -3212, -6393, -9512,-12539,-15446,-18204,-20787,
+       -23170,-25329,-27245,-28898,-30273,-31356,-32137,-32609,
+       -32767,-32609,-32137,-31356,-30273,-28898,-27245,-25329,
+       -23170,-20787,-18204,-15446,-12539, -9512, -6393, -3212
+    };
+
+    private static bool _builtins_registered = false;
+
+    internal static void _register_builtins () {
+        if (_builtins_registered)
+            return;
+        _builtins_registered = true;
+        ElementFactory.register ("audiotestsrc", (n) => { return new AudioTestSrc (n ?? "audiotestsrc"); });
+        ElementFactory.register ("filesrc", (n) => { return new FileSrc (n ?? "filesrc"); });
+        ElementFactory.register ("appsrc", (n) => { return new AppSrc (n ?? "appsrc"); });
+        ElementFactory.register ("wavparse", (n) => { return new WavParse (n ?? "wavparse"); });
+        ElementFactory.register ("mp3dec", (n) => { return new Mp3Dec (n ?? "mp3dec"); });
+        ElementFactory.register ("mpg123audiodec", (n) => { return new Mp3Dec (n ?? "mpg123audiodec"); });
+        ElementFactory.register ("audioconvert", (n) => { return new AudioConvert (n ?? "audioconvert"); });
+        ElementFactory.register ("volume", (n) => { return new Volume (n ?? "volume"); });
+        ElementFactory.register ("autoaudiosink", (n) => { return new HdaAudioSink (n ?? "autoaudiosink"); });
+        ElementFactory.register ("hdaaudiosink", (n) => { return new HdaAudioSink (n ?? "hdaaudiosink"); });
+        ElementFactory.register ("appsink", (n) => { return new AppSink (n ?? "appsink"); });
+        ElementFactory.register ("fakesink", (n) => { return new FakeSink (n ?? "fakesink"); });
+    }
+
+    /**
+     * Generates 48 kHz 16-bit LE stereo PCM test waveforms (sine, square, silence).
+     */
+    public class AudioTestSrc : Element {
+        public Pad src_pad;
+        public int freq = 440;
+        public int wave = 0; // 0 = sine, 1 = square, 2 = silence
+        public double amp = 0.25;
+        public int num_buffers = 8;
+        public int samples_per_buffer = 1024;
+        private uint32 phase = 0;
+        private bool running = false;
+        private GLib.Thread? worker = null;
+
+        public AudioTestSrc (string name = "audiotestsrc") {
+            base (name);
+            src_pad = new Pad ("src", PadDirection.SRC, new Caps ("audio/x-raw", "S16LE", 48000, 2, 16));
+            add_pad (src_pad);
+        }
+
+        public override bool set_property (in string prop, in string val) {
+            if (prop == "freq") {
+                int f = int.parse (val);
+                if (f > 0) freq = f;
+                return true;
+            }
+            if (prop == "num-buffers") {
+                num_buffers = int.parse (val);
+                return true;
+            }
+            if (prop == "wave") {
+                if (val == "sine" || val == "0") wave = 0;
+                else if (val == "square" || val == "1") wave = 1;
+                else if (val == "silence" || val == "4") wave = 2;
+                return true;
+            }
+            if (prop == "volume") {
+                double v = double.parse (val);
+                if (v >= 0.0 && v <= 1.0) amp = v;
+                return true;
+            }
+            return false;
+        }
+
+        public Buffer next_buffer () {
+            int nframes = samples_per_buffer;
+            var buf = new Buffer.allocate (nframes * 4);
+            var d = buf.data;
+            uint32 step = (uint32) (((uint64) freq * 65536UL * 64UL) / 48000UL);
+            int gain_q12 = (int) (amp * 4096.0);
+            for (int i = 0; i < nframes; i++) {
+                int s = 0;
+                if (wave == 0) {
+                    int idx = (int) ((phase >> 16) & 63u);
+                    s = (SINE_LUT_64[idx] * gain_q12) >> 12;
+                } else if (wave == 1) {
+                    int idx = (int) ((phase >> 16) & 63u);
+                    s = ((idx < 32) ? 32767 : -32767) * gain_q12 >> 12;
+                }
+                if (s > 32767) s = 32767;
+                if (s < -32768) s = -32768;
+                uint8 lo = (uint8) (s & 0xFF);
+                uint8 hi = (uint8) ((s >> 8) & 0xFF);
+                int off = i * 4;
+                d[off + 0] = lo; d[off + 1] = hi;
+                d[off + 2] = lo; d[off + 3] = hi;
+                phase += step;
+            }
+            return buf;
+        }
+
+        private void push_loop () {
+            src_pad.push_event (Event.new_caps (src_pad.caps));
+            int sent = 0;
+            while (running && (num_buffers < 0 || sent < num_buffers)) {
+                var b = next_buffer ();
+                if (src_pad.push (b) != FlowReturn.OK)
+                    break;
+                sent++;
+            }
+            src_pad.push_event (Event.new_eos ());
+            running = false;
+        }
+
+        public override StateChangeReturn change_state (State old_s, State new_s) {
+            if (new_s == State.PLAYING && old_s != State.PLAYING) {
+                running = true;
+                AudioTestSrc self_keep = this;
+                worker = new GLib.Thread ("gst-audiotestsrc", () => {
+                    self_keep.push_loop ();
+                    return null;
+                });
+            } else if ((int) new_s < (int) State.PLAYING && running) {
+                running = false;
+                if (worker != null) {
+                    ((!) worker).join ();
+                    worker = null;
+                }
+            }
+            return StateChangeReturn.SUCCESS;
+        }
+    }
+
+    /**
+     * Reads raw bytes from a file (`location=...`) and pushes buffers downstream.
+     */
+    public class FileSrc : Element {
+        public Pad src_pad;
+        public string location = "";
+        private bool running = false;
+        private GLib.Thread? worker = null;
+
+        public FileSrc (string name = "filesrc") {
+            base (name);
+            src_pad = new Pad ("src", PadDirection.SRC, Caps.new_any ());
+            add_pad (src_pad);
+        }
+
+        public override bool set_property (in string prop, in string val) {
+            if (prop == "location") {
+                location = val;
+                return true;
+            }
+            return false;
+        }
+
+        private void push_loop () {
+            if (location.length == 0) {
+                post_message (Message.new_error (this, "FileSrc: no location set"));
+                running = false;
+                return;
+            }
+            int fd = Sys.open (location);
+            if (fd < 0) {
+                post_message (Message.new_error (this, @"FileSrc: cannot open $location"));
+                running = false;
+                return;
+            }
+            var chunk = new uint8[4096];
+            while (running) {
+                int n = Sys.read (fd, chunk, 4096);
+                if (n <= 0)
+                    break;
+                var b = Buffer.new_wrapped_copy (chunk, 0, n);
+                if (src_pad.push (b) != FlowReturn.OK)
+                    break;
+            }
+            Sys.close (fd);
+            src_pad.push_event (Event.new_eos ());
+            running = false;
+        }
+
+        public override StateChangeReturn change_state (State old_s, State new_s) {
+            if (new_s == State.PLAYING && old_s != State.PLAYING) {
+                running = true;
+                FileSrc self_keep = this;
+                worker = new GLib.Thread ("gst-filesrc", () => {
+                    self_keep.push_loop ();
+                    return null;
+                });
+            } else if ((int) new_s < (int) State.PLAYING && running) {
+                running = false;
+                if (worker != null) {
+                    ((!) worker).join ();
+                    worker = null;
+                }
+            }
+            return StateChangeReturn.SUCCESS;
+        }
+    }
+
+    /**
+     * Application-driven push source.
+     */
+    public class AppSrc : Element {
+        public Pad src_pad;
+
+        public AppSrc (string name = "appsrc") {
+            base (name);
+            src_pad = new Pad ("src", PadDirection.SRC, Caps.new_any ());
+            add_pad (src_pad);
+        }
+
+        public FlowReturn push_buffer (Buffer buf) {
+            return src_pad.push (buf);
+        }
+
+        public bool end_of_stream () {
+            return src_pad.push_event (Event.new_eos ());
+        }
+    }
+
+    /**
+     * Parses RIFF/WAVE headers and emits raw PCM buffers with negotiated Caps.
+     */
+    public class WavParse : Element {
+        public Pad sink_pad;
+        public Pad src_pad;
+        private ByteArray hdr_acc = new ByteArray ();
+        private bool header_parsed = false;
+        private int data_remaining = -1;
+
+        public WavParse (string name = "wavparse") {
+            base (name);
+            sink_pad = new Pad ("sink", PadDirection.SINK, Caps.new_any ());
+            src_pad = new Pad ("src", PadDirection.SRC, new Caps ("audio/x-raw"));
+            add_pad (sink_pad);
+            add_pad (src_pad);
+        }
+
+        [NoAlloc]
+        [AlwaysInline]
+        private static uint16 le16 (in uint8[] b, int o) {
+            return (uint16) b[o] | ((uint16) b[o + 1] << 8);
+        }
+
+        [NoAlloc]
+        [AlwaysInline]
+        private static uint32 le32 (in uint8[] b, int o) {
+            return (uint32) b[o]
+                 | ((uint32) b[o + 1] << 8)
+                 | ((uint32) b[o + 2] << 16)
+                 | ((uint32) b[o + 3] << 24);
+        }
+
+        public override FlowReturn chain (Pad pad, Buffer buf) {
+            if (header_parsed) {
+                if (data_remaining == 0)
+                    return FlowReturn.EOS;
+                int take = buf.data.length;
+                if (data_remaining > 0 && take > data_remaining)
+                    take = data_remaining;
+                if (data_remaining > 0)
+                    data_remaining -= take;
+                var out_b = (take == buf.data.length) ? buf : Buffer.new_wrapped_copy (buf.data, 0, take);
+                return src_pad.push (out_b);
+            }
+
+            hdr_acc.append (buf.data);
+            var h = hdr_acc.data;
+            if (hdr_acc.len < 44)
+                return FlowReturn.OK;
+            if (h[0] != 'R' || h[1] != 'I' || h[2] != 'F' || h[3] != 'F'
+                || h[8] != 'W' || h[9] != 'A' || h[10] != 'V' || h[11] != 'E') {
+                post_message (Message.new_error (this, "WavParse: invalid RIFF/WAVE header"));
+                return FlowReturn.ERROR;
+            }
+
+            int pos = 12;
+            int ch = 2;
+            int rate = 48000;
+            int bits = 16;
+            bool got_fmt = false;
+            int data_off = -1;
+            int data_sz = 0;
+
+            while (pos + 8 <= hdr_acc.len) {
+                uint32 cid = le32 (h, pos);
+                int csz = (int) le32 (h, pos + 4);
+                pos += 8;
+                if (cid == 0x20746d66u && csz >= 16 && pos + csz <= hdr_acc.len) { // "fmt "
+                    ch = (int) le16 (h, pos + 2);
+                    rate = (int) le32 (h, pos + 4);
+                    bits = (int) le16 (h, pos + 14);
+                    got_fmt = true;
+                } else if (cid == 0x61746164u) { // "data"
+                    data_off = pos;
+                    data_sz = csz;
+                    break;
+                }
+                if (csz < 0 || pos + csz > hdr_acc.len)
+                    return FlowReturn.OK; // wait for more bytes
+                pos += csz + (csz & 1);
+            }
+
+            if (!got_fmt || data_off < 0)
+                return FlowReturn.OK;
+
+            header_parsed = true;
+            data_remaining = data_sz;
+            string fmt_str = (bits == 8) ? "U8" : "S16LE";
+            src_pad.caps = new Caps ("audio/x-raw", fmt_str, rate, ch, bits);
+            src_pad.push_event (Event.new_caps (src_pad.caps));
+
+            int avail = hdr_acc.len - data_off;
+            if (avail > 0) {
+                int take = (data_remaining > 0 && avail > data_remaining) ? data_remaining : avail;
+                if (data_remaining > 0)
+                    data_remaining -= take;
+                return src_pad.push (Buffer.new_wrapped_copy (h, data_off, take));
+            }
+            return FlowReturn.OK;
+        }
+    }
+
+    /**
+     * Converts U8/S16LE, mono/stereo, and sample rates to 48 kHz S16LE stereo.
+     */
+    public class AudioConvert : Element {
+        public Pad sink_pad;
+        public Pad src_pad;
+        private Caps in_caps = new Caps ("audio/x-raw", "S16LE", 48000, 2, 16);
+
+        public AudioConvert (string name = "audioconvert") {
+            base (name);
+            sink_pad = new Pad ("sink", PadDirection.SINK, new Caps ("audio/x-raw"));
+            src_pad = new Pad ("src", PadDirection.SRC, new Caps ("audio/x-raw", "S16LE", 48000, 2, 16));
+            add_pad (sink_pad);
+            add_pad (src_pad);
+        }
+
+        public override bool handle_sink_event (Pad pad, Event ev) {
+            if (ev.event_type == EventType.CAPS && ev.caps != null) {
+                in_caps = (!) ev.caps;
+                return src_pad.push_event (Event.new_caps (src_pad.caps));
+            }
+            return base.handle_sink_event (pad, ev);
+        }
+
+        public override FlowReturn chain (Pad pad, Buffer buf) {
+            if (in_caps.format == "S16LE" && in_caps.channels == 2 && in_caps.rate == 48000)
+                return src_pad.push (buf);
+
+            int bps = (in_caps.depth == 8) ? 1 : 2;
+            int ch = (in_caps.channels <= 0) ? 1 : in_caps.channels;
+            int in_rate = (in_caps.rate <= 0) ? 48000 : in_caps.rate;
+            int frame_bytes = bps * ch;
+            int in_frames = buf.data.length / frame_bytes;
+            if (in_frames <= 0)
+                return FlowReturn.OK;
+
+            int out_frames = (int) (((int64) in_frames * 48000L) / (int64) in_rate);
+            if (out_frames <= 0)
+                return FlowReturn.OK;
+
+            var out_b = new Buffer.allocate (out_frames * 4);
+            var src = buf.data;
+            var dst = out_b.data;
+
+            for (int of = 0; of < out_frames; of++) {
+                int inf = (int) (((int64) of * (int64) in_rate) / 48000L);
+                if (inf >= in_frames) inf = in_frames - 1;
+                int base_off = inf * frame_bytes;
+                int16 l = 0;
+                int16 r = 0;
+                if (bps == 1) {
+                    l = (int16) (((int) src[base_off] - 128) << 8);
+                    r = (ch >= 2) ? (int16) (((int) src[base_off + 1] - 128) << 8) : l;
+                } else {
+                    l = (int16) ((uint16) src[base_off] | ((uint16) src[base_off + 1] << 8));
+                    r = (ch >= 2)
+                        ? (int16) ((uint16) src[base_off + 2] | ((uint16) src[base_off + 3] << 8))
+                        : l;
+                }
+                int doff = of * 4;
+                dst[doff + 0] = (uint8) (l & 0xFF);
+                dst[doff + 1] = (uint8) ((l >> 8) & 0xFF);
+                dst[doff + 2] = (uint8) (r & 0xFF);
+                dst[doff + 3] = (uint8) ((r >> 8) & 0xFF);
+            }
+            return src_pad.push (out_b);
+        }
+    }
+
+    /**
+     * Scales 16-bit signed LE PCM samples by `volume` (0.0 .. 2.0) or `mute`.
+     */
+    public class Volume : Element {
+        public Pad sink_pad;
+        public Pad src_pad;
+        public double volume = 1.0;
+        public bool mute = false;
+
+        public Volume (string name = "volume") {
+            base (name);
+            sink_pad = new Pad ("sink", PadDirection.SINK, new Caps ("audio/x-raw", "S16LE", 48000, 2, 16));
+            src_pad = new Pad ("src", PadDirection.SRC, new Caps ("audio/x-raw", "S16LE", 48000, 2, 16));
+            add_pad (sink_pad);
+            add_pad (src_pad);
+        }
+
+        public override bool set_property (in string prop, in string val) {
+            if (prop == "volume") {
+                double v = double.parse (val);
+                if (v >= 0.0 && v <= 4.0) volume = v;
+                return true;
+            }
+            if (prop == "mute") {
+                mute = (val == "true" || val == "1");
+                return true;
+            }
+            return false;
+        }
+
+        public override FlowReturn chain (Pad pad, Buffer buf) {
+            if (!mute && volume > 0.999 && volume < 1.001)
+                return src_pad.push (buf);
+
+            int n = buf.data.length & ~1;
+            var out_b = new Buffer.allocate (n);
+            var src = buf.data;
+            var dst = out_b.data;
+            int gain_q12 = mute ? 0 : (int) (volume * 4096.0);
+            for (int i = 0; i < n; i += 2) {
+                int16 s = (int16) ((uint16) src[i] | ((uint16) src[i + 1] << 8));
+                int scaled = ((int) s * gain_q12) >> 12;
+                if (scaled > 32767) scaled = 32767;
+                if (scaled < -32768) scaled = -32768;
+                dst[i] = (uint8) (scaled & 0xFF);
+                dst[i + 1] = (uint8) ((scaled >> 8) & 0xFF);
+            }
+            return src_pad.push (out_b);
+        }
+    }
+
+    /**
+     * Intel HDA audio sink (48 kHz, 16-bit signed LE stereo) via Sys.audio_write.
+     */
+    public class HdaAudioSink : Element {
+        public Pad sink_pad;
+        public int bytes_written = 0;
+
+        public HdaAudioSink (string name = "autoaudiosink") {
+            base (name);
+            sink_pad = new Pad ("sink", PadDirection.SINK, new Caps ("audio/x-raw", "S16LE", 48000, 2, 16));
+            add_pad (sink_pad);
+        }
+
+        public override bool handle_sink_event (Pad pad, Event ev) {
+            if (ev.event_type == EventType.EOS) {
+                if ((Sys.audio_info () & 1) != 0) {
+                    // Drain buffered audio (~85 ms) then stop the HDA DMA ring
+                    Sys.sleep_ms (90);
+                    Sys.audio_stop ();
+                }
+            }
+            return base.handle_sink_event (pad, ev);
+        }
+
+        public override StateChangeReturn change_state (State old_s, State new_s) {
+            if (old_s == State.PLAYING && (int) new_s < (int) State.PLAYING) {
+                Sys.audio_stop ();
+            }
+            return StateChangeReturn.SUCCESS;
+        }
+
+        public override FlowReturn chain (Pad pad, Buffer buf) {
+            if ((Sys.audio_info () & 1) == 0)
+                return FlowReturn.ERROR;
+            int len = buf.data.length & ~3;
+            int off = 0;
+            while (off < len) {
+                int w = 0;
+                if (off == 0) {
+                    w = Sys.audio_write (buf.data, len);
+                } else {
+                    int rem = len - off;
+                    var tail = new uint8[rem];
+                    Memory.copy (Sys.byte_arr_addr (tail), Sys.byte_arr_addr (buf.data) + off, (size_t) rem);
+                    w = Sys.audio_write (tail, rem);
+                }
+                if (w < 0)
+                    return FlowReturn.ERROR;
+                if (w == 0) {
+                    Sys.sleep_ms (5);
+                    continue;
+                }
+                bytes_written += w;
+                off += w;
+            }
+            return FlowReturn.OK;
+        }
+    }
+
+    /**
+     * Sink that buffers received samples for inspection in userland.
+     */
+    public class AppSink : Element {
+        public Pad sink_pad;
+        private GenericArray<Buffer> samples = new GenericArray<Buffer> ();
+        private int lock_word = 0;
+        public bool eos = false;
+
+        public AppSink (string name = "appsink") {
+            base (name);
+            sink_pad = new Pad ("sink", PadDirection.SINK, Caps.new_any ());
+            add_pad (sink_pad);
+        }
+
+        private void lock_sink () {
+            while (!AtomicInt.compare_and_exchange (ref lock_word, 0, 1))
+                Sys.yield_cpu ();
+        }
+
+        private void unlock_sink () {
+            AtomicInt.set (ref lock_word, 0);
+        }
+
+        public override FlowReturn chain (Pad pad, Buffer buf) {
+            lock_sink ();
+            samples.add (buf);
+            unlock_sink ();
+            return FlowReturn.OK;
+        }
+
+        public override bool handle_sink_event (Pad pad, Event ev) {
+            if (ev.event_type == EventType.EOS)
+                eos = true;
+            return base.handle_sink_event (pad, ev);
+        }
+
+        public Buffer? pull_sample () {
+            lock_sink ();
+            if (samples.length == 0) {
+                unlock_sink ();
+                return null;
+            }
+            var b = samples[0];
+            samples.remove_index (0);
+            unlock_sink ();
+            return b;
+        }
+
+        public int sample_count () {
+            lock_sink ();
+            int n = samples.length;
+            unlock_sink ();
+            return n;
+        }
+    }
+
+    /**
+     * Discard sink that counts received buffers.
+     */
+    public class FakeSink : Element {
+        public Pad sink_pad;
+        public int buffer_count = 0;
+        public int total_bytes = 0;
+
+        public FakeSink (string name = "fakesink") {
+            base (name);
+            sink_pad = new Pad ("sink", PadDirection.SINK, Caps.new_any ());
+            add_pad (sink_pad);
+        }
+
+        public override FlowReturn chain (Pad pad, Buffer buf) {
+            buffer_count++;
+            total_bytes += buf.data.length;
+            return FlowReturn.OK;
+        }
+    }
+}

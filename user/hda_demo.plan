@@ -1,0 +1,38 @@
+// Intel HDA userland playback smoke test (48 kHz, 16-bit LE stereo).
+using Planet;
+
+int main () {
+    int info0 = Sys.audio_info ();
+    if ((info0 & 1) == 0) {
+        print ("hda_demo:present=0\n");
+        return 1;
+    }
+
+    // 4096 bytes = 1024 stereo frames (~21.3 ms at 48 kHz), 440 Hz square wave.
+    var buf = new uint8[4096];
+    int half_period = 54; // 48000 / (2 * 440) ~ 54.5
+    for (int f = 0; f < 1024; f++) {
+        int16 sample = ((f / half_period) % 2 == 0) ? (int16) 6000 : (int16) -6000;
+        uint8 lo = (uint8) (sample & 0xFF);
+        uint8 hi = (uint8) ((sample >> 8) & 0xFF);
+        int off = f * 4;
+        buf[off + 0] = lo; buf[off + 1] = hi;
+        buf[off + 2] = lo; buf[off + 3] = hi;
+    }
+
+    int total = 0;
+    for (int i = 0; i < 6; i++) {
+        int w = Sys.audio_write (buf, 4096);
+        if (w > 0)
+            total += w;
+        else
+            Sys.sleep_ms (10);
+    }
+
+    Sys.sleep_ms (30);
+    int info1 = Sys.audio_info ();
+    int running = (info1 >> 1) & 1;
+    int lpib = (info1 >> 16) & 0xFFFF;
+    print (@"hda_demo:ok=$(total > 0 && running == 1 ? 1 : 0) written=$total running=$running lpib=$lpib\n");
+    return (total > 0 && running == 1) ? 0 : 1;
+}

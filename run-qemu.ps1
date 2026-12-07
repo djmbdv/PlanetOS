@@ -602,6 +602,7 @@ if (-not $NoBuild) {
         (Join-Path $KernelDir 'rtc.plan'),
         (Join-Path $KernelDir 'mouse.plan'),
         (Join-Path $KernelDir 'xhci.plan'),
+        (Join-Path $KernelDir 'hda.plan'),
         (Join-Path $KernelDir 'blockdev.plan'),
         (Join-Path $KernelDir 'ata.plan'),
         (Join-Path $KernelDir 'nvme.plan'),

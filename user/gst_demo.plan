@@ -1,0 +1,51 @@
+// GStreamer 1.0 pipeline demo & self-test for PlanetOS.
+using GLib;
+using Gst;
+using Planet;
+
+int main () {
+    string[]? args = null;
+    Gst.init (ref args);
+
+    // 1. Synchronous AppSrc -> Volume -> AppSink test
+    var p1 = new Pipeline ("test-pipe");
+    var asrc = new AppSrc ("asrc");
+    var vol = new Volume ("vol");
+    vol.set_property ("volume", "0.5");
+    var asink = new AppSink ("asink");
+    p1.add (asrc); p1.add (vol); p1.add (asink);
+    asrc.link (vol);
+    vol.link (asink);
+    p1.set_state (State.PLAYING);
+
+    var raw = new uint8[8];
+    raw[0] = 0x00; raw[1] = 0x10; // 4096 -> scaled 0.5 -> 2048 (0x0800)
+    raw[2] = 0x00; raw[3] = 0x20;
+    raw[4] = 0x00; raw[5] = 0x10;
+    raw[6] = 0x00; raw[7] = 0x20;
+    asrc.push_buffer (new Gst.Buffer.wrapped (raw));
+    asrc.end_of_stream ();
+    var pulled = asink.pull_sample ();
+    int s0 = (pulled != null) ? ((int) ((!) pulled).data[0] | ((int) ((!) pulled).data[1] << 8)) : -1;
+    p1.set_state (State.NULL);
+
+    // 2. Parse.launch -> audiotestsrc ! volume ! autoaudiosink (Intel HDA, ~1s tone)
+    var pipe = Parse.launch ("audiotestsrc freq=440 num-buffers=45 ! volume volume=0.5 ! autoaudiosink");
+    if (pipe == null) {
+        print ("gst_demo:parse_fail=1\n");
+        return 1;
+    }
+    var p = (!) pipe;
+    var bus = p.get_bus ();
+    p.set_state (State.PLAYING);
+    var eos_msg = bus.timed_pop (3000, MessageType.EOS | MessageType.ERROR);
+    bool got_eos = (eos_msg != null && ((!) eos_msg).message_type == MessageType.EOS);
+    p.set_state (State.NULL);
+
+    int ainfo = Sys.audio_info ();
+    int present = ainfo & 1;
+    int running = (ainfo >> 1) & 1;
+    int lpib = (ainfo >> 16) & 0xFFFF;
+    print (@"gst_demo:vol_s0=$s0 eos=$(got_eos ? 1 : 0) present=$present stopped=$(running == 0 ? 1 : 0) lpib=$lpib\n");
+    return (s0 == 2048 && got_eos && present == 1 && running == 0) ? 0 : 1;
+}
