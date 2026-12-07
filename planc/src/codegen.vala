@@ -20725,8 +20725,19 @@ namespace Planc {
             } else if (p.param_type == ValaType.STRUCT && expr_type (arg) == ValaType.NULL) {
                 emitter.lea_rax_space (null_delegate_bss_offset, PatchSpace.BSS);
             } else if (p.param_type == ValaType.STRING) {
-                bool dummy_c = false;
-                gen_expr_as_string_kind (arg, is_hstring_tn (p.type_name), out dummy_c);
+                bool arg_conv = false;
+                gen_expr_as_string_kind (arg, is_hstring_tn (p.type_name), out arg_conv);
+                if (arg_conv && program_uses_heap && arg.ref_temp_slot >= 0) {
+                    emitter.push_rax ();
+                    push_depth++;
+                    emitter.load_local (arg.ref_temp_slot);
+                    emitter.mov_rdi_rax ();
+                    call_aligned ("__planc_unref");
+                    emitter.pop_rax ();
+                    push_depth--;
+                    emitter.store_local (arg.ref_temp_slot);
+                    add_live_ref_slot (arg.ref_temp_slot);
+                }
             } else {
                 gen_expr (arg);
                 if (p.param_type == ValaType.INT)

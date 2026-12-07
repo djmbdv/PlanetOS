@@ -3154,6 +3154,13 @@ namespace Planc {
 
         // hstring* __planc_hstr_concat(hstring* rdi, hstring* rsi)
         public void emit_rt_hstr_concat () {
+            var l_a_ok = new_label ();
+            var l_b_ok = new_label ();
+            var l_skip_a = new_label ();
+            var l_skip_b = new_label ();
+            var l_seed_zero = new_label ();
+            var l_hash_ready = new_label ();
+            var l_done_hash = new_label ();
             push_rbp ();
             mov_rsp_to_rbp ();
             push_reg (Reg.RBX);
@@ -3161,10 +3168,20 @@ namespace Planc {
             code.u8 (0x41); code.u8 (0x55);
             code.u8 (0x41); code.u8 (0x56);
 
-            code.u8 (0x49); code.u8 (0x89); code.u8 (0xFC);
-            code.u8 (0x49); code.u8 (0x89); code.u8 (0xF5);
+            code.u8 (0x49); code.u8 (0x89); code.u8 (0xFC); // r12 = rdi
+            code.u8 (0x49); code.u8 (0x89); code.u8 (0xF5); // r13 = rsi
+            // r14 = (r12 != null) ? [r12 + 8] : 0
+            code.u8 (0x45); code.u8 (0x31); code.u8 (0xF6); // xor r14d, r14d
+            code.u8 (0x4D); code.u8 (0x85); code.u8 (0xE4); // test r12, r12
+            branch (BranchKind.JE, l_a_ok);
             code.u8 (0x45); code.u8 (0x8B); code.u8 (0x74); code.u8 (0x24); code.u8 (0x08);
+            bind (l_a_ok);
+            // rbx = (r13 != null) ? [r13 + 8] : 0
+            code.u8 (0x31); code.u8 (0xDB);                 // xor ebx, ebx
+            code.u8 (0x4D); code.u8 (0x85); code.u8 (0xED); // test r13, r13
+            branch (BranchKind.JE, l_b_ok);
             code.u8 (0x41); code.u8 (0x8B); code.u8 (0x5D); code.u8 (0x08);
+            bind (l_b_ok);
 
             code.u8 (0x4C); code.u8 (0x89); code.u8 (0xF7);
             code.u8 (0x48); code.u8 (0x01); code.u8 (0xDF);
@@ -3178,22 +3195,38 @@ namespace Planc {
 
             code.u8 (0x48); code.u8 (0x89); code.u8 (0xC7);
             code.u8 (0x48); code.u8 (0x83); code.u8 (0xC7); code.u8 (0x10);
+            code.u8 (0x4D); code.u8 (0x85); code.u8 (0xF6); // test r14, r14
+            branch (BranchKind.JE, l_skip_a);
             code.u8 (0x4C); code.u8 (0x89); code.u8 (0xE6);
             code.u8 (0x48); code.u8 (0x83); code.u8 (0xC6); code.u8 (0x10);
             code.u8 (0x4C); code.u8 (0x89); code.u8 (0xF1);
             code.u8 (0xF3); code.u8 (0xA4);
+            bind (l_skip_a);
 
+            code.u8 (0x48); code.u8 (0x85); code.u8 (0xDB); // test rbx, rbx
+            branch (BranchKind.JE, l_skip_b);
             code.u8 (0x4C); code.u8 (0x89); code.u8 (0xEE);
             code.u8 (0x48); code.u8 (0x83); code.u8 (0xC6); code.u8 (0x10);
             code.u8 (0x48); code.u8 (0x89); code.u8 (0xD9);
             code.u8 (0xF3); code.u8 (0xA4);
+            bind (l_skip_b);
             code.u8 (0xC6); code.u8 (0x07); code.u8 (0x00);
 
+            // Seed edx = (r12 != null) ? [r12 + 12] : 0
+            code.u8 (0x4D); code.u8 (0x85); code.u8 (0xE4); // test r12, r12
+            branch (BranchKind.JE, l_seed_zero);
             code.u8 (0x41); code.u8 (0x8B); code.u8 (0x54); code.u8 (0x24); code.u8 (0x0C);
+            branch (BranchKind.JMP, l_hash_ready);
+            bind (l_seed_zero);
+            code.u8 (0x31); code.u8 (0xD2); // xor edx, edx
+            bind (l_hash_ready);
+            code.u8 (0x48); code.u8 (0x85); code.u8 (0xDB); // test rbx, rbx
+            branch (BranchKind.JE, l_done_hash);
             code.u8 (0x4C); code.u8 (0x89); code.u8 (0xEE);
             code.u8 (0x48); code.u8 (0x83); code.u8 (0xC6); code.u8 (0x10);
             code.u8 (0x48); code.u8 (0x89); code.u8 (0xD9);
             emit_crc32c_edx_rsi_rcx ();
+            bind (l_done_hash);
             code.u8 (0x89); code.u8 (0x50); code.u8 (0x0C);
 
             code.u8 (0x41); code.u8 (0x5E);

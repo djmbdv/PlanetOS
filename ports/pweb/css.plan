@@ -182,15 +182,15 @@ namespace PWeb {
     }
 
     internal sealed class CssRuleIndex : Object {
-        public HashMap<hstring, GenericArray<CssRule>> by_id;
-        public HashMap<hstring, GenericArray<CssRule>> by_class;
-        public HashMap<hstring, GenericArray<CssRule>> by_tag;
+        public HashTable<hstring, GenericArray<CssRule>?> by_id;
+        public HashTable<hstring, GenericArray<CssRule>?> by_class;
+        public HashTable<hstring, GenericArray<CssRule>?> by_tag;
         public GenericArray<CssRule> other;
 
         public CssRuleIndex (GenericArray<CssRule> rules) {
-            by_id = new HashMap<hstring, GenericArray<CssRule>> ();
-            by_class = new HashMap<hstring, GenericArray<CssRule>> ();
-            by_tag = new HashMap<hstring, GenericArray<CssRule>> ();
+            by_id = new HashTable<hstring, GenericArray<CssRule>?> (hstr_hash, hstr_equal);
+            by_class = new HashTable<hstring, GenericArray<CssRule>?> (hstr_hash, hstr_equal);
+            by_tag = new HashTable<hstring, GenericArray<CssRule>?> (hstr_hash, hstr_equal);
             other = new GenericArray<CssRule> ();
             for (int i = 0; i < rules.length; i++) {
                 var r = rules[i];
@@ -214,11 +214,11 @@ namespace PWeb {
             }
         }
 
-        private static void add_bucket (HashMap<hstring, GenericArray<CssRule>> map, hstring key, CssRule r) {
-            var arr = map.get (key);
+        private static void add_bucket (HashTable<hstring, GenericArray<CssRule>?> map, hstring key, CssRule r) {
+            var arr = map.lookup (key);
             if (arr == null) {
                 arr = new GenericArray<CssRule> ();
-                map.set (key, arr);
+                map.insert (key, arr);
             }
             ((!) arr).add (r);
         }
@@ -713,6 +713,15 @@ namespace PWeb {
         public static bool matches_selector (DomNode node, string sel) {
             string s = sel.strip ();
             if (s.length == 0) return false;
+            bool is_simple = true;
+            for (int si = 0; si < s.length; si++) {
+                uint8 sc = s[si];
+                if (sc == ' ' || sc == '\t' || sc == '>' || sc == '+' || sc == '~' || sc == '[' || sc == ':') {
+                    is_simple = false;
+                    break;
+                }
+            }
+            if (is_simple) return node.matches_simple (s);
             var parts = new GenericArray<string> ();
             var combs = new GenericArray<char> ();
             int i = 0;
@@ -1736,7 +1745,7 @@ namespace PWeb {
                 var matched = new GenericArray<CssRule> ();
                 string? nid = node.get_attribute ("id");
                 if (nid != null && ((!) nid).length > 0) {
-                    var br = index.by_id.get ((!) nid);
+                    var br = index.by_id.lookup ((!) nid);
                     if (br != null) {
                         var arr = (!) br;
                         for (int i = 0; i < arr.length; i++) {
@@ -1751,7 +1760,7 @@ namespace PWeb {
                     for (int k = 0; k <= cs.length; k++) {
                         if (k == cs.length || cs[k] == ' ' || cs[k] == '\t') {
                             if (k > s0) {
-                                var br = index.by_class.get (cs.substring (s0, k - s0));
+                                var br = index.by_class.lookup (cs.substring (s0, k - s0));
                                 if (br != null) {
                                     var arr = (!) br;
                                     for (int i = 0; i < arr.length; i++) {
@@ -1763,7 +1772,7 @@ namespace PWeb {
                         }
                     }
                 }
-                var bt = index.by_tag.get (t);
+                var bt = index.by_tag.lookup (t);
                 if (bt != null) {
                     var arr = (!) bt;
                     for (int i = 0; i < arr.length; i++) {
