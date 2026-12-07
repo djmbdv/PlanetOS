@@ -4,8 +4,8 @@ using GLib;
 
 namespace Soup {
 
-    public const int MAX_RESPONSE_BODY_BYTES = 16 * 1024 * 1024;
-    public const int MAX_RESPONSE_HEADER_BYTES = 64 * 1024;
+    public const int MAX_RESPONSE_BODY_BYTES = 32 * 1024 * 1024;
+    public const int MAX_RESPONSE_HEADER_BYTES = 128 * 1024;
 
     public enum Status {
         NONE = 0,
@@ -48,6 +48,8 @@ namespace Soup {
         public string path = "/";
         public bool secure = false;
         public bool http_only = false;
+        public bool domain_match = false;
+        public int64 expires_at = -1;
 
         public Cookie (string name, string value, string domain, string path = "/") {
             this.name = name;
@@ -56,17 +58,30 @@ namespace Soup {
             this.path = (path.length > 0) ? path : "/";
         }
 
+        public bool is_expired () {
+            return (expires_at >= 0 && get_real_time () >= expires_at);
+        }
+
         public bool matches (string host, string req_path, bool is_https) {
             if (secure && !is_https) return false;
+            if (is_expired ()) return false;
             string hl = CookieJar.ascii_lower (host);
             string dl = CookieJar.ascii_lower (domain);
-            if (dl.has_prefix (".")) {
-                string bare = dl.substring (1);
-                if (hl != bare && !hl.has_suffix (dl)) return false;
+            if (dl.has_prefix (".")) dl = dl.substring (1);
+            if (domain_match) {
+                if (hl != dl && !hl.has_suffix ("." + dl)) return false;
             } else if (hl != dl) {
                 return false;
             }
-            if (req_path.has_prefix (path)) return true;
+            string rp = req_path;
+            int q = rp.index_of_char ('?');
+            if (q >= 0) rp = rp.substring (0, q);
+            if (rp.length == 0) rp = "/";
+            if (rp == path) return true;
+            if (rp.has_prefix (path)) {
+                if (path.has_suffix ("/")) return true;
+                if (rp.length > path.length && rp[path.length] == '/') return true;
+            }
             return false;
         }
     }
@@ -89,6 +104,34 @@ namespace Soup {
             cookies.add (c);
         }
 
+        public void remove_cookie (string name, string domain, string path) {
+            for (int i = cookies.length - 1; i >= 0; i--) {
+                var ex = cookies[i];
+                if (ex.name == name && ex.domain == domain && ex.path == path) {
+                    cookies.remove_index (i);
+                }
+            }
+        }
+
+        private static string default_cookie_path (string req_path) {
+            string p = req_path;
+            int q = p.index_of_char ('?');
+            if (q >= 0) p = p.substring (0, q);
+            if (!p.has_prefix ("/")) return "/";
+            int sl = p.last_index_of_char ('/');
+            if (sl <= 0) return "/";
+            return p.substring (0, sl);
+        }
+
+        private static bool is_ip_literal (string h) {
+            if (h.index_of_char (':') >= 0) return true;
+            for (int i = 0; i < h.length; i++) {
+                uint8 c = h[i];
+                if ((c < '0' || c > '9') && c != '.') return false;
+            }
+            return h.length > 0;
+        }
+
         public void parse_set_cookie (string host, string req_path, string header_val) {
             var parts = new GenericArray<string> ();
             int start = 0;
@@ -104,26 +147,51 @@ namespace Soup {
             if (eq <= 0) return;
             string name = nv.substring (0, eq).strip ();
             string val = nv.substring (eq + 1).strip ();
-            string dom = host;
-            string cpath = "/";
+            string hl = ascii_lower (host);
+            string dom = hl;
+            bool dom_match = false;
+            string cpath = default_cookie_path (req_path);
             bool sec = false;
             bool ho = false;
+            int64 exp_at = -1;
+            bool delete_now = false;
             for (int i = 1; i < parts.length; i++) {
                 string attr = parts[i].strip ();
                 string al = ascii_lower (attr);
                 if (al.has_prefix ("domain=")) {
-                    dom = attr.substring (7).strip ();
+                    string raw_dom = ascii_lower (attr.substring (7).strip ());
+                    if (raw_dom.has_prefix (".")) raw_dom = raw_dom.substring (1);
+                    if (raw_dom.length == 0) return;
+                    if (hl != raw_dom && (is_ip_literal (hl) || !hl.has_suffix ("." + raw_dom))) {
+                        return; // Reject cross-domain cookie injection
+                    }
+                    dom = raw_dom;
+                    dom_match = true;
                 } else if (al.has_prefix ("path=")) {
-                    cpath = attr.substring (5).strip ();
+                    string p = attr.substring (5).strip ();
+                    cpath = p.has_prefix ("/") ? p : default_cookie_path (req_path);
+                } else if (al.has_prefix ("max-age=")) {
+                    string ma = attr.substring (8).strip ();
+                    if (ma.length > 0) {
+                        int64 secs = int64.parse (ma);
+                        if (secs <= 0) delete_now = true;
+                        else exp_at = get_real_time () + secs * 1000000L;
+                    }
                 } else if (al == "secure") {
                     sec = true;
                 } else if (al == "httponly") {
                     ho = true;
                 }
             }
+            if (delete_now) {
+                remove_cookie (name, dom, cpath);
+                return;
+            }
             var c = new Cookie (name, val, dom, cpath);
             c.secure = sec;
             c.http_only = ho;
+            c.domain_match = dom_match;
+            c.expires_at = exp_at;
             add_cookie (c);
         }
 

@@ -370,12 +370,26 @@ namespace PJS {
 
         // Atoms of the properties currently set on this object (used to reset the
         // global object back to its builtin-only shape between page loads).
+        public int own_prop_count () {
+            return prop_count;
+        }
+
         public GenericArray<int> own_atoms () {
             return props.get_keys ();
         }
 
         public void remove_own_prop (int atom) {
-            if (props.remove (atom) && prop_count > 0) prop_count--;
+            if (props.remove (atom)) {
+                for (int i = 0; i < prop_count; i++) {
+                    if (prop_order[i] == atom) {
+                        for (int j = i; j + 1 < prop_count; j++) {
+                            prop_order[j] = prop_order[j + 1];
+                        }
+                        break;
+                    }
+                }
+                if (prop_count > 0) prop_count--;
+            }
         }
 
         public void clear_refs () {
@@ -566,8 +580,9 @@ namespace PJS {
                 if (t.fire_us > now) {
                     int64 wait_us = t.fire_us - now;
                     if (wait_us > 50000) wait_us = 50000;
-                    int64 target = now + wait_us;
-                    while (get_real_time () < target) {}
+                    int wait_ms = (int) (wait_us / 1000);
+                    if (wait_ms > 0) Sys.sleep_ms (wait_ms);
+                    else Sys.yield_cpu ();
                 }
                 if (t.interval_us > 0 && !t.cancelled) {
                     t.fire_us = get_real_time () + t.interval_us;

@@ -66,7 +66,7 @@ fi
 echo "planc: compiling doom.elf..."
 # -O2 enables the register allocator and the bounds-check elimination.
 "$PLANC" -O2 --target=planetos "--library-dir=$OUT/library" \
-    --import-lib=cairo --import-lib=gdk "$RUNTIME" "$COMBINED" "$TABLES" "$GLUE" -o "$OUT/doom.elf"
+    --import-lib=cairo --import-lib=gdk "$COMBINED" "$TABLES" "$GLUE" -o "$OUT/doom.elf"
 
 echo
 echo "Built $OUT/doom.elf"

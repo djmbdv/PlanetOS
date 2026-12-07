@@ -3,8 +3,19 @@
 using GLib;
 using Gee;
 using Gdk;
+using Pango;
 
 namespace PWeb {
+
+    public sealed class CssFontFace : Object {
+        public string family = "";
+        public string src_url = "";
+
+        public CssFontFace (string family, string src_url) {
+            this.family = family;
+            this.src_url = src_url;
+        }
+    }
 
     public sealed class CssStyle : Object {
         public string display = "inline";
@@ -71,16 +82,31 @@ namespace PWeb {
         public HashMap<string, string>? vars = null;
         public weak CssStyle? parent_style = null;
 
+        private static RGBA? s_def_color;
+        private static RGBA? s_def_bg;
+        private static RGBA? s_def_border;
+
+        public static RGBA get_def_color () {
+            if (s_def_color == null) { var c = new RGBA (); c.parse ("#111111"); s_def_color = c; }
+            return (!) s_def_color;
+        }
+        private static RGBA get_def_bg () {
+            if (s_def_bg == null) s_def_bg = new RGBA ();
+            return (!) s_def_bg;
+        }
+        private static RGBA get_def_border () {
+            if (s_def_border == null) { var c = new RGBA (); c.parse ("#cccccc"); s_def_border = c; }
+            return (!) s_def_border;
+        }
+
         public CssStyle () {
-            color = new RGBA ();
-            color.parse ("#111111");
-            background_color = new RGBA ();
-            border_color = new RGBA ();
-            border_color.parse ("#cccccc");
-            border_top_color = border_color.copy ();
-            border_right_color = border_color.copy ();
-            border_bottom_color = border_color.copy ();
-            border_left_color = border_color.copy ();
+            color = get_def_color ();
+            background_color = get_def_bg ();
+            border_color = get_def_border ();
+            border_top_color = border_color;
+            border_right_color = border_color;
+            border_bottom_color = border_color;
+            border_left_color = border_color;
         }
 
         public void set_var (string name, string val) {
@@ -105,7 +131,7 @@ namespace PWeb {
             if (parent != null) {
                 var p = (!) parent;
                 st.parent_style = p;
-                st.color = p.color.copy ();
+                st.color = p.color;
                 st.font_size = p.font_size;
                 st.font_bold = p.font_bold;
                 st.font_italic = p.font_italic;
@@ -232,8 +258,38 @@ namespace PWeb {
             return false;
         }
 
-        public static GenericArray<CssRule> parse_stylesheet (string css, double viewport_w = 800.0) {
+        private static string unquote_css (string s) {
+            string t = s.strip ();
+            if (t.length >= 2) {
+                uint8 q = t[0];
+                if ((q == '"' || q == '\'') && t[t.length - 1] == q) {
+                    return t.substring (1, t.length - 2).strip ();
+                }
+            }
+            return t;
+        }
+
+        private static string extract_font_url (string src_val) {
+            int pos = 0;
+            while (pos < src_val.length) {
+                int u = src_val.index_of ("url(", pos);
+                if (u < 0) {
+                    u = src_val.index_of ("URL(", pos);
+                    if (u < 0) break;
+                }
+                int rp = src_val.index_of_char (')', u + 4);
+                if (rp < 0) break;
+                string inner = unquote_css (src_val.substring (u + 4, rp - (u + 4)));
+                if (inner.length > 0) return inner;
+                pos = rp + 1;
+            }
+            return "";
+        }
+
+        public static GenericArray<CssRule> parse_stylesheet (string css, double viewport_w = 800.0,
+                                                              int depth = 0, GenericArray<CssFontFace>? font_faces = null) {
             var rules = new GenericArray<CssRule> ();
+            if (depth >= 8) return rules;
             int p = 0;
             int n = css.length;
             int order = 0;
@@ -254,11 +310,11 @@ namespace PWeb {
                     }
                     if (lba >= 0) {
                         string at_hdr = DomNode.ascii_lower (css.substring (p, lba - p).strip ());
-                        int depth = 1;
+                        int bdepth = 1;
                         int q = lba + 1;
-                        while (q < n && depth > 0) {
-                            if (css[q] == '{') depth++;
-                            else if (css[q] == '}') depth--;
+                        while (q < n && bdepth > 0) {
+                            if (css[q] == '{') bdepth++;
+                            else if (css[q] == '}') bdepth--;
                             q++;
                         }
                         if (at_hdr.has_prefix ("@media")) {
@@ -266,11 +322,24 @@ namespace PWeb {
                             if (media_matches (query, viewport_w)) {
                                 int inner_end = (q > lba + 1 && css[q - 1] == '}') ? (q - 1) : q;
                                 string inner_css = css.substring (lba + 1, inner_end - (lba + 1));
-                                var sub_rules = parse_stylesheet (inner_css, viewport_w);
+                                var sub_rules = parse_stylesheet (inner_css, viewport_w, depth + 1, font_faces);
                                 for (int i = 0; i < sub_rules.length; i++) {
                                     sub_rules[i].order = order++;
                                     rules.add (sub_rules[i]);
                                 }
+                            }
+                        } else if (at_hdr.has_prefix ("@font-face") && font_faces != null) {
+                            int inner_end = (q > lba + 1 && css[q - 1] == '}') ? (q - 1) : q;
+                            string inner_css = css.substring (lba + 1, inner_end - (lba + 1));
+                            var fdecls = parse_decls (inner_css);
+                            string ff_name = "";
+                            string ff_src = "";
+                            for (int di = 0; di < fdecls.length; di++) {
+                                if (fdecls[di].prop == "font-family") ff_name = DomNode.ascii_lower (unquote_css (fdecls[di].val));
+                                else if (fdecls[di].prop == "src") ff_src = extract_font_url (fdecls[di].val);
+                            }
+                            if (ff_name.length > 0 && ff_src.length > 0) {
+                                ((!) font_faces).add (new CssFontFace (ff_name, ff_src));
                             }
                         }
                         p = q;
@@ -302,9 +371,24 @@ namespace PWeb {
 
         public static GenericArray<CssDecl> parse_decls (string body) {
             var res = new GenericArray<CssDecl> ();
-            var items = body.split (";");
-            for (int i = 0; i < items.length; i++) {
-                string item = items[i].strip ();
+            int n = body.length;
+            int start = 0;
+            int paren = 0;
+            uint8 quote = 0;
+            for (int i = 0; i <= n; i++) {
+                if (i < n) {
+                    uint8 c = body[i];
+                    if (quote != 0) {
+                        if (c == quote) quote = 0;
+                        continue;
+                    }
+                    if (c == '"' || c == '\'') { quote = c; continue; }
+                    if (c == '(') { paren++; continue; }
+                    if (c == ')' && paren > 0) { paren--; continue; }
+                    if (c != ';' || paren > 0) continue;
+                }
+                string item = body.substring (start, i - start).strip ();
+                start = i + 1;
                 int col = item.index_of_char (':');
                 if (col > 0) {
                     string raw_prop = item.substring (0, col).strip ();
@@ -318,15 +402,20 @@ namespace PWeb {
             return res;
         }
 
+        private static double safe_double (string s, double def = 0.0) {
+            double d = double.parse (s);
+            return d.is_finite () ? d : def;
+        }
+
         private static double parse_px (string v, double def = 0.0, double em_base = 16.0) {
             string s = DomNode.ascii_lower (v.strip ());
             if (s.length == 0 || s == "auto") return def;
-            if (s.has_suffix ("px")) return double.parse (s.substring (0, s.length - 2).strip ());
-            if (s.has_suffix ("rem")) return double.parse (s.substring (0, s.length - 3).strip ()) * 16.0;
-            if (s.has_suffix ("em")) return double.parse (s.substring (0, s.length - 2).strip ()) * em_base;
-            if (s.has_suffix ("pt")) return double.parse (s.substring (0, s.length - 2).strip ()) * 1.3333;
-            if (s.has_suffix ("%")) return (double.parse (s.substring (0, s.length - 1).strip ()) / 100.0) * em_base;
-            return double.parse (s);
+            if (s.has_suffix ("px")) return safe_double (s.substring (0, s.length - 2).strip (), def);
+            if (s.has_suffix ("rem")) return safe_double (s.substring (0, s.length - 3).strip (), def / 16.0) * 16.0;
+            if (s.has_suffix ("em")) return safe_double (s.substring (0, s.length - 2).strip (), def / em_base) * em_base;
+            if (s.has_suffix ("pt")) return safe_double (s.substring (0, s.length - 2).strip (), def / 1.3333) * 1.3333;
+            if (s.has_suffix ("%")) return (safe_double (s.substring (0, s.length - 1).strip (), 0.0) / 100.0) * em_base;
+            return safe_double (s, def);
         }
 
         private static string[] split_ws_tokens (string v) {
@@ -429,18 +518,35 @@ namespace PWeb {
             else if (vl == "larger") st.font_size = st.font_size * 1.2;
             else {
                 double fs = parse_px (v, 16.0, st.font_size);
-                if (fs > 0.0) st.font_size = fs;
+                if (fs.is_finite () && fs > 0.0) {
+                    if (fs < 1.0) fs = 1.0;
+                    if (fs > 512.0) fs = 512.0;
+                    st.font_size = fs;
+                }
             }
         }
 
         private static void apply_font_family (CssStyle st, string v) {
-            string vl = DomNode.ascii_lower (v);
-            if (vl.index_of ("mono") >= 0 || vl.index_of ("consolas") >= 0
-                || vl.index_of ("courier") >= 0 || vl.index_of ("code") >= 0) {
-                st.font_family = "mono";
-            } else {
-                st.font_family = "sans";
+            string[] parts = v.split (",");
+            for (int i = 0; i < parts.length; i++) {
+                string cand = DomNode.ascii_lower (unquote_css (parts[i]));
+                if (cand.length == 0) continue;
+                if (cand != "sans" && cand != "mono" && FontRegistry.has_ttf (cand)) {
+                    st.font_family = cand;
+                    return;
+                }
+                if (cand == "mono" || cand == "monospace" || cand.index_of ("consolas") >= 0
+                    || cand.index_of ("courier") >= 0 || cand.index_of ("code") >= 0) {
+                    st.font_family = "mono";
+                    return;
+                }
+                if (cand == "sans" || cand == "sans-serif" || cand == "serif"
+                    || cand == "system-ui" || cand == "arial" || cand == "helvetica") {
+                    st.font_family = "sans";
+                    return;
+                }
             }
+            st.font_family = "sans";
         }
 
         private static void apply_box_4 (string v, double em_base, out double top, out double right, out double bottom, out double left, out bool left_auto, out bool right_auto) {
@@ -774,7 +880,7 @@ namespace PWeb {
                 if (vl == "hidden" || vl == "collapse") st.visibility_hidden = true;
                 else if (vl == "visible") st.visibility_hidden = false;
             } else if (p == "opacity") {
-                double op = double.parse (v.strip ());
+                double op = safe_double (v.strip (), 1.0);
                 if (op < 0.0) op = 0.0;
                 if (op > 1.0) op = 1.0;
                 st.opacity = op;
@@ -812,24 +918,24 @@ namespace PWeb {
                 var toks = split_ws_tokens (v);
                 if (toks.length > 0) st.gap = parse_px (toks[0], 0.0, st.font_size);
             } else if (p == "flex-grow") {
-                st.flex_grow = double.parse (v.strip ());
+                st.flex_grow = safe_double (v.strip (), 0.0);
             } else if (p == "flex-shrink") {
-                st.flex_shrink = double.parse (v.strip ());
+                st.flex_shrink = safe_double (v.strip (), 1.0);
             } else if (p == "flex") {
                 var toks = split_ws_tokens (v);
                 if (toks.length >= 1) {
                     string t0 = DomNode.ascii_lower (toks[0].strip ());
                     if (t0 == "none") { st.flex_grow = 0.0; st.flex_shrink = 0.0; }
                     else if (t0 == "auto") { st.flex_grow = 1.0; st.flex_shrink = 1.0; }
-                    else { st.flex_grow = double.parse (t0); }
+                    else { st.flex_grow = safe_double (t0, 0.0); }
                 }
                 if (toks.length >= 2) {
-                    st.flex_shrink = double.parse (toks[1].strip ());
+                    st.flex_shrink = safe_double (toks[1].strip (), 1.0);
                 }
             }
         }
 
-        public static void compute_styles (DomNode root, string extra_css = "", double viewport_w = 800.0) {
+        public static string collect_css_text (DomNode root, string extra_css = "") {
             var css_sb = new StringBuilder ();
             var styles = new GenericArray<DomNode> ();
             root.collect_by_tag ("style", styles);
@@ -840,9 +946,32 @@ namespace PWeb {
             if (extra_css.length > 0) {
                 css_sb.append (extra_css);
             }
-            var rules = parse_stylesheet (css_sb.str, viewport_w);
+            return css_sb.str;
+        }
+
+        public static void apply_with_index (DomNode root, CssRuleIndex index) {
+            apply_recursive (root, null, index);
+        }
+
+        public static void compute_styles (DomNode root, string extra_css = "", double viewport_w = 800.0,
+                                           GenericArray<CssFontFace>? font_faces = null) {
+            string full_css = collect_css_text (root, extra_css);
+            var rules = parse_stylesheet (full_css, viewport_w, 0, font_faces);
             var index = new CssRuleIndex (rules);
             apply_recursive (root, null, index);
+        }
+
+        private static RGBA? ua_h5;
+        private static RGBA? ua_h6;
+        private static RGBA? ua_hr;
+        private static RGBA? ua_a;
+        private static RGBA? ua_mark_bg;
+        private static RGBA? ua_tbl_b;
+        private static RGBA? ua_th_bg;
+
+        private static RGBA ua_color (ref RGBA? slot, string hex) {
+            if (slot == null) { var c = new RGBA (); c.parse (hex); slot = c; }
+            return (!) slot;
         }
 
         private static void apply_recursive (DomNode node, CssStyle? parent_style, CssRuleIndex index) {
@@ -875,10 +1004,10 @@ namespace PWeb {
                 else if (t == "h2") { st.font_size = 24.0; st.font_bold = true; st.margin_top = 12.0; st.margin_bottom = 8.0; }
                 else if (t == "h3") { st.font_size = 19.0; st.font_bold = true; st.margin_top = 10.0; st.margin_bottom = 6.0; }
                 else if (t == "h4") { st.font_size = 16.0; st.font_bold = true; st.margin_top = 8.0; st.margin_bottom = 6.0; }
-                else if (t == "h5") { st.font_size = 13.5; st.font_bold = true; st.color.parse ("#333333"); st.margin_top = 6.0; st.margin_bottom = 4.0; }
-                else if (t == "h6") { st.font_size = 12.0; st.font_bold = true; st.color.parse ("#555555"); st.margin_top = 4.0; st.margin_bottom = 4.0; }
+                else if (t == "h5") { st.font_size = 13.5; st.font_bold = true; st.color = ua_color (ref ua_h5, "#333333"); st.margin_top = 6.0; st.margin_bottom = 4.0; }
+                else if (t == "h6") { st.font_size = 12.0; st.font_bold = true; st.color = ua_color (ref ua_h6, "#555555"); st.margin_top = 4.0; st.margin_bottom = 4.0; }
                 else if (t == "p") { st.margin_top = 6.0; st.margin_bottom = 8.0; }
-                else if (t == "hr") { st.height = 1.0; st.margin_top = 8.0; st.margin_bottom = 8.0; st.has_bg = true; st.background_color.parse ("#cccccc"); }
+                else if (t == "hr") { st.height = 1.0; st.margin_top = 8.0; st.margin_bottom = 8.0; st.has_bg = true; st.background_color = ua_color (ref ua_hr, "#cccccc"); }
                 else if (t == "pre") { st.font_family = "mono"; st.white_space = "pre"; st.margin_top = 8.0; st.margin_bottom = 8.0; }
                 else if (t == "blockquote") { st.margin_top = 8.0; st.margin_bottom = 8.0; st.margin_left = 24.0; st.margin_right = 24.0; }
                 else if (t == "ul" || t == "ol" || t == "dl") { st.margin_top = 8.0; st.margin_bottom = 8.0; st.padding_left = 24.0; }
@@ -890,14 +1019,14 @@ namespace PWeb {
                 else if (t == "b" || t == "strong") { st.font_bold = true; }
                 else if (t == "em" || t == "i" || t == "cite" || t == "var" || t == "dfn") { st.font_italic = true; }
                 else if (t == "code" || t == "kbd" || t == "samp" || t == "tt") { st.font_family = "mono"; }
-                else if (t == "a") { st.color.parse ("#0066cc"); st.text_underline = true; }
+                else if (t == "a") { st.color = ua_color (ref ua_a, "#0066cc"); st.text_underline = true; }
                 else if (t == "u" || t == "ins") { st.text_underline = true; }
                 else if (t == "s" || t == "del") { st.text_strikethrough = true; }
-                else if (t == "mark") { st.has_bg = true; st.background_color.parse ("#fff3a8"); st.color.parse ("#111111"); }
+                else if (t == "mark") { st.has_bg = true; st.background_color = ua_color (ref ua_mark_bg, "#fff3a8"); st.color = CssStyle.get_def_color (); }
                 else if (t == "small" || t == "sub" || t == "sup") { st.font_size = st.font_size * 0.8; }
-                else if (t == "table") { st.margin_top = 8.0; st.margin_bottom = 8.0; st.border_width = 1.0; st.border_top_width = 1.0; st.border_right_width = 1.0; st.border_bottom_width = 1.0; st.border_left_width = 1.0; st.border_color.parse ("#d0d7de"); st.border_top_color = st.border_color.copy (); st.border_right_color = st.border_color.copy (); st.border_bottom_color = st.border_color.copy (); st.border_left_color = st.border_color.copy (); }
-                else if (t == "td" || t == "th") { st.padding_top = 6.0; st.padding_bottom = 6.0; st.padding_left = 8.0; st.padding_right = 8.0; st.border_width = 1.0; st.border_top_width = 1.0; st.border_right_width = 1.0; st.border_bottom_width = 1.0; st.border_left_width = 1.0; st.border_color.parse ("#d0d7de"); st.border_top_color = st.border_color.copy (); st.border_right_color = st.border_color.copy (); st.border_bottom_color = st.border_color.copy (); st.border_left_color = st.border_color.copy (); }
-                if (t == "th") { st.font_bold = true; st.has_bg = true; st.background_color.parse ("#f6f8fa"); st.text_align = "center"; }
+                else if (t == "table") { st.margin_top = 8.0; st.margin_bottom = 8.0; st.border_width = 1.0; st.border_top_width = 1.0; st.border_right_width = 1.0; st.border_bottom_width = 1.0; st.border_left_width = 1.0; st.border_color = ua_color (ref ua_tbl_b, "#d0d7de"); st.border_top_color = st.border_color; st.border_right_color = st.border_color; st.border_bottom_color = st.border_color; st.border_left_color = st.border_color; }
+                else if (t == "td" || t == "th") { st.padding_top = 6.0; st.padding_bottom = 6.0; st.padding_left = 8.0; st.padding_right = 8.0; st.border_width = 1.0; st.border_top_width = 1.0; st.border_right_width = 1.0; st.border_bottom_width = 1.0; st.border_left_width = 1.0; st.border_color = ua_color (ref ua_tbl_b, "#d0d7de"); st.border_top_color = st.border_color; st.border_right_color = st.border_color; st.border_bottom_color = st.border_color; st.border_left_color = st.border_color; }
+                if (t == "th") { st.font_bold = true; st.has_bg = true; st.background_color = ua_color (ref ua_th_bg, "#f6f8fa"); st.text_align = "center"; }
                 else if (t == "caption") { st.display = "block"; st.font_italic = true; st.margin_bottom = 4.0; }
 
                 // Collect matching rules via indexed Gee.HashMap buckets and sort by (specificity, order)

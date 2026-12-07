@@ -21,7 +21,7 @@ public sealed class sha1_context_s : Object {
     }
 }
 
-public enum __anon_enum_1 {
+public enum doom_purgetag_t {
     PU_STATIC = 1,
     PU_SOUND = 2,
     PU_MUSIC = 3,
@@ -3275,6 +3275,7 @@ public sealed class lumpinfo_s : Object {
     public int position;
     public int size;
     public uint8[] cache;
+    public int cache_tag = 0;
     public lumpinfo_s? next;
     public lumpinfo_s () {
         this.name = new uint8[8];
@@ -3592,7 +3593,7 @@ public enum sfxenum_t {
     NUMSFX = 109
 }
 
-public enum __anon_enum_102 {
+public enum doom_purgetag_t02 {
     wipe_ColorXForm = 0,
     wipe_Melt = 1,
     wipe_NUMWIPES = 2
@@ -3744,7 +3745,7 @@ public sealed class col_t : Object {
     public col_t () {}
 }
 
-public enum __anon_enum_116 {
+public enum doom_purgetag_t16 {
     BOXTOP = 0,
     BOXBOTTOM = 1,
     BOXLEFT = 2,
@@ -3797,7 +3798,7 @@ public sealed class menu_s : Object {
     public menu_s () {}
 }
 
-public enum __anon_enum_121 {
+public enum doom_purgetag_t21 {
     newgame = 0,
     options = 1,
     loadgame = 2,
@@ -3807,7 +3808,7 @@ public enum __anon_enum_121 {
     main_end = 6
 }
 
-public enum __anon_enum_122 {
+public enum doom_purgetag_t22 {
     ep1 = 0,
     ep2 = 1,
     ep3 = 2,
@@ -3815,7 +3816,7 @@ public enum __anon_enum_122 {
     ep_end = 4
 }
 
-public enum __anon_enum_123 {
+public enum doom_purgetag_t23 {
     killthings = 0,
     toorough = 1,
     hurtme = 2,
@@ -3824,7 +3825,7 @@ public enum __anon_enum_123 {
     newg_end = 5
 }
 
-public enum __anon_enum_124 {
+public enum doom_purgetag_t24 {
     endgame = 0,
     messages = 1,
     detail = 2,
@@ -3836,17 +3837,17 @@ public enum __anon_enum_124 {
     opt_end = 8
 }
 
-public enum __anon_enum_125 {
+public enum doom_purgetag_t25 {
     rdthsempty1 = 0,
     read1_end = 1
 }
 
-public enum __anon_enum_126 {
+public enum doom_purgetag_t26 {
     rdthsempty2 = 0,
     read2_end = 1
 }
 
-public enum __anon_enum_127 {
+public enum doom_purgetag_t27 {
     sfx_vol = 0,
     sfx_empty1 = 1,
     music_vol = 2,
@@ -3854,7 +3855,7 @@ public enum __anon_enum_127 {
     sound_end = 4
 }
 
-public enum __anon_enum_128 {
+public enum doom_purgetag_t28 {
     load1 = 0,
     load2 = 1,
     load3 = 2,
@@ -3909,7 +3910,7 @@ public enum thinkerclass_t {
     tc_mobj = 1
 }
 
-public enum __anon_enum_134 {
+public enum doom_purgetag_t34 {
     tc_ceiling = 0,
     tc_door = 1,
     tc_floor = 2,
@@ -5515,7 +5516,7 @@ void AM_loadPics () {
     for (i = 0; i < 10; i++) 
     {
         c_snprintf_buf (namebuf, (size_t) (9), ("AMMNUM%d").printf (i));
-        marknums[(int) (i)] = new patch_t.at (W_CacheLumpName (namebuf, (int) __anon_enum_1.PU_STATIC), 0);
+        marknums[(int) (i)] = new patch_t.at (W_CacheLumpName (namebuf, (int) doom_purgetag_t.PU_STATIC), 0);
     }
 }
 
@@ -6969,7 +6970,7 @@ void D_Display () {
         HU_Drawer ();
     }
     if (((int) gamestate != _d_oldgamestate) && (gamestate != gamestate_t.GS_LEVEL)) {
-        I_SetPalette (W_CacheLumpNameStr ("PLAYPAL", (int) __anon_enum_1.PU_CACHE));
+        I_SetPalette (W_CacheLumpNameStr ("PLAYPAL", (int) doom_purgetag_t.PU_CACHE));
     }
     if ((gamestate == gamestate_t.GS_LEVEL) && (_d_oldgamestate != (int) gamestate_t.GS_LEVEL)) 
     {
@@ -7004,7 +7005,7 @@ void D_Display () {
         else {
             y = (viewwindowy + 4);
         }
-        V_DrawPatchDirect ((viewwindowx + ((scaledviewwidth - 68) / 2)), y, new patch_t.at (W_CacheLumpNameStr ("M_PAUSE", (int) __anon_enum_1.PU_CACHE), 0));
+        V_DrawPatchDirect ((viewwindowx + ((scaledviewwidth - 68) / 2)), y, new patch_t.at (W_CacheLumpNameStr ("M_PAUSE", (int) doom_purgetag_t.PU_CACHE), 0));
     }
     M_Drawer ();
     NetUpdate ();
@@ -7022,7 +7023,7 @@ void D_Display () {
             I_Sleep (1);
         } while (tics <= 0);
         wipestart = nowtime;
-        done = (uint32) (wipe_ScreenWipe ((int) __anon_enum_102.wipe_Melt, 0, 0, 320, 200, tics));
+        done = (uint32) (wipe_ScreenWipe ((int) doom_purgetag_t02.wipe_Melt, 0, 0, 320, 200, tics));
         I_UpdateNoBlit ();
         M_Drawer ();
         I_FinishUpdate ();
@@ -7092,7 +7093,7 @@ void D_PageTicker () {
 }
 
 void D_PageDrawer () {
-    V_DrawPatch (0, 0, new patch_t.at (W_CacheLumpNameStr (pagename, (int) __anon_enum_1.PU_CACHE), 0));
+    V_DrawPatch (0, 0, new patch_t.at (W_CacheLumpNameStr (pagename, (int) doom_purgetag_t.PU_CACHE), 0));
 }
 
 void D_AdvanceDemo () {
@@ -7428,7 +7429,7 @@ void D_Endoom () {
     {
         return;
     }
-    endoom = W_CacheLumpNameStr ("ENDOOM", (int) __anon_enum_1.PU_STATIC);
+    endoom = W_CacheLumpNameStr ("ENDOOM", (int) doom_purgetag_t.PU_STATIC);
     I_Endoom (endoom);
     Process.exit (0);
 }
@@ -8089,7 +8090,7 @@ void F_TextWrite () {
     int c = 0;
     int cx = 0;
     int cy = 0;
-    src = W_CacheLumpNameStr (finaleflat, (int) __anon_enum_1.PU_CACHE);
+    src = W_CacheLumpNameStr (finaleflat, (int) doom_purgetag_t.PU_CACHE);
     _off_src = 0;
     dest = I_VideoBuffer;
     _off_dest = 0;
@@ -8383,13 +8384,13 @@ void F_CastDrawer () {
     int lump = 0;
     uint32 flip = 0;
     patch_t? patch = null;
-    V_DrawPatch (0, 0, new patch_t.at (W_CacheLumpNameStr ("BOSSBACK", (int) __anon_enum_1.PU_CACHE), 0));
+    V_DrawPatch (0, 0, new patch_t.at (W_CacheLumpNameStr ("BOSSBACK", (int) doom_purgetag_t.PU_CACHE), 0));
     F_CastPrint (c_str_to_bytes (castorder[castnum].name));
     sprdef = sprites[(int) (caststate.sprite)];
     sprframe = sprdef.spriteframes[(int) ((caststate.frame & 0x7fff))];
     lump = (int) (sprframe.lump[0]);
     flip = ((uint32) (sprframe.flip[0]));
-    patch = new patch_t.at (W_CacheLumpNum ((lump + firstspritelump), (int) __anon_enum_1.PU_CACHE), 0);
+    patch = new patch_t.at (W_CacheLumpNum ((lump + firstspritelump), (int) doom_purgetag_t.PU_CACHE), 0);
     if (flip != 0) {
         V_DrawPatchFlipped (160, 170, patch);
     }
@@ -8436,8 +8437,8 @@ void F_BunnyScroll () {
     uint8[] name = new uint8[10];
     int stage = 0;
     int laststage = 0;
-    p1 = new patch_t.at (W_CacheLumpNameStr ("PFUB2", (int) __anon_enum_1.PU_LEVEL), 0);
-    p2 = new patch_t.at (W_CacheLumpNameStr ("PFUB1", (int) __anon_enum_1.PU_LEVEL), 0);
+    p1 = new patch_t.at (W_CacheLumpNameStr ("PFUB2", (int) doom_purgetag_t.PU_LEVEL), 0);
+    p2 = new patch_t.at (W_CacheLumpNameStr ("PFUB1", (int) doom_purgetag_t.PU_LEVEL), 0);
     V_MarkRect (0, 0, 320, 200);
     scrolled = (320 - ((((int) finalecount) - 230) / 2));
     if (scrolled > 320) {
@@ -8460,7 +8461,7 @@ void F_BunnyScroll () {
     }
     if (finalecount < ((uint32) 1180)) 
     {
-        V_DrawPatch (((320 - (13 * 8)) / 2), ((200 - (8 * 8)) / 2), new patch_t.at (W_CacheLumpNameStr ("END0", (int) __anon_enum_1.PU_CACHE), 0));
+        V_DrawPatch (((320 - (13 * 8)) / 2), ((200 - (8 * 8)) / 2), new patch_t.at (W_CacheLumpNameStr ("END0", (int) doom_purgetag_t.PU_CACHE), 0));
         laststage = 0;
         return;
     }
@@ -8474,7 +8475,7 @@ void F_BunnyScroll () {
         laststage = stage;
     }
     c_snprintf_buf (name, (size_t) (10), ("END%i").printf (stage));
-    V_DrawPatch (((320 - (13 * 8)) / 2), ((200 - (8 * 8)) / 2), new patch_t.at (W_CacheLumpName (name, (int) __anon_enum_1.PU_CACHE), 0));
+    V_DrawPatch (((320 - (13 * 8)) / 2), ((200 - (8 * 8)) / 2), new patch_t.at (W_CacheLumpName (name, (int) doom_purgetag_t.PU_CACHE), 0));
 }
 
 // c2vala-ptrs: lumpname_obj[PLAIN]=>T?
@@ -8507,7 +8508,7 @@ void F_ArtScreenDrawer () {
                 return;
         }
         lumpname = lumpname;
-        V_DrawPatch (0, 0, new patch_t.at (W_CacheLumpName (lumpname, (int) __anon_enum_1.PU_CACHE), 0));
+        V_DrawPatch (0, 0, new patch_t.at (W_CacheLumpName (lumpname, (int) doom_purgetag_t.PU_CACHE), 0));
     }
 }
 
@@ -10012,7 +10013,7 @@ void G_DoPlayDemo () {
     int demoversion = 0;
 
     gameaction = gameaction_t.ga_nothing;
-    demobuffer = W_CacheLumpNameStr (defdemoname, (int) __anon_enum_1.PU_STATIC);
+    demobuffer = W_CacheLumpNameStr (defdemoname, (int) doom_purgetag_t.PU_STATIC);
     demo_p = demobuffer;
     _off_demo_p = 0;
 
@@ -10401,7 +10402,7 @@ void HU_Init () {
     for (i = 0; i < (('_' - '!') + 1); i++) 
     {
         c_snprintf_buf (buffer, (size_t) (9), ("STCFN%.3d").printf (j++));
-        hu_font[(int) (i)] = new patch_t.at (W_CacheLumpName (buffer, (int) __anon_enum_1.PU_STATIC), 0);
+        hu_font[(int) (i)] = new patch_t.at (W_CacheLumpName (buffer, (int) doom_purgetag_t.PU_STATIC), 0);
     }
 }
 
@@ -11364,27 +11365,27 @@ string M_GetExecutableName () {
 
 // c2vala-ptrs: box_arr[IDX|WR]=>T[]
 void M_ClearBox (int[] box) {
-    box[(int) (__anon_enum_116.BOXRIGHT)] = (-2147483647 - 1);
-    box[(int) (__anon_enum_116.BOXTOP)] = box[(int) (__anon_enum_116.BOXRIGHT)];
-    box[(int) (__anon_enum_116.BOXLEFT)] = 2147483647;
-    box[(int) (__anon_enum_116.BOXBOTTOM)] = box[(int) (__anon_enum_116.BOXLEFT)];
+    box[(int) (doom_purgetag_t16.BOXRIGHT)] = (-2147483647 - 1);
+    box[(int) (doom_purgetag_t16.BOXTOP)] = box[(int) (doom_purgetag_t16.BOXRIGHT)];
+    box[(int) (doom_purgetag_t16.BOXLEFT)] = 2147483647;
+    box[(int) (doom_purgetag_t16.BOXBOTTOM)] = box[(int) (doom_purgetag_t16.BOXLEFT)];
 }
 
 // c2vala-ptrs: box_arr[IDX|WR]=>T[]
 void M_AddToBox (int[] box, int x, int y) {
-    if (x < box[(int) (__anon_enum_116.BOXLEFT)]) {
-        box[(int) (__anon_enum_116.BOXLEFT)] = x;
+    if (x < box[(int) (doom_purgetag_t16.BOXLEFT)]) {
+        box[(int) (doom_purgetag_t16.BOXLEFT)] = x;
     }
     else 
-    if (x > box[(int) (__anon_enum_116.BOXRIGHT)]) {
-        box[(int) (__anon_enum_116.BOXRIGHT)] = x;
+    if (x > box[(int) (doom_purgetag_t16.BOXRIGHT)]) {
+        box[(int) (doom_purgetag_t16.BOXRIGHT)] = x;
     }
-    if (y < box[(int) (__anon_enum_116.BOXBOTTOM)]) {
-        box[(int) (__anon_enum_116.BOXBOTTOM)] = y;
+    if (y < box[(int) (doom_purgetag_t16.BOXBOTTOM)]) {
+        box[(int) (doom_purgetag_t16.BOXBOTTOM)] = y;
     }
     else 
-    if (y > box[(int) (__anon_enum_116.BOXTOP)]) {
-        box[(int) (__anon_enum_116.BOXTOP)] = y;
+    if (y > box[(int) (doom_purgetag_t16.BOXTOP)]) {
+        box[(int) (doom_purgetag_t16.BOXTOP)] = y;
     }
 }
 
@@ -11698,7 +11699,9 @@ int FixedMul (int a, int b) {
 [NoAlloc]
 [AlwaysInline]
 int FixedDiv (int a, int b) {
-    if ((int.abs ((int) (a)) >> 14) >= int.abs ((int) (b))) 
+    int aa = (a < 0) ? -a : a;
+    int bb = (b < 0) ? -b : b;
+    if ((aa >> 14) >= bb) 
     {
         return (((a ^ b) < 0) ? (-2147483647 - 1) : 2147483647);
     }
@@ -11756,49 +11759,49 @@ public string[] skullName;
 
 public menu_s? currentMenu;
 
-public __anon_enum_121 main_e;
+public doom_purgetag_t21 main_e;
 
 public menuitem_t[] MainMenu;
 
 public menu_s MainDef;
 
-public __anon_enum_122 episodes_e;
+public doom_purgetag_t22 episodes_e;
 
 public menuitem_t[] EpisodeMenu;
 
 public menu_s EpiDef;
 
-public __anon_enum_123 newgame_e;
+public doom_purgetag_t23 newgame_e;
 
 public menuitem_t[] NewGameMenu;
 
 public menu_s NewDef;
 
-public __anon_enum_124 options_e;
+public doom_purgetag_t24 options_e;
 
 public menuitem_t[] OptionsMenu;
 
 public menu_s OptionsDef;
 
-public __anon_enum_125 read_e;
+public doom_purgetag_t25 read_e;
 
 public menuitem_t[] ReadMenu1;
 
 public menu_s ReadDef1;
 
-public __anon_enum_126 read_e2;
+public doom_purgetag_t26 read_e2;
 
 public menuitem_t[] ReadMenu2;
 
 public menu_s ReadDef2;
 
-public __anon_enum_127 sound_e;
+public doom_purgetag_t27 sound_e;
 
 public menuitem_t[] SoundMenu;
 
 public menu_s SoundDef;
 
-public __anon_enum_128 load_e;
+public doom_purgetag_t28 load_e;
 
 public menuitem_t[] LoadMenu;
 
@@ -11813,7 +11816,7 @@ void M_ReadSaveStrings () {
     FileStream? handle = null;
     int i = 0;
     string name = "";
-    for (i = 0; i < ((int) __anon_enum_128.load_end); i++) 
+    for (i = 0; i < ((int) doom_purgetag_t28.load_end); i++) 
     {
         name = P_SaveGameFile (i);
         handle = FileStream.open (name, "rb");
@@ -11831,8 +11834,8 @@ void M_ReadSaveStrings () {
 
 void M_DrawLoad () {
     int i = 0;
-    V_DrawPatchDirect (72, 28, new patch_t.at (W_CacheLumpNameStr ("M_LOADG", (int) __anon_enum_1.PU_CACHE), 0));
-    for (i = 0; i < ((int) __anon_enum_128.load_end); i++) 
+    V_DrawPatchDirect (72, 28, new patch_t.at (W_CacheLumpNameStr ("M_LOADG", (int) doom_purgetag_t.PU_CACHE), 0));
+    for (i = 0; i < ((int) doom_purgetag_t28.load_end); i++) 
     {
         M_DrawSaveLoadBorder ((int) LoadDef.x, (((int) LoadDef.y) + (16 * i)));
         M_WriteText ((int) LoadDef.x, (((int) LoadDef.y) + (16 * i)), savegamestrings[(int) (i)]);
@@ -11841,13 +11844,13 @@ void M_DrawLoad () {
 
 void M_DrawSaveLoadBorder (int x, int y) {
     int i = 0;
-    V_DrawPatchDirect ((x - 8), (y + 7), new patch_t.at (W_CacheLumpNameStr ("M_LSLEFT", (int) __anon_enum_1.PU_CACHE), 0));
+    V_DrawPatchDirect ((x - 8), (y + 7), new patch_t.at (W_CacheLumpNameStr ("M_LSLEFT", (int) doom_purgetag_t.PU_CACHE), 0));
     for (i = 0; i < 24; i++) 
     {
-        V_DrawPatchDirect (x, (y + 7), new patch_t.at (W_CacheLumpNameStr ("M_LSCNTR", (int) __anon_enum_1.PU_CACHE), 0));
+        V_DrawPatchDirect (x, (y + 7), new patch_t.at (W_CacheLumpNameStr ("M_LSCNTR", (int) doom_purgetag_t.PU_CACHE), 0));
         x += 8;
     }
-    V_DrawPatchDirect (x, (y + 7), new patch_t.at (W_CacheLumpNameStr ("M_LSRGHT", (int) __anon_enum_1.PU_CACHE), 0));
+    V_DrawPatchDirect (x, (y + 7), new patch_t.at (W_CacheLumpNameStr ("M_LSRGHT", (int) doom_purgetag_t.PU_CACHE), 0));
 }
 
 // c2vala-ptrs: name_buf[PLAIN]=>uint8[](ro)
@@ -11868,8 +11871,8 @@ void M_LoadGame (int choice) {
 
 void M_DrawSave () {
     int i = 0;
-    V_DrawPatchDirect (72, 28, new patch_t.at (W_CacheLumpNameStr ("M_SAVEG", (int) __anon_enum_1.PU_CACHE), 0));
-    for (i = 0; i < ((int) __anon_enum_128.load_end); i++) 
+    V_DrawPatchDirect (72, 28, new patch_t.at (W_CacheLumpNameStr ("M_SAVEG", (int) doom_purgetag_t.PU_CACHE), 0));
+    for (i = 0; i < ((int) doom_purgetag_t28.load_end); i++) 
     {
         M_DrawSaveLoadBorder ((int) LoadDef.x, (((int) LoadDef.y) + (16 * i)));
         M_WriteText ((int) LoadDef.x, (((int) LoadDef.y) + (16 * i)), savegamestrings[(int) (i)]);
@@ -12006,20 +12009,20 @@ void M_DrawReadThis1 () {
             break;
     }
     lumpname = lumpname;
-    V_DrawPatchDirect (0, 0, new patch_t.at (W_CacheLumpName (lumpname, (int) __anon_enum_1.PU_CACHE), 0));
+    V_DrawPatchDirect (0, 0, new patch_t.at (W_CacheLumpName (lumpname, (int) doom_purgetag_t.PU_CACHE), 0));
     ReadDef1.x = (int16) skullx;
     ReadDef1.y = (int16) skully;
 }
 
 void M_DrawReadThis2 () {
     inhelpscreens = (uint32) 1;
-    V_DrawPatchDirect (0, 0, new patch_t.at (W_CacheLumpNameStr ("HELP1", (int) __anon_enum_1.PU_CACHE), 0));
+    V_DrawPatchDirect (0, 0, new patch_t.at (W_CacheLumpNameStr ("HELP1", (int) doom_purgetag_t.PU_CACHE), 0));
 }
 
 void M_DrawSound () {
-    V_DrawPatchDirect (60, 38, new patch_t.at (W_CacheLumpNameStr ("M_SVOL", (int) __anon_enum_1.PU_CACHE), 0));
-    M_DrawThermo ((int) SoundDef.x, (((int) SoundDef.y) + (16 * ((int) (((int) __anon_enum_127.sfx_vol) + 1)))), 16, sfxVolume);
-    M_DrawThermo ((int) SoundDef.x, (((int) SoundDef.y) + (16 * ((int) (((int) __anon_enum_127.music_vol) + 1)))), 16, musicVolume);
+    V_DrawPatchDirect (60, 38, new patch_t.at (W_CacheLumpNameStr ("M_SVOL", (int) doom_purgetag_t.PU_CACHE), 0));
+    M_DrawThermo ((int) SoundDef.x, (((int) SoundDef.y) + (16 * ((int) (((int) doom_purgetag_t27.sfx_vol) + 1)))), 16, sfxVolume);
+    M_DrawThermo ((int) SoundDef.x, (((int) SoundDef.y) + (16 * ((int) (((int) doom_purgetag_t27.music_vol) + 1)))), 16, musicVolume);
 }
 
 void M_Sound (int choice) {
@@ -12059,12 +12062,12 @@ void M_MusicVol (int choice) {
 }
 
 void M_DrawMainMenu () {
-    V_DrawPatchDirect (94, 2, new patch_t.at (W_CacheLumpNameStr ("M_DOOM", (int) __anon_enum_1.PU_CACHE), 0));
+    V_DrawPatchDirect (94, 2, new patch_t.at (W_CacheLumpNameStr ("M_DOOM", (int) doom_purgetag_t.PU_CACHE), 0));
 }
 
 void M_DrawNewGame () {
-    V_DrawPatchDirect (96, 14, new patch_t.at (W_CacheLumpNameStr ("M_NEWG", (int) __anon_enum_1.PU_CACHE), 0));
-    V_DrawPatchDirect (54, 38, new patch_t.at (W_CacheLumpNameStr ("M_SKILL", (int) __anon_enum_1.PU_CACHE), 0));
+    V_DrawPatchDirect (96, 14, new patch_t.at (W_CacheLumpNameStr ("M_NEWG", (int) doom_purgetag_t.PU_CACHE), 0));
+    V_DrawPatchDirect (54, 38, new patch_t.at (W_CacheLumpNameStr ("M_SKILL", (int) doom_purgetag_t.PU_CACHE), 0));
 }
 
 void M_NewGame (int choice) {
@@ -12084,19 +12087,19 @@ void M_NewGame (int choice) {
 public int epi;
 
 void M_DrawEpisode () {
-    V_DrawPatchDirect (54, 38, new patch_t.at (W_CacheLumpNameStr ("M_EPISOD", (int) __anon_enum_1.PU_CACHE), 0));
+    V_DrawPatchDirect (54, 38, new patch_t.at (W_CacheLumpNameStr ("M_EPISOD", (int) doom_purgetag_t.PU_CACHE), 0));
 }
 
 void M_VerifyNightmare (int key) {
     if (key != key_menu_confirm) {
         return;
     }
-    G_DeferedInitNew ((skill_t) __anon_enum_123.nightmare, (epi + 1), 1);
+    G_DeferedInitNew ((skill_t) doom_purgetag_t23.nightmare, (epi + 1), 1);
     M_ClearMenus ();
 }
 
 void M_ChooseSkill (int choice) {
-    if (choice == ((int) __anon_enum_123.nightmare)) 
+    if (choice == ((int) doom_purgetag_t23.nightmare)) 
     {
         messageTag = 4;
         M_StartMessage ("are you sure? this skill level\nisn't even remotely fair.\n\npress y or n.", new uint8[0], (uint32) 1);
@@ -12127,11 +12130,11 @@ public string[] detailNames;
 public string[] msgNames;
 
 void M_DrawOptions () {
-    V_DrawPatchDirect (108, 15, new patch_t.at (W_CacheLumpNameStr ("M_OPTTTL", (int) __anon_enum_1.PU_CACHE), 0));
-    V_DrawPatchDirect ((((int) OptionsDef.x) + 175), (((int) OptionsDef.y) + (16 * ((int) __anon_enum_124.detail))), new patch_t.at (W_CacheLumpName (c_str_to_bytes (detailNames[detailLevel]), (int) __anon_enum_1.PU_CACHE), 0));
-    V_DrawPatchDirect ((((int) OptionsDef.x) + 120), (((int) OptionsDef.y) + (16 * ((int) __anon_enum_124.messages))), new patch_t.at (W_CacheLumpName (c_str_to_bytes (msgNames[showMessages]), (int) __anon_enum_1.PU_CACHE), 0));
-    M_DrawThermo ((int) OptionsDef.x, (((int) OptionsDef.y) + (16 * ((int) (((int) __anon_enum_124.mousesens) + 1)))), 10, mouseSensitivity);
-    M_DrawThermo ((int) OptionsDef.x, (((int) OptionsDef.y) + (16 * ((int) (((int) __anon_enum_124.scrnsize) + 1)))), 9, screenSize);
+    V_DrawPatchDirect (108, 15, new patch_t.at (W_CacheLumpNameStr ("M_OPTTTL", (int) doom_purgetag_t.PU_CACHE), 0));
+    V_DrawPatchDirect ((((int) OptionsDef.x) + 175), (((int) OptionsDef.y) + (16 * ((int) doom_purgetag_t24.detail))), new patch_t.at (W_CacheLumpName (c_str_to_bytes (detailNames[detailLevel]), (int) doom_purgetag_t.PU_CACHE), 0));
+    V_DrawPatchDirect ((((int) OptionsDef.x) + 120), (((int) OptionsDef.y) + (16 * ((int) doom_purgetag_t24.messages))), new patch_t.at (W_CacheLumpName (c_str_to_bytes (msgNames[showMessages]), (int) doom_purgetag_t.PU_CACHE), 0));
+    M_DrawThermo ((int) OptionsDef.x, (((int) OptionsDef.y) + (16 * ((int) (((int) doom_purgetag_t24.mousesens) + 1)))), 10, mouseSensitivity);
+    M_DrawThermo ((int) OptionsDef.x, (((int) OptionsDef.y) + (16 * ((int) (((int) doom_purgetag_t24.scrnsize) + 1)))), 9, screenSize);
 }
 
 void M_Options (int choice) {
@@ -12289,25 +12292,25 @@ void M_DrawThermo (int x, int y, int thermWidth, int thermDot) {
     int xx = 0;
     int i = 0;
     xx = x;
-    V_DrawPatchDirect (xx, y, new patch_t.at (W_CacheLumpNameStr ("M_THERML", (int) __anon_enum_1.PU_CACHE), 0));
+    V_DrawPatchDirect (xx, y, new patch_t.at (W_CacheLumpNameStr ("M_THERML", (int) doom_purgetag_t.PU_CACHE), 0));
     xx += 8;
     for (i = 0; i < thermWidth; i++) 
     {
-        V_DrawPatchDirect (xx, y, new patch_t.at (W_CacheLumpNameStr ("M_THERMM", (int) __anon_enum_1.PU_CACHE), 0));
+        V_DrawPatchDirect (xx, y, new patch_t.at (W_CacheLumpNameStr ("M_THERMM", (int) doom_purgetag_t.PU_CACHE), 0));
         xx += 8;
     }
-    V_DrawPatchDirect (xx, y, new patch_t.at (W_CacheLumpNameStr ("M_THERMR", (int) __anon_enum_1.PU_CACHE), 0));
-    V_DrawPatchDirect (((x + 8) + (thermDot * 8)), y, new patch_t.at (W_CacheLumpNameStr ("M_THERMO", (int) __anon_enum_1.PU_CACHE), 0));
+    V_DrawPatchDirect (xx, y, new patch_t.at (W_CacheLumpNameStr ("M_THERMR", (int) doom_purgetag_t.PU_CACHE), 0));
+    V_DrawPatchDirect (((x + 8) + (thermDot * 8)), y, new patch_t.at (W_CacheLumpNameStr ("M_THERMO", (int) doom_purgetag_t.PU_CACHE), 0));
 }
 
 // c2vala-ptrs: menu_obj[DEREF|ARROW]=>T?
 void M_DrawEmptyCell (menu_s? menu, int item) {
-    V_DrawPatchDirect ((((int) menu.x) - 10), ((((int) menu.y) + (item * 16)) - 1), new patch_t.at (W_CacheLumpNameStr ("M_CELL1", (int) __anon_enum_1.PU_CACHE), 0));
+    V_DrawPatchDirect ((((int) menu.x) - 10), ((((int) menu.y) + (item * 16)) - 1), new patch_t.at (W_CacheLumpNameStr ("M_CELL1", (int) doom_purgetag_t.PU_CACHE), 0));
 }
 
 // c2vala-ptrs: menu_obj[DEREF|ARROW]=>T?
 void M_DrawSelCell (menu_s? menu, int item) {
-    V_DrawPatchDirect ((((int) menu.x) - 10), ((((int) menu.y) + (item * 16)) - 1), new patch_t.at (W_CacheLumpNameStr ("M_CELL2", (int) __anon_enum_1.PU_CACHE), 0));
+    V_DrawPatchDirect ((((int) menu.x) - 10), ((((int) menu.y) + (item * 16)) - 1), new patch_t.at (W_CacheLumpNameStr ("M_CELL2", (int) doom_purgetag_t.PU_CACHE), 0));
 }
 
 // c2vala-ptrs: string_obj[PLAIN]=>T? routine_ptr[PLAIN]=>C2VPtr
@@ -12664,7 +12667,7 @@ uint32 M_Responder (event_t? ev) {
         {
             M_StartControlPanel ();
             currentMenu = SoundDef;
-            itemOn = (int16) __anon_enum_127.sfx_vol;
+            itemOn = (int16) doom_purgetag_t27.sfx_vol;
             0;
             return (uint32) 1;
         }
@@ -12718,7 +12721,7 @@ uint32 M_Responder (event_t? ev) {
                 usegamma = 0;
             }
             players[consoleplayer].message = gammamsg[usegamma];
-            I_SetPalette (W_CacheLumpNameStr ("PLAYPAL", (int) __anon_enum_1.PU_CACHE));
+            I_SetPalette (W_CacheLumpNameStr ("PLAYPAL", (int) doom_purgetag_t.PU_CACHE));
             return (uint32) 1;
         }
     }
@@ -12910,11 +12913,11 @@ void M_Drawer () {
         name = currentMenu.menuitems[(int) (i)].name;
         if (name[0] != 0) 
         {
-            V_DrawPatchDirect ((int) x, (int) y, new patch_t.at (W_CacheLumpName (name, (int) __anon_enum_1.PU_CACHE), 0));
+            V_DrawPatchDirect ((int) x, (int) y, new patch_t.at (W_CacheLumpName (name, (int) doom_purgetag_t.PU_CACHE), 0));
         }
         y += (int16) 16;
     }
-    V_DrawPatchDirect ((((int) x) + -32), ((((int) currentMenu.y) - 5) + (((int) itemOn) * 16)), new patch_t.at (W_CacheLumpName (c_str_to_bytes (skullName[(int) (whichSkull)]), (int) __anon_enum_1.PU_CACHE), 0));
+    V_DrawPatchDirect ((((int) x) + -32), ((((int) currentMenu.y) - 5) + (((int) itemOn) * 16)), new patch_t.at (W_CacheLumpName (c_str_to_bytes (skullName[(int) (whichSkull)]), (int) doom_purgetag_t.PU_CACHE), 0));
 }
 
 void M_ClearMenus () {
@@ -12948,7 +12951,7 @@ void M_Init () {
     quickSaveSlot = -1;
     switch (gamemode) {
         case GameMode_t.commercial:
-            MainMenu[(int) (__anon_enum_121.readthis)] = MainMenu[(int) (__anon_enum_121.quitdoom)];
+            MainMenu[(int) (doom_purgetag_t21.readthis)] = MainMenu[(int) (doom_purgetag_t21.quitdoom)];
             MainDef.numitems--;
             MainDef.y += (int16) 8;
             NewDef.prevMenu = MainDef;
@@ -16840,10 +16843,10 @@ uint32 P_TeleportMove (mobj_s[] thing, int x, int y) {
     tmflags = thing[0].flags;
     tmx = x;
     tmy = y;
-    tmbbox[(int) (__anon_enum_116.BOXTOP)] = (y + tmthing.radius);
-    tmbbox[(int) (__anon_enum_116.BOXBOTTOM)] = (y - tmthing.radius);
-    tmbbox[(int) (__anon_enum_116.BOXRIGHT)] = (x + tmthing.radius);
-    tmbbox[(int) (__anon_enum_116.BOXLEFT)] = (x - tmthing.radius);
+    tmbbox[(int) (doom_purgetag_t16.BOXTOP)] = (y + tmthing.radius);
+    tmbbox[(int) (doom_purgetag_t16.BOXBOTTOM)] = (y - tmthing.radius);
+    tmbbox[(int) (doom_purgetag_t16.BOXRIGHT)] = (x + tmthing.radius);
+    tmbbox[(int) (doom_purgetag_t16.BOXLEFT)] = (x - tmthing.radius);
     newsubsec = R_PointInSubsector (x, y);
     ceilingline = null;
     tmdropoffz = newsubsec.sector.floorheight;
@@ -16851,10 +16854,10 @@ uint32 P_TeleportMove (mobj_s[] thing, int x, int y) {
     tmceilingz = newsubsec.sector.ceilingheight;
     validcount++;
     numspechit = 0;
-    xl = (((tmbbox[(int) (__anon_enum_116.BOXLEFT)] - bmaporgx) - (32 * (1 << 16))) >> (16 + 7));
-    xh = (((tmbbox[(int) (__anon_enum_116.BOXRIGHT)] - bmaporgx) + (32 * (1 << 16))) >> (16 + 7));
-    yl = (((tmbbox[(int) (__anon_enum_116.BOXBOTTOM)] - bmaporgy) - (32 * (1 << 16))) >> (16 + 7));
-    yh = (((tmbbox[(int) (__anon_enum_116.BOXTOP)] - bmaporgy) + (32 * (1 << 16))) >> (16 + 7));
+    xl = (((tmbbox[(int) (doom_purgetag_t16.BOXLEFT)] - bmaporgx) - (32 * (1 << 16))) >> (16 + 7));
+    xh = (((tmbbox[(int) (doom_purgetag_t16.BOXRIGHT)] - bmaporgx) + (32 * (1 << 16))) >> (16 + 7));
+    yl = (((tmbbox[(int) (doom_purgetag_t16.BOXBOTTOM)] - bmaporgy) - (32 * (1 << 16))) >> (16 + 7));
+    yh = (((tmbbox[(int) (doom_purgetag_t16.BOXTOP)] - bmaporgy) + (32 * (1 << 16))) >> (16 + 7));
     for (bx = xl; bx <= xh; bx++) {
         for (by = yl; by <= yh; by++) {
             if (!(P_BlockThingsIterator (bx, by, PIT_StompThing) != 0)) {
@@ -16873,7 +16876,7 @@ uint32 P_TeleportMove (mobj_s[] thing, int x, int y) {
 
 // c2vala-ptrs: ld_obj[DEREF|ARROW]=>T?
 uint32 PIT_CheckLine (line_s? ld) {
-    if ((((tmbbox[(int) (__anon_enum_116.BOXRIGHT)] <= ld.bbox[(int) (__anon_enum_116.BOXLEFT)]) || (tmbbox[(int) (__anon_enum_116.BOXLEFT)] >= ld.bbox[(int) (__anon_enum_116.BOXRIGHT)])) || (tmbbox[(int) (__anon_enum_116.BOXTOP)] <= ld.bbox[(int) (__anon_enum_116.BOXBOTTOM)])) || (tmbbox[(int) (__anon_enum_116.BOXBOTTOM)] >= ld.bbox[(int) (__anon_enum_116.BOXTOP)])) {
+    if ((((tmbbox[(int) (doom_purgetag_t16.BOXRIGHT)] <= ld.bbox[(int) (doom_purgetag_t16.BOXLEFT)]) || (tmbbox[(int) (doom_purgetag_t16.BOXLEFT)] >= ld.bbox[(int) (doom_purgetag_t16.BOXRIGHT)])) || (tmbbox[(int) (doom_purgetag_t16.BOXTOP)] <= ld.bbox[(int) (doom_purgetag_t16.BOXBOTTOM)])) || (tmbbox[(int) (doom_purgetag_t16.BOXBOTTOM)] >= ld.bbox[(int) (doom_purgetag_t16.BOXTOP)])) {
         return (uint32) 1;
     }
     if (P_BoxOnLineSide (tmbbox, _c2v_box_line_s_arr (ld)) != -1) {
@@ -16993,10 +16996,10 @@ uint32 P_CheckPosition (mobj_s[] thing, int x, int y) {
     tmflags = thing[0].flags;
     tmx = x;
     tmy = y;
-    tmbbox[(int) (__anon_enum_116.BOXTOP)] = (y + tmthing.radius);
-    tmbbox[(int) (__anon_enum_116.BOXBOTTOM)] = (y - tmthing.radius);
-    tmbbox[(int) (__anon_enum_116.BOXRIGHT)] = (x + tmthing.radius);
-    tmbbox[(int) (__anon_enum_116.BOXLEFT)] = (x - tmthing.radius);
+    tmbbox[(int) (doom_purgetag_t16.BOXTOP)] = (y + tmthing.radius);
+    tmbbox[(int) (doom_purgetag_t16.BOXBOTTOM)] = (y - tmthing.radius);
+    tmbbox[(int) (doom_purgetag_t16.BOXRIGHT)] = (x + tmthing.radius);
+    tmbbox[(int) (doom_purgetag_t16.BOXLEFT)] = (x - tmthing.radius);
     newsubsec = R_PointInSubsector (x, y);
     ceilingline = null;
     tmdropoffz = newsubsec.sector.floorheight;
@@ -17007,10 +17010,10 @@ uint32 P_CheckPosition (mobj_s[] thing, int x, int y) {
     if ((tmflags & ((int) mobjflag_t.MF_NOCLIP)) != 0) {
         return (uint32) 1;
     }
-    xl = (((tmbbox[(int) (__anon_enum_116.BOXLEFT)] - bmaporgx) - (32 * (1 << 16))) >> (16 + 7));
-    xh = (((tmbbox[(int) (__anon_enum_116.BOXRIGHT)] - bmaporgx) + (32 * (1 << 16))) >> (16 + 7));
-    yl = (((tmbbox[(int) (__anon_enum_116.BOXBOTTOM)] - bmaporgy) - (32 * (1 << 16))) >> (16 + 7));
-    yh = (((tmbbox[(int) (__anon_enum_116.BOXTOP)] - bmaporgy) + (32 * (1 << 16))) >> (16 + 7));
+    xl = (((tmbbox[(int) (doom_purgetag_t16.BOXLEFT)] - bmaporgx) - (32 * (1 << 16))) >> (16 + 7));
+    xh = (((tmbbox[(int) (doom_purgetag_t16.BOXRIGHT)] - bmaporgx) + (32 * (1 << 16))) >> (16 + 7));
+    yl = (((tmbbox[(int) (doom_purgetag_t16.BOXBOTTOM)] - bmaporgy) - (32 * (1 << 16))) >> (16 + 7));
+    yh = (((tmbbox[(int) (doom_purgetag_t16.BOXTOP)] - bmaporgy) + (32 * (1 << 16))) >> (16 + 7));
     for (bx = xl; bx <= xh; bx++) {
         for (by = yl; by <= yh; by++) {
             if (!(P_BlockThingsIterator (bx, by, PIT_CheckThing) != 0)) {
@@ -17018,10 +17021,10 @@ uint32 P_CheckPosition (mobj_s[] thing, int x, int y) {
             }
         }
     }
-    xl = ((tmbbox[(int) (__anon_enum_116.BOXLEFT)] - bmaporgx) >> (16 + 7));
-    xh = ((tmbbox[(int) (__anon_enum_116.BOXRIGHT)] - bmaporgx) >> (16 + 7));
-    yl = ((tmbbox[(int) (__anon_enum_116.BOXBOTTOM)] - bmaporgy) >> (16 + 7));
-    yh = ((tmbbox[(int) (__anon_enum_116.BOXTOP)] - bmaporgy) >> (16 + 7));
+    xl = ((tmbbox[(int) (doom_purgetag_t16.BOXLEFT)] - bmaporgx) >> (16 + 7));
+    xh = ((tmbbox[(int) (doom_purgetag_t16.BOXRIGHT)] - bmaporgx) >> (16 + 7));
+    yl = ((tmbbox[(int) (doom_purgetag_t16.BOXBOTTOM)] - bmaporgy) >> (16 + 7));
+    yh = ((tmbbox[(int) (doom_purgetag_t16.BOXTOP)] - bmaporgy) >> (16 + 7));
     for (bx = xl; bx <= xh; bx++) {
         for (by = yl; by <= yh; by++) {
             if (!(P_BlockLinesIterator (bx, by, PIT_CheckLine) != 0)) {
@@ -17680,8 +17683,8 @@ uint32 P_ChangeSector (sector_t? sector, uint32 crunch) {
     int y = 0;
     nofit = (uint32) 0;
     crushchange = crunch;
-    for (x = sector.blockbox[(int) (__anon_enum_116.BOXLEFT)]; x <= sector.blockbox[(int) (__anon_enum_116.BOXRIGHT)]; x++) {
-        for (y = sector.blockbox[(int) (__anon_enum_116.BOXBOTTOM)]; y <= sector.blockbox[(int) (__anon_enum_116.BOXTOP)]; y++) {
+    for (x = sector.blockbox[(int) (doom_purgetag_t16.BOXLEFT)]; x <= sector.blockbox[(int) (doom_purgetag_t16.BOXRIGHT)]; x++) {
+        for (y = sector.blockbox[(int) (doom_purgetag_t16.BOXBOTTOM)]; y <= sector.blockbox[(int) (doom_purgetag_t16.BOXTOP)]; y++) {
             P_BlockThingsIterator (x, y, PIT_ChangeSector);
         }
     }
@@ -17730,8 +17733,8 @@ void SpechitOverrun (line_s[] ld) {
 [NoAlloc]
 [AlwaysInline]
 int P_AproxDistance (int dx, int dy) {
-    dx = int.abs (dx);
-    dy = int.abs (dy);
+    if (dx < 0) dx = -dx;
+    if (dy < 0) dy = -dy;
     if (dx < dy) {
         return ((dx + dy) - (dx >> 1));
     }
@@ -17774,8 +17777,8 @@ int P_BoxOnLineSide (int[] tmbox, line_s[] ld) {
     int p2 = 0;
     switch (ld[0].slopetype) {
         case slopetype_t.ST_HORIZONTAL:
-            p1 = (int) (((tmbox[(int) (__anon_enum_116.BOXTOP)] > ld[0].v1.y)) ? 1 : 0);
-            p2 = (int) (((tmbox[(int) (__anon_enum_116.BOXBOTTOM)] > ld[0].v1.y)) ? 1 : 0);
+            p1 = (int) (((tmbox[(int) (doom_purgetag_t16.BOXTOP)] > ld[0].v1.y)) ? 1 : 0);
+            p2 = (int) (((tmbox[(int) (doom_purgetag_t16.BOXBOTTOM)] > ld[0].v1.y)) ? 1 : 0);
             if (ld[0].dx < 0) 
             {
                 p1 ^= 1;
@@ -17783,8 +17786,8 @@ int P_BoxOnLineSide (int[] tmbox, line_s[] ld) {
             }
             break;
         case slopetype_t.ST_VERTICAL:
-            p1 = (int) (((tmbox[(int) (__anon_enum_116.BOXRIGHT)] < ld[0].v1.x)) ? 1 : 0);
-            p2 = (int) (((tmbox[(int) (__anon_enum_116.BOXLEFT)] < ld[0].v1.x)) ? 1 : 0);
+            p1 = (int) (((tmbox[(int) (doom_purgetag_t16.BOXRIGHT)] < ld[0].v1.x)) ? 1 : 0);
+            p2 = (int) (((tmbox[(int) (doom_purgetag_t16.BOXLEFT)] < ld[0].v1.x)) ? 1 : 0);
             if (ld[0].dy < 0) 
             {
                 p1 ^= 1;
@@ -17792,12 +17795,12 @@ int P_BoxOnLineSide (int[] tmbox, line_s[] ld) {
             }
             break;
         case slopetype_t.ST_POSITIVE:
-            p1 = P_PointOnLineSide (tmbox[(int) (__anon_enum_116.BOXLEFT)], tmbox[(int) (__anon_enum_116.BOXTOP)], ld);
-            p2 = P_PointOnLineSide (tmbox[(int) (__anon_enum_116.BOXRIGHT)], tmbox[(int) (__anon_enum_116.BOXBOTTOM)], ld);
+            p1 = P_PointOnLineSide (tmbox[(int) (doom_purgetag_t16.BOXLEFT)], tmbox[(int) (doom_purgetag_t16.BOXTOP)], ld);
+            p2 = P_PointOnLineSide (tmbox[(int) (doom_purgetag_t16.BOXRIGHT)], tmbox[(int) (doom_purgetag_t16.BOXBOTTOM)], ld);
             break;
         case slopetype_t.ST_NEGATIVE:
-            p1 = P_PointOnLineSide (tmbox[(int) (__anon_enum_116.BOXRIGHT)], tmbox[(int) (__anon_enum_116.BOXTOP)], ld);
-            p2 = P_PointOnLineSide (tmbox[(int) (__anon_enum_116.BOXLEFT)], tmbox[(int) (__anon_enum_116.BOXBOTTOM)], ld);
+            p1 = P_PointOnLineSide (tmbox[(int) (doom_purgetag_t16.BOXRIGHT)], tmbox[(int) (doom_purgetag_t16.BOXTOP)], ld);
+            p2 = P_PointOnLineSide (tmbox[(int) (doom_purgetag_t16.BOXLEFT)], tmbox[(int) (doom_purgetag_t16.BOXBOTTOM)], ld);
             break;
     }
     if (p1 == p2) {
@@ -20592,7 +20595,7 @@ void P_UnArchiveThinkers () {
     }
 }
 
-public __anon_enum_134 specials_e;
+public doom_purgetag_t34 specials_e;
 
 // c2vala-ptrs: th_ptr[DEREF|CAST|NULL|ARROW->ceiling_t,vldoor_t,floormove_t,plat_t,lightflash_t,strobe_t,glow_t]=>C2VPtr
 void P_ArchiveSpecials () {
@@ -20609,7 +20612,7 @@ void P_ArchiveSpecials () {
             }
             if (i < 30) 
             {
-                saveg_write8 ((uint8) __anon_enum_134.tc_ceiling);
+                saveg_write8 ((uint8) doom_purgetag_t34.tc_ceiling);
                 saveg_write_pad ();
                 saveg_write_ceiling_t (((ceiling_t) ((!) th.owner)));
             }
@@ -20617,55 +20620,55 @@ void P_ArchiveSpecials () {
         }
         if (th.tag == 2) 
         {
-            saveg_write8 ((uint8) __anon_enum_134.tc_ceiling);
+            saveg_write8 ((uint8) doom_purgetag_t34.tc_ceiling);
             saveg_write_pad ();
             saveg_write_ceiling_t (((ceiling_t) ((!) th.owner)));
             continue;
         }
         if (th.tag == 3) 
         {
-            saveg_write8 ((uint8) __anon_enum_134.tc_door);
+            saveg_write8 ((uint8) doom_purgetag_t34.tc_door);
             saveg_write_pad ();
             saveg_write_vldoor_t (((vldoor_t) ((!) th.owner)));
             continue;
         }
         if (th.tag == 4) 
         {
-            saveg_write8 ((uint8) __anon_enum_134.tc_floor);
+            saveg_write8 ((uint8) doom_purgetag_t34.tc_floor);
             saveg_write_pad ();
             saveg_write_floormove_t (((floormove_t) ((!) th.owner)));
             continue;
         }
         if (th.tag == 5) 
         {
-            saveg_write8 ((uint8) __anon_enum_134.tc_plat);
+            saveg_write8 ((uint8) doom_purgetag_t34.tc_plat);
             saveg_write_pad ();
             saveg_write_plat_t (((plat_t) ((!) th.owner)));
             continue;
         }
         if (th.tag == 6) 
         {
-            saveg_write8 ((uint8) __anon_enum_134.tc_flash);
+            saveg_write8 ((uint8) doom_purgetag_t34.tc_flash);
             saveg_write_pad ();
             saveg_write_lightflash_t (((lightflash_t) ((!) th.owner)));
             continue;
         }
         if (th.tag == 7) 
         {
-            saveg_write8 ((uint8) __anon_enum_134.tc_strobe);
+            saveg_write8 ((uint8) doom_purgetag_t34.tc_strobe);
             saveg_write_pad ();
             saveg_write_strobe_t (((strobe_t) ((!) th.owner)));
             continue;
         }
         if (th.tag == 8) 
         {
-            saveg_write8 ((uint8) __anon_enum_134.tc_glow);
+            saveg_write8 ((uint8) doom_purgetag_t34.tc_glow);
             saveg_write_pad ();
             saveg_write_glow_t (((glow_t) ((!) th.owner)));
             continue;
         }
     }
-    saveg_write8 ((uint8) __anon_enum_134.tc_endspecials);
+    saveg_write8 ((uint8) doom_purgetag_t34.tc_endspecials);
 }
 
 // c2vala-ptrs: ceiling_obj[DEREF|ARROW]=>T? door_obj[DEREF|ARROW]=>T? floor_obj[DEREF|ARROW]=>T? plat_obj[DEREF|ARROW]=>T? flash_obj[DEREF|ARROW]=>T? strobe_obj[DEREF|ARROW]=>T? glow_obj[DEREF|ARROW]=>T?
@@ -20682,9 +20685,9 @@ void P_UnArchiveSpecials () {
     {
         tclass = saveg_read8 ();
         switch (tclass) {
-            case __anon_enum_134.tc_endspecials:
+            case doom_purgetag_t34.tc_endspecials:
                 return;
-            case __anon_enum_134.tc_ceiling:
+            case doom_purgetag_t34.tc_ceiling:
                 saveg_read_pad ();
                 ceiling = new ceiling_t.at (new uint8[((int) 88) > 0 ? ((int) 88) : 1], 0);
                 saveg_read_ceiling_t (ceiling);
@@ -20696,7 +20699,7 @@ void P_UnArchiveSpecials () {
                 P_AddThinker (ceiling.thinker);
                 P_AddActiveCeiling (ceiling);
                 break;
-            case __anon_enum_134.tc_door:
+            case doom_purgetag_t34.tc_door:
                 saveg_read_pad ();
                 door = new vldoor_t.at (new uint8[((int) 80) > 0 ? ((int) 80) : 1], 0);
                 saveg_read_vldoor_t (door);
@@ -20705,7 +20708,7 @@ void P_UnArchiveSpecials () {
                 door.thinker.owner = door;
                 P_AddThinker (door.thinker);
                 break;
-            case __anon_enum_134.tc_floor:
+            case doom_purgetag_t34.tc_floor:
                 saveg_read_pad ();
                 floor = new floormove_t.at (new uint8[((int) 80) > 0 ? ((int) 80) : 1], 0);
                 saveg_read_floormove_t (floor);
@@ -20714,7 +20717,7 @@ void P_UnArchiveSpecials () {
                 floor.thinker.owner = floor;
                 P_AddThinker (floor.thinker);
                 break;
-            case __anon_enum_134.tc_plat:
+            case doom_purgetag_t34.tc_plat:
                 saveg_read_pad ();
                 plat = new plat_t.at (new uint8[((int) 88) > 0 ? ((int) 88) : 1], 0);
                 saveg_read_plat_t (plat);
@@ -20726,7 +20729,7 @@ void P_UnArchiveSpecials () {
                 P_AddThinker (plat.thinker);
                 P_AddActivePlat (plat);
                 break;
-            case __anon_enum_134.tc_flash:
+            case doom_purgetag_t34.tc_flash:
                 saveg_read_pad ();
                 flash = new lightflash_t.at (new uint8[((int) 72) > 0 ? ((int) 72) : 1], 0);
                 saveg_read_lightflash_t (flash);
@@ -20734,7 +20737,7 @@ void P_UnArchiveSpecials () {
                 flash.thinker.owner = flash;
                 P_AddThinker (flash.thinker);
                 break;
-            case __anon_enum_134.tc_strobe:
+            case doom_purgetag_t34.tc_strobe:
                 saveg_read_pad ();
                 strobe = new strobe_t.at (new uint8[((int) 72) > 0 ? ((int) 72) : 1], 0);
                 saveg_read_strobe_t (strobe);
@@ -20742,7 +20745,7 @@ void P_UnArchiveSpecials () {
                 strobe.thinker.owner = strobe;
                 P_AddThinker (strobe.thinker);
                 break;
-            case __anon_enum_134.tc_glow:
+            case doom_purgetag_t34.tc_glow:
                 saveg_read_pad ();
                 glow = new glow_t.at (new uint8[((int) 64) > 0 ? ((int) 64) : 1], 0);
                 saveg_read_glow_t (glow);
@@ -20769,7 +20772,7 @@ void P_LoadVertexes (int lump) {
     int _off_li = 0;
     numvertexes = (int) ((((size_t) W_LumpLength ((uint32) lump)) / 4));
     vertexes = new vertex_t[numvertexes]; for (int _zi = 0; _zi < numvertexes; _zi++) vertexes[_zi] = new vertex_t ();
-    data = W_CacheLumpNum (lump, (int) __anon_enum_1.PU_STATIC);
+    data = W_CacheLumpNum (lump, (int) doom_purgetag_t.PU_STATIC);
     ml = new mapvertex_t[numvertexes]; for (int _k = 0; _k < numvertexes; _k++) ml[_k] = new mapvertex_t.at (data, _k * 4);
     _off_ml = 0;
     li = vertexes;
@@ -20806,7 +20809,7 @@ void P_LoadSegs (int lump) {
     int sidenum = 0;
     numsegs = (int) ((((size_t) W_LumpLength ((uint32) lump)) / 12));
     segs = new seg_t[numsegs]; for (int _zi = 0; _zi < numsegs; _zi++) segs[_zi] = new seg_t ();
-    data = W_CacheLumpNum (lump, (int) __anon_enum_1.PU_STATIC);
+    data = W_CacheLumpNum (lump, (int) doom_purgetag_t.PU_STATIC);
     ml = new mapseg_t[numsegs]; for (int _k = 0; _k < numsegs; _k++) ml[_k] = new mapseg_t.at (data, _k * 12);
     _off_ml = 0;
     li = segs;
@@ -20857,7 +20860,7 @@ void P_LoadSubsectors (int lump) {
     int _off_ss = 0;
     numsubsectors = (int) ((((size_t) W_LumpLength ((uint32) lump)) / 4));
     subsectors = new subsector_s[numsubsectors]; for (int _zi = 0; _zi < numsubsectors; _zi++) subsectors[_zi] = new subsector_s ();
-    data = W_CacheLumpNum (lump, (int) __anon_enum_1.PU_STATIC);
+    data = W_CacheLumpNum (lump, (int) doom_purgetag_t.PU_STATIC);
     ms = new mapsubsector_t[numsubsectors]; for (int _k = 0; _k < numsubsectors; _k++) ms[_k] = new mapsubsector_t.at (data, _k * 4);
     _off_ms = 0;
     ss = subsectors;
@@ -20884,7 +20887,7 @@ void P_LoadSectors (int lump) {
     int _off_ss = 0;
     numsectors = (int) ((((size_t) W_LumpLength ((uint32) lump)) / 26));
     sectors = new sector_t[numsectors]; for (int _zi = 0; _zi < numsectors; _zi++) sectors[_zi] = new sector_t ();
-    data = W_CacheLumpNum (lump, (int) __anon_enum_1.PU_STATIC);
+    data = W_CacheLumpNum (lump, (int) doom_purgetag_t.PU_STATIC);
     ms = new mapsector_t[numsectors]; for (int _k = 0; _k < numsectors; _k++) ms[_k] = new mapsector_t.at (data, _k * 26);
     _off_ms = 0;
     ss = sectors;
@@ -20919,7 +20922,7 @@ void P_LoadNodes (int lump) {
     int _off_no = 0;
     numnodes = (int) ((((size_t) W_LumpLength ((uint32) lump)) / 28));
     nodes = new node_t[numnodes]; for (int _zi = 0; _zi < numnodes; _zi++) nodes[_zi] = new node_t ();
-    data = W_CacheLumpNum (lump, (int) __anon_enum_1.PU_STATIC);
+    data = W_CacheLumpNum (lump, (int) doom_purgetag_t.PU_STATIC);
     mn = new mapnode_t[numnodes]; for (int _k = 0; _k < numnodes; _k++) mn[_k] = new mapnode_t.at (data, _k * 28);
     _off_mn = 0;
     no = nodes;
@@ -20954,7 +20957,7 @@ void P_LoadThings (int lump) {
     mapthing_t spawnthing = new mapthing_t ();
     int numthings = 0;
     uint32 spawn = 0;
-    data = W_CacheLumpNum (lump, (int) __anon_enum_1.PU_STATIC);
+    data = W_CacheLumpNum (lump, (int) doom_purgetag_t.PU_STATIC);
     numthings = (int) ((((size_t) W_LumpLength ((uint32) lump)) / 10));
     mt = new mapthing_t[numthings]; for (int _k = 0; _k < numthings; _k++) mt[_k] = new mapthing_t.at (data, _k * 10);
     _off_mt = 0;
@@ -21007,7 +21010,7 @@ void P_LoadLineDefs (int lump) {
     vertex_t? v2 = null;
     numlines = (int) ((((size_t) W_LumpLength ((uint32) lump)) / 14));
     lines = new line_s[numlines]; for (int _zi = 0; _zi < numlines; _zi++) lines[_zi] = new line_s ();
-    data = W_CacheLumpNum (lump, (int) __anon_enum_1.PU_STATIC);
+    data = W_CacheLumpNum (lump, (int) doom_purgetag_t.PU_STATIC);
     mld = new maplinedef_t[numlines]; for (int _k = 0; _k < numlines; _k++) mld[_k] = new maplinedef_t.at (data, _k * 14);
     _off_mld = 0;
     ld = lines;
@@ -21041,23 +21044,23 @@ void P_LoadLineDefs (int lump) {
             }
             if (v1.x < v2.x) 
             {
-                ld[_off_ld].bbox[(int) (__anon_enum_116.BOXLEFT)] = v1.x;
-                ld[_off_ld].bbox[(int) (__anon_enum_116.BOXRIGHT)] = v2.x;
+                ld[_off_ld].bbox[(int) (doom_purgetag_t16.BOXLEFT)] = v1.x;
+                ld[_off_ld].bbox[(int) (doom_purgetag_t16.BOXRIGHT)] = v2.x;
             }
             else 
             {
-                ld[_off_ld].bbox[(int) (__anon_enum_116.BOXLEFT)] = v2.x;
-                ld[_off_ld].bbox[(int) (__anon_enum_116.BOXRIGHT)] = v1.x;
+                ld[_off_ld].bbox[(int) (doom_purgetag_t16.BOXLEFT)] = v2.x;
+                ld[_off_ld].bbox[(int) (doom_purgetag_t16.BOXRIGHT)] = v1.x;
             }
             if (v1.y < v2.y) 
             {
-                ld[_off_ld].bbox[(int) (__anon_enum_116.BOXBOTTOM)] = v1.y;
-                ld[_off_ld].bbox[(int) (__anon_enum_116.BOXTOP)] = v2.y;
+                ld[_off_ld].bbox[(int) (doom_purgetag_t16.BOXBOTTOM)] = v1.y;
+                ld[_off_ld].bbox[(int) (doom_purgetag_t16.BOXTOP)] = v2.y;
             }
             else 
             {
-                ld[_off_ld].bbox[(int) (__anon_enum_116.BOXBOTTOM)] = v2.y;
-                ld[_off_ld].bbox[(int) (__anon_enum_116.BOXTOP)] = v1.y;
+                ld[_off_ld].bbox[(int) (doom_purgetag_t16.BOXBOTTOM)] = v2.y;
+                ld[_off_ld].bbox[(int) (doom_purgetag_t16.BOXTOP)] = v1.y;
             }
             ld[_off_ld].sidenum[0] = mld[_off_mld].sidenum_at (0);
             ld[_off_ld].sidenum[1] = mld[_off_mld].sidenum_at (1);
@@ -21091,7 +21094,7 @@ void P_LoadSideDefs (int lump) {
     int _off_sd = 0;
     numsides = (int) ((((size_t) W_LumpLength ((uint32) lump)) / 30));
     sides = new side_t[numsides]; for (int _zi = 0; _zi < numsides; _zi++) sides[_zi] = new side_t ();
-    data = W_CacheLumpNum (lump, (int) __anon_enum_1.PU_STATIC);
+    data = W_CacheLumpNum (lump, (int) doom_purgetag_t.PU_STATIC);
     msd = new mapsidedef_t[numsides]; for (int _k = 0; _k < numsides; _k++) msd[_k] = new mapsidedef_t.at (data, _k * 30);
     _off_msd = 0;
     sd = sides;
@@ -21217,20 +21220,20 @@ void P_GroupLines () {
                 M_AddToBox (bbox, li[_off_li].v1.x, li[_off_li].v1.y);
                 M_AddToBox (bbox, li[_off_li].v2.x, li[_off_li].v2.y);
             }
-            sector[_off_sector].soundorg.x = ((bbox[(int) (__anon_enum_116.BOXRIGHT)] + bbox[(int) (__anon_enum_116.BOXLEFT)]) / 2);
-            sector[_off_sector].soundorg.y = ((bbox[(int) (__anon_enum_116.BOXTOP)] + bbox[(int) (__anon_enum_116.BOXBOTTOM)]) / 2);
-            block = (((bbox[(int) (__anon_enum_116.BOXTOP)] - bmaporgy) + (32 * (1 << 16))) >> (16 + 7));
+            sector[_off_sector].soundorg.x = ((bbox[(int) (doom_purgetag_t16.BOXRIGHT)] + bbox[(int) (doom_purgetag_t16.BOXLEFT)]) / 2);
+            sector[_off_sector].soundorg.y = ((bbox[(int) (doom_purgetag_t16.BOXTOP)] + bbox[(int) (doom_purgetag_t16.BOXBOTTOM)]) / 2);
+            block = (((bbox[(int) (doom_purgetag_t16.BOXTOP)] - bmaporgy) + (32 * (1 << 16))) >> (16 + 7));
             block = ((block >= bmapheight) ? (bmapheight - 1) : block);
-            sector[_off_sector].blockbox[(int) (__anon_enum_116.BOXTOP)] = block;
-            block = (((bbox[(int) (__anon_enum_116.BOXBOTTOM)] - bmaporgy) - (32 * (1 << 16))) >> (16 + 7));
+            sector[_off_sector].blockbox[(int) (doom_purgetag_t16.BOXTOP)] = block;
+            block = (((bbox[(int) (doom_purgetag_t16.BOXBOTTOM)] - bmaporgy) - (32 * (1 << 16))) >> (16 + 7));
             block = ((block < 0) ? 0 : block);
-            sector[_off_sector].blockbox[(int) (__anon_enum_116.BOXBOTTOM)] = block;
-            block = (((bbox[(int) (__anon_enum_116.BOXRIGHT)] - bmaporgx) + (32 * (1 << 16))) >> (16 + 7));
+            sector[_off_sector].blockbox[(int) (doom_purgetag_t16.BOXBOTTOM)] = block;
+            block = (((bbox[(int) (doom_purgetag_t16.BOXRIGHT)] - bmaporgx) + (32 * (1 << 16))) >> (16 + 7));
             block = ((block >= bmapwidth) ? (bmapwidth - 1) : block);
-            sector[_off_sector].blockbox[(int) (__anon_enum_116.BOXRIGHT)] = block;
-            block = (((bbox[(int) (__anon_enum_116.BOXLEFT)] - bmaporgx) - (32 * (1 << 16))) >> (16 + 7));
+            sector[_off_sector].blockbox[(int) (doom_purgetag_t16.BOXRIGHT)] = block;
+            block = (((bbox[(int) (doom_purgetag_t16.BOXLEFT)] - bmaporgx) - (32 * (1 << 16))) >> (16 + 7));
             block = ((block < 0) ? 0 : block);
-            sector[_off_sector].blockbox[(int) (__anon_enum_116.BOXLEFT)] = block;
+            sector[_off_sector].blockbox[(int) (doom_purgetag_t16.BOXLEFT)] = block;
         }
         i++;
         _off_sector++;
@@ -21277,7 +21280,7 @@ void P_LoadReject (int lumpnum) {
     lumplen = W_LumpLength ((uint32) lumpnum);
     if (lumplen >= minlength) 
     {
-        rejectmatrix = W_CacheLumpNum (lumpnum, (int) __anon_enum_1.PU_LEVEL);
+        rejectmatrix = W_CacheLumpNum (lumpnum, (int) doom_purgetag_t.PU_LEVEL);
     }
     else 
     {
@@ -21361,6 +21364,7 @@ void P_SetupLevel (int episode, int map, int playermask, skill_t skill) {
     }
     players[consoleplayer].viewz = 1;
     P_CleanupLevel ();
+    W_PurgeLevelLumps ();
     P_InitThinkers ();
     if (gamemode == GameMode_t.commercial) 
     {
@@ -23566,21 +23570,21 @@ uint32 R_CheckBBox (int[] bspcoord) {
     int _off_start = 0;
     int sx1 = 0;
     int sx2 = 0;
-    if (viewx <= bspcoord[(int) (__anon_enum_116.BOXLEFT)]) {
+    if (viewx <= bspcoord[(int) (doom_purgetag_t16.BOXLEFT)]) {
         boxx = 0;
     }
     else 
-    if (viewx < bspcoord[(int) (__anon_enum_116.BOXRIGHT)]) {
+    if (viewx < bspcoord[(int) (doom_purgetag_t16.BOXRIGHT)]) {
         boxx = 1;
     }
     else {
         boxx = 2;
     }
-    if (viewy >= bspcoord[(int) (__anon_enum_116.BOXTOP)]) {
+    if (viewy >= bspcoord[(int) (doom_purgetag_t16.BOXTOP)]) {
         boxy = 0;
     }
     else 
-    if (viewy > bspcoord[(int) (__anon_enum_116.BOXBOTTOM)]) {
+    if (viewy > bspcoord[(int) (doom_purgetag_t16.BOXBOTTOM)]) {
         boxy = 1;
     }
     else {
@@ -23778,7 +23782,7 @@ void R_GenerateComposite (int texnum) {
         _off_patch = 0;
         for (; i < ((int) texture.patchcount); ) {
             {
-                realpatch = new patch_t.at (W_CacheLumpNum (patch[_off_patch].patch, (int) __anon_enum_1.PU_CACHE), 0);
+                realpatch = new patch_t.at (W_CacheLumpNum (patch[_off_patch].patch, (int) doom_purgetag_t.PU_CACHE), 0);
                 x1 = (int) (patch[_off_patch].originx);
                 x2 = (x1 + ((int) realpatch.width));
                 if (x1 < 0) {
@@ -23834,7 +23838,7 @@ void R_GenerateLookup (int texnum) {
         _off_patch = 0;
         for (; i < ((int) texture.patchcount); ) {
             {
-                realpatch = new patch_t.at (W_CacheLumpNum (patch[_off_patch].patch, (int) __anon_enum_1.PU_CACHE), 0);
+                realpatch = new patch_t.at (W_CacheLumpNum (patch[_off_patch].patch, (int) doom_purgetag_t.PU_CACHE), 0);
                 x1 = (int) (patch[_off_patch].originx);
                 x2 = (x1 + ((int) realpatch.width));
                 if (x1 < 0) {
@@ -23890,7 +23894,7 @@ uint8[] R_GetColumn (int tex, int col) {
     lump = (int) (texturecolumnlump[tex][col]);
     ofs = (int) (texturecolumnofs[tex][col]);
     if (lump > 0) {
-        uint8[] _lump = W_CacheLumpNum (lump, (int) __anon_enum_1.PU_CACHE);
+        uint8[] _lump = W_CacheLumpNum (lump, (int) doom_purgetag_t.PU_CACHE);
         _off_rget = (int) (ofs);
         return _lump;
     }
@@ -23956,7 +23960,7 @@ void R_InitTextures () {
     int temp3 = 0;
     name[8] = (uint8) 0;
     print ("[tex] calling PNAMES\n");
-    names = W_CacheLumpNameStr ("PNAMES", (int) __anon_enum_1.PU_STATIC);
+    names = W_CacheLumpNameStr ("PNAMES", (int) doom_purgetag_t.PU_STATIC);
     _off_names = 0;
     nummappatches = (int) ((uint32) names[0] | ((uint32) names[1] << 8) | ((uint32) names[2] << 16) | ((uint32) names[3] << 24));
     name_p = names;
@@ -23970,7 +23974,7 @@ void R_InitTextures () {
         patchlookup[(int) (i)] = W_CheckNumForName (name);
     }
     W_ReleaseLumpNameStr ("PNAMES");
-    uint8[] _maptex1b = W_CacheLumpNameStr ("TEXTURE1", (int) __anon_enum_1.PU_STATIC);
+    uint8[] _maptex1b = W_CacheLumpNameStr ("TEXTURE1", (int) doom_purgetag_t.PU_STATIC);
     uint8[] _maptexb = _maptex1b;
     uint8[] _maptex2b = new uint8[0];
     numtextures1 = (int) read_le32 (_maptex1b, 0);
@@ -23978,7 +23982,7 @@ void R_InitTextures () {
     _off_directory = 4;
     if (W_CheckNumForNameStr ("TEXTURE2") != -1) 
     {
-        _maptex2b = W_CacheLumpNameStr ("TEXTURE2", (int) __anon_enum_1.PU_STATIC);
+        _maptex2b = W_CacheLumpNameStr ("TEXTURE2", (int) doom_purgetag_t.PU_STATIC);
         numtextures2 = (int) read_le32 (_maptex2b, 0);
         maxoff2 = W_LumpLength ((uint32) (W_GetNumForNameStr ("TEXTURE2")));
     }
@@ -24100,7 +24104,7 @@ void R_InitSpriteLumps () {
         if (!((i & 63) != 0)) {
             print (@".");
         }
-        patch = new patch_t.at (W_CacheLumpNum ((firstspritelump + i), (int) __anon_enum_1.PU_CACHE), 0);
+        patch = new patch_t.at (W_CacheLumpNum ((firstspritelump + i), (int) doom_purgetag_t.PU_CACHE), 0);
         spritewidth[(int) (i)] = (((int) patch.width) << 16);
         spriteoffset[(int) (i)] = (((int) patch.leftoffset) << 16);
         spritetopoffset[(int) (i)] = (((int) patch.topoffset) << 16);
@@ -24110,7 +24114,7 @@ void R_InitSpriteLumps () {
 void R_InitColormaps () {
     int lump = 0;
     lump = W_GetNumForNameStr ("COLORMAP");
-    colormaps = W_CacheLumpNum (lump, (int) __anon_enum_1.PU_STATIC);
+    colormaps = W_CacheLumpNum (lump, (int) doom_purgetag_t.PU_STATIC);
 }
 
 void R_InitData () {
@@ -24202,7 +24206,7 @@ void R_PrecacheLevel () {
         {
             lump = (firstflat + i);
             flatmemory += lumpinfo[(int) (lump)].size;
-            W_CacheLumpNum (lump, (int) __anon_enum_1.PU_CACHE);
+            W_CacheLumpNum (lump, (int) doom_purgetag_t.PU_CACHE);
         }
     }
     texturepresent = new uint8[(numtextures) > 0 ? (numtextures) : 1];
@@ -24225,7 +24229,7 @@ void R_PrecacheLevel () {
         {
             lump = texture.patches[j].patch;
             texturememory += lumpinfo[(int) (lump)].size;
-            W_CacheLumpNum (lump, (int) __anon_enum_1.PU_CACHE);
+            W_CacheLumpNum (lump, (int) doom_purgetag_t.PU_CACHE);
         }
     }
     spritepresent = new uint8[(numsprites) > 0 ? (numsprites) : 1];
@@ -24249,7 +24253,7 @@ void R_PrecacheLevel () {
             {
                 lump = (firstspritelump + ((int) sf.lump[k]));
                 spritememory += lumpinfo[(int) (lump)].size;
-                W_CacheLumpNum (lump, (int) __anon_enum_1.PU_CACHE);
+                W_CacheLumpNum (lump, (int) doom_purgetag_t.PU_CACHE);
             }
         }
     }
@@ -24620,7 +24624,7 @@ void R_FillBackScreen () {
     else {
         name = c_str_to_bytes (name1);
     }
-    src = W_CacheLumpName (name, (int) __anon_enum_1.PU_CACHE);
+    src = W_CacheLumpName (name, (int) doom_purgetag_t.PU_CACHE);
     _off_src = 0;
     dest = background_buffer;
     _off_dest = 0;
@@ -24638,26 +24642,26 @@ void R_FillBackScreen () {
         }
     }
     V_UseBuffer (background_buffer);
-    patch = new patch_t.at (W_CacheLumpNameStr ("brdr_t", (int) __anon_enum_1.PU_CACHE), 0);
+    patch = new patch_t.at (W_CacheLumpNameStr ("brdr_t", (int) doom_purgetag_t.PU_CACHE), 0);
     for (x = 0; x < scaledviewwidth; x += 8) {
         V_DrawPatch ((viewwindowx + x), (viewwindowy - 8), patch);
     }
-    patch = new patch_t.at (W_CacheLumpNameStr ("brdr_b", (int) __anon_enum_1.PU_CACHE), 0);
+    patch = new patch_t.at (W_CacheLumpNameStr ("brdr_b", (int) doom_purgetag_t.PU_CACHE), 0);
     for (x = 0; x < scaledviewwidth; x += 8) {
         V_DrawPatch ((viewwindowx + x), (viewwindowy + viewheight), patch);
     }
-    patch = new patch_t.at (W_CacheLumpNameStr ("brdr_l", (int) __anon_enum_1.PU_CACHE), 0);
+    patch = new patch_t.at (W_CacheLumpNameStr ("brdr_l", (int) doom_purgetag_t.PU_CACHE), 0);
     for (y = 0; y < viewheight; y += 8) {
         V_DrawPatch ((viewwindowx - 8), (viewwindowy + y), patch);
     }
-    patch = new patch_t.at (W_CacheLumpNameStr ("brdr_r", (int) __anon_enum_1.PU_CACHE), 0);
+    patch = new patch_t.at (W_CacheLumpNameStr ("brdr_r", (int) doom_purgetag_t.PU_CACHE), 0);
     for (y = 0; y < viewheight; y += 8) {
         V_DrawPatch ((viewwindowx + scaledviewwidth), (viewwindowy + y), patch);
     }
-    V_DrawPatch ((viewwindowx - 8), (viewwindowy - 8), new patch_t.at (W_CacheLumpNameStr ("brdr_tl", (int) __anon_enum_1.PU_CACHE), 0));
-    V_DrawPatch ((viewwindowx + scaledviewwidth), (viewwindowy - 8), new patch_t.at (W_CacheLumpNameStr ("brdr_tr", (int) __anon_enum_1.PU_CACHE), 0));
-    V_DrawPatch ((viewwindowx - 8), (viewwindowy + viewheight), new patch_t.at (W_CacheLumpNameStr ("brdr_bl", (int) __anon_enum_1.PU_CACHE), 0));
-    V_DrawPatch ((viewwindowx + scaledviewwidth), (viewwindowy + viewheight), new patch_t.at (W_CacheLumpNameStr ("brdr_br", (int) __anon_enum_1.PU_CACHE), 0));
+    V_DrawPatch ((viewwindowx - 8), (viewwindowy - 8), new patch_t.at (W_CacheLumpNameStr ("brdr_tl", (int) doom_purgetag_t.PU_CACHE), 0));
+    V_DrawPatch ((viewwindowx + scaledviewwidth), (viewwindowy - 8), new patch_t.at (W_CacheLumpNameStr ("brdr_tr", (int) doom_purgetag_t.PU_CACHE), 0));
+    V_DrawPatch ((viewwindowx - 8), (viewwindowy + viewheight), new patch_t.at (W_CacheLumpNameStr ("brdr_bl", (int) doom_purgetag_t.PU_CACHE), 0));
+    V_DrawPatch ((viewwindowx + scaledviewwidth), (viewwindowy + viewheight), new patch_t.at (W_CacheLumpNameStr ("brdr_br", (int) doom_purgetag_t.PU_CACHE), 0));
     V_RestoreBuffer ();
 }
 
@@ -24697,17 +24701,17 @@ public int framecount;
 
 // c2vala-ptrs: box_arr[IDX|WR]=>T[]
 void R_AddPointToBox (int x, int y, int[] box) {
-    if (x < box[(int) (__anon_enum_116.BOXLEFT)]) {
-        box[(int) (__anon_enum_116.BOXLEFT)] = x;
+    if (x < box[(int) (doom_purgetag_t16.BOXLEFT)]) {
+        box[(int) (doom_purgetag_t16.BOXLEFT)] = x;
     }
-    if (x > box[(int) (__anon_enum_116.BOXRIGHT)]) {
-        box[(int) (__anon_enum_116.BOXRIGHT)] = x;
+    if (x > box[(int) (doom_purgetag_t16.BOXRIGHT)]) {
+        box[(int) (doom_purgetag_t16.BOXRIGHT)] = x;
     }
-    if (y < box[(int) (__anon_enum_116.BOXBOTTOM)]) {
-        box[(int) (__anon_enum_116.BOXBOTTOM)] = y;
+    if (y < box[(int) (doom_purgetag_t16.BOXBOTTOM)]) {
+        box[(int) (doom_purgetag_t16.BOXBOTTOM)] = y;
     }
-    if (y > box[(int) (__anon_enum_116.BOXTOP)]) {
-        box[(int) (__anon_enum_116.BOXTOP)] = y;
+    if (y > box[(int) (doom_purgetag_t16.BOXTOP)]) {
+        box[(int) (doom_purgetag_t16.BOXTOP)] = y;
     }
 }
 
@@ -25447,7 +25451,7 @@ void R_DrawPlanes () {
                 continue;
             }
             lumpnum = (firstflat + flattranslation[(int) (pl[_off_pl].picnum)]);
-            ds_source = W_CacheLumpNum (lumpnum, (int) __anon_enum_1.PU_STATIC);
+            ds_source = W_CacheLumpNum (lumpnum, (int) doom_purgetag_t.PU_STATIC);
             planeheight = int.abs ((int) ((pl[_off_pl].height - viewz)));
             light = ((pl[_off_pl].lightlevel >> 4) + extralight);
             if (light >= 16) {
@@ -26214,7 +26218,7 @@ void R_DrawVisSprite (vissprite_s? vis, int x1, int x2) {
     int texturecolumn = 0;
     int frac = 0;
     patch_t? patch = null;
-    patch = new patch_t.at (W_CacheLumpNum ((vis.patch + firstspritelump), (int) __anon_enum_1.PU_CACHE), 0);
+    patch = new patch_t.at (W_CacheLumpNum ((vis.patch + firstspritelump), (int) doom_purgetag_t.PU_CACHE), 0);
     dc_colormap = vis.colormap;
     if (!(dc_colormap != null)) 
     {
@@ -27164,7 +27168,7 @@ void SHA1_UpdateString (sha1_context_s? context, uint8[] str) {
 public patch_t? sttminus;
 
 void STlib_init () {
-    sttminus = new patch_t.at (W_CacheLumpNameStr ("STTMINUS", (int) __anon_enum_1.PU_STATIC), 0);
+    sttminus = new patch_t.at (W_CacheLumpNameStr ("STTMINUS", (int) doom_purgetag_t.PU_STATIC), 0);
 }
 
 // c2vala-ptrs: n_obj[DEREF|WR|ARROW]=>T? pl_pp[PLAIN]=>C2VBox<T[]> num_obj[PLAIN]=>T? on_obj[PLAIN]=>T?
@@ -27833,7 +27837,7 @@ void ST_doPaletteStuff () {
     if (palette != st_palette) 
     {
         st_palette = palette;
-        I_SetPalette (W_CacheLumpNum (lu_palette, (int) __anon_enum_1.PU_CACHE), palette * 768);
+        I_SetPalette (W_CacheLumpNum (lu_palette, (int) doom_purgetag_t.PU_CACHE), palette * 768);
     }
 }
 
@@ -28000,7 +28004,7 @@ void ST_loadUnloadGraphics (_c2v_del_load_callback_t_dd780739? callback) {
 
 // c2vala-ptrs: lumpname_obj[PLAIN]=>T? variable_pp[DEREF|WR]=>C2VBox<T[]>
 void ST_loadCallback (uint8[] lumpname, patch_t?[] variable) {
-    variable[0] = new patch_t.at (W_CacheLumpName (lumpname, (int) __anon_enum_1.PU_STATIC), 0);
+    variable[0] = new patch_t.at (W_CacheLumpName (lumpname, (int) doom_purgetag_t.PU_STATIC), 0);
 }
 
 void ST_loadGraphics () {
@@ -28130,7 +28134,7 @@ void ST_Stop () {
     if (st_stopped != 0) {
         return;
     }
-    I_SetPalette (W_CacheLumpNum (lu_palette, (int) __anon_enum_1.PU_CACHE));
+    I_SetPalette (W_CacheLumpNum (lu_palette, (int) doom_purgetag_t.PU_CACHE));
     st_stopped = (uint32) 1;
 }
 
@@ -28531,11 +28535,11 @@ void V_DrawShadowedPatch (int x, int y, patch_t? patch) {
 }
 
 void V_LoadTintTable () {
-    tinttable = W_CacheLumpNameStr ("TINTTAB", (int) __anon_enum_1.PU_STATIC);
+    tinttable = W_CacheLumpNameStr ("TINTTAB", (int) doom_purgetag_t.PU_STATIC);
 }
 
 void V_LoadXlaTable () {
-    xlatab = W_CacheLumpNameStr ("XLATAB", (int) __anon_enum_1.PU_STATIC);
+    xlatab = W_CacheLumpNameStr ("XLATAB", (int) doom_purgetag_t.PU_STATIC);
 }
 
 // c2vala-ptrs: src_buf[ARITH]=>uint8[](ro) dest_buf[ARITH|WR]=>uint8[]
@@ -28683,7 +28687,7 @@ void V_ScreenShot (string prefix) {
     }
     if (i == 100)
         I_Error ("V_ScreenShot: Couldn't create a PCX");
-    WritePCXfile (lbmname, I_VideoBuffer, 320, 200, W_CacheLumpNameStr ("PLAYPAL", (int) __anon_enum_1.PU_CACHE));
+    WritePCXfile (lbmname, I_VideoBuffer, 320, 200, W_CacheLumpNameStr ("PLAYPAL", (int) doom_purgetag_t.PU_CACHE));
 }
 
 void V_DrawMouseSpeedBox (int speed) {
@@ -29024,14 +29028,17 @@ uint8[] W_CacheLumpNum (int lumpnum, int tag) {
     lump = lumpinfo[lumpnum];
     if (lump.cache.length > 0) 
     {
+        if (lump.cache_tag == 0 || (tag > 0 && tag < lump.cache_tag)) lump.cache_tag = tag;
         return lump.cache;
     }
     if (lump.wad_file.mapped.length > 0) 
     {
         lump.cache = _c2v_slice_uint8_n (lump.wad_file.mapped, (int) (lump.position), (int) W_LumpLength ((uint32) lumpnum));
+        lump.cache_tag = tag;
         return lump.cache;
     }
     lump.cache = new uint8[(W_LumpLength ((uint32) lumpnum)) > 0 ? (W_LumpLength ((uint32) lumpnum)) : 1];
+    lump.cache_tag = tag;
     W_ReadLump ((uint32) lumpnum, lump.cache);
     return lump.cache;
 }
@@ -29080,11 +29087,22 @@ void W_ReleaseLumpNum (int lumpnum) {
         I_Error ("W_ReleaseLumpNum: %i >= numlumps".printf (lumpnum));
     }
     lump = lumpinfo[lumpnum];
-    if (lump.wad_file.mapped.length > 0) 
+    if (lump.wad_file.mapped.length == 0 && lump.cache.length > 0) 
     {
+        lump.cache = new uint8[0];
+        lump.cache_tag = 0;
     }
-    else 
-    {
+}
+
+void W_PurgeLevelLumps () {
+    for (int i = 0; i < (int) numlumps; i++) {
+        var lump = lumpinfo[i];
+        if (lump.cache.length > 0 && lump.cache_tag >= 50) {
+            if (lump.wad_file == null || lump.wad_file.mapped.length == 0) {
+                lump.cache = new uint8[0];
+                lump.cache_tag = 0;
+            }
+        }
     }
 }
 
@@ -30314,7 +30332,7 @@ void WI_loadUnloadData (_c2v_del_load_callback_t_dd780739? callback) {
 
 // c2vala-ptrs: name_obj[PLAIN]=>T? variable_pp[DEREF|WR]=>C2VBox<T[]>
 void WI_loadCallback (uint8[] name, patch_t?[] variable) {
-    variable[0] = new patch_t.at (W_CacheLumpName (name, (int) __anon_enum_1.PU_STATIC), 0);
+    variable[0] = new patch_t.at (W_CacheLumpName (name, (int) doom_purgetag_t.PU_STATIC), 0);
 }
 
 void WI_loadData () {
@@ -30328,8 +30346,8 @@ void WI_loadData () {
         lnames = new patch_t?[9];
     }
     WI_loadUnloadData (WI_loadCallback);
-    star = new patch_t.at (W_CacheLumpNameStr ("STFST01", (int) __anon_enum_1.PU_STATIC), 0);
-    bstar = new patch_t.at (W_CacheLumpNameStr ("STFDEAD0", (int) __anon_enum_1.PU_STATIC), 0);
+    star = new patch_t.at (W_CacheLumpNameStr ("STFST01", (int) doom_purgetag_t.PU_STATIC), 0);
+    bstar = new patch_t.at (W_CacheLumpNameStr ("STFDEAD0", (int) doom_purgetag_t.PU_STATIC), 0);
 }
 
 // c2vala-ptrs: name_obj[PLAIN]=>T? variable_pp[DEREF|WR]=>C2VBox<T[]>
@@ -30406,7 +30424,7 @@ void WI_Start (wbstartstruct_t? wbstartstruct) {
     }
 }
 
-public void c2vala_init_globals () {
+public void doom_c2vala_init_globals () {
     c_init_stdio ();
     cheat_mus = new cheatseq_t ();
     cheat_god = new cheatseq_t ();
@@ -32718,7 +32736,7 @@ public void c2vala_init_globals () {
     MainMenu[5].routine = M_QuitDOOM;
     MainMenu[5].alphaKey = 'q';
     MainDef = new menu_s ();
-    MainDef.numitems = (int16) __anon_enum_121.main_end;
+    MainDef.numitems = (int16) doom_purgetag_t21.main_end;
     MainDef.prevMenu = null;
     MainDef.menuitems = MainMenu;
     MainDef.routine = M_DrawMainMenu;
@@ -32744,13 +32762,13 @@ public void c2vala_init_globals () {
     EpisodeMenu[3].routine = M_Episode;
     EpisodeMenu[3].alphaKey = 't';
     EpiDef = new menu_s ();
-    EpiDef.numitems = (int16) __anon_enum_122.ep_end;
+    EpiDef.numitems = (int16) doom_purgetag_t22.ep_end;
     EpiDef.prevMenu = MainDef;
     EpiDef.menuitems = EpisodeMenu;
     EpiDef.routine = M_DrawEpisode;
     EpiDef.x = (int16) 48;
     EpiDef.y = (int16) 63;
-    EpiDef.lastOn = (int16) __anon_enum_122.ep1;
+    EpiDef.lastOn = (int16) doom_purgetag_t22.ep1;
     NewGameMenu = new menuitem_t[5];
     for (int _c2v_i = 0; _c2v_i < NewGameMenu.length; _c2v_i++) { NewGameMenu[_c2v_i] = new menuitem_t (); }
     NewGameMenu[0].status = (int16) 1;
@@ -32774,13 +32792,13 @@ public void c2vala_init_globals () {
     NewGameMenu[4].routine = M_ChooseSkill;
     NewGameMenu[4].alphaKey = 'n';
     NewDef = new menu_s ();
-    NewDef.numitems = (int16) __anon_enum_123.newg_end;
+    NewDef.numitems = (int16) doom_purgetag_t23.newg_end;
     NewDef.prevMenu = EpiDef;
     NewDef.menuitems = NewGameMenu;
     NewDef.routine = M_DrawNewGame;
     NewDef.x = (int16) 48;
     NewDef.y = (int16) 63;
-    NewDef.lastOn = (int16) __anon_enum_123.hurtme;
+    NewDef.lastOn = (int16) doom_purgetag_t23.hurtme;
     OptionsMenu = new menuitem_t[8];
     for (int _c2v_i = 0; _c2v_i < OptionsMenu.length; _c2v_i++) { OptionsMenu[_c2v_i] = new menuitem_t (); }
     OptionsMenu[0].status = (int16) 1;
@@ -32816,7 +32834,7 @@ public void c2vala_init_globals () {
     OptionsMenu[7].routine = M_Sound;
     OptionsMenu[7].alphaKey = 's';
     OptionsDef = new menu_s ();
-    OptionsDef.numitems = (int16) __anon_enum_124.opt_end;
+    OptionsDef.numitems = (int16) doom_purgetag_t24.opt_end;
     OptionsDef.prevMenu = MainDef;
     OptionsDef.menuitems = OptionsMenu;
     OptionsDef.routine = M_DrawOptions;
@@ -32830,7 +32848,7 @@ public void c2vala_init_globals () {
     ReadMenu1[0].routine = M_ReadThis2;
     ReadMenu1[0].alphaKey = (char) 0;
     ReadDef1 = new menu_s ();
-    ReadDef1.numitems = (int16) __anon_enum_125.read1_end;
+    ReadDef1.numitems = (int16) doom_purgetag_t25.read1_end;
     ReadDef1.prevMenu = MainDef;
     ReadDef1.menuitems = ReadMenu1;
     ReadDef1.routine = M_DrawReadThis1;
@@ -32844,7 +32862,7 @@ public void c2vala_init_globals () {
     ReadMenu2[0].routine = M_FinishReadThis;
     ReadMenu2[0].alphaKey = (char) 0;
     ReadDef2 = new menu_s ();
-    ReadDef2.numitems = (int16) __anon_enum_126.read2_end;
+    ReadDef2.numitems = (int16) doom_purgetag_t26.read2_end;
     ReadDef2.prevMenu = ReadDef1;
     ReadDef2.menuitems = ReadMenu2;
     ReadDef2.routine = M_DrawReadThis2;
@@ -32870,7 +32888,7 @@ public void c2vala_init_globals () {
     SoundMenu[3].routine = null;
     SoundMenu[3].alphaKey = '\0';
     SoundDef = new menu_s ();
-    SoundDef.numitems = (int16) __anon_enum_127.sound_end;
+    SoundDef.numitems = (int16) doom_purgetag_t27.sound_end;
     SoundDef.prevMenu = OptionsDef;
     SoundDef.menuitems = SoundMenu;
     SoundDef.routine = M_DrawSound;
@@ -32904,7 +32922,7 @@ public void c2vala_init_globals () {
     LoadMenu[5].routine = M_LoadSelect;
     LoadMenu[5].alphaKey = '6';
     LoadDef = new menu_s ();
-    LoadDef.numitems = (int16) __anon_enum_128.load_end;
+    LoadDef.numitems = (int16) doom_purgetag_t28.load_end;
     LoadDef.prevMenu = MainDef;
     LoadDef.menuitems = LoadMenu;
     LoadDef.routine = M_DrawLoad;
@@ -32938,7 +32956,7 @@ public void c2vala_init_globals () {
     SaveMenu[5].routine = M_SaveSelect;
     SaveMenu[5].alphaKey = '6';
     SaveDef = new menu_s ();
-    SaveDef.numitems = (int16) __anon_enum_128.load_end;
+    SaveDef.numitems = (int16) doom_purgetag_t28.load_end;
     SaveDef.prevMenu = MainDef;
     SaveDef.menuitems = SaveMenu;
     SaveDef.routine = M_DrawSave;

@@ -34,9 +34,9 @@ namespace Planet.Kernel {
     private const int RING_MAX_XFER = 16384;
     // A2 per-page ownership (R-40): one 32-bit owner CR3 per tracked 4 KiB page
     // (0 = kernel/unowned). Covers all ZONE_LOW frames (up to 2 GiB) plus the
-    // 256 MiB user VA arena [USER_ARENA_BASE, USER_ARENA_END).
+    // 432 MiB user VA arena [USER_ARENA_BASE, USER_ARENA_END).
     private const int OWNER_LOW_MAX = 131072;    // 512 MiB
-    private const int OWNER_ARENA_SLOTS = 61440; // 240 MiB
+    private const int OWNER_ARENA_SLOTS = 110592; // 432 MiB
     private static int owner_low_slots = 0;
     private static int owner_table_base = 0;
     private static int owner_table_frames = 0;

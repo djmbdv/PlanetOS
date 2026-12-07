@@ -37,40 +37,65 @@ namespace PWeb {
         }
 
         public static void paint (LayoutBox root, Cairo.Context cr, double width, double height,
-                                  double scroll_y = 0.0, double offset_x = 0.0, double offset_y = 0.0) {
+                                  double scroll_y = 0.0, double offset_x = 0.0, double offset_y = 0.0,
+                                  double clip_top = 0.0, double clip_h = -1.0) {
+            double vt = (clip_h > 0.0) ? (offset_y + clip_top) : offset_y;
+            double vb = (clip_h > 0.0) ? (vt + clip_h) : (offset_y + height);
             // Always start from opaque white so transparent body/html or
             // freshly allocated ImageSurfaces never show through as black.
             cr.set_source_rgba (1.0, 1.0, 1.0, 1.0);
-            cr.rectangle (offset_x, offset_y, width, height);
+            cr.rectangle (offset_x, vt, width, vb - vt);
             cr.fill ();
             RGBA? vbg = find_viewport_bg (root);
             if (vbg != null) {
                 var bg = (!) vbg;
                 if (bg.alpha > 0.0) {
                     cr.set_source_rgba (bg.red, bg.green, bg.blue, bg.alpha);
-                    cr.rectangle (offset_x, offset_y, width, height);
+                    cr.rectangle (offset_x, vt, width, vb - vt);
                     cr.fill ();
                 }
             }
             var lay = get_layout ();
             var fd = get_fd ();
-            paint_box (lay, fd, root, cr, offset_x, offset_y - scroll_y, offset_y, offset_y + height);
+            paint_box (lay, fd, root, cr, offset_x, offset_y - scroll_y, offset_x, offset_y, vt, vb);
+        }
+
+        private static string capitalize_words (string s) {
+            var sb = new StringBuilder ();
+            bool at_word_start = true;
+            for (int i = 0; i < s.length; i++) {
+                uint8 c = s[i];
+                if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+                    sb.append_c ((char) c);
+                    at_word_start = true;
+                } else {
+                    if (at_word_start && c >= 'a' && c <= 'z') c = (uint8) (c - 32);
+                    else if (!at_word_start && c >= 'A' && c <= 'Z') c = (uint8) (c + 32);
+                    sb.append_c ((char) c);
+                    at_word_start = false;
+                }
+            }
+            return sb.str;
         }
 
         private static void paint_box (Pango.Layout lay, FontDescription fd, LayoutBox box, Cairo.Context cr,
-                                       double ox, double oy, double vis_top, double vis_bot) {
-            double px = box.x + ox;
-            double py = box.y + oy;
+                                       double ox, double oy, double vp_x, double vp_y, double vis_top, double vis_bot) {
+            bool is_fixed = (box.style != null && ((!) box.style).position == "fixed");
+            double use_ox = is_fixed ? vp_x : ox;
+            double use_oy = is_fixed ? vp_y : oy;
+            double px = box.x + use_ox;
+            double py = box.y + use_oy;
             if (py + box.height < vis_top || py > vis_bot) {
                 return;
             }
             if (box.style != null) {
                 var st = (!) box.style;
                 double op = st.opacity;
-                if (st.visibility_hidden || op <= 0.0) {
+                if (op <= 0.0) return;
+                if (st.visibility_hidden) {
                     // Keep layout geometry; still paint children if visibility:visible
                 } else if (box.is_image) {
-                    if (box.img_surface != null) {
+                    if (box.img_surface != null && ((!) box.img_surface).is_valid () && box.width > 0.0 && box.height > 0.0) {
                         var isurf = (!) box.img_surface;
                         cr.blit_surface (isurf, (int) px, (int) py, (int) box.width, (int) box.height);
                     } else if (box.width > 0.0 && box.height > 0.0) {
@@ -113,25 +138,25 @@ namespace PWeb {
                     } else if (box.width > 0.0 && box.height > 0.0) {
                         if (st.border_top_width > 0.0) {
                             cr.set_source_rgba (st.border_top_color.red, st.border_top_color.green,
-                                                st.border_top_color.blue, st.border_top_color.alpha);
+                                                st.border_top_color.blue, st.border_top_color.alpha * op);
                             cr.rectangle (px, py, box.width, st.border_top_width);
                             cr.fill ();
                         }
                         if (st.border_bottom_width > 0.0) {
                             cr.set_source_rgba (st.border_bottom_color.red, st.border_bottom_color.green,
-                                                st.border_bottom_color.blue, st.border_bottom_color.alpha);
+                                                st.border_bottom_color.blue, st.border_bottom_color.alpha * op);
                             cr.rectangle (px, py + box.height - st.border_bottom_width, box.width, st.border_bottom_width);
                             cr.fill ();
                         }
                         if (st.border_left_width > 0.0) {
                             cr.set_source_rgba (st.border_left_color.red, st.border_left_color.green,
-                                                st.border_left_color.blue, st.border_left_color.alpha);
+                                                st.border_left_color.blue, st.border_left_color.alpha * op);
                             cr.rectangle (px, py, st.border_left_width, box.height);
                             cr.fill ();
                         }
                         if (st.border_right_width > 0.0) {
                             cr.set_source_rgba (st.border_right_color.red, st.border_right_color.green,
-                                                st.border_right_color.blue, st.border_right_color.alpha);
+                                                st.border_right_color.blue, st.border_right_color.alpha * op);
                             cr.rectangle (px + box.width - st.border_right_width, py, st.border_right_width, box.height);
                             cr.fill ();
                         }
@@ -152,6 +177,7 @@ namespace PWeb {
                     string draw_txt = box.text;
                     if (st.text_transform == "uppercase") draw_txt = Str.ascii_up (draw_txt);
                     else if (st.text_transform == "lowercase") draw_txt = Str.ascii_down (draw_txt);
+                    else if (st.text_transform == "capitalize") draw_txt = capitalize_words (draw_txt);
                     lay.set_text (draw_txt);
                     Pango.show_layout_at (cr, lay, (int) px, (int) py);
                     if (st.text_underline && box.width > 0.0) {
@@ -171,8 +197,34 @@ namespace PWeb {
                 cr.rectangle (px, py, box.width, box.height);
                 cr.clip ();
             }
+            bool has_z = false;
             for (int i = 0; i < box.children.length; i++) {
-                paint_box (lay, fd, box.children[i], cr, ox, oy, vis_top, vis_bot);
+                var cst = box.children[i].style;
+                if (cst != null && ((!) cst).z_index != 0) { has_z = true; break; }
+            }
+            if (!has_z) {
+                for (int i = 0; i < box.children.length; i++) {
+                    paint_box (lay, fd, box.children[i], cr, use_ox, use_oy, vp_x, vp_y, vis_top, vis_bot);
+                }
+            } else {
+                int n = box.children.length;
+                var order = new int[n];
+                for (int i = 0; i < n; i++) order[i] = i;
+                for (int i = 1; i < n; i++) {
+                    int cur = order[i];
+                    int cur_z = (box.children[cur].style != null) ? ((!) box.children[cur].style).z_index : 0;
+                    int j = i - 1;
+                    while (j >= 0) {
+                        int jz = (box.children[order[j]].style != null) ? ((!) box.children[order[j]].style).z_index : 0;
+                        if (jz <= cur_z) break;
+                        order[j + 1] = order[j];
+                        j--;
+                    }
+                    order[j + 1] = cur;
+                }
+                for (int i = 0; i < n; i++) {
+                    paint_box (lay, fd, box.children[order[i]], cr, use_ox, use_oy, vp_x, vp_y, vis_top, vis_bot);
+                }
             }
             if (clipped) {
                 cr.restore ();

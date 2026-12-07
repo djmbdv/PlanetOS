@@ -43,7 +43,7 @@ namespace Planet.Kernel {
         // Shared-memory window: SYS_MAP_SHARED mirrors a block a task already
         // owns to a kernel-chosen virtual address in here, so no program has to
         // know (or be compiled for) the physical address of its surfaces.
-        public const int SHARED_WINDOW_BASE = 0x30000000;
+        public const int SHARED_WINDOW_BASE = 0x3C000000;
         public const int SHARED_WINDOW_SIZE = 0x04000000; // 64 MiB per task
         public const int SHARED_WINDOW_END = SHARED_WINDOW_BASE + SHARED_WINDOW_SIZE;
         public const int SHARED_WINDOW_PAGES = SHARED_WINDOW_SIZE / 0x1000;
@@ -53,11 +53,11 @@ namespace Planet.Kernel {
         public const uint64 MMIO_WINDOW_BASE = 0xFFFFC00000000000;
         public const uint64 MMIO_WINDOW_SIZE = 0x20000000; // 512 MiB (256 x 2 MiB)
 
-        // Non-contiguous user VA arena (HW-02, docs/10 §5.3-5.4): 240 MiB in
-        // [0x2100_0000, 0x3000_0000), disjoint from low images/dlibs (< 32 MiB)
-        // and SHARED_WINDOW_BASE (0x3000_0000), keeping bits 30..31 clear.
+        // Non-contiguous user VA arena (HW-02, docs/10 §5.3-5.4): 432 MiB in
+        // [0x2100_0000, 0x3C00_0000), disjoint from low images/dlibs (< 32 MiB)
+        // and SHARED_WINDOW_BASE (0x3C00_0000), keeping bits 30..31 clear.
         public const int USER_ARENA_BASE = 0x21000000;
-        public const int USER_ARENA_SIZE = 0x0F000000;
+        public const int USER_ARENA_SIZE = 0x1B000000;
         public const int USER_ARENA_END = USER_ARENA_BASE + USER_ARENA_SIZE;
         // Fixed virtual base for per-process user stacks (below USER_ARENA_BASE)
         // so physical stack frames from ZONE_LOW (>= 1 GiB) still map into

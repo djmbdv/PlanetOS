@@ -225,60 +225,59 @@ namespace Soup {
             return s;
         }
 
-        private const uint8[] HPACK_M5 = { '0', '1', '2', 'a', 'c', 'e', 'i', 'o', 's', 't' };
-        private const uint8[] HPACK_M6 = {
-            ' ', '%', '-', '.', '/', '3', '4', '5', '6', '7',
-            '8', '9', '=', 'A', '_', 'b', 'd', 'f', 'g', 'h',
-            'l', 'm', 'n', 'p'
+        private const int[] HPACK_HUFF_COUNTS = {
+            0, 0, 0, 0, 0, 10, 26, 32, 6, 0, 5, 3, 2, 6, 2, 3,
+            0, 0, 0, 3, 8, 13, 26, 29, 12, 4, 15, 19, 29, 0, 4
         };
-        private const uint8[] HPACK_M7 = {
-            'r', 'u', ':', 'B', 'C', 'D', 'E', 'F', 'G', 'H',
-            'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R',
-            'S', 'T', 'U', 'V', 'W', 'Y', 'j', 'k', 'q', 'v'
+        private const uint16[] HPACK_HUFF_SYMS = {
+            48, 49, 50, 97, 99, 101, 105, 111, 115, 116, 32, 37, 45, 46, 47, 51,
+            52, 53, 54, 55, 56, 57, 61, 65, 95, 98, 100, 102, 103, 104, 108, 109,
+            110, 112, 114, 117, 58, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76,
+            77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 89, 106, 107, 113, 118,
+            119, 120, 121, 122, 38, 42, 44, 59, 88, 90, 33, 34, 40, 41, 63, 39,
+            43, 124, 35, 62, 0, 36, 64, 91, 93, 126, 94, 125, 60, 96, 123, 92,
+            195, 208, 128, 130, 131, 162, 184, 194, 224, 226, 153, 161, 167, 172, 176, 177,
+            179, 209, 216, 217, 227, 229, 230, 129, 132, 133, 134, 136, 146, 154, 156, 160,
+            163, 164, 169, 170, 173, 178, 181, 185, 186, 187, 189, 190, 196, 198, 228, 232,
+            233, 1, 135, 137, 138, 139, 140, 141, 143, 147, 149, 150, 151, 152, 155, 157,
+            158, 165, 166, 168, 174, 175, 180, 182, 183, 188, 191, 197, 231, 239, 9, 142,
+            144, 145, 148, 159, 171, 206, 215, 225, 236, 237, 199, 207, 234, 235, 192, 193,
+            200, 201, 202, 205, 210, 213, 218, 219, 238, 240, 242, 243, 255, 203, 204, 211,
+            212, 214, 221, 222, 223, 241, 244, 245, 246, 247, 248, 250, 251, 252, 253, 254,
+            2, 3, 4, 5, 6, 7, 8, 11, 12, 14, 15, 16, 17, 18, 19, 20,
+            21, 23, 24, 25, 26, 27, 28, 29, 30, 31, 127, 220, 249, 10, 13, 22, 256
         };
-        private const uint8[] HPACK_M8 = { 'w', 'x', 'y', 'z', '&', '*', ',', ';', 'X', 'Z', '!', '"' };
 
-        // RFC 7541 Appendix B Huffman decoder (covers ASCII printable + common HTTP header chars)
+        // Full RFC 7541 Appendix B canonical Huffman decoder (all 257 symbols, 5..30 bits)
         private static string decode_huffman (uint8[] data, int off, int len) throws IOError {
-            // Minimal prefix table for RFC 7541 Huffman codes (5..8 bits cover all standard ASCII header chars)
             var sb = new StringBuilder ();
-            uint32 acc = 0;
-            int bits = 0;
+            uint32 code = 0;
+            uint32 first_code = 0;
+            int first_idx = 0;
+            int clen = 0;
             for (int i = 0; i < len; i++) {
-                acc = (acc << 8) | (uint32) data[off + i];
-                bits += 8;
-                while (bits >= 5) {
-                    int sym = -1;
-                    int used = 0;
-                    // 5-bit codes: '0'(0x00)..'2'(0x02), 'a'(0x03), 'c'(0x04), 'e'(0x05), 'i'(0x06), 'o'(0x07), 's'(0x08), 't'(0x09)
-                    uint32 p5 = (acc >> (bits - 5)) & 0x1F;
-                    if (p5 <= 0x09) {
-                        sym = HPACK_M5[p5];
-                        used = 5;
-                    } else if (bits >= 6) {
-                        uint32 p6 = (acc >> (bits - 6)) & 0x3F;
-                        if (p6 >= 0x14 && p6 <= 0x2B) {
-                            sym = HPACK_M6[p6 - 0x14];
-                            used = 6;
-                        } else if (bits >= 7) {
-                            uint32 p7 = (acc >> (bits - 7)) & 0x7F;
-                            if (p7 >= 0x58 && p7 <= 0x75) {
-                                sym = HPACK_M7[p7 - 0x58];
-                                used = 7;
-                            } else if (bits >= 8) {
-                                uint32 p8 = (acc >> (bits - 8)) & 0xFF;
-                                if (p8 >= 0xEC && p8 <= 0xF7) {
-                                    sym = HPACK_M8[p8 - 0xEC];
-                                    used = 8;
-                                }
-                            }
-                        }
+                uint8 b = data[off + i];
+                for (int bit = 7; bit >= 0; bit--) {
+                    code = (code << 1) | ((uint32) ((b >> bit) & 1));
+                    clen++;
+                    if (clen > 30) throw new IOError.INVALID_DATA ("Invalid HPACK Huffman code");
+                    int cnt = HPACK_HUFF_COUNTS[clen];
+                    if (code < first_code + (uint32) cnt) {
+                        int sym = (int) HPACK_HUFF_SYMS[first_idx + (int) (code - first_code)];
+                        if (sym == 256) throw new IOError.INVALID_DATA ("HPACK Huffman EOS in string");
+                        sb.append_c ((char) sym);
+                        code = 0;
+                        first_code = 0;
+                        first_idx = 0;
+                        clen = 0;
+                    } else {
+                        first_code = (first_code + (uint32) cnt) << 1;
+                        first_idx += cnt;
                     }
-                    if (sym < 0) break;
-                    sb.append_c ((char) sym);
-                    bits -= used;
-                    acc &= (1U << bits) - 1U;
                 }
+            }
+            if (clen > 7 || (clen > 0 && code != ((1U << clen) - 1U))) {
+                throw new IOError.INVALID_DATA ("Invalid HPACK Huffman padding");
             }
             return sb.str;
         }
@@ -297,16 +296,38 @@ namespace Soup {
                     else if (!en.name.has_prefix (":")) out_headers.append (en.name, en.value);
                 } else if ((b & 0x40) != 0) {
                     int idx = decode_int (block, ref pos, 6);
-                    string name = (idx > 0) ? ((!) get_indexed (idx)).name : decode_str (block, ref pos);
+                    string name;
+                    if (idx > 0) {
+                        var e = get_indexed (idx);
+                        if (e == null) throw new IOError.INVALID_DATA ("Invalid HPACK index");
+                        name = ((!) e).name;
+                    } else {
+                        name = decode_str (block, ref pos);
+                    }
                     string val = decode_str (block, ref pos);
                     add_dynamic (name, val);
                     if (name == ":status") status_code = (uint) int.parse (val);
                     else if (!name.has_prefix (":")) out_headers.append (name, val);
                 } else if ((b & 0x20) != 0) {
-                    max_dyn_size = decode_int (block, ref pos, 5);
+                    int new_sz = decode_int (block, ref pos, 5);
+                    if (new_sz > 4096) throw new IOError.INVALID_DATA ("HPACK table size exceeds limit");
+                    max_dyn_size = new_sz;
+                    while (dyn_size > max_dyn_size && dyn_table.length > 0) {
+                        int last = dyn_table.length - 1;
+                        var ev = dyn_table[last];
+                        dyn_size -= ev.name.length + ev.value.length + 32;
+                        dyn_table.remove_index (last);
+                    }
                 } else {
                     int idx = decode_int (block, ref pos, 4);
-                    string name = (idx > 0) ? ((!) get_indexed (idx)).name : decode_str (block, ref pos);
+                    string name;
+                    if (idx > 0) {
+                        var e = get_indexed (idx);
+                        if (e == null) throw new IOError.INVALID_DATA ("Invalid HPACK index");
+                        name = ((!) e).name;
+                    } else {
+                        name = decode_str (block, ref pos);
+                    }
                     string val = decode_str (block, ref pos);
                     if (name == ":status") status_code = (uint) int.parse (val);
                     else if (!name.has_prefix (":")) out_headers.append (name, val);
@@ -404,7 +425,17 @@ namespace Soup {
             write_frame (H2FrameType.HEADERS, hflags, sid, hpay);
 
             if (has_body) {
-                write_frame (H2FrameType.DATA, H2Flags.END_STREAM, sid, ((!) msg.request_body).get_data ());
+                uint8[] bdata = ((!) msg.request_body).get_data ();
+                int off = 0;
+                while (off < bdata.length) {
+                    int chunk = bdata.length - off;
+                    if (chunk > 16384) chunk = 16384;
+                    var slice = new uint8[chunk];
+                    Memory.copy (Sys.byte_arr_addr (slice), Sys.byte_arr_addr (bdata) + off, (size_t) chunk);
+                    uint8 dflags = (off + chunk >= bdata.length) ? H2Flags.END_STREAM : H2Flags.NONE;
+                    write_frame (H2FrameType.DATA, dflags, sid, slice);
+                    off += chunk;
+                }
             }
         }
 
@@ -422,6 +453,7 @@ namespace Soup {
                 int len = ((int) in_buf.buf[in_pos] << 16)
                         | ((int) in_buf.buf[in_pos + 1] << 8)
                         | (int) in_buf.buf[in_pos + 2];
+                if (len > 16384) throw new IOError.INVALID_DATA ("HTTP/2 frame exceeds MAX_FRAME_SIZE");
                 if (in_pos + 9 + len > in_buf.len) break;
                 uint8 ftype = in_buf.buf[in_pos + 3];
                 uint8 flags = in_buf.buf[in_pos + 4];
@@ -455,7 +487,7 @@ namespace Soup {
                 return;
             }
             if (ftype == H2FrameType.GOAWAY) {
-                complete = true;
+                if (!complete) throw new IOError.FAILED ("HTTP/2 GOAWAY received before stream completion");
                 return;
             }
             if (sid != active_stream_id) return;
@@ -466,11 +498,14 @@ namespace Soup {
             if (ftype == H2FrameType.HEADERS || ftype == H2FrameType.CONTINUATION) {
                 int off = p_start;
                 int plen = len;
-                if (ftype == H2FrameType.HEADERS && (flags & H2Flags.PADDED) != 0 && plen > 0) {
+                if (ftype == H2FrameType.HEADERS && (flags & H2Flags.PADDED) != 0) {
+                    if (plen <= 0) throw new IOError.INVALID_DATA ("Invalid HTTP/2 PADDED frame");
                     int pad = (int) in_buf.buf[off++];
                     plen -= 1 + pad;
+                    if (plen < 0) throw new IOError.INVALID_DATA ("Invalid HTTP/2 padding length");
                 }
-                if (ftype == H2FrameType.HEADERS && (flags & H2Flags.PRIORITY) != 0 && plen >= 5) {
+                if (ftype == H2FrameType.HEADERS && (flags & H2Flags.PRIORITY) != 0) {
+                    if (plen < 5) throw new IOError.INVALID_DATA ("Invalid HTTP/2 PRIORITY frame");
                     off += 5;
                     plen -= 5;
                 }
@@ -483,15 +518,22 @@ namespace Soup {
                     var blk = hdr_block_acc.take_all ();
                     uint st = 0;
                     hpack.decode_block (blk, resp_headers, out st);
-                    if (st > 0) status_code = st;
+                    if (st >= 100 && st < 200 && st != 101) {
+                        resp_headers = new MessageHeaders ();
+                        status_code = 0;
+                    } else if (st > 0) {
+                        status_code = st;
+                    }
                 }
                 if ((flags & H2Flags.END_STREAM) != 0) complete = true;
             } else if (ftype == H2FrameType.DATA) {
                 int off = p_start;
                 int plen = len;
-                if ((flags & H2Flags.PADDED) != 0 && plen > 0) {
+                if ((flags & H2Flags.PADDED) != 0) {
+                    if (plen <= 0) throw new IOError.INVALID_DATA ("Invalid HTTP/2 PADDED DATA frame");
                     int pad = (int) in_buf.buf[off++];
                     plen -= 1 + pad;
+                    if (plen < 0) throw new IOError.INVALID_DATA ("Invalid HTTP/2 DATA padding length");
                 }
                 if (plen > 0) {
                     if (plen > MAX_RESPONSE_BODY_BYTES - body_buf.len)

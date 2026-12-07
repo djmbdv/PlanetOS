@@ -88,6 +88,7 @@ namespace Soup {
 
         private int chunk_rem = 0;
         private bool chunk_need_crlf = false;
+        private bool chunk_trailers = false;
 
         private uint status_code = 0;
         private string reason_phrase = "";
@@ -101,12 +102,23 @@ namespace Soup {
             body_buf = new FastBuf (4096);
         }
 
+        private static bool has_crlf (string s) {
+            for (int i = 0; i < s.length; i++) {
+                uint8 c = s[i];
+                if (c == '\r' || c == '\n') return true;
+            }
+            return false;
+        }
+
         public void send_request (Message msg, string host_header, string path_query) throws IOError {
+            string pq = path_query.length > 0 ? path_query : "/";
+            if (has_crlf (msg.method) || has_crlf (pq) || has_crlf (host_header))
+                throw new IOError.INVALID_ARGUMENT ("HTTP request line contains CR/LF");
             is_head = (CookieJar.ascii_lower (msg.method) == "head");
             var sb = new StringBuilder ();
             sb.append (msg.method);
             sb.append_c (' ');
-            sb.append (path_query.length > 0 ? path_query : "/");
+            sb.append (pq);
             sb.append (" HTTP/1.1\r\n");
 
             if (msg.request_headers.get_one ("host") == null) {
@@ -120,9 +132,14 @@ namespace Soup {
             if (msg.request_headers.get_one ("accept-encoding") == null) {
                 sb.append ("Accept-Encoding: gzip, deflate\r\n");
             }
+            if (msg.request_body != null && msg.request_headers.get_one ("content-length") == null) {
+                sb.append (@"Content-Length: $(((!) msg.request_body).get_size ())\r\n");
+            }
             int hc = msg.request_headers.count ();
             for (int i = 0; i < hc; i++) {
                 var e = msg.request_headers.get_entry (i);
+                if (has_crlf (e.name) || has_crlf (e.value))
+                    throw new IOError.INVALID_ARGUMENT ("HTTP header contains CR/LF");
                 sb.append (e.name);
                 sb.append (": ");
                 sb.append (e.value);
@@ -167,17 +184,23 @@ namespace Soup {
         }
 
         private void process_input () throws IOError {
-            if (!headers_done) {
+            while (!headers_done) {
                 int hdr_end = find_crlfcrlf ();
                 if (hdr_end < 0) {
-                    if (in_buf.len > MAX_RESPONSE_HEADER_BYTES)
+                    if (in_buf.len - in_pos > MAX_RESPONSE_HEADER_BYTES)
                         throw new IOError.INVALID_DATA ("HTTP response headers exceed size limit");
                     return;
                 }
-                if (hdr_end + 4 > MAX_RESPONSE_HEADER_BYTES)
+                if (hdr_end - in_pos + 4 > MAX_RESPONSE_HEADER_BYTES)
                     throw new IOError.INVALID_DATA ("HTTP response headers exceed size limit");
                 parse_headers (hdr_end);
                 in_pos = hdr_end + 4;
+                if (status_code >= 100 && status_code < 200 && status_code != 101) {
+                    resp_headers = new MessageHeaders ();
+                    status_code = 0;
+                    reason_phrase = "";
+                    continue;
+                }
                 headers_done = true;
 
                 if (is_head || status_code == 204 || status_code == 304) {
@@ -250,7 +273,8 @@ namespace Soup {
             if (line_end < 0 || line_end > hdr_end) line_end = hdr_end;
             string status_line = slice_str (in_pos, line_end);
             int sp1 = status_line.index_of_char (' ');
-            if (sp1 < 0) throw new IOError.INVALID_DATA ("Invalid HTTP status line");
+            if (sp1 < 0 || !status_line.has_prefix ("HTTP/1."))
+                throw new IOError.INVALID_DATA ("Invalid HTTP status line");
             string rest = status_line.substring (sp1 + 1).strip ();
             int sp2 = rest.index_of_char (' ');
             if (sp2 >= 0) {
@@ -260,6 +284,8 @@ namespace Soup {
                 status_code = (uint) int.parse (rest);
                 reason_phrase = "";
             }
+            if (status_code < 100 || status_code > 599)
+                throw new IOError.INVALID_DATA ("Invalid HTTP status code");
 
             int p = line_end + 2;
             while (p < hdr_end) {
@@ -278,8 +304,21 @@ namespace Soup {
 
         private void process_chunks () throws IOError {
             while (!complete) {
+                if (chunk_trailers) {
+                    int nl = find_crlf (in_pos);
+                    if (nl < 0) return;
+                    if (nl == in_pos) {
+                        in_pos = nl + 2;
+                        complete = true;
+                        return;
+                    }
+                    in_pos = nl + 2;
+                    continue;
+                }
                 if (chunk_need_crlf) {
                     if (in_pos + 2 > in_buf.len) return;
+                    if (in_buf.buf[in_pos] != '\r' || in_buf.buf[in_pos + 1] != '\n')
+                        throw new IOError.INVALID_DATA ("Invalid chunk terminator");
                     in_pos += 2;
                     chunk_need_crlf = false;
                 }
@@ -303,8 +342,8 @@ namespace Soup {
                 int sz = parse_hex_int (sz_line);
                 if (sz < 0) throw new IOError.INVALID_DATA ("Invalid chunk size");
                 if (sz == 0) {
-                    complete = true;
-                    return;
+                    chunk_trailers = true;
+                    continue;
                 }
                 chunk_rem = sz;
             }
@@ -320,6 +359,7 @@ namespace Soup {
                 else if (c >= 'a' && c <= 'f') d = 10 + (int) (c - 'a');
                 else if (c >= 'A' && c <= 'F') d = 10 + (int) (c - 'A');
                 else return -1;
+                if (v > 0x07FFFFFF) return -1;
                 v = (v << 4) | d;
             }
             return v;

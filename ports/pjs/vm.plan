@@ -417,6 +417,9 @@ namespace PJS {
                     double d = key_val.to_number ();
                     int idx = (int) d;
                     if ((double) idx == d && idx >= 0) {
+                        if (obj.own_prop_count () == 0 && idx < obj.elem_count && obj.elements != null && ((!) obj.elements)[idx] != null) {
+                            return obj.get_element (idx);
+                        }
                         int katom = ctx.atoms.intern (idx.to_string ());
                         var kslot = obj.get_slot_in_chain (katom);
                         if (kslot != null && (((!) kslot).flags & (int) JSPropFlags.GETSET) != 0) {
@@ -658,7 +661,8 @@ namespace PJS {
             CatchEntry[]? catches = null;
             int catch_sp = st.catch_sp;
             if (catch_sp > 0) {
-                catches = new CatchEntry[16];
+                int cap = (catch_sp > 16) ? catch_sp : 16;
+                catches = new CatchEntry[cap];
                 for (int i = 0; i < catch_sp; i++) {
                     ((!) catches)[i] = new CatchEntry (st.catch_pcs[i], st.catch_sps[i]);
                 }
@@ -681,6 +685,15 @@ namespace PJS {
             while (pc < bc.code_len) {
                 if (ctx.max_steps > 0 && ++ctx.steps_executed > ctx.max_steps) {
                     return ctx.throw_error ("RangeError", "Execution step limit exceeded");
+                }
+                if (sp + 8 >= stack.length) {
+                    if (stack.length >= 16384) {
+                        return ctx.throw_error ("RangeError", "VM operand stack overflow");
+                    }
+                    var nstack = new JSValue[stack.length * 2];
+                    for (int si = 0; si < sp; si++) nstack[si] = stack[si];
+                    stack = nstack;
+                    st.stack = nstack;
                 }
                 OpCode op = (OpCode) bc.code[pc++];
                 switch (op) {
@@ -1346,7 +1359,17 @@ namespace PJS {
                                         var tr = call_value (ctx, trap, JSValue.from_object ((!) ro.proxy_handler), new JSValue[] {
                                             JSValue.from_object ((!) ro.proxy_target), key_v
                                         });
-                                        if (tr.is_exception ()) return tr;
+                                        if (tr.is_exception ()) {
+                                            if (catch_sp > 0 && catches != null) {
+                                                var ce = ((!) catches)[--catch_sp];
+                                                sp = ce.sp;
+                                                stack[sp++] = ctx.current_exception;
+                                                ctx.has_exception = false;
+                                                pc = ce.catch_pc;
+                                                break;
+                                            }
+                                            return tr;
+                                        }
                                         stack[sp++] = JSValue.from_bool (tr.to_boolean ());
                                         break;
                                     }
@@ -1502,6 +1525,14 @@ namespace PJS {
                             int32 off = bc.read_i32 (pc);
                             pc += 4;
                             if (catches == null) catches = new CatchEntry[16];
+                            if (catch_sp >= ((!) catches).length) {
+                                if (((!) catches).length >= 256) {
+                                    return ctx.throw_error ("RangeError", "Try/catch nesting limit exceeded");
+                                }
+                                var nc = new CatchEntry[((!) catches).length * 2];
+                                for (int ci = 0; ci < catch_sp; ci++) nc[ci] = ((!) catches)[ci];
+                                catches = nc;
+                            }
                             ((!) catches)[catch_sp++] = new CatchEntry (pc + (int) off, sp);
                         }
                         break;
@@ -1538,7 +1569,17 @@ namespace PJS {
                             var arr_v = stack[sp - 1];
                             if (arr_v.is_object ()) {
                                 var r = append_iterable (ctx, (!) arr_v.obj_val, it);
-                                if (r.is_exception ()) return r;
+                                if (r.is_exception ()) {
+                                    if (catch_sp > 0 && catches != null) {
+                                        var ce = ((!) catches)[--catch_sp];
+                                        sp = ce.sp;
+                                        stack[sp++] = ctx.current_exception;
+                                        ctx.has_exception = false;
+                                        pc = ce.catch_pc;
+                                        break;
+                                    }
+                                    return r;
+                                }
                             }
                         }
                         break;
@@ -1617,7 +1658,17 @@ namespace PJS {
                             var v = stack[--sp];
                             var out_arr = JSObject.new_array (ctx.array_proto);
                             var r = append_iterable (ctx, out_arr, v);
-                            if (r.is_exception ()) return r;
+                            if (r.is_exception ()) {
+                                if (catch_sp > 0 && catches != null) {
+                                    var ce = ((!) catches)[--catch_sp];
+                                    sp = ce.sp;
+                                    stack[sp++] = ctx.current_exception;
+                                    ctx.has_exception = false;
+                                    pc = ce.catch_pc;
+                                    break;
+                                }
+                                return r;
+                            }
                             stack[sp++] = JSValue.from_object (out_arr);
                         }
                         break;
@@ -1628,6 +1679,10 @@ namespace PJS {
                             st.sp = sp;
                             st.pc = pc;
                             st.catch_sp = catch_sp;
+                            if (catch_sp > st.catch_pcs.length) {
+                                st.catch_pcs = new int[catch_sp];
+                                st.catch_sps = new int[catch_sp];
+                            }
                             for (int i = 0; i < catch_sp; i++) {
                                 st.catch_pcs[i] = ((!) catches)[i].catch_pc;
                                 st.catch_sps[i] = ((!) catches)[i].sp;
@@ -1643,10 +1698,29 @@ namespace PJS {
                             if (ctx.module_loader != null) {
                                 var fn = (!) ctx.module_loader;
                                 var mod = fn (ctx, JSValue.undefined (), new JSValue[] { JSValue.from_string (spec) });
-                                if (mod.is_exception ()) return mod;
+                                if (mod.is_exception ()) {
+                                    if (catch_sp > 0 && catches != null) {
+                                        var ce = ((!) catches)[--catch_sp];
+                                        sp = ce.sp;
+                                        stack[sp++] = ctx.current_exception;
+                                        ctx.has_exception = false;
+                                        pc = ce.catch_pc;
+                                        break;
+                                    }
+                                    return mod;
+                                }
                                 stack[sp++] = mod;
                             } else {
-                                return ctx.throw_error ("ReferenceError", @"Cannot load module '$(spec)'");
+                                var err = ctx.throw_error ("ReferenceError", @"Cannot load module '$(spec)'");
+                                if (catch_sp > 0 && catches != null) {
+                                    var ce = ((!) catches)[--catch_sp];
+                                    sp = ce.sp;
+                                    stack[sp++] = ctx.current_exception;
+                                    ctx.has_exception = false;
+                                    pc = ce.catch_pc;
+                                    break;
+                                }
+                                return err;
                             }
                         }
                         break;

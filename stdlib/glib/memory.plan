@@ -476,16 +476,36 @@ namespace GLib {
 #endif
         }
 
+#if !KERNEL
+        private const int MAX_POOLED_1P = 16;
+        private static int[]? pool_1p;
+        private static int pool_1p_len = 0;
+        private static int pool_1p_lock = 0;
+#endif
+
         public static int malloc (size_t n_bytes) {
             if (n_bytes == 0)
                 return 0;
             uint64 total = (uint64) n_bytes + (uint64) HDR_BYTES;
-            if (total < (uint64) n_bytes || total > (uint64) (1024 * 4096))
+            if (total < (uint64) n_bytes || total > (uint64) (4096 * 4096))
                 return 0;
             int pages = (int) ((total + 4095UL) / 4096UL);
-            int base_addr = Sys.alloc_pages (pages);
-            if (base_addr <= 0)
-                return 0;
+            int base_addr = 0;
+#if !KERNEL
+            if (pages == 1) {
+                while (!AtomicInt.compare_and_exchange (ref pool_1p_lock, 0, 1))
+                    Sys.yield_cpu ();
+                if (pool_1p != null && pool_1p_len > 0) {
+                    base_addr = ((!) pool_1p)[--pool_1p_len];
+                }
+                AtomicInt.set (ref pool_1p_lock, 0);
+            }
+#endif
+            if (base_addr == 0) {
+                base_addr = Sys.alloc_pages (pages);
+                if (base_addr <= 0)
+                    return 0;
+            }
             __mem_poke64 (base_addr + 0, ALLOC_MAGIC);
             __mem_poke64 (base_addr + 8, pages);
             return base_addr + HDR_BYTES;
@@ -507,9 +527,23 @@ namespace GLib {
             if (__mem_peek64 (base_addr + 0) != ALLOC_MAGIC)
                 return;
             int pages = __mem_peek64 (base_addr + 8);
-            if (pages <= 0 || pages > 1024)
+            if (pages <= 0 || pages > 4096)
                 return;
             __mem_poke64 (base_addr + 0, 0);
+#if !KERNEL
+            if (pages == 1) {
+                bool pooled = false;
+                while (!AtomicInt.compare_and_exchange (ref pool_1p_lock, 0, 1))
+                    Sys.yield_cpu ();
+                if (pool_1p == null) pool_1p = new int[MAX_POOLED_1P];
+                if (pool_1p_len < MAX_POOLED_1P) {
+                    ((!) pool_1p)[pool_1p_len++] = base_addr;
+                    pooled = true;
+                }
+                AtomicInt.set (ref pool_1p_lock, 0);
+                if (pooled) return;
+            }
+#endif
             for (int i = 0; i < pages; i++)
                 Sys.free_page (base_addr + i * 4096);
         }
@@ -525,7 +559,7 @@ namespace GLib {
             if (base_addr < 0x100000 || (base_addr & 0xFFF) != 0 || __mem_peek64 (base_addr + 0) != ALLOC_MAGIC)
                 return 0;
             int old_pages = __mem_peek64 (base_addr + 8);
-            if (old_pages <= 0 || old_pages > 1024)
+            if (old_pages <= 0 || old_pages > 4096)
                 return 0;
             size_t old_cap = (size_t) (old_pages * 4096 - HDR_BYTES);
             if (n_bytes <= old_cap)

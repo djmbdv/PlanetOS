@@ -17,7 +17,7 @@ namespace PWeb {
         public NodeType node_type;
         public string tag_name = "";
         public string text_content = "";
-        public HashTable<string, string> attrs;
+        private HashTable<string, string>? attrs = null;
         public GenericArray<DomNode> children;
         public weak DomNode? parent = null;
         public CssStyle? computed_style = null;
@@ -28,7 +28,6 @@ namespace PWeb {
         public DomNode (NodeType t, string tag = "") {
             this.node_type = t;
             this.tag_name = ascii_lower (tag);
-            this.attrs = new HashTable<string, string> (str_hash, str_equal);
             this.children = new GenericArray<DomNode> ();
         }
 
@@ -52,9 +51,30 @@ namespace PWeb {
         }
 
         public void append_child (DomNode child) {
+            if (child == this) return;
+            DomNode? anc = parent;
+            while (anc != null) {
+                if (anc == child) return;
+                anc = ((!) anc).parent;
+            }
+            if (child.parent != null) {
+                ((!) child.parent).remove_child (child);
+            }
             child.parent = this;
             children.add (child);
             invalidate_root_id_index ();
+        }
+
+        public void clear_subtree_refs () {
+            for (int i = 0; i < children.length; i++) {
+                children[i].clear_subtree_refs ();
+            }
+            children = new GenericArray<DomNode> ();
+            parent = null;
+            layout_box = null;
+            img_surface = null;
+            computed_style = null;
+            id_index = null;
         }
 
         public bool remove_child (DomNode child) {
@@ -71,30 +91,38 @@ namespace PWeb {
 
         public void set_attribute (string name, string val) {
             string k = ascii_lower (name);
-            attrs.insert (k, val);
-            if (k == "id" && val.length > 0) {
+            if (attrs == null) attrs = new HashTable<string, string> (str_hash, str_equal);
+            var at = (!) attrs;
+            string? old_id = (k == "id") ? at.lookup ("id") : null;
+            at.insert (k, val);
+            if (k == "id") {
                 DomNode cur = this;
                 while (cur.parent != null) cur = (!) cur.parent;
-                if (cur.id_index != null) ((!) cur.id_index).set (val, this);
+                if (cur.id_index != null) {
+                    var idx = (!) cur.id_index;
+                    if (old_id != null && ((!) old_id).length > 0) idx.remove ((!) old_id);
+                    if (val.length > 0) idx.set (val, this);
+                }
             }
         }
 
         [NoAlloc]
         public string? get_attr_exact (string lower_name) {
-            return attrs.lookup (lower_name);
+            return (attrs != null) ? ((!) attrs).lookup (lower_name) : null;
         }
 
         public string? get_attribute (string name) {
-            return attrs.lookup (ascii_lower (name));
+            return (attrs != null) ? ((!) attrs).lookup (ascii_lower (name)) : null;
         }
 
         public bool has_attribute (string name) {
-            return attrs.lookup (ascii_lower (name)) != null;
+            return attrs != null && ((!) attrs).lookup (ascii_lower (name)) != null;
         }
 
         public void remove_attribute (string name) {
+            if (attrs == null) return;
             string k = ascii_lower (name);
-            attrs.remove (k);
+            ((!) attrs).remove (k);
             if (k == "id") invalidate_root_id_index ();
         }
 
@@ -207,6 +235,9 @@ namespace PWeb {
                 text_content = txt;
                 return;
             }
+            for (int i = 0; i < children.length; i++) {
+                children[i].parent = null;
+            }
             children = new GenericArray<DomNode> ();
             invalidate_root_id_index ();
             if (txt.length > 0) {
@@ -225,13 +256,15 @@ namespace PWeb {
             if (node_type == NodeType.ELEMENT) {
                 sb.append_c ('<');
                 sb.append (tag_name);
-                attrs.foreach ((k, v) => {
-                    sb.append_c (' ');
-                    sb.append (k);
-                    sb.append ("=\"");
-                    sb.append (v);
-                    sb.append_c ('"');
-                });
+                if (attrs != null) {
+                    ((!) attrs).foreach ((k, v) => {
+                        sb.append_c (' ');
+                        sb.append (k);
+                        sb.append ("=\"");
+                        sb.append (v);
+                        sb.append_c ('"');
+                    });
+                }
                 sb.append_c ('>');
                 for (int i = 0; i < children.length; i++) {
                     children[i].append_serialized (sb);
@@ -270,6 +303,9 @@ namespace PWeb {
             if (node_type == NodeType.TEXT) {
                 text_content = html;
                 return;
+            }
+            for (int i = 0; i < children.length; i++) {
+                children[i].parent = null;
             }
             children = new GenericArray<DomNode> ();
             invalidate_root_id_index ();
@@ -620,7 +656,7 @@ namespace PWeb {
                     continue;
                 }
 
-                if (!self_close && !is_void_tag (tname)) {
+                if (!self_close && !is_void_tag (tname) && stack.length < 128) {
                     stack.add (elem);
                 }
             }

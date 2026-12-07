@@ -30,7 +30,7 @@ namespace SoupTest {
         // 1. ZlibDecompressor (gzip)
         try {
             uint8[] gz = make_gzip_hello ();
-            uint8[] dec = ZlibDecompressor.decompress_all (gz, ZlibCompressorFormat.GZIP);
+            uint8[] dec = ZlibDecompressor.decompress_all (gz, ZlibCompressorFormat.GZIP, 1048576);
             string s = bytes_to_str (dec);
             if (s == "Hello PlanetOS Soup!") {
                 print ("PASS [zlib_gzip_decompress]\n");
@@ -121,7 +121,7 @@ namespace SoupTest {
                         }
                         var outs = ((!) st).get_output_stream ();
                         if (rtxt.index_of ("GET /redir ") >= 0) {
-                            string r1 = "HTTP/1.1 302 Found\r\nLocation: /final\r\nSet-Cookie: tok=xyz; Path=/\r\nContent-Length: 0\r\n\r\n";
+                            string r1 = "HTTP/1.1 302 Found\r\nLocation: /final\r\nSet-Cookie: tok=xyz; Path=/\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
                             var b1 = new uint8[r1.length];
                             for (int i = 0; i < r1.length; i++) b1[i] = r1[i];
                             int w1 = 0;
@@ -201,6 +201,67 @@ namespace SoupTest {
             }
         } catch (IOError e) {
             print (@"FAIL [soup_h2_sans_io_hpack]: $(e.message)\n");
+            failed++;
+        }
+
+        // 6. HTTP/1.1 100 Continue + chunked trailers
+        try {
+            var c6 = new Http1Connection ();
+            var m6 = new Message ("POST", "http://example.com/up");
+            c6.send_request (m6, "example.com", "/up");
+            string r6 = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\nX-Trailer: 1\r\n\r\n";
+            var b6 = new uint8[r6.length];
+            for (int i = 0; i < r6.length; i++) b6[i] = r6[i];
+            c6.receive_data (b6);
+            string b6s = bytes_to_str (c6.get_response_body ().get_data ());
+            if (c6.is_response_complete () && c6.get_status_code () == 200 && b6s == "ok") {
+                print ("PASS [soup_http1_100_and_trailers]\n");
+                passed++;
+            } else {
+                print (@"FAIL [soup_http1_100_and_trailers]: st=$(c6.get_status_code ()) body='$(b6s)'\n");
+                failed++;
+            }
+        } catch (IOError e) {
+            print (@"FAIL [soup_http1_100_and_trailers]: $(e.message)\n");
+            failed++;
+        }
+
+        // 7. CookieJar path boundary & cross-domain rejection
+        jar.parse_set_cookie ("example.com", "/app", "evil=1; Domain=other.com; Path=/");
+        string ck_apple = jar.get_cookies_header ("example.com", "/apple", false);
+        string ck_evil = jar.get_cookies_header ("other.com", "/", false);
+        if (ck_apple == "" && ck_evil == "") {
+            print ("PASS [soup_cookie_security]\n");
+            passed++;
+        } else {
+            print (@"FAIL [soup_cookie_security]: apple='$(ck_apple)' evil='$(ck_evil)'\n");
+            failed++;
+        }
+
+        // 8. HPACK Huffman >8-bit symbols ("a?@b")
+        // 'a'=00011 (5), '?'=1111111100 (10), '@'=1111111111010 (13), 'b'=100011 (6) -> 34 bits + 6 pad 1s = 40 bits (5 bytes)
+        // 0x1F, 0xF9, 0xFF, 0xA8, 0xFF
+        try {
+            var h8 = new HpackCodec ();
+            uint8[] blk = new uint8[] {
+                0x00,                   // literal without indexing, new name
+                0x01, 'x',              // name "x"
+                0x85,                   // H=1, len=5
+                0x1F, 0xF9, 0xFF, 0xA8, 0xFF
+            };
+            var hdrs8 = new MessageHeaders ();
+            uint st8 = 0;
+            h8.decode_block (blk, hdrs8, out st8);
+            string? hv = hdrs8.get_one ("x");
+            if (hv == "a?@b") {
+                print ("PASS [soup_hpack_huffman_long]\n");
+                passed++;
+            } else {
+                print (@"FAIL [soup_hpack_huffman_long]: got '$(hv ?? "(null)")'\n");
+                failed++;
+            }
+        } catch (IOError e) {
+            print (@"FAIL [soup_hpack_huffman_long]: $(e.message)\n");
             failed++;
         }
 

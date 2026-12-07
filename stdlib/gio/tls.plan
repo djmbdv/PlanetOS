@@ -863,27 +863,34 @@ namespace Gio {
         private const int ERR_BAD_RECORD = -4;
         private const int ERR_SEQ_OVERFLOW = -5;
         private const int ERR_BAD_MAC = -6;
+        private const int ERR_CANCELLED = -7;
 
-        private void read_exact! (uint8[] dst) {
+        private void read_exact! (uint8[] dst, Cancellable? cancellable = null) {
             int got = 0;
             int tries = 0;
             while (got < dst.length) {
+                if (cancellable != null && ((!) cancellable).is_cancelled ())
+                    throws ERR_CANCELLED;
                 int n = 0;
                 try {
                     if (got == 0) {
-                        n = raw_in.read (dst);
+                        n = raw_in.read (dst, cancellable);
                     } else {
                         var rem = new uint8[dst.length - got];
-                        n = raw_in.read (rem);
+                        n = raw_in.read (rem, cancellable);
                         if (n > 0)
                             Memory.copy (Sys.byte_arr_addr (dst) + got, Sys.byte_arr_addr (rem), (size_t) n);
                     }
                 } catch (IOError e) {
+                    if (cancellable != null && ((!) cancellable).is_cancelled ())
+                        throws ERR_CANCELLED;
                     throws ERR_EOF;
                 }
                 if (n < 0)
                     throws ERR_EOF;
                 if (n == 0) {
+                    if (cancellable != null && ((!) cancellable).is_cancelled ())
+                        throws ERR_CANCELLED;
                     if (++tries > 200)
                         throws ERR_TIMEOUT;
                     Sys.sleep_ms (5);
@@ -893,21 +900,21 @@ namespace Gio {
             }
         }
 
-        public (uint8, uint8[]) read_decrypted_record_t! () {
+        public (uint8, uint8[]) read_decrypted_record_t! (Cancellable? cancellable = null) {
             loop {
                 var hdr = new uint8[5];
-                read_exact! (hdr);
+                read_exact! (hdr, cancellable);
                 int rlen = ((int) hdr[3] << 8) | (int) hdr[4];
                 if (hdr[0] == 0x14) { // ChangeCipherSpec (RFC 8446 §5 middlebox compat)
                     if (rlen > 256)
                         throws ERR_RECORD_LEN;
                     if (rlen > 0)
-                        read_exact! (new uint8[rlen]);
+                        read_exact! (new uint8[rlen], cancellable);
                     continue;
                 }
                 if (hdr[0] == 0x15) { // Plaintext alert from peer
                     if (rlen > 0 && rlen <= 256)
-                        read_exact! (new uint8[rlen]);
+                        read_exact! (new uint8[rlen], cancellable);
                     peer_eof = true;
                     return ((uint8) 0x15, new uint8[0]);
                 }
@@ -916,7 +923,7 @@ namespace Gio {
                 if (rlen <= 16 || rlen > 16640)
                     throws ERR_RECORD_LEN;
                 var ct_tag = new uint8[rlen];
-                read_exact! (ct_tag);
+                read_exact! (ct_tag, cancellable);
                 if (st.rx_seq == uint64.MAX)
                     throws ERR_SEQ_OVERFLOW;
                 var nonce = st.make_nonce (st.rx_iv, st.rx_seq++);
@@ -940,15 +947,17 @@ namespace Gio {
             }
         }
 
-        public uint8[]? read_decrypted_record (out uint8 inner_ctype) throws IOError {
+        public uint8[]? read_decrypted_record (out uint8 inner_ctype, Cancellable? cancellable = null) throws IOError {
             inner_ctype = 0;
             try {
-                var (ctype, payload) = read_decrypted_record_t! ();
+                var (ctype, payload) = read_decrypted_record_t! (cancellable);
                 inner_ctype = ctype;
                 if (ctype == 0x15)
                     return null;
                 return payload;
             } catch (int e) {
+                if (e == ERR_CANCELLED)
+                    throw new IOError.CANCELLED ("TLS read cancelled");
                 if (e == ERR_TIMEOUT)
                     throw new IOError.TIMED_OUT ("TLS read timeout");
                 if (e == ERR_EOF)
@@ -968,11 +977,13 @@ namespace Gio {
                 throw new IOError.CLOSED ("TlsInputStream is closed");
             if (!st.active)
                 throw new IOError.FAILED ("TLS handshake not completed");
+            if (cancellable != null && ((!) cancellable).is_cancelled ())
+                throw new IOError.CANCELLED ("TLS read cancelled");
             while (plain_pos >= plain_buf.length) {
                 if (peer_eof)
                     return -1;
                 uint8 ctype = 0;
-                uint8[]? payload = read_decrypted_record (out ctype);
+                uint8[]? payload = read_decrypted_record (out ctype, cancellable);
                 if (payload == null || ctype == 0x15)
                     return -1;
                 if (ctype == 0x16) // Post-handshake message (e.g. NewSessionTicket)

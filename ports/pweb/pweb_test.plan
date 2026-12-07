@@ -587,6 +587,97 @@ line2</pre>
             failed++;
         }
 
+        // 16. Word-level wrapping, out-of-flow position:absolute, and flex-shrink
+        var wv16 = new WebView ();
+        wv16.load_html ("""
+            <html><body style="margin:0;">
+              <p id="wp" style="width:120px;font-size:14px;">Alpha Beta Gamma Delta Epsilon Zeta Eta</p>
+              <div style="position:relative;">
+                <div id="abs" style="position:absolute;top:10px;left:20px;width:50px;height:80px;">A</div>
+                <div id="flow" style="height:20px;">F</div>
+              </div>
+              <div style="display:flex;width:200px;">
+                <div id="s1" style="width:150px;flex-shrink:1;">S1</div>
+                <div id="s2" style="width:150px;flex-shrink:1;">S2</div>
+              </div>
+            </body></html>
+        """);
+        var wp = (wv16.document != null) ? ((!) wv16.document).get_element_by_id ("wp") : null;
+        var abs_n = (wv16.document != null) ? ((!) wv16.document).get_element_by_id ("abs") : null;
+        var flow_n = (wv16.document != null) ? ((!) wv16.document).get_element_by_id ("flow") : null;
+        var s1 = (wv16.document != null) ? ((!) wv16.document).get_element_by_id ("s1") : null;
+        var s2 = (wv16.document != null) ? ((!) wv16.document).get_element_by_id ("s2") : null;
+        bool wrap_ok = (wp != null && ((!) wp).layout_box != null
+                        && ((!) ((!) wp).layout_box).children.length >= 2
+                        && ((!) ((!) wp).layout_box).children[1].y > ((!) ((!) wp).layout_box).children[0].y
+                        && ((!) ((!) wp).layout_box).height >= 20.0);
+        bool abs_ok = (abs_n != null && flow_n != null
+                       && ((!) abs_n).layout_box != null && ((!) flow_n).layout_box != null
+                       && ((!) ((!) flow_n).layout_box).y < ((!) ((!) abs_n).layout_box).y + 80.0);
+        bool shrink_ok = (s1 != null && s2 != null
+                          && ((!) s1).layout_box != null && ((!) s2).layout_box != null
+                          && ((!) ((!) s1).layout_box).width <= 105.0
+                          && ((!) ((!) s2).layout_box).width <= 105.0);
+        if (wrap_ok && abs_ok && shrink_ok) {
+            print ("PASS [pweb_word_wrap_abs_flex_shrink]\n");
+            passed++;
+        } else {
+            int wch = (wp != null && ((!) wp).layout_box != null) ? ((!) ((!) wp).layout_box).children.length : -1;
+            double wh = (wp != null && ((!) wp).layout_box != null) ? ((!) ((!) wp).layout_box).height : -1.0;
+            double ww = (wp != null && ((!) wp).layout_box != null) ? ((!) ((!) wp).layout_box).width : -1.0;
+            double y0 = (wch > 0) ? ((!) ((!) wp).layout_box).children[0].y : -1.0;
+            double y1 = (wch > 1) ? ((!) ((!) wp).layout_box).children[1].y : -1.0;
+            double y2 = (wch > 2) ? ((!) ((!) wp).layout_box).children[2].y : -1.0;
+            print (@"FAIL [pweb_word_wrap_abs_flex_shrink]: wrap=$(wrap_ok) (ch=$(wch) w=$(ww) h=$(wh) y=$(y0),$(y1),$(y2)) abs=$(abs_ok) shrink=$(shrink_ok)\n");
+            failed++;
+        }
+
+        // 17. Memory/resilience (DOM cycle guard, sticky JS exception recovery, NaN CSS, @font-face & font-family fallback)
+        var wv17 = new WebView ();
+        wv17.load_html ("""
+            <html><head><style>
+              @font-face { font-family: "TestWebFont"; src: url("data:font/ttf;base64,AAE="); }
+              #nanbox { opacity: nan; width: 120px; font-size: nan; }
+              #fmono { font-family: "MissingFont", monospace; }
+            </style></head>
+            <body>
+              <div id="par"><span id="ch">ok</span></div>
+              <div id="nanbox">N</div>
+              <div id="fmono">M</div>
+              <script>
+                var p = document.getElementById("par");
+                var c = document.getElementById("ch");
+                p.appendChild(p);
+                c.appendChild(p);
+                throw new Error("boom");
+              </script>
+              <script>
+                document.getElementById("ch").textContent = "recovered";
+              </script>
+            </body></html>
+        """);
+        var ch17 = (wv17.document != null) ? ((!) wv17.document).get_element_by_id ("ch") : null;
+        var nb17 = (wv17.document != null) ? ((!) wv17.document).get_element_by_id ("nanbox") : null;
+        var fm17 = (wv17.document != null) ? ((!) wv17.document).get_element_by_id ("fmono") : null;
+        bool js_rec_ok = (ch17 != null && ((!) ch17).inner_text () == "recovered");
+        bool nan_ok = (nb17 != null && ((!) nb17).computed_style != null
+                       && ((!) ((!) nb17).computed_style).opacity.is_finite ()
+                       && ((!) ((!) nb17).computed_style).opacity >= 0.0
+                       && ((!) ((!) nb17).computed_style).opacity <= 1.0
+                       && ((!) ((!) nb17).computed_style).font_size > 0.0);
+        bool font_ok = (fm17 != null && ((!) fm17).computed_style != null
+                        && ((!) ((!) fm17).computed_style).font_family == "mono");
+        var ff_list = new GenericArray<CssFontFace> ();
+        CssEngine.parse_stylesheet ("@font-face { font-family: 'MySans'; src: url(data:font/ttf;base64,AAE=); }", 800.0, 0, ff_list);
+        bool ff_parsed = (ff_list.length == 1 && ff_list[0].family == "mysans" && ff_list[0].src_url == "data:font/ttf;base64,AAE=");
+        if (js_rec_ok && nan_ok && font_ok && ff_parsed) {
+            print ("PASS [pweb_resilience_and_font_support]\n");
+            passed++;
+        } else {
+            print (@"FAIL [pweb_resilience_and_font_support]: js=$(js_rec_ok) nan=$(nan_ok) font=$(font_ok) ff=$(ff_parsed)\n");
+            failed++;
+        }
+
         print (@"PWeb Test Suite: $(passed) passed, $(failed) failed\n");
         if (failed == 0) {
             print ("ALL PWEB TESTS PASSED\n");

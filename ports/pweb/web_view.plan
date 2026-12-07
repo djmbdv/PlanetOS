@@ -6,6 +6,7 @@ using Gio;
 using Soup;
 using Cairo;
 using Gdk;
+using Pango;
 using PJS;
 
 namespace PWeb {
@@ -99,23 +100,32 @@ namespace PWeb {
         public double scroll_y = 0.0;
         private GenericArray<ClickBinding> click_listeners;
         private HashMap<string, ImageSurface?> img_cache;
+        private HashMap<string, bool> loaded_font_urls;
+        private GenericArray<CssFontFace> pending_font_faces;
         private GenericArray<ImageSurface> owned_images;
         private int64 owned_image_pixels = 0;
         public GenericArray<string> debug_lines;
         public int debug_seq = 0;
+        public string? log_file_path = null;
+        public bool log_stdout = false;
         private JSObject? elem_proto = null;
         private JSObject? classlist_proto = null;
         private JSObject? style_proto = null;
+        private CssRuleIndex? cached_css_index = null;
+        private string cached_css_text = "";
+        private double cached_css_vw = -1.0;
 
-        private const int MAX_EXTERNAL_TEXT_RESOURCES = 64;
-        private const int MAX_EXTERNAL_IMAGE_RESOURCES = 128;
-        private const int MAX_TEXT_BATCH_BYTES = 16 * 1024 * 1024;
-        private const int64 MAX_PAGE_IMAGE_PIXELS = 16777216;
+        private const int MAX_EXTERNAL_TEXT_RESOURCES = 256;
+        private const int MAX_EXTERNAL_IMAGE_RESOURCES = 512;
+        private const int MAX_TEXT_BATCH_BYTES = 64 * 1024 * 1024;
+        private const int64 MAX_PAGE_IMAGE_PIXELS = 33554432;
 
         public WebView () {
             session = new Soup.Session ();
             click_listeners = new GenericArray<ClickBinding> ();
             img_cache = new HashMap<string, ImageSurface?> ();
+            loaded_font_urls = new HashMap<string, bool> ();
+            pending_font_faces = new GenericArray<CssFontFace> ();
             owned_images = new GenericArray<ImageSurface> ();
             debug_lines = new GenericArray<string> ();
         }
@@ -129,6 +139,17 @@ namespace PWeb {
             }
             debug_lines.add (msg);
             debug_seq++;
+            if (log_file_path != null) {
+                var fs = FileStream.open ((!) log_file_path, "a");
+                if (fs != null) {
+                    ((!) fs).puts (msg);
+                    ((!) fs).puts ("\n");
+                    ((!) fs).flush ();
+                }
+            }
+            if (log_stdout) {
+                print (@"[pweb] $(msg)\n");
+            }
         }
 
         public string get_debug_text () {
@@ -152,7 +173,7 @@ namespace PWeb {
             // bindings and runs the page script in the per-page arena, so we avoid
             // rebuilding ~250 builtin objects on every load.
             js = new PJS.Engine (false, true);
-            js.set_max_steps (1000000);
+            js.set_max_steps (10000000);
             js_ready = true;
         }
 
@@ -378,6 +399,7 @@ namespace PWeb {
                 if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
                 dn.set_inner_html (Builtins.arg_at (a, 0).to_js_string ());
+                this.prune_click_listeners ();
                 return JSValue.undefined ();
             }, ctx.function_proto);
             obj.define_accessor (ctx.atoms.intern ("innerHTML"), ih_get, ih_set);
@@ -568,13 +590,15 @@ namespace PWeb {
                 if (!ch_v.is_object () || ((!) ch_v.obj_val).native_data == null) return ch_v;
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
                 var ch = (DomNode) ((!) ((!) ch_v.obj_val).native_data);
-                dn.remove_child (ch);
+                if (dn.remove_child (ch)) this.prune_click_listeners ();
                 return ch_v;
             });
             Builtins.def_fn (ctx, obj, "remove", (c, tv, a) => {
                 if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
-                if (dn.parent != null) ((!) dn.parent).remove_child (dn);
+                if (dn.parent != null && ((!) dn.parent).remove_child (dn)) {
+                    this.prune_click_listeners ();
+                }
                 return JSValue.undefined ();
             });
             Builtins.def_fn (ctx, obj, "querySelector", (c, tv, a) => {
@@ -618,6 +642,30 @@ namespace PWeb {
         // Resets the per-page state between navigations while keeping the engine
         // (and its builtin realm). Objects created by the previous page — script
         // objects, DOM wrappers, and any cycles among them — are reclaimed here.
+        private void prune_click_listeners () {
+            if (document == null) {
+                if (click_listeners.length > 0) click_listeners = new GenericArray<ClickBinding> ();
+                return;
+            }
+            var doc = (!) document;
+            for (int i = click_listeners.length - 1; i >= 0; i--) {
+                DomNode? cur = click_listeners[i].node;
+                while (cur != null && cur != doc) {
+                    cur = ((!) cur).parent;
+                }
+                if (cur != doc) {
+                    click_listeners.remove_index (i);
+                }
+            }
+        }
+
+        private void clear_sticky_js_exception () {
+            if (js_ready && js.ctx.has_exception) {
+                js.ctx.has_exception = false;
+                js.ctx.current_exception = JSValue.undefined ();
+            }
+        }
+
         private void reset_for_load () {
             extra_css = "";
             click_listeners = new GenericArray<ClickBinding> ();
@@ -627,11 +675,15 @@ namespace PWeb {
             owned_images = new GenericArray<ImageSurface> ();
             img_cache = new HashMap<string, ImageSurface?> ();
             owned_image_pixels = 0;
+            if (document != null) ((!) document).clear_subtree_refs ();
             document = null;
             layout_root = null;
             elem_proto = null;
             classlist_proto = null;
             style_proto = null;
+            cached_css_index = null;
+            cached_css_text = "";
+            cached_css_vw = -1.0;
             if (js_ready) js.reset_page ();
         }
 
@@ -789,10 +841,12 @@ namespace PWeb {
                 if (ext.length > 0) {
                     string sname = (src_attr != null) ? (!) src_attr : current_url;
                     js.eval (ext, sname);
+                    clear_sticky_js_exception ();
                 } else if (src_attr == null || ((!) src_attr).length == 0) {
                     string code = scripts[i].inner_text ();
                     if (code.strip ().length > 0) {
                         js.eval (code, current_url);
+                        clear_sticky_js_exception ();
                     }
                 }
             }
@@ -951,11 +1005,33 @@ namespace PWeb {
 
         private static ImageSurface create_surface_from_argb! (int[] argb, int w, int h) {
             if (w <= 0 || h <= 0 || w > MAX_IMG_DIM || h > MAX_IMG_DIM) throws -1;
-            if ((int64) w * (int64) h > MAX_IMG_PIXELS) throws -2;
-            var surf = new ImageSurface (Format.ARGB32, w, h);
+            int64 total_px = (int64) w * (int64) h;
+            if (total_px > MAX_IMG_PIXELS) throws -2;
+            int step = (total_px > 1048576) ? 2 : 1;
+            int dw = (w + step - 1) / step;
+            int dh = (h + step - 1) / step;
+            if (dw < 1) dw = 1;
+            if (dh < 1) dh = 1;
+            var surf = new ImageSurface (Format.ARGB32, dw, dh);
             errdefer surf.destroy ();
             if (!surf.is_valid () || surf.buf_addr == 0) throws -3;
-            StbImage.copy_argb_to_buf (argb, surf.buf_addr, w * h);
+            if (step == 1) {
+                StbImage.copy_argb_to_buf (argb, surf.buf_addr, w * h);
+            } else {
+                var small = new int[dw * dh];
+                for (int y = 0; y < dh; y++) {
+                    int sy = y * step;
+                    if (sy >= h) sy = h - 1;
+                    int row_off = sy * w;
+                    int dst_off = y * dw;
+                    for (int x = 0; x < dw; x++) {
+                        int sx = x * step;
+                        if (sx >= w) sx = w - 1;
+                        small[dst_off + x] = argb[row_off + sx];
+                    }
+                }
+                StbImage.copy_argb_to_buf (small, surf.buf_addr, dw * dh);
+            }
             return surf;
         }
 
@@ -1008,10 +1084,17 @@ namespace PWeb {
             var task_map = new HashMap<string, int> ();
             for (int i = 0; i < imgs.length; i++) {
                 var node = imgs[i];
+                if (node.img_surface != null) continue;
                 string? src = node.get_attr_exact ("src");
                 if (src == null) continue;
                 string s = ((!) src).strip ();
                 if (s.length == 0 || s.length > Soup.MAX_RESPONSE_BODY_BYTES) continue;
+
+                var cached_any = img_cache.get (s);
+                if (cached_any != null) {
+                    node.img_surface = cached_any;
+                    continue;
+                }
 
                 var (is_data, mime, is_b64, payload) = parse_data_uri (s);
                 if (is_data) {
@@ -1019,13 +1102,19 @@ namespace PWeb {
                         string svg_raw = is_b64 ? TextCodec.decode (Base64.decode (payload), "utf-8") : payload;
                         var svg_surf = SvgRenderer.render_to_surface (svg_raw);
                         if (svg_surf != null) {
-                            if (retain_image_surface ((!) svg_surf))
+                            if (retain_image_surface ((!) svg_surf)) {
                                 node.img_surface = svg_surf;
+                                img_cache.set (s, svg_surf);
+                            }
                         }
                     } else if (is_b64) {
                         var tmp = new FetchTask (s);
                         decode_image_into_task (Base64.decode (payload), "data:" + mime, tmp);
-                        node.img_surface = materialize_task_surface (tmp);
+                        var surf = materialize_task_surface (tmp);
+                        if (surf != null) {
+                            node.img_surface = surf;
+                            img_cache.set (s, surf);
+                        }
                     }
                     continue;
                 }
@@ -1151,10 +1240,78 @@ namespace PWeb {
             apply_ready_images (batch);
         }
 
+        private bool load_font_faces (GenericArray<CssFontFace> faces, bool allow_network = false,
+                                      Soup.Session? sess = null, Cancellable? cancellable = null) {
+            bool loaded_any = false;
+            var use_sess = (sess != null) ? (!) sess : session;
+            for (int i = 0; i < faces.length; i++) {
+                if (cancellable != null && ((!) cancellable).is_cancelled ()) break;
+                var ff = faces[i];
+                string resolved = resolve_url (base_href, ff.src_url);
+                string key = ff.family + "|" + resolved;
+                if (loaded_font_urls.has_key (key)) continue;
+
+                var (is_data, _, is_b64, payload) = parse_data_uri (resolved);
+                if (is_data && is_b64) {
+                    loaded_font_urls.set (key, true);
+                    uint8[] fbytes = Base64.decode (payload);
+                    if (fbytes.length > 0 && FontRegistry.load_font_from_bytes (ff.family, fbytes)) {
+                        loaded_any = true;
+                        debug_lines.add (@"FONT @font-face $(ff.family) loaded ($(fbytes.length)B data:)");
+                        debug_seq++;
+                    }
+                    continue;
+                }
+                if (resolved.has_prefix ("http://") || resolved.has_prefix ("https://")) {
+                    if (!allow_network) {
+                        pending_font_faces.add (new CssFontFace (ff.family, resolved));
+                        continue;
+                    }
+                    loaded_font_urls.set (key, true);
+                    try {
+                        uint8[] fbytes = fetch_bytes! (use_sess, resolved, cancellable);
+                        if (fbytes.length > 0 && FontRegistry.load_font_from_bytes (ff.family, fbytes)) {
+                            loaded_any = true;
+                            debug_lines.add (@"FONT @font-face $(ff.family) loaded ($(fbytes.length)B)");
+                            debug_seq++;
+                        }
+                    } catch (int code) {
+                        debug_lines.add (@"FONT @font-face $(ff.family) failed code=$(code)");
+                        debug_seq++;
+                    }
+                }
+            }
+            return loaded_any;
+        }
+
+        public bool has_pending_fonts () {
+            return pending_font_faces.length > 0;
+        }
+
+        public bool load_pending_fonts_bg (Soup.Session? sess = null, Cancellable? cancellable = null) {
+            if (pending_font_faces.length == 0) return false;
+            var batch = pending_font_faces;
+            pending_font_faces = new GenericArray<CssFontFace> ();
+            return load_font_faces (batch, true, sess, cancellable);
+        }
+
         public void relayout () {
             if (document == null) return;
-            CssEngine.compute_styles ((!) document, extra_css, viewport_width);
-            layout_root = LayoutEngine.layout ((!) document, viewport_width);
+            var doc = (!) document;
+            string full_css = CssEngine.collect_css_text (doc, extra_css);
+            if (cached_css_index == null || full_css != cached_css_text || viewport_width != cached_css_vw) {
+                var ffaces = new GenericArray<CssFontFace> ();
+                var rules = CssEngine.parse_stylesheet (full_css, viewport_width, 0, ffaces);
+                cached_css_index = new CssRuleIndex (rules);
+                cached_css_text = full_css;
+                cached_css_vw = viewport_width;
+                if (ffaces.length > 0 && load_font_faces (ffaces, false)) {
+                    rules = CssEngine.parse_stylesheet (full_css, viewport_width);
+                    cached_css_index = new CssRuleIndex (rules);
+                }
+            }
+            CssEngine.apply_with_index (doc, (!) cached_css_index);
+            layout_root = LayoutEngine.layout (doc, viewport_width);
         }
 
         public bool load_uri (string url) throws IOError {
@@ -1194,27 +1351,42 @@ namespace PWeb {
         }
 
         public ImageSurface render_to_surface (int width, int height) {
-            viewport_width = (double) width;
-            viewport_height = (double) height;
+            int w = (width > 0) ? width : 1;
+            int h = (height > 0) ? height : 1;
+            viewport_width = (double) w;
+            viewport_height = (double) h;
             if (document != null) {
                 relayout ();
             }
-            var surf = new ImageSurface (Format.ARGB32, width, height);
-            var cr = new Cairo.Context (surf);
-            if (layout_root != null) {
-                Painter.paint ((!) layout_root, cr, (double) width, (double) height, scroll_y);
+            var surf = new ImageSurface (Format.ARGB32, w, h);
+            if (surf.is_valid () && layout_root != null) {
+                var cr = new Cairo.Context (surf);
+                Painter.paint ((!) layout_root, cr, (double) w, (double) h, scroll_y);
             }
             return surf;
         }
 
-        public void render_to_context (Cairo.Context cr, int ox, int oy, int width, int height) {
+        private static bool check_fixed_box (LayoutBox b) {
+            if (b.style != null && ((!) b.style).position == "fixed") return true;
+            for (int i = 0; i < b.children.length; i++) {
+                if (check_fixed_box (b.children[i])) return true;
+            }
+            return false;
+        }
+
+        public bool has_fixed_position () {
+            return (layout_root != null) && check_fixed_box ((!) layout_root);
+        }
+
+        public void render_to_context (Cairo.Context cr, int ox, int oy, int width, int height,
+                                       double clip_top = 0.0, double clip_h = -1.0) {
             if (viewport_width != (double) width || viewport_height != (double) height) {
                 viewport_width = (double) width;
                 viewport_height = (double) height;
                 if (document != null) relayout ();
             }
             if (layout_root != null) {
-                Painter.paint ((!) layout_root, cr, (double) width, (double) height, scroll_y, (double) ox, (double) oy);
+                Painter.paint ((!) layout_root, cr, (double) width, (double) height, scroll_y, (double) ox, (double) oy, clip_top, clip_h);
             }
         }
 
@@ -1222,23 +1394,28 @@ namespace PWeb {
 
         public bool click_at (double x, double y, bool auto_navigate = true) {
             last_clicked_href = null;
-            if (layout_root == null) return false;
+            if (layout_root == null || document == null) return false;
+            var doc_snap = document;
             var hit = LayoutEngine.hit_test ((!) layout_root, x, y + scroll_y);
             DomNode? cur = hit;
             bool handled = false;
-            while (cur != null) {
+            while (cur != null && document == doc_snap) {
                 var dn = (!) cur;
-                for (int i = 0; i < click_listeners.length; i++) {
+                int n_listeners = click_listeners.length;
+                for (int i = 0; i < n_listeners && i < click_listeners.length; i++) {
                     if (click_listeners[i].node == dn) {
                         js.begin_page ();
                         try {
                             VM.call_value (js.ctx, click_listeners[i].handler, JSValue.from_object (wrap_element (dn)), new JSValue[0]);
+                            clear_sticky_js_exception ();
                         } finally {
                             js.end_page ();
                         }
                         handled = true;
+                        if (document != doc_snap) break;
                     }
                 }
+                if (document != doc_snap) break;
                 if (dn.tag_name == "a") {
                     string? href = dn.get_attribute ("href");
                     if (href != null) {
@@ -1250,6 +1427,7 @@ namespace PWeb {
                                 if (target != null && ((!) target).layout_box != null) {
                                     scroll_y = ((!) ((!) target).layout_box).y;
                                     if (scroll_y < 0.0) scroll_y = 0.0;
+                                    if (handled) { js.step_jobs (); clear_sticky_js_exception (); relayout (); }
                                     return true;
                                 }
                             }
@@ -1263,14 +1441,16 @@ namespace PWeb {
                                     return true;
                                 } catch (IOError e) {}
                             }
+                            if (handled) { js.step_jobs (); clear_sticky_js_exception (); relayout (); }
                             return true;
                         }
                     }
                 }
                 cur = dn.parent;
             }
-            if (handled) {
+            if (handled && document == doc_snap) {
                 js.step_jobs ();
+                clear_sticky_js_exception ();
                 relayout ();
             }
             return handled;

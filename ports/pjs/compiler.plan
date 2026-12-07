@@ -38,15 +38,21 @@ namespace PJS {
         }
 
         public void add_break (int pos) {
-            if (break_count < break_patches.length) {
-                break_patches[break_count++] = pos;
+            if (break_count >= break_patches.length) {
+                var nb = new int[break_patches.length * 2];
+                for (int i = 0; i < break_count; i++) nb[i] = break_patches[i];
+                break_patches = nb;
             }
+            break_patches[break_count++] = pos;
         }
 
         public void add_cont (int pos) {
-            if (cont_count < cont_patches.length) {
-                cont_patches[cont_count++] = pos;
+            if (cont_count >= cont_patches.length) {
+                var nc = new int[cont_patches.length * 2];
+                for (int i = 0; i < cont_count; i++) nc[i] = cont_patches[i];
+                cont_patches = nc;
             }
+            cont_patches[cont_count++] = pos;
         }
     }
 

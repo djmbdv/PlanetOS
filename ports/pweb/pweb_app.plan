@@ -44,6 +44,10 @@ namespace PWebApp {
         """;
     }
 
+    private static string escape_html (string s) {
+        return s.replace ("&", "&amp;").replace ("<", "&lt;").replace (">", "&gt;");
+    }
+
     private static void navigate (WebView wv, Entry url_entry, GtkWindow win, DrawingArea canvas, string target_url) {
         string u = target_url.strip ();
         if (u.length == 0 || u == "about:home") {
@@ -57,7 +61,7 @@ namespace PWebApp {
             try {
                 wv.load_uri (u);
             } catch (IOError e) {
-                wv.load_html (@"<html><title>Load Error</title><body><h1>Failed to load</h1><p>$(e.message)</p></body></html>", u);
+                wv.load_html (@"<html><title>Load Error</title><body><h1>Failed to load</h1><p>$(escape_html (e.message))</p></body></html>", u);
             }
         }
         wv.scroll_y = 0.0;
@@ -100,6 +104,8 @@ namespace PWebApp {
         public int hist_idx = -1;
         public GenericArray<Thread> retired_threads;
         public ImageBatch? active_img_batch = null;
+        private bool bg_assets_done = true;
+        private bool bg_fonts_loaded = false;
         private int anim_ticks = 0;
         private uint32 nav_timer_id = 0;
         private int nav_stage = 0;
@@ -273,19 +279,28 @@ namespace PWebApp {
             canvas.queue_draw ();
 
             int total_imgs = img_batch.total_tasks ();
+            bool need_fonts = wv.has_pending_fonts ();
             log_step (@"[img] $(total_imgs) image(s) queued");
-            if (total_imgs > 0) {
+            if (total_imgs > 0 || need_fonts) {
                 int workers = 1;
                 var threads = new GenericArray<Thread> ();
                 var cancellable = nav_cancellable;
+                bg_assets_done = false;
+                bg_fonts_loaded = false;
                 for (int w = 0; w < workers; w++) {
                     int wid = w;
                     var t = new Thread ("pweb_img", () => {
                         var wsess = new Soup.Session ();
+                        if (need_fonts && wid == 0) {
+                            if (wv.load_pending_fonts_bg (wsess, cancellable)) {
+                                bg_fonts_loaded = true;
+                            }
+                        }
                         for (int idx = wid; idx < total_imgs; idx += workers) {
                             if (img_batch.cancelled || (cancellable != null && ((!) cancellable).is_cancelled ())) break;
                             WebView.fetch_image_task (img_batch, idx, wsess, cancellable);
                         }
+                        if (wid == 0) bg_assets_done = true;
                     });
                     threads.add (t);
                 }
@@ -317,7 +332,7 @@ namespace PWebApp {
             anim_ticks++;
             if (nav_stage == 1) {
                 if (fetch_result == null || !((!) fetch_result).done) {
-                    if ((anim_ticks % 3) == 0) {
+                    if ((anim_ticks % 5) == 0) {
                         load_phase = (load_phase + 1) % 24;
                         canvas.queue_draw ();
                     }
@@ -351,7 +366,7 @@ namespace PWebApp {
             }
             if (nav_stage == 2) {
                 if (css_result == null || !((!) css_result).done) {
-                    if ((anim_ticks % 3) == 0) {
+                    if ((anim_ticks % 5) == 0) {
                         load_phase = (load_phase + 1) % 24;
                         canvas.queue_draw ();
                     }
@@ -383,7 +398,7 @@ namespace PWebApp {
             }
             if (nav_stage == 3) {
                 if (js_result == null || !((!) js_result).done) {
-                    if ((anim_ticks % 3) == 0) {
+                    if ((anim_ticks % 5) == 0) {
                         load_phase = (load_phase + 1) % 24;
                         canvas.queue_draw ();
                     }
@@ -410,11 +425,11 @@ namespace PWebApp {
                     wv.relayout ();
                     cache_dirty = true;
                     canvas.queue_draw ();
-                } else if (!batch.is_finished () && (anim_ticks % 3) == 0) {
+                } else if (!batch.is_finished () && (anim_ticks % 5) == 0) {
                     load_phase = (load_phase + 1) % 24;
                     canvas.queue_draw ();
                 }
-                if (!batch.is_finished ()) return true;
+                if (!batch.is_finished () || !bg_assets_done) return true;
 
                 if (img_threads != null) {
                     var arr = (!) img_threads;
@@ -423,7 +438,7 @@ namespace PWebApp {
                     }
                     img_threads = null;
                 }
-                if (wv.apply_ready_images (batch)) {
+                if (wv.apply_ready_images (batch) || bg_fonts_loaded) {
                     wv.relayout ();
                 }
                 finish_navigation ();
@@ -481,11 +496,13 @@ namespace PWebApp {
 
     public static int main (string[] args) {
         bool once = false;
+        bool show_log = (Sys.getenv ("PWEB_LOG") == "1");
         string start_url = "about:home";
         string env_url = Sys.getenv ("PWEB_URL");
         if (env_url.length > 0) start_url = env_url;
         for (int i = 1; i < args.length; i++) {
             if (args[i] == "--once") once = true;
+            else if (args[i] == "--log") show_log = true;
             else if (!args[i].has_prefix ("-")) start_url = args[i];
         }
 
@@ -497,6 +514,10 @@ namespace PWebApp {
         win.set_title ("PlanetOS PWeb");
 
         var wv = new WebView ();
+        var init_log = FileStream.open ("/tmp/pweb.log", "w");
+        if (init_log != null) ((!) init_log).flush ();
+        wv.log_file_path = "/tmp/pweb.log";
+        wv.log_stdout = true;
         var vbox = new Box (Orientation.VERTICAL, 6);
         var toolbar = new Box (Orientation.HORIZONTAL, 6);
         var url_entry = new Entry (start_url);
@@ -517,8 +538,9 @@ namespace PWebApp {
         debug_scroll.set_policy (PolicyType.AUTOMATIC, PolicyType.AUTOMATIC);
         debug_scroll.set_min_content_height (160);
         debug_scroll.set_child (debug_tv);
-        debug_scroll.set_visible (false);
+        debug_scroll.set_visible (show_log);
         var bs = new BrowserState (wv, url_entry, win, canvas);
+        bs.debug_visible = show_log;
         bs.debug_tv = debug_tv;
         bs.debug_scroll = debug_scroll;
 
@@ -563,17 +585,41 @@ namespace PWebApp {
                 wv.append_debug (@"[ui] resize $(w)x$(h) cache_valid=$((((!) bs.page_cache).is_valid ()))");
             }
             if (bs.page_cache != null && ((!) bs.page_cache).is_valid ()) {
-                if (bs.cache_dirty || bs.cache_scroll_y != wv.scroll_y) {
-                    if (bs.cache_cr == null) bs.cache_cr = new Context ((!) bs.page_cache);
+                var pc = (!) bs.page_cache;
+                if (bs.cache_dirty) {
+                    if (bs.cache_cr == null) bs.cache_cr = new Context (pc);
                     var ccr = (!) bs.cache_cr;
-                    ccr.set_source_rgba (1.0, 1.0, 1.0, 1.0);
-                    ccr.rectangle (0.0, 0.0, (double) w, (double) h);
-                    ccr.fill ();
                     wv.render_to_context (ccr, 0, 0, w, h);
                     bs.cache_dirty = false;
                     bs.cache_scroll_y = wv.scroll_y;
+                } else if (bs.cache_scroll_y != wv.scroll_y) {
+                    if (bs.cache_cr == null) bs.cache_cr = new Context (pc);
+                    var ccr = (!) bs.cache_cr;
+                    int dy = (int) (wv.scroll_y - bs.cache_scroll_y);
+                    if (dy != 0 && dy > -h && dy < h && pc.buf_addr != 0 && !wv.has_fixed_position ()) {
+                        int stride = w * 4;
+                        if (dy > 0) {
+                            Memory.move (pc.buf_addr, pc.buf_addr + dy * stride, (size_t) ((h - dy) * stride));
+                            ccr.save ();
+                            ccr.rectangle (0.0, (double) (h - dy), (double) w, (double) dy);
+                            ccr.clip ();
+                            wv.render_to_context (ccr, 0, 0, w, h, (double) (h - dy), (double) dy);
+                            ccr.restore ();
+                        } else {
+                            int ady = -dy;
+                            Memory.move (pc.buf_addr + ady * stride, pc.buf_addr, (size_t) ((h - ady) * stride));
+                            ccr.save ();
+                            ccr.rectangle (0.0, 0.0, (double) w, (double) ady);
+                            ccr.clip ();
+                            wv.render_to_context (ccr, 0, 0, w, h, 0.0, (double) ady);
+                            ccr.restore ();
+                        }
+                    } else {
+                        wv.render_to_context (ccr, 0, 0, w, h);
+                    }
+                    bs.cache_scroll_y = wv.scroll_y;
                 }
-                cr.blit_surface ((!) bs.page_cache, ox, oy, w, h);
+                cr.blit_surface (pc, ox, oy, w, h);
             } else {
                 // Direct fallback if offscreen page_cache allocation fails on large resizes
                 cr.set_source_rgba (1.0, 1.0, 1.0, 1.0);
@@ -643,8 +689,12 @@ namespace PWebApp {
         vbox.pack_start (debug_scroll);
 
         bs.record_history (start_url);
-        PWebApp.navigate (wv, url_entry, win, canvas, start_url);
         win.add (vbox);
+        if (start_url == "about:home") {
+            PWebApp.navigate (wv, url_entry, win, canvas, start_url);
+        } else {
+            bs.start_async_navigate (start_url, false);
+        }
         win.run (once);
         bs.cancel_pending_nav ();
         bs.join_retired_threads ();

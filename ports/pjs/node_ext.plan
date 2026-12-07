@@ -501,15 +501,17 @@ namespace PJS {
             });
 
             var buf_ctor = JSObject.new_native_func ("Buffer", (c, tv, a) => {
-                int n = (a.length > 0) ? a[0].to_int32 () : 0;
-                if (n < 0) n = 0;
-                return JSValue.from_object (NodeExt.make_buffer (c, new uint8[n]));
+                double nd = (a.length > 0) ? a[0].to_number () : 0.0;
+                if (nd < 0.0) nd = 0.0;
+                if (nd > 67108864.0) return c.throw_error ("RangeError", "Buffer size exceeds limit");
+                return JSValue.from_object (NodeExt.make_buffer (c, new uint8[(int) nd]));
             }, ctx.function_proto);
             buf_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (ctx.buffer_proto), 0);
 
             Builtins.def_fn (ctx, buf_ctor, "alloc", (c, tv, a) => {
-                int n = (a.length > 0) ? a[0].to_int32 () : 0;
-                if (n < 0) return c.throw_error ("RangeError", "Invalid buffer size");
+                double nd = (a.length > 0) ? a[0].to_number () : 0.0;
+                if (nd < 0.0 || nd > 67108864.0) return c.throw_error ("RangeError", "Invalid buffer size");
+                int n = (int) nd;
                 uint8 fill = (a.length > 1) ? (uint8) (a[1].to_int32 () & 0xFF) : 0;
                 var data = new uint8[n];
                 if (fill != 0) {
