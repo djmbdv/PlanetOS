@@ -1070,6 +1070,20 @@ namespace Planc {
                     int64 rv = ((IntLiteral) rb.right).value;
                     if (rv < -1073741824 || rv > 1073741824) return false;
                     moff = ((rb.op == "+") ? (int) rv : (int) (-rv)) + extra;
+                } else if ((rb.op == "+" || rb.op == "-") && rb.left is MemberAccessExpr && rb.right is IntLiteral) {
+                    var ma = (MemberAccessExpr) rb.left;
+                    if (ma.member == "length" && ma.target is VarRef) {
+                        string aname = ((VarRef) ma.target).name;
+                        if (bce_stmt_modifies (body, aname)) return false;
+                        int ai = lookup_var (aname);
+                        if (ai < 0) return false;
+                        int64 rv = ((IntLiteral) rb.right).value;
+                        if (rv < -1073741824 || rv > 1073741824) return false;
+                        marr = var_vregs[ai];
+                        moff = ((rb.op == "+") ? (int) rv : (int) (-rv)) + extra;
+                    } else {
+                        return false;
+                    }
                 } else {
                     return false;
                 }
@@ -1189,7 +1203,7 @@ namespace Planc {
             }
             int iv = -1;
             int64 koff = 0;
-            if (bce_decompose_var_off (idx_e, out iv, out koff) && koff >= 0) {
+            if (bce_decompose_var_off (idx_e, out iv, out koff) && koff >= 0 && koff <= 1073741824) {
                 for (int i = bce_bnd_vreg.length - 1; i >= 0; i--) {
                     if (bce_bnd_vreg[i] != iv || bce_bnd_min[i] < 0) continue;
                     if (bce_bnd_max_arr[i] == av && koff + bce_bnd_max_off[i] <= 0)
@@ -1960,6 +1974,12 @@ namespace Planc {
                         for (int pi = 0; pi < cur_nparams; pi++)
                             set_bit (bb_def, b * words, pi);
                     }
+                    if (program_uses_heap && arr_locals.length > 0
+                        && (ins.op == IROp.RET || ins.op == IROp.RET_VOID
+                            || ins.op == IROp.TAIL_CALL)) {
+                        for (int ai = 0; ai < arr_locals.length; ai++)
+                            add_use_bit (b * words, bb_use, bb_def, arr_locals[ai]);
+                    }
                 }
             }
 
@@ -2102,7 +2122,24 @@ namespace Planc {
                                 m &= m - 1;
                             }
                         }
+                    } else if (ins.op == IROp.SIMD_ARR_COPY || ins.op == IROp.SIMD_ARR_FILL) {
+                        // SIMD_ARR_COPY clobbers RAX (0), RCX (1);
+                        // SIMD_ARR_FILL clobbers RAX (0), RCX (1), and RDX (2) for 16-bit fills.
+                        uint32 clobber_mask = (ins.op == IROp.SIMD_ARR_FILL)
+                            ? ~((1u << 0) | (1u << 1) | (1u << 2))
+                            : ~((1u << 0) | (1u << 1));
+                        for (int w = 0; w < words; w++) {
+                            uint64 m = cur_live[w];
+                            while (m != 0) {
+                                int u = w * 64 + ctz64 (m);
+                                allowed_mask[u] &= clobber_mask;
+                                m &= m - 1;
+                            }
+                        }
                     }
+
+                    if (ins.op == IROp.RET && ins.lhs >= 0 && hint_phys[ins.lhs] < 0)
+                        hint_phys[ins.lhs] = 0; // RAX
 
                     if (ins.lhs >= 0) set_bit (cur_live, 0, ins.lhs);
                     if (ins.rhs >= 0) set_bit (cur_live, 0, ins.rhs);
@@ -2113,6 +2150,8 @@ namespace Planc {
                     if (ins.op == IROp.MOV && ins.dst >= 0 && ins.lhs >= 0) {
                         if (hint_phys[ins.dst] < 0 && hint_phys[ins.lhs] >= 0)
                             hint_phys[ins.dst] = hint_phys[ins.lhs];
+                        else if (hint_phys[ins.lhs] < 0 && hint_phys[ins.dst] >= 0)
+                            hint_phys[ins.lhs] = hint_phys[ins.dst];
                     }
                 }
             }
@@ -2434,7 +2473,7 @@ namespace Planc {
             uint8 rex = (uint8) ((Reg.is_extended (src) ? 4 : 0)
                 | (Reg.is_extended (idx_r) ? 2 : 0)
                 | (Reg.is_extended (arr_r) ? 1 : 0));
-            if (rex != 0) code.u8 ((uint8) (rex | 0x40));
+            if (rex != 0 || ((int) src >= 4 && (int) src < 8)) code.u8 ((uint8) (rex | 0x40));
             code.u8 (0x88);
             code.u8 ((uint8) (0x44 | (((int) src & 7) << 3)));
             code.u8 ((uint8) (0x00 | (((int) idx_r & 7) << 3) | ((int) arr_r & 7)));
@@ -2946,12 +2985,18 @@ namespace Planc {
                                 Reg l = read_vreg (ins.lhs, Reg.R10);
                                 Reg r = read_vreg (ins.rhs, Reg.R11);
                                 Reg d = dst_reg_for (ins.dst, Reg.R10);
-                                emit_mov_rr (Reg.R10, l);
-                                emit_mov_rr (Reg.RCX, r);
-                                Reg sh_dst = (d == Reg.RCX) ? Reg.R11 : d;
-                                emit_mov_rr (sh_dst, Reg.R10);
-                                emit_shift_cl (ins.sop == "<<" ? 4 : (ins.is_unsigned ? 5 : 7), sh_dst);
-                                if (d == Reg.RCX) emit_mov_rr (Reg.RCX, Reg.R11);
+                                uint8 sh_subop = ins.sop == "<<" ? 4 : (ins.is_unsigned ? 5 : 7);
+                                if (d == l && d != Reg.RCX && r != d) {
+                                    emit_mov_rr (Reg.RCX, r);
+                                    emit_shift_cl (sh_subop, d);
+                                } else {
+                                    emit_mov_rr (Reg.R10, l);
+                                    emit_mov_rr (Reg.RCX, r);
+                                    Reg sh_dst = (d == Reg.RCX) ? Reg.R11 : d;
+                                    emit_mov_rr (sh_dst, Reg.R10);
+                                    emit_shift_cl (sh_subop, sh_dst);
+                                    if (d == Reg.RCX) emit_mov_rr (Reg.RCX, Reg.R11);
+                                }
                                 if (vreg_phys[ins.dst] < 0) emit_store_rbp (spill_disp (vreg_spill[ins.dst]), d);
                             } else if (ins.sop == "+" || ins.sop == "-" || ins.sop == "*"
                                        || ins.sop == "&" || ins.sop == "|" || ins.sop == "^") {
@@ -3335,23 +3380,24 @@ namespace Planc {
                                 // Spill-safe: load elem into RAX only if rhs != RAX, else use R10/spill.
                                 // Simpler: compute new value in RAX? Wait: if rhs is RAX, add [sib], rax directly!
                                 Reg vv = read_vreg (ins.rhs, Reg.RAX);
-                                if (ins.sop == "+=") {
-                                    uint8 rex = (uint8) (0x48
-                                        | (Reg.is_extended (vv) ? 4 : 0)
+                                if (ins.sop == "+=" || ins.sop == "-=") {
+                                    bool is_sub = (ins.sop == "-=");
+                                    bool is_byte = (st_kind == ElemLayout.U8 || st_kind == ElemLayout.I8);
+                                    bool is_word = (st_kind == ElemLayout.U16 || st_kind == ElemLayout.I16);
+                                    bool is_dword = (st_kind == ElemLayout.U32 || st_kind == ElemLayout.I32);
+                                    uint8 scale_bits = is_byte ? 0x00 : (is_word ? 0x40 : (is_dword ? 0x80 : 0xC0));
+                                    uint8 rex = (uint8) ((Reg.is_extended (vv) ? 4 : 0)
                                         | (Reg.is_extended (iv) ? 2 : 0)
                                         | (Reg.is_extended (av) ? 1 : 0));
-                                    code.u8 (rex); code.u8 (0x01); // add [arr + idx*8 + 16], vv
+                                    if (is_word) code.u8 (0x66);
+                                    if (!is_byte && !is_word && !is_dword) {
+                                        code.u8 ((uint8) (0x48 | rex));
+                                    } else if (rex != 0 || (is_byte && (int) vv >= 4 && (int) vv < 8)) {
+                                        code.u8 ((uint8) (0x40 | rex));
+                                    }
+                                    code.u8 (is_byte ? (is_sub ? 0x28 : 0x00) : (is_sub ? 0x29 : 0x01));
                                     code.u8 ((uint8) (0x44 | (((int) vv & 7) << 3)));
-                                    code.u8 ((uint8) (0xC0 | (((int) iv & 7) << 3) | ((int) av & 7)));
-                                    code.u8 (16);
-                                } else if (ins.sop == "-=") {
-                                    uint8 rex = (uint8) (0x48
-                                        | (Reg.is_extended (vv) ? 4 : 0)
-                                        | (Reg.is_extended (iv) ? 2 : 0)
-                                        | (Reg.is_extended (av) ? 1 : 0));
-                                    code.u8 (rex); code.u8 (0x29); // sub [arr + idx*8 + 16], vv
-                                    code.u8 ((uint8) (0x44 | (((int) vv & 7) << 3)));
-                                    code.u8 ((uint8) (0xC0 | (((int) iv & 7) << 3) | ((int) av & 7)));
+                                    code.u8 ((uint8) (scale_bits | (((int) iv & 7) << 3) | ((int) av & 7)));
                                     code.u8 (16);
                                 } else {
                                     // *= : load into RAX? Save vv if vv == RAX? No, read_vreg used RAX only if spilled

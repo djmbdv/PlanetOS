@@ -15260,7 +15260,8 @@ namespace Planc {
                 unref_locals_from (saved_then);
                 deactivate_from (saved_then);
                 var after_then = clone_non_null ();
-                emitter.branch (BranchKind.JMP, l_end);
+                if (i.else_body != null)
+                    emitter.branch (BranchKind.JMP, l_end);
 
                 emitter.bind (l_else);
                 GenericArray<string>? after_else = null;
@@ -16223,6 +16224,59 @@ namespace Planc {
         }
 
         private void emit_cond_jump (Expr cond, Label target, bool on_true) throws SemanticError {
+            if (opt_level >= 1 && (!program_uses_heap || !expr_has_ref_temp (cond))) {
+                if (cond is UnaryExpr && ((UnaryExpr) cond).op == "!") {
+                    emit_cond_jump (((UnaryExpr) cond).operand, target, !on_true);
+                    return;
+                }
+                if (cond is BinaryExpr) {
+                    var b = (BinaryExpr) cond;
+                    if (b.op == "&&") {
+                        if (!on_true) {
+                            emit_cond_jump (b.left, target, false);
+                            var snap = clone_non_null ();
+                            var nn_rhs = new GenericArray<string> ();
+                            collect_non_null_when (b.left, true, nn_rhs);
+                            add_all_non_null (nn_rhs);
+                            emit_cond_jump (b.right, target, false);
+                            restore_non_null (snap);
+                        } else {
+                            var l_fall = emitter.new_label ();
+                            emit_cond_jump (b.left, l_fall, false);
+                            var snap = clone_non_null ();
+                            var nn_rhs = new GenericArray<string> ();
+                            collect_non_null_when (b.left, true, nn_rhs);
+                            add_all_non_null (nn_rhs);
+                            emit_cond_jump (b.right, target, true);
+                            restore_non_null (snap);
+                            emitter.bind (l_fall);
+                        }
+                        return;
+                    }
+                    if (b.op == "||") {
+                        if (on_true) {
+                            emit_cond_jump (b.left, target, true);
+                            var snap = clone_non_null ();
+                            var nn_rhs = new GenericArray<string> ();
+                            collect_non_null_when (b.left, false, nn_rhs);
+                            add_all_non_null (nn_rhs);
+                            emit_cond_jump (b.right, target, true);
+                            restore_non_null (snap);
+                        } else {
+                            var l_fall = emitter.new_label ();
+                            emit_cond_jump (b.left, l_fall, true);
+                            var snap = clone_non_null ();
+                            var nn_rhs = new GenericArray<string> ();
+                            collect_non_null_when (b.left, false, nn_rhs);
+                            add_all_non_null (nn_rhs);
+                            emit_cond_jump (b.right, target, false);
+                            restore_non_null (snap);
+                            emitter.bind (l_fall);
+                        }
+                        return;
+                    }
+                }
+            }
             if (opt_level >= 1 && cond is BinaryExpr && (!program_uses_heap || !expr_has_ref_temp (cond))) {
                 var b = (BinaryExpr) cond;
                 if (b.op == "==" || b.op == "!=" || b.op == "<" || b.op == "<=" || b.op == ">" || b.op == ">=") {
@@ -21255,20 +21309,26 @@ namespace Planc {
             if (area != 0)
                 emitter.sub_rsp (area);
 
-            int pushed_regs = 0;
-            for (int i = 0; i < n; i++) {
-                int sp_slot = (span_slots != null && i < span_slots.length) ? span_slots[i] : -1;
-                emit_call_arg (f, i, args[i], sp_slot);
-                if (is_reg[i]) {
-                    emitter.push_rax ();
-                    push_depth++;
-                    pushed_regs++;
-                } else {
-                    emitter.store_rsp (8 * (pushed_regs + stack_idx[i]));
+            if (n == 1 && is_reg[0] && !reg_is_xmm[0] && s == 0) {
+                int sp_slot = (span_slots != null && 0 < span_slots.length) ? span_slots[0] : -1;
+                emit_call_arg (f, 0, args[0], sp_slot);
+                emitter.mov_reg_reg (arg_reg (reg_num[0]), Reg.RAX);
+            } else {
+                int pushed_regs = 0;
+                for (int i = 0; i < n; i++) {
+                    int sp_slot = (span_slots != null && i < span_slots.length) ? span_slots[i] : -1;
+                    emit_call_arg (f, i, args[i], sp_slot);
+                    if (is_reg[i]) {
+                        emitter.push_rax ();
+                        push_depth++;
+                        pushed_regs++;
+                    } else {
+                        emitter.store_rsp (8 * (pushed_regs + stack_idx[i]));
+                    }
                 }
-            }
 
-            pop_call_regs (n, is_reg, reg_is_xmm, reg_num);
+                pop_call_regs (n, is_reg, reg_is_xmm, reg_num);
+            }
 
             if (s == 0 && depth % 2 == 1)
                 emitter.sub_rsp (8);

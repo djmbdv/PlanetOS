@@ -2349,6 +2349,24 @@ namespace Planc {
                         ((ExprStatement) s).expr = subst_consts_expr (((ExprStatement) s).expr, cnames, cvals);
                     else if (s is IfStatement)
                         ((IfStatement) s).condition = subst_consts_expr (((IfStatement) s).condition, cnames, cvals);
+                    else if (s is SwitchStatement) {
+                        var sw = (SwitchStatement) s;
+                        sw.target = subst_consts_expr (sw.target, cnames, cvals);
+                    }
+                    else if (s is ForStatement) {
+                        var fs = (ForStatement) s;
+                        if (fs.init is VarDeclStatement) {
+                            var fvd = (VarDeclStatement) fs.init;
+                            if (fvd.init != null)
+                                fvd.init = subst_consts_expr ((Expr) fvd.init, cnames, cvals);
+                        } else if (fs.init is AssignStatement) {
+                            var fas = (AssignStatement) fs.init;
+                            fas.value = subst_consts_expr (fas.value, cnames, cvals);
+                        } else if (fs.init is ExprStatement) {
+                            var fes = (ExprStatement) fs.init;
+                            fes.expr = subst_consts_expr (fes.expr, cnames, cvals);
+                        }
+                    }
                 }
 
                 var opt_s = opt_stmt (s);
@@ -2690,7 +2708,25 @@ namespace Planc {
 
             var outer = new BlockStatement () { line = fs.line, column = fs.column };
             outer.statements.add ((Statement) fs.init);
-            outer.statements.add (new WhileStatement () { condition = u_cond, body = u_body, line = fs.line, column = fs.column });
+            var u_while = new WhileStatement () { condition = u_cond, body = u_body, line = fs.line, column = fs.column };
+            if (cb.right is VarRef) {
+                // Guard against signed underflow in (n - 3) when n <= int64.MIN + 2
+                var guard_cond = new BinaryExpr () {
+                    op = ">=",
+                    left = p.clone_expr_plain (cb.right),
+                    right = new IntLiteral () { value = int64.MIN + 3, line = cb.line, column = cb.column },
+                    line = cb.line,
+                    column = cb.column
+                };
+                outer.statements.add (new IfStatement () {
+                    condition = guard_cond,
+                    then_body = u_while,
+                    line = fs.line,
+                    column = fs.column
+                });
+            } else {
+                outer.statements.add (u_while);
+            }
             outer.statements.add (new WhileStatement () { condition = p.clone_expr_plain ((Expr) fs.condition), body = r_body, line = fs.line, column = fs.column });
             return outer;
         }
