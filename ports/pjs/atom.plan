@@ -29,6 +29,8 @@ namespace PJS {
         public int atom_buffer = 0;
         public int atom_apply = 0;
         public int atom_push = 0;
+        public int atom_get = 0;
+        public int atom_set = 0;
 
         public JSAtomTable () {
             map = new HashTable<hstring, int> (hstr_hash, hstr_equal);
@@ -55,6 +57,8 @@ namespace PJS {
             atom_buffer = intern ("buffer");
             atom_apply = intern ("apply");
             atom_push = intern ("push");
+            atom_get = intern ("get");
+            atom_set = intern ("set");
         }
 
         public int intern (hstring s) {

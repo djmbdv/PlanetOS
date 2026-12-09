@@ -96,7 +96,16 @@ namespace PJS {
         OBJECT_SPREAD,  // pops src, peeks dst_obj, copies own enumerable props
         IS_NULLISH,     // peeks top of stack, pushes bool (is undefined or null)
         INIT_TDZ,       // u16 idx (marks local as TDZ uninitialized)
-        INIT_LOCAL      // u16 idx (initializes local without TDZ check)
+        INIT_LOCAL,     // u16 idx (initializes local without TDZ check)
+
+        // Superinstructions
+        ADD_IMM,        // i32 imm (stack[-1] += imm)
+        SUB_IMM,        // i32 imm (stack[-1] -= imm)
+        LT_IMM,         // i32 imm (stack[-1] < imm)
+        BIT_AND_IMM,    // i32 imm (stack[-1] & imm)
+        POST_INC_LOCAL, // u16 idx
+        POST_DEC_LOCAL, // u16 idx
+        JGE_IMM         // i32 imm, i32 rel_offset (pops a, jumps if !(a < imm))
     }
 
     public sealed class JSClosureVarDef : Object {
@@ -154,6 +163,7 @@ namespace PJS {
 
         public uint8[] code;
         public int code_len = 0;
+        public int last_op_pc = -1;
         private int code_cap = 0;
 
         public JSValue[] cpool;
@@ -195,6 +205,7 @@ namespace PJS {
         }
 
         public void emit_op (OpCode op) {
+            last_op_pc = code_len;
             emit_u8 ((uint8) op);
         }
 

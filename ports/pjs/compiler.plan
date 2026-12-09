@@ -250,15 +250,24 @@ namespace PJS {
         }
 
         private int emit_jump (OpCode op) {
+            if (op == OpCode.JUMP_IF_FALSE && fc.bc.last_op_pc >= 0 && fc.bc.last_op_pc == fc.bc.code_len - 5 && fc.bc.code[fc.bc.last_op_pc] == (uint8) OpCode.LT_IMM) {
+                fc.bc.code[fc.bc.last_op_pc] = (uint8) OpCode.JGE_IMM;
+                fc.bc.last_op_pc = -1;
+                int pos = fc.bc.code_len;
+                fc.bc.emit_i32 (0);
+                return pos;
+            }
             fc.bc.emit_op (op);
             int pos = fc.bc.code_len;
             fc.bc.emit_i32 (0);
+            fc.bc.last_op_pc = -1;
             return pos;
         }
 
         private void patch_jump (int pos, int target = -1) {
             int dst = (target < 0) ? fc.bc.code_len : target;
             fc.bc.patch_i32 (pos, (int32) (dst - (pos + 4)));
+            fc.bc.last_op_pc = -1;
         }
 
         private void emit_get_var (ResolvedVar rv) {
@@ -1800,7 +1809,7 @@ namespace PJS {
             parse_eq ();
             while (match (TokKind.AMP)) {
                 parse_eq ();
-                fc.bc.emit_op (OpCode.BIT_AND);
+                emit_binop_opt (OpCode.BIT_AND);
             }
         }
 
@@ -1823,7 +1832,7 @@ namespace PJS {
                 TokKind op = cur.kind;
                 advance ();
                 parse_shift ();
-                if (op == TokKind.LT) fc.bc.emit_op (OpCode.LT);
+                if (op == TokKind.LT) emit_binop_opt (OpCode.LT);
                 else if (op == TokKind.LTE) fc.bc.emit_op (OpCode.LTE);
                 else if (op == TokKind.GT) fc.bc.emit_op (OpCode.GT);
                 else if (op == TokKind.GTE) fc.bc.emit_op (OpCode.GTE);
@@ -1844,13 +1853,24 @@ namespace PJS {
             }
         }
 
+        private void emit_binop_opt (OpCode op) {
+            int clen = fc.bc.code_len;
+            if (fc.bc.last_op_pc >= 0 && fc.bc.last_op_pc == clen - 5 && fc.bc.code[clen - 5] == (uint8) OpCode.PUSH_INT) {
+                if (op == OpCode.ADD) { fc.bc.code[clen - 5] = (uint8) OpCode.ADD_IMM; fc.bc.last_op_pc = -1; return; }
+                if (op == OpCode.SUB) { fc.bc.code[clen - 5] = (uint8) OpCode.SUB_IMM; fc.bc.last_op_pc = -1; return; }
+                if (op == OpCode.LT) { fc.bc.code[clen - 5] = (uint8) OpCode.LT_IMM; fc.bc.last_op_pc = -1; return; }
+                if (op == OpCode.BIT_AND) { fc.bc.code[clen - 5] = (uint8) OpCode.BIT_AND_IMM; fc.bc.last_op_pc = -1; return; }
+            }
+            fc.bc.emit_op (op);
+        }
+
         private void parse_add () {
             parse_mul ();
             while (cur.kind == TokKind.PLUS || cur.kind == TokKind.MINUS) {
                 TokKind op = cur.kind;
                 advance ();
                 parse_mul ();
-                fc.bc.emit_op (op == TokKind.PLUS ? OpCode.ADD : OpCode.SUB);
+                emit_binop_opt (op == TokKind.PLUS ? OpCode.ADD : OpCode.SUB);
             }
         }
 
@@ -2099,7 +2119,11 @@ namespace PJS {
                     advance ();
                     // Stack already has value from ident; rewrite if last op was GET_*
                     int clen = fc.bc.code_len;
-                    if (clen >= 3 && (fc.bc.code[clen - 3] == (uint8) OpCode.GET_LOCAL || fc.bc.code[clen - 3] == (uint8) OpCode.GET_ARG || fc.bc.code[clen - 3] == (uint8) OpCode.GET_VAR_REF)) {
+                    int lop = fc.bc.last_op_pc;
+                    if (lop == clen - 3 && clen >= 3 && fc.bc.code[clen - 3] == (uint8) OpCode.GET_LOCAL) {
+                        fc.bc.code[clen - 3] = (uint8) (is_inc ? OpCode.POST_INC_LOCAL : OpCode.POST_DEC_LOCAL);
+                        fc.bc.last_op_pc = -1;
+                    } else if (lop == clen - 3 && clen >= 3 && (fc.bc.code[clen - 3] == (uint8) OpCode.GET_ARG || fc.bc.code[clen - 3] == (uint8) OpCode.GET_VAR_REF)) {
                         OpCode get_op = (OpCode) fc.bc.code[clen - 3];
                         uint16 idx = fc.bc.read_u16 (clen - 2);
                         fc.bc.emit_op (OpCode.DUP);

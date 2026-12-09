@@ -554,11 +554,15 @@ namespace PJS {
         public HashTable<int, bool>? builtin_atoms = null;
         public GenericArray<JSTimerItem> timers;
         public GenericArray<string> call_stack;
+        public string[] fast_call_stack;
+        public int fast_call_depth = 0;
         public JSValue[] vm_stack;
         public int vm_sp = 0;
         public int next_timer_id = 1;
         public JSNativeFunc? timer_runner = null;
         public JSObject? array_push_fn = null;
+        public JSObject? map_get_fn = null;
+        public JSObject? map_set_fn = null;
 
         public JSContext () {
             atoms = new JSAtomTable ();
@@ -586,6 +590,8 @@ namespace PJS {
             job_queue = new GenericArray<JSJobItem> ();
             timers = new GenericArray<JSTimerItem> ();
             call_stack = new GenericArray<string> ();
+            fast_call_stack = new string[512];
+            fast_call_depth = 0;
             vm_stack = new JSValue[1024];
             vm_sp = 0;
             module_sources = new HashTable<string, string> (str_hash, str_equal);
@@ -692,6 +698,10 @@ namespace PJS {
         public string format_stack (string header) {
             var sb = new StringBuilder ();
             sb.append (header);
+            for (int i = fast_call_depth - 1; i >= 0; i--) {
+                sb.append ("\n    at ");
+                sb.append (fast_call_stack[i]);
+            }
             for (int i = call_stack.length - 1; i >= 0; i--) {
                 sb.append ("\n    at ");
                 sb.append (call_stack[i]);

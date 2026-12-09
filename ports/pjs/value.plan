@@ -559,6 +559,9 @@ namespace PJS {
         public bool is_object () { return (raw >> 48) == 0xfff9UL; }
         public bool is_bool () { return (raw >> 48) == 0x0002UL; }
         public bool is_int () { return (raw >> 48) == 0x0001UL; }
+        public static bool is_int_pair (JSValue a, JSValue b) {
+            return (((a.raw ^ TAG_INT) | (b.raw ^ TAG_INT)) >> 32) == 0UL;
+        }
         public bool is_number () {
             uint64 hi = raw >> 48;
             return hi == 0x0001UL || (hi >= 0x0008UL && hi <= 0xfff8UL);

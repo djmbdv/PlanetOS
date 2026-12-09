@@ -1731,7 +1731,9 @@ namespace PJS {
 
             // Map (§23.1)
             def_fn (ctx, ctx.map_proto, "set", js_map_set);
+            ctx.map_set_fn = ctx.map_proto.get_property (ctx.atoms, ctx.atoms.atom_set).obj_val;
             def_fn (ctx, ctx.map_proto, "get", js_map_get);
+            ctx.map_get_fn = ctx.map_proto.get_property (ctx.atoms, ctx.atoms.atom_get).obj_val;
             def_fn (ctx, ctx.map_proto, "has", js_map_has);
             def_fn (ctx, ctx.map_proto, "delete", js_map_delete);
             def_fn (ctx, ctx.map_proto, "clear", js_map_clear);
@@ -1901,19 +1903,23 @@ namespace PJS {
 
         // ---- Map & Set (§23, backed by GLib.HashTable) ----
 
-        private static string map_key_of (JSValue v) {
-            if (v.is_undefined ()) return "u";
-            if (v.is_null ()) return "n";
-            if (v.is_bool ()) return v.bool_val ? "b:1" : "b:0";
+        public static string map_key_of (JSValue v) {
+            if (v.is_string ()) {
+                string s = v.str_val;
+                if (s.length == 0 || s[0] != '#') return s;
+                return "#" + s;
+            }
+            if (v.is_undefined ()) return "#u";
+            if (v.is_null ()) return "#n";
+            if (v.is_bool ()) return v.bool_val ? "#b:1" : "#b:0";
             if (v.is_number ()) {
                 double d = v.to_number ();
-                if (Math.isnan (d) != 0) return "f:NaN";
-                if (d == 0.0) return "f:0";
-                return "f:" + v.to_js_string ();
+                if (Math.isnan (d) != 0) return "#f:NaN";
+                if (d == 0.0) return "#f:0";
+                return "#f:" + v.to_js_string ();
             }
-            if (v.is_string ()) return "s:" + v.str_val;
-            if (v.is_object ()) return "o:" + ((!) v.obj_val).obj_id.to_string ();
-            return "x";
+            if (v.is_object ()) return "#o:" + ((!) v.obj_val).obj_id.to_string ();
+            return "#x";
         }
 
         private static void map_init_storage (JSObject obj) {
@@ -1923,7 +1929,14 @@ namespace PJS {
             obj.map_count = 0;
         }
 
-        private static void map_put (JSObject obj, JSValue key, JSValue val) {
+        public static JSValue map_get_val (JSObject m, JSValue key) {
+            string k = map_key_of (key);
+            var tbl = (!) m.map_table;
+            var v = tbl.lookup (k);
+            return (v != null) ? ((!) v).val : JSValue.undefined ();
+        }
+
+        public static void map_put (JSObject obj, JSValue key, JSValue val) {
             string k = map_key_of (key);
             var tbl = (!) obj.map_table;
             var existing = tbl.lookup (k);
