@@ -387,6 +387,12 @@ namespace Planc {
                 var an = (ArrayNewExpr) e;
                 return an.elem_type == ValaType.INT && check_expr_supported (an.length_expr);
             }
+            if (e is IncDecExpr) {
+                var inc = (IncDecExpr) e;
+                if (!(inc.target is VarRef)) return false;
+                int vi = lookup_var (((VarRef) inc.target).name);
+                return vi >= 0 && var_types[vi] == ValaType.INT;
+            }
             if (e is TypeCheckExpr) {
                 var tc = (TypeCheckExpr) e;
                 return tc.op == "cast"
@@ -598,6 +604,33 @@ namespace Planc {
             return d;
         }
 
+        private int lower_inc_dec (IncDecExpr inc, bool need_result) {
+            int vi = lookup_var (((VarRef) inc.target).name);
+            int v = var_vregs[vi];
+            string tn = var_tnames[vi];
+            bool is_u32 = (tn == "uint32" || tn == "uint");
+            bool is_i32 = (tn == "int32");
+            string bop = (inc.op == "++") ? "+" : "-";
+            int old_v = -1;
+            if (need_result && !inc.is_prefix) {
+                old_v = new_vreg (false, vreg_is_unsigned[v], is_u32);
+                emit_ir (new IRInst () { op = IROp.MOV, dst = old_v, lhs = v });
+            }
+            int tmp = new_vreg (false, vreg_is_unsigned[v], is_u32);
+            emit_ir (new IRInst () {
+                op = IROp.BIN_IMM, dst = tmp, sop = bop, lhs = v, imm = 1,
+                is_unsigned = vreg_is_unsigned[v], is_32bit = is_u32
+            });
+            if (is_i32)
+                emit_ir (new IRInst () { op = IROp.UNARY, dst = v, sop = "sext32", lhs = tmp });
+            else
+                emit_ir (new IRInst () { op = IROp.MOV, dst = v, lhs = tmp });
+            bce_invalidate_var (v);
+            if (inc.op == "++" && bce_has_nonneg (v))
+                bce_set_nonneg (v, true);
+            return (need_result && !inc.is_prefix) ? old_v : v;
+        }
+
         private int lower_expr (Expr e) {
             if (e is IntLiteral) {
                 int d = new_vreg ();
@@ -609,6 +642,8 @@ namespace Planc {
                 emit_ir (new IRInst () { op = IROp.MOV_IMM, dst = d, imm = ((BoolLiteral) e).value ? 1 : 0 });
                 return d;
             }
+            if (e is IncDecExpr)
+                return lower_inc_dec ((IncDecExpr) e, true);
             if (e is VarRef) {
                 int vi = lookup_var (((VarRef) e).name);
                 int v = var_vregs[vi];
@@ -1804,7 +1839,11 @@ namespace Planc {
                 return;
             }
             if (s is ExprStatement) {
-                lower_expr (((ExprStatement) s).expr);
+                var ex = ((ExprStatement) s).expr;
+                if (ex is IncDecExpr)
+                    lower_inc_dec ((IncDecExpr) ex, false);
+                else
+                    lower_expr (ex);
                 return;
             }
             if (s is PrintStatement) {
