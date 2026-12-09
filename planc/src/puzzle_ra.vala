@@ -500,6 +500,43 @@ namespace Planc {
             return false;
         }
 
+        private int try_lower_rotate_or (BinaryExpr b) {
+            if (b.op != "|") return -1;
+            if (!(b.left is BinaryExpr) || !(b.right is BinaryExpr)) return -1;
+            var bl = (BinaryExpr) b.left;
+            var br = (BinaryExpr) b.right;
+            BinaryExpr? shl_e = null;
+            BinaryExpr? shr_e = null;
+            if (bl.op == "<<" && br.op == ">>") { shl_e = bl; shr_e = br; }
+            else if (bl.op == ">>" && br.op == "<<") { shl_e = br; shr_e = bl; }
+            else return -1;
+            if (!(shl_e.left is VarRef) || !(shr_e.left is VarRef)) return -1;
+            string vname = ((VarRef) shl_e.left).name;
+            if (((VarRef) shr_e.left).name != vname) return -1;
+            int vi = lookup_var (vname);
+            if (vi < 0) return -1;
+            string tn = var_tnames[vi];
+            int width = 0;
+            if (tn == "uint32" || tn == "uint") width = 32;
+            else if (tn == "uint64" || tn == "ulong") width = 64;
+            else return -1;
+            int64 c1 = 0, c2 = 0;
+            if (!eval_const_int (shl_e.right, out c1) || !eval_const_int (shr_e.right, out c2))
+                return -1;
+            if (c1 <= 0 || c2 <= 0 || c1 + c2 != width)
+                return -1;
+            int d = new_vreg (false, true);
+            emit_ir (new IRInst () {
+                op = IROp.BIN_IMM,
+                dst = d,
+                sop = (width == 32) ? "rol32" : "rol64",
+                lhs = var_vregs[vi],
+                imm = c1,
+                is_unsigned = true
+            });
+            return d;
+        }
+
         private int lower_expr (Expr e) {
             if (e is IntLiteral) {
                 int d = new_vreg ();
@@ -569,6 +606,9 @@ namespace Planc {
             }
             if (e is BinaryExpr) {
                 var b = (BinaryExpr) e;
+                int rot_d = try_lower_rotate_or (b);
+                if (rot_d >= 0)
+                    return rot_d;
                 if (b.op == "&&" || b.op == "||") {
                     int d = new_vreg ();
                     int bb_rhs = new_bb ();
@@ -2329,9 +2369,9 @@ namespace Planc {
             }
         }
 
-        private void emit_shift_ri (uint8 subop, Reg dst, uint8 cnt) {
+        private void emit_shift_ri (uint8 subop, Reg dst, uint8 cnt, bool is_64 = true) {
             if (cnt == 0) return;
-            emit_rex (true, Reg.RAX, dst);
+            emit_rex (is_64, Reg.RAX, dst);
             int d7 = (int) dst & 7;
             if (cnt == 1) {
                 code.u8 (0xD1);
@@ -2339,7 +2379,7 @@ namespace Planc {
             } else {
                 code.u8 (0xC1);
                 code.u8 ((uint8) (0xC0 | (subop << 3) | d7));
-                code.u8 (cnt & 63);
+                code.u8 (cnt & (is_64 ? 63 : 31));
             }
         }
 
@@ -2938,6 +2978,12 @@ namespace Planc {
                             } else if (ins.sop == ">>") {
                                 emit_mov_rr (d, s);
                                 emit_shift_ri (ins.is_unsigned ? 5 : 7, d, (uint8) imm32);
+                            } else if (ins.sop == "rol32") {
+                                emit_mov_rr (d, s);
+                                emit_shift_ri (0, d, (uint8) imm32, false);
+                            } else if (ins.sop == "rol64") {
+                                emit_mov_rr (d, s);
+                                emit_shift_ri (0, d, (uint8) imm32, true);
                             } else {
                                 if (imm32 == 0) emit_test_rr (s, s);
                                 else emit_alu_ri (7, s, imm32);

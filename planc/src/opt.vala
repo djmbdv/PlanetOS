@@ -2086,6 +2086,11 @@ namespace Planc {
                 if (u.op != "-" && u.op != "~") return false;
                 return is_licm_pure_arith (u.operand, mod, out has_var);
             }
+            if (e is TypeCheckExpr) {
+                var tc = (TypeCheckExpr) e;
+                if (tc.op != "cast" || tc.target_type != ValaType.INT) return false;
+                return is_licm_pure_arith (tc.operand, mod, out has_var);
+            }
             if (e is BinaryExpr) {
                 var b = (BinaryExpr) e;
                 if (b.op != "+" && b.op != "-" && b.op != "*"
@@ -2128,6 +2133,11 @@ namespace Planc {
                 var u = (UnaryExpr) e;
                 u.operand = licm_rewrite_expr (u.operand, mod, out_stmts, line, col);
                 return u;
+            }
+            if (e is TypeCheckExpr) {
+                var tc = (TypeCheckExpr) e;
+                tc.operand = licm_rewrite_expr (tc.operand, mod, out_stmts, line, col);
+                return tc;
             }
             if (e is IndexExpr) {
                 var ix = (IndexExpr) e;
