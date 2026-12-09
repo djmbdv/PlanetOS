@@ -13696,19 +13696,46 @@ namespace Planc {
         }
 
         // Expects field address in `rax`. Evaluates `val` and stores (with ARC/struct/op).
-        private void emit_fp_coerce (ValaType from_t, ValaType to_t) {
+        private void emit_fp_coerce (ValaType from_t, ValaType to_t, string from_tname = "") {
             if (from_t == to_t)
                 return;
-            if (to_t == ValaType.DOUBLE) {
-                if (from_t == ValaType.INT)
+            if ((to_t == ValaType.DOUBLE || to_t == ValaType.FLOAT) && from_t == ValaType.INT) {
+                if (from_tname == "uint64" || from_tname == "ulong") {
+                    var l_hi = emitter.new_label ();
+                    var l_done = emitter.new_label ();
+                    emitter.test_rax_rax ();
+                    emitter.branch (BranchKind.JS, l_hi);
+                    if (to_t == ValaType.DOUBLE)
+                        emitter.cvtsi2sd_xmm0_rax ();
+                    else
+                        emitter.cvtsi2ss_xmm0_rax ();
+                    emitter.branch (BranchKind.JMP, l_done);
+                    emitter.bind (l_hi);
+                    emitter.mov_rcx_rax ();
+                    emitter.code.u8 (0x48); emitter.code.u8 (0xD1); emitter.code.u8 (0xE9); // shr rcx, 1
+                    emitter.and_eax_imm32 (1u);
+                    emitter.code.u8 (0x48); emitter.code.u8 (0x09); emitter.code.u8 (0xC1); // or rcx, rax
+                    emitter.mov_rax_rcx ();
+                    if (to_t == ValaType.DOUBLE) {
+                        emitter.cvtsi2sd_xmm0_rax ();
+                        emitter.code.u8 (0xF2); emitter.code.u8 (0x0F); emitter.code.u8 (0x58); emitter.code.u8 (0xC0); // addsd xmm0, xmm0
+                    } else {
+                        emitter.cvtsi2ss_xmm0_rax ();
+                        emitter.code.u8 (0xF3); emitter.code.u8 (0x0F); emitter.code.u8 (0x58); emitter.code.u8 (0xC0); // addss xmm0, xmm0
+                    }
+                    emitter.bind (l_done);
+                    return;
+                }
+                if (to_t == ValaType.DOUBLE)
                     emitter.cvtsi2sd_xmm0_rax ();
-                else if (from_t == ValaType.FLOAT)
-                    emitter.cvtss2sd_xmm0_xmm0 ();
-            } else if (to_t == ValaType.FLOAT) {
-                if (from_t == ValaType.INT)
+                else
                     emitter.cvtsi2ss_xmm0_rax ();
-                else if (from_t == ValaType.DOUBLE)
-                    emitter.cvtsd2ss_xmm0_xmm0 ();
+                return;
+            }
+            if (to_t == ValaType.DOUBLE && from_t == ValaType.FLOAT) {
+                emitter.cvtss2sd_xmm0_xmm0 ();
+            } else if (to_t == ValaType.FLOAT && from_t == ValaType.DOUBLE) {
+                emitter.cvtsd2ss_xmm0_xmm0 ();
             }
         }
 
@@ -14337,7 +14364,7 @@ namespace Planc {
                         if (d.init != null) {
                             gen_expr (d.init);
                             if (is_fp_type (vtype)) {
-                                emit_fp_coerce (init_t, vtype);
+                                emit_fp_coerce (init_t, vtype, init_tname);
                                 emitter.movq_rax_xmm (0);
                             } else if (vtype == ValaType.INT) {
                                 emit_int_narrow (vtname);
@@ -14376,7 +14403,7 @@ namespace Planc {
                     if (d.init != null) {
                         gen_expr (d.init);
                         if (is_fp_type (vtype)) {
-                            emit_fp_coerce (init_t, vtype);
+                            emit_fp_coerce (init_t, vtype, init_tname);
                             emitter.store_local_fp (slot);
                         } else {
                             if (vtype == ValaType.INT)
@@ -14500,7 +14527,7 @@ namespace Planc {
                             emitter.store_local (local_slots[idx]);
                         } else {
                             if (is_fp_type (local_types[idx])) {
-                                emit_fp_coerce (vt, local_types[idx]);
+                                emit_fp_coerce (vt, local_types[idx], vt_name);
                                 emitter.store_local_fp (local_slots[idx]);
                             } else {
                                 if (local_types[idx] == ValaType.INT)
@@ -16416,11 +16443,11 @@ namespace Planc {
                 var ct = (lt == ValaType.DOUBLE || rt == ValaType.DOUBLE) ? ValaType.DOUBLE : ValaType.FLOAT;
                 bool is_f32 = (ct == ValaType.FLOAT);
                 gen_expr (b.left);
-                emit_fp_coerce (lt, ct);
+                emit_fp_coerce (lt, ct, lt_name);
                 emitter.push_xmm0 ();
                 push_depth++;
                 gen_expr (b.right);
-                emit_fp_coerce (rt, ct);
+                emit_fp_coerce (rt, ct, rt_name);
                 emitter.movapd_xmm1_xmm0 ();
                 emitter.pop_xmm0 ();
                 push_depth--;
@@ -17006,10 +17033,11 @@ namespace Planc {
                     return;
                 }
                 if (tc.op == "cast" && is_fp_type (tc.target_type)) {
-                    var ot = expr_type (tc.operand);
+                    string ot_name = "";
+                    var ot = expr_type_full (tc.operand, out ot_name);
                     gen_expr (tc.operand);
                     var src_t = (ot == ValaType.ENUM || ot == ValaType.BOOL) ? ValaType.INT : ot;
-                    emit_fp_coerce (src_t, tc.target_type);
+                    emit_fp_coerce (src_t, tc.target_type, ot_name);
                     return;
                 }
                 if (tc.op == "cast" && tc.target_type == ValaType.STRING) {
@@ -20772,9 +20800,10 @@ namespace Planc {
                 if (arg is VarRef && is_nullable_type (p.param_type, p.type_name))
                     remove_non_null (((VarRef) arg).name);
             } else if (is_fp_type (p.param_type)) {
-                var at = expr_type (arg);
+                string at_name = "";
+                var at = expr_type_full (arg, out at_name);
                 gen_expr (arg);
-                emit_fp_coerce (at, p.param_type);
+                emit_fp_coerce (at, p.param_type, at_name);
                 emitter.movq_rax_xmm (0);
             } else if (p.param_type == ValaType.STRUCT && expr_type (arg) == ValaType.NULL) {
                 emitter.lea_rax_space (null_delegate_bss_offset, PatchSpace.BSS);

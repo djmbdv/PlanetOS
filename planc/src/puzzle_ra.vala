@@ -947,8 +947,26 @@ namespace Planc {
         }
 
         private void lower_cond_jump_false (Expr cond, int target_bb, int fall_bb) {
+            if (cond is UnaryExpr && ((UnaryExpr) cond).op == "!") {
+                lower_cond_jump_true (((UnaryExpr) cond).operand, target_bb, fall_bb);
+                return;
+            }
             if (cond is BinaryExpr) {
                 var b = (BinaryExpr) cond;
+                if (b.op == "&&") {
+                    int rhs_bb = new_bb ();
+                    lower_cond_jump_false (b.left, target_bb, rhs_bb);
+                    cur_bb = rhs_bb;
+                    lower_cond_jump_false (b.right, target_bb, fall_bb);
+                    return;
+                }
+                if (b.op == "||") {
+                    int rhs_bb = new_bb ();
+                    lower_cond_jump_true (b.left, fall_bb, rhs_bb);
+                    cur_bb = rhs_bb;
+                    lower_cond_jump_false (b.right, target_bb, fall_bb);
+                    return;
+                }
                 if (b.op == "==" || b.op == "!=" || b.op == "<" || b.op == "<=" || b.op == ">" || b.op == ">=") {
                     int lv = lower_expr (b.left);
                     if (b.right is IntLiteral) {
@@ -995,8 +1013,26 @@ namespace Planc {
         }
 
         private void lower_cond_jump_true (Expr cond, int target_bb, int fall_bb) {
+            if (cond is UnaryExpr && ((UnaryExpr) cond).op == "!") {
+                lower_cond_jump_false (((UnaryExpr) cond).operand, target_bb, fall_bb);
+                return;
+            }
             if (cond is BinaryExpr) {
                 var b = (BinaryExpr) cond;
+                if (b.op == "||") {
+                    int rhs_bb = new_bb ();
+                    lower_cond_jump_true (b.left, target_bb, rhs_bb);
+                    cur_bb = rhs_bb;
+                    lower_cond_jump_true (b.right, target_bb, fall_bb);
+                    return;
+                }
+                if (b.op == "&&") {
+                    int rhs_bb = new_bb ();
+                    lower_cond_jump_false (b.left, fall_bb, rhs_bb);
+                    cur_bb = rhs_bb;
+                    lower_cond_jump_true (b.right, target_bb, fall_bb);
+                    return;
+                }
                 if (b.op == "==" || b.op == "!=" || b.op == "<" || b.op == "<=" || b.op == ">" || b.op == ">=") {
                     string nop = negate_cmp_op (b.op);
                     int lv = lower_expr (b.left);
