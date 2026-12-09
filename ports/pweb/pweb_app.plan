@@ -123,6 +123,11 @@ namespace PWebApp {
 
         private GenericArray<Thread>? img_threads = null;
 
+        // A navigation stage that makes no progress for this many 20 ms ticks
+        // (60 s) is abandoned instead of leaving the page loading forever.
+        private const int STAGE_TIMEOUT_TICKS = 3000;
+        private int stage_ticks = 0;
+
         public BrowserState (WebView wv, Entry url_entry, GtkWindow win, DrawingArea canvas) {
             this.wv = wv;
             this.url_entry = url_entry;
@@ -142,6 +147,34 @@ namespace PWebApp {
         private void log_step (string msg) {
             wv.append_debug (msg);
             sync_debug_console ();
+        }
+
+        // Why a stage worker can no longer deliver its result; "" while it is
+        // healthy. A worker that panics (index out of bounds, null dereference,
+        // out of memory) ends its task with exit 134 and never reaches the code
+        // that sets `done`, so waiting on that flag alone spins forever.
+        private string worker_failure (Thread? t, string what) {
+            if (t != null && ((!) t).is_finished ()) {
+                int code = ((!) t).get_exit_code ();
+                if (code != 0)
+                    return @"$(what) worker crashed (exit $(code)), see the console for the panic";
+                return @"$(what) worker ended without a result";
+            }
+            if (stage_ticks > STAGE_TIMEOUT_TICKS)
+                return @"$(what) timed out";
+            return "";
+        }
+
+        private void retire_thread (Thread? t) {
+            if (t != null)
+                retired_threads.add ((!) t);
+        }
+
+        private void prune_retired_threads () {
+            for (int i = retired_threads.length - 1; i >= 0; i--) {
+                if (retired_threads[i].is_finished ())
+                    retired_threads.remove_index (i);
+            }
         }
 
         public void join_retired_threads () {
@@ -225,6 +258,7 @@ namespace PWebApp {
         }
 
         private void begin_phase_css () {
+            stage_ticks = 0;
             var css_urls = wv.collect_stylesheet_urls ();
             log_step (@"[css] $(css_urls.length) external stylesheet(s)");
             if (css_urls.length > 0) {
@@ -242,6 +276,7 @@ namespace PWebApp {
         }
 
         private void begin_phase_js () {
+            stage_ticks = 0;
             var script_urls = wv.collect_script_urls ();
             log_step (@"[js] $(script_urls.length) script(s)");
             if (script_urls.length > 0) {
@@ -272,6 +307,7 @@ namespace PWebApp {
         }
 
         private void begin_phase_images () {
+            stage_ticks = 0;
             var img_batch = wv.prepare_images ();
             active_img_batch = img_batch;
             wv.relayout ();
@@ -330,13 +366,26 @@ namespace PWebApp {
                 return false;
             }
             anim_ticks++;
+            stage_ticks++;
+            prune_retired_threads ();
             if (nav_stage == 1) {
                 if (fetch_result == null || !((!) fetch_result).done) {
-                    if ((anim_ticks % 5) == 0) {
-                        load_phase = (load_phase + 1) % 24;
-                        canvas.queue_draw ();
+                    string why = worker_failure (fetch_thread, "page");
+                    if (why.length == 0) {
+                        if ((anim_ticks % 5) == 0) {
+                            load_phase = (load_phase + 1) % 24;
+                            canvas.queue_draw ();
+                        }
+                        return true;
                     }
-                    return true;
+                    if (nav_cancellable != null)
+                        ((!) nav_cancellable).cancel ();
+                    var failed = new PageFetchResult ();
+                    failed.error = why;
+                    failed.done = true;
+                    fetch_result = failed;
+                    retire_thread (fetch_thread);
+                    fetch_thread = null;
                 }
                 if (fetch_thread != null) {
                     ((!) fetch_thread).join ();
@@ -366,11 +415,23 @@ namespace PWebApp {
             }
             if (nav_stage == 2) {
                 if (css_result == null || !((!) css_result).done) {
-                    if ((anim_ticks % 5) == 0) {
-                        load_phase = (load_phase + 1) % 24;
-                        canvas.queue_draw ();
+                    string why = worker_failure (css_thread, "stylesheet");
+                    if (why.length == 0) {
+                        if ((anim_ticks % 5) == 0) {
+                            load_phase = (load_phase + 1) % 24;
+                            canvas.queue_draw ();
+                        }
+                        return true;
                     }
-                    return true;
+                    // Render the page with the styles it already has.
+                    log_step (@"[css] ERROR: $(why)");
+                    if (nav_cancellable != null)
+                        ((!) nav_cancellable).cancel ();
+                    retire_thread (css_thread);
+                    css_thread = null;
+                    css_result = null;
+                    begin_phase_js ();
+                    return (nav_stage != 0);
                 }
                 if (css_thread != null) {
                     ((!) css_thread).join ();
@@ -398,11 +459,24 @@ namespace PWebApp {
             }
             if (nav_stage == 3) {
                 if (js_result == null || !((!) js_result).done) {
-                    if ((anim_ticks % 5) == 0) {
-                        load_phase = (load_phase + 1) % 24;
-                        canvas.queue_draw ();
+                    string why = worker_failure (js_thread, "script");
+                    if (why.length == 0) {
+                        if ((anim_ticks % 5) == 0) {
+                            load_phase = (load_phase + 1) % 24;
+                            canvas.queue_draw ();
+                        }
+                        return true;
                     }
-                    return true;
+                    // Do not fall back to fetching the scripts on the UI thread:
+                    // that is the stall being avoided. Show the page without JS.
+                    log_step (@"[js] ERROR: $(why)");
+                    if (nav_cancellable != null)
+                        ((!) nav_cancellable).cancel ();
+                    retire_thread (js_thread);
+                    js_thread = null;
+                    js_result = null;
+                    begin_phase_images ();
+                    return (nav_stage != 0);
                 }
                 if (js_thread != null) {
                     ((!) js_thread).join ();
@@ -429,12 +503,32 @@ namespace PWebApp {
                     load_phase = (load_phase + 1) % 24;
                     canvas.queue_draw ();
                 }
-                if (!batch.is_finished () || !bg_assets_done) return true;
+                // `dead` is sampled before `complete`: a worker that has ended
+                // has published everything it did, so a batch still unfinished
+                // after that will never finish (the worker panicked).
+                bool dead = true;
+                if (img_threads != null) {
+                    var warr = (!) img_threads;
+                    for (int i = 0; i < warr.length; i++) {
+                        if (!warr[i].is_finished ()) dead = false;
+                    }
+                }
+                bool complete = batch.is_finished () && bg_assets_done;
+                if (!complete) {
+                    if (!dead && stage_ticks <= STAGE_TIMEOUT_TICKS) return true;
+                    log_step (dead
+                        ? "[img] ERROR: asset worker crashed, see the console; showing what loaded"
+                        : "[img] ERROR: assets timed out; showing what loaded");
+                    batch.cancelled = true;
+                    if (nav_cancellable != null)
+                        ((!) nav_cancellable).cancel ();
+                }
 
                 if (img_threads != null) {
                     var arr = (!) img_threads;
                     for (int i = 0; i < arr.length; i++) {
-                        arr[i].join ();
+                        if (complete) arr[i].join ();
+                        else retire_thread (arr[i]);
                     }
                     img_threads = null;
                 }
@@ -470,6 +564,7 @@ namespace PWebApp {
             is_loading = true;
             load_phase = 0;
             anim_ticks = 0;
+            stage_ticks = 0;
 
             var result = new PageFetchResult ();
             fetch_result = result;

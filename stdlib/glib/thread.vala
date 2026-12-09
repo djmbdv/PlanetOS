@@ -137,6 +137,35 @@ namespace GLib {
             return _result;
         }
 
+        private int _exit_code = 0;
+
+        /**
+         * True once the thread has ended, without blocking. A task that
+         * panics (index out of bounds, null dereference, ...) ends through
+         * SYS_EXIT(134) and never reaches the code after its body, so a flag
+         * set at the end of the closure is not enough to know it is over.
+         * The poll reaps the task, so a later join () returns at once.
+         */
+        public bool is_finished () {
+            if (!_has_thread || _joined)
+                return true;
+            int rc = Sys.wait_nb ((int) _handle);
+            if (rc == -2)
+                return false;
+            _joined = true;
+            _exit_code = (rc < 0) ? 0 : rc;
+            return true;
+        }
+
+        /** Exit status once finished: 0 for a clean end, 134 after a panic. */
+        public int get_exit_code () {
+            return _exit_code;
+        }
+
+        public bool crashed () {
+            return is_finished () && _exit_code != 0;
+        }
+
         public string? get_name () {
             return _name;
         }
