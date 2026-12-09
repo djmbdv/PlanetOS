@@ -3745,8 +3745,8 @@ namespace Planc {
                 for (int i = 0; i < f.requires_exprs.length; i++) {
                     var req = f.requires_exprs[i];
                     if (bounds_check) {
-                        int bb_ok = ra.new_bb ();
                         int bb_fail = ra.new_bb ();
+                        int bb_ok = ra.new_bb ();
                         ra.lower_cond_jump_false (req, bb_fail, bb_ok);
                         ra.cur_bb = bb_fail;
                         ra.emit_ir (new IRInst () { op = IROp.BOUNDS_PANIC });
@@ -3757,6 +3757,8 @@ namespace Planc {
                 }
             }
             ra.tre_loop_bb = ra.new_bb ();
+            if (ra.cur_bb + 1 != ra.tre_loop_bb)
+                ra.emit_ir (new IRInst () { op = IROp.JMP, target_bb = ra.tre_loop_bb });
             ra.blocks[ra.cur_bb].succs.add (ra.tre_loop_bb);
             ra.cur_bb = ra.tre_loop_bb;
             for (int i = 0; i < f.body.length; i++)
