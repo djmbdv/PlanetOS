@@ -2614,7 +2614,47 @@ namespace Planc {
             return s;
         }
 
+        private static bool is_simd_index_add (Expr e, string iv) {
+            if (e is VarRef) return ((VarRef) e).name == iv;
+            if (e is BinaryExpr) {
+                var b = (BinaryExpr) e;
+                if (b.op != "+") return false;
+                if (b.left is VarRef && ((VarRef) b.left).name == iv) return true;
+                if (b.right is VarRef && ((VarRef) b.right).name == iv) return true;
+            }
+            return false;
+        }
+
+        private static bool is_simd_for_candidate (ForStatement fs) {
+            if (!(fs.init is VarDeclStatement) || !(fs.condition is BinaryExpr) || fs.step == null || fs.body == null)
+                return false;
+            var vd = (VarDeclStatement) fs.init;
+            if (vd.init == null || !(vd.init is IntLiteral) || ((IntLiteral) vd.init).value != 0)
+                return false;
+            string iv = vd.name;
+            var cb = (BinaryExpr) fs.condition;
+            if ((cb.op != "<" && cb.op != "<=") || !(cb.left is VarRef) || ((VarRef) cb.left).name != iv)
+                return false;
+            IndexAssignStatement? ia = null;
+            if (fs.body is IndexAssignStatement) {
+                ia = (IndexAssignStatement) fs.body;
+            } else if (fs.body is BlockStatement) {
+                var blk = (BlockStatement) fs.body;
+                if (blk.statements.length == 1 && blk.statements[0] is IndexAssignStatement)
+                    ia = (IndexAssignStatement) blk.statements[0];
+            }
+            if (ia != null && ia.target is VarRef) {
+                if (ia.op == "=" && ia.index is VarRef && ((VarRef) ia.index).name == iv)
+                    return true;
+                if ((ia.op == "+" || ia.op == "+=") && is_simd_index_add (ia.index, iv))
+                    return true;
+            }
+            return false;
+        }
+
         private Statement try_unroll_for_4x (ForStatement fs) {
+            if (is_simd_for_candidate (fs))
+                return fs;
             if (!(fs.init is VarDeclStatement) || !(fs.condition is BinaryExpr) || fs.step == null || fs.body == null)
                 return fs;
             var vd = (VarDeclStatement) fs.init;
