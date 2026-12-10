@@ -20,6 +20,9 @@ namespace Planc {
         CALL,
         TRE_JUMP,
         TAIL_CALL,
+        CALL_VTABLE,
+        FLD_LOAD,
+        FLD_STORE,
         ARR_NEW,
         ARR_STACK,
         ARR_LOAD,
@@ -105,9 +108,13 @@ namespace Planc {
         private bool bounds_check;
         private bool program_uses_heap;
         private Label bounds_panic_label;
+        private bool abi_stable_classes;
+        private GenericArray<string> weak_used_classes;
+        private Label null_panic_label;
         public bool used_write_str = false;
         public bool used_write_int = false;
         public bool used_bounds_panic = false;
+        public bool used_null_panic = false;
         // Set when a function indexes an array whose element layout could not
         // be established: the caller then keeps that function on the AST
         // backend instead of guessing a stride.
@@ -136,9 +143,12 @@ namespace Planc {
         private GenericArray<int> break_bbs = new GenericArray<int> ();
         private GenericArray<int> continue_bbs = new GenericArray<int> ();
         private GenericArray<int> arr_locals = new GenericArray<int> ();
+        private GenericArray<int> ref_locals = new GenericArray<int> ();
         private int stack_arr_bytes = 0;
         private string cur_fn_name = "";
+        private string cur_owner_class = "";
         private int cur_nparams = 0;
+        private int check_block_depth = 0;
         private int tre_loop_bb = -1;
         private int tre_acc_vreg = -1;
 
@@ -163,12 +173,17 @@ namespace Planc {
         private GenericArray<int> bce_bnd_max_arr = new GenericArray<int> ();
 
         private PuzzleRA (Emitter emitter, Program program, bool bounds_check,
-                          bool program_uses_heap, Label bounds_panic_label) {
+                          bool program_uses_heap, Label bounds_panic_label,
+                          bool abi_stable_classes, GenericArray<string> weak_used_classes,
+                          Label null_panic_label) {
             this.emitter = emitter;
             this.program = program;
             this.bounds_check = bounds_check;
             this.program_uses_heap = program_uses_heap;
             this.bounds_panic_label = bounds_panic_label;
+            this.abi_stable_classes = abi_stable_classes;
+            this.weak_used_classes = weak_used_classes;
+            this.null_panic_label = null_panic_label;
         }
 
         private int new_bb () {
@@ -239,7 +254,7 @@ namespace Planc {
             return -1;
         }
 
-        private static bool is_supported_type (ValaType t, string tname) {
+        private static bool is_supported_type (Program program, ValaType t, string tname) {
             if (t == ValaType.BOOL) return true;
             if (t == ValaType.INT) {
                 return tname == "" || tname == "int" || tname == "int64"
@@ -251,7 +266,113 @@ namespace Planc {
                     || tname == "int[]" || tname == "int64[]" || tname == "long[]"
                     || ElemLayout.is_packed (tname);
             }
+            if (t == ValaType.CLASS && tname != "") {
+                unowned var cd = program.find_class (tname);
+                return cd != null && !cd.is_compact;
+            }
             return false;
+        }
+
+        private bool has_weak_slot (ClassDecl cd) {
+            if (cd.is_compact) return false;
+            if (cd.name == "__PlancPtr" || cd.name.has_prefix ("GenericArray__")
+                || cd.name.has_prefix ("Channel__"))
+                return false;
+            if (abi_stable_classes) return true;
+            for (int i = 0; i < weak_used_classes.length; i++) {
+                if (weak_used_classes[i] == cd.name)
+                    return true;
+            }
+            return false;
+        }
+
+        private int class_total_field_slots (ClassDecl cd, out bool ok) {
+            ok = false;
+            if (cd.is_compact) return 0;
+            int n = has_weak_slot (cd) ? 1 : 0;
+            if (cd.base_name != "") {
+                unowned var b = program.find_class (cd.base_name);
+                if (b == null) return 0;
+                bool bok = false;
+                n = class_total_field_slots (b, out bok);
+                if (!bok) return 0;
+            }
+            foreach (var fld in cd.fields) {
+                if (!fld.is_static) {
+                    if (fld.fixed_len > 0 || fld.field_type == ValaType.STRUCT)
+                        return 0;
+                    n += 1;
+                }
+            }
+            ok = true;
+            return n;
+        }
+
+        private int class_field_offset_bytes (ClassDecl? cd, string fname, out ClassField? found_fld) {
+            found_fld = null;
+            if (cd == null || cd.is_compact) return -1;
+            int n = has_weak_slot (cd) ? 1 : 0;
+            if (cd.base_name != "") {
+                unowned var b = program.find_class (cd.base_name);
+                if (b == null) return -1;
+                int base_off = class_field_offset_bytes (b, fname, out found_fld);
+                if (found_fld != null)
+                    return base_off;
+                bool bok = false;
+                n = class_total_field_slots (b, out bok);
+                if (!bok) return -1;
+            }
+            foreach (var fld in cd.fields) {
+                if (!fld.is_static) {
+                    if (fld.name == fname) {
+                        found_fld = fld;
+                        return 16 + n * 8;
+                    }
+                    if (fld.fixed_len > 0 || fld.field_type == ValaType.STRUCT)
+                        return -1;
+                    n += 1;
+                }
+            }
+            return -1;
+        }
+
+        private bool is_scalar_field (ClassField fld) {
+            return !fld.is_static && fld.fixed_len == 0
+                && (fld.field_type == ValaType.INT || fld.field_type == ValaType.BOOL)
+                && is_supported_type (program, fld.field_type, fld.type_name);
+        }
+
+        private bool class_has_subclasses (string name) {
+            foreach (var cd in program.classes) {
+                if (!cd.is_generic_template && cd.base_name == name)
+                    return true;
+            }
+            return false;
+        }
+
+        private bool can_devirtualize_method (Function? m, ClassDecl? target_cd) {
+            if (m == null) return false;
+            if (m.vtable_slot < 0) return true;
+            if (target_cd != null && (target_cd.is_sealed || !class_has_subclasses (target_cd.name)))
+                return true;
+            return false;
+        }
+
+        private unowned Function? find_class_method (ClassDecl? cd, string mname) {
+            unowned ClassDecl? cur = cd;
+            while (cur != null) {
+                unowned var m = program.find (cur.name + "." + mname);
+                if (m != null)
+                    return m;
+                if (cur.base_name == "")
+                    break;
+                cur = program.find_class (cur.base_name);
+            }
+            return null;
+        }
+
+        private bool has_heap_cleanup () {
+            return program_uses_heap && (arr_locals.length > 0 || ref_locals.length > 0);
         }
 
         private static bool is_unsigned_name (string tn) {
@@ -340,7 +461,18 @@ namespace Planc {
             if (e is IntLiteral || e is BoolLiteral) return true;
             if (e is VarRef) {
                 var vr = (VarRef) e;
-                return vr.target_del_type == "" && lookup_var (vr.name) >= 0;
+                if (vr.target_del_type != "") return false;
+                if (lookup_var (vr.name) >= 0) return true;
+                if (cur_owner_class != "") {
+                    unowned var ocd = program.find_class (cur_owner_class);
+                    if (ocd != null) {
+                        ClassField? fld = null;
+                        if (class_field_offset_bytes (ocd, vr.name, out fld) >= 0
+                            && fld != null && is_scalar_field (fld))
+                            return true;
+                    }
+                }
+                return false;
             }
             if (e is UnaryExpr) {
                 var u = (UnaryExpr) e;
@@ -363,9 +495,43 @@ namespace Planc {
                 var ma = (MemberAccessExpr) e;
                 if (ma.member == "length" && ma.target is VarRef) {
                     int vi = lookup_var (((VarRef) ma.target).name);
-                    return vi >= 0 && var_types[vi] == ValaType.ARRAY;
+                    if (vi >= 0 && var_types[vi] == ValaType.ARRAY) return true;
+                }
+                if (ma.target is VarRef) {
+                    int vi = lookup_var (((VarRef) ma.target).name);
+                    if (vi >= 0 && var_types[vi] == ValaType.CLASS) {
+                        unowned var cd = program.find_class (var_tnames[vi]);
+                        if (cd != null && !cd.is_compact) {
+                            ClassField? fld = null;
+                            if (class_field_offset_bytes (cd, ma.member, out fld) >= 0
+                                && fld != null && is_scalar_field (fld))
+                                return true;
+                        }
+                    }
                 }
                 return false;
+            }
+            if (e is MethodCallExpr) {
+                var mc = (MethodCallExpr) e;
+                if (mc.is_base_call || mc.args.length > 5 || !(mc.target is VarRef)) return false;
+                int vi = lookup_var (((VarRef) mc.target).name);
+                if (vi < 0 || var_types[vi] != ValaType.CLASS) return false;
+                unowned var cd = program.find_class (var_tnames[vi]);
+                if (cd == null || cd.is_compact) return false;
+                unowned var m = find_class_method (cd, mc.method_name);
+                if (m == null || m.is_static || m.is_async || m.can_throw || m.is_varargs
+                    || m.is_ctor || m.is_dtor)
+                    return false;
+                if (m.params.length != 1 + mc.args.length) return false;
+                if (m.return_type != ValaType.VOID && !is_supported_type (program, m.return_type, m.return_type_name))
+                    return false;
+                for (int i = 0; i < mc.args.length; i++) {
+                    var p = m.params[1 + i];
+                    if (p.is_ref || p.is_out || !is_supported_type (program, p.param_type, p.type_name))
+                        return false;
+                    if (!check_expr_supported (mc.args[i])) return false;
+                }
+                return true;
             }
             if (e is CallExpr) {
                 var c = (CallExpr) e;
@@ -373,11 +539,11 @@ namespace Planc {
                 unowned var fn = program.find (c.callee);
                 if (fn == null || fn.is_async || fn.can_throw || fn.is_varargs) return false;
                 if (fn.params.length != c.args.length) return false;
-                if (fn.return_type != ValaType.VOID && !is_supported_type (fn.return_type, fn.return_type_name))
+                if (fn.return_type != ValaType.VOID && !is_supported_type (program, fn.return_type, fn.return_type_name))
                     return false;
                 for (int i = 0; i < fn.params.length; i++) {
                     if (fn.params[i].is_ref || fn.params[i].is_out
-                        || !is_supported_type (fn.params[i].param_type, fn.params[i].type_name))
+                        || !is_supported_type (program, fn.params[i].param_type, fn.params[i].type_name))
                         return false;
                     if (!check_expr_supported (c.args[i])) return false;
                 }
@@ -397,7 +563,7 @@ namespace Planc {
                 var tc = (TypeCheckExpr) e;
                 return tc.op == "cast"
                     && (tc.target_type == ValaType.INT || tc.target_type == ValaType.BOOL)
-                    && is_supported_type (tc.target_type, tc.target_type_name)
+                    && is_supported_type (program, tc.target_type, tc.target_type_name)
                     && check_expr_supported (tc.operand);
             }
             return false;
@@ -408,19 +574,22 @@ namespace Planc {
             if (s is BlockStatement) {
                 var blk = (BlockStatement) s;
                 int mark = var_names.length;
+                check_block_depth++;
+                bool ok = true;
                 for (int i = 0; i < blk.statements.length; i++) {
-                    if (!check_stmt_supported (blk.statements[i])) return false;
+                    if (!check_stmt_supported (blk.statements[i])) { ok = false; break; }
                 }
+                check_block_depth--;
                 var_names.length = mark;
                 var_vregs.length = mark;
                 var_types.length = mark;
                 var_tnames.length = mark;
-                return true;
+                return ok;
             }
             if (s is VarDeclStatement) {
                 var d = (VarDeclStatement) s;
                 if (d.is_weak || d.is_unowned) return false;
-                if (!d.infer_type && !is_supported_type (d.decl_type, d.decl_type_name)) return false;
+                if (!d.infer_type && !is_supported_type (program, d.decl_type, d.decl_type_name)) return false;
                 if (d.init != null && !check_expr_supported (d.init)) return false;
                 ValaType vt = d.decl_type;
                 string tn = d.decl_type_name;
@@ -428,7 +597,24 @@ namespace Planc {
                     if (d.init == null) return false;
                     if (d.init is ArrayNewExpr) { vt = ValaType.ARRAY; tn = "int[]"; }
                     else if (d.init is BoolLiteral) { vt = ValaType.BOOL; tn = "bool"; }
-                    else { vt = ValaType.INT; tn = "int64"; }
+                    else if (d.init is CallExpr) {
+                        unowned var cf = program.find (((CallExpr) d.init).callee);
+                        if (cf != null && cf.return_type == ValaType.CLASS) {
+                            vt = ValaType.CLASS; tn = cf.return_type_name;
+                        } else {
+                            vt = ValaType.INT; tn = "int64";
+                        }
+                    } else if (d.init is MethodCallExpr) {
+                        var mc = (MethodCallExpr) d.init;
+                        int mvi = lookup_var (((VarRef) mc.target).name);
+                        unowned var mcd = program.find_class (var_tnames[mvi]);
+                        unowned var mf = find_class_method (mcd, mc.method_name);
+                        if (mf != null && mf.return_type == ValaType.CLASS) {
+                            vt = ValaType.CLASS; tn = mf.return_type_name;
+                        } else {
+                            vt = ValaType.INT; tn = "int64";
+                        }
+                    } else { vt = ValaType.INT; tn = "int64"; }
                 }
                 // An array local owns exactly one reference and the epilogue
                 // releases it, so aliasing an existing array would be released
@@ -437,6 +623,14 @@ namespace Planc {
                 if (vt == ValaType.ARRAY && d.init is VarRef) {
                     int si = lookup_var (((VarRef) d.init).name);
                     if (si >= 0 && var_types[si] == ValaType.ARRAY)
+                        return false;
+                }
+                // Owned class locals must live at function top-level (never in
+                // loops/conditional blocks) and only take a fresh owned ref
+                // from a CallExpr/MethodCallExpr so epilogue unref is 1-to-1.
+                if (vt == ValaType.CLASS) {
+                    if (!program_uses_heap || check_block_depth > 0) return false;
+                    if (d.init != null && !(d.init is CallExpr) && !(d.init is MethodCallExpr))
                         return false;
                 }
                 var_names.add (d.name);
@@ -448,12 +642,36 @@ namespace Planc {
             if (s is AssignStatement) {
                 var a = (AssignStatement) s;
                 int vi = lookup_var (a.name);
-                if (vi < 0) return false;
-                // Assigning an array would have to release the old reference and
-                // take one on the new value; the AST backend does that, so keep
-                // arrays out of this one.
-                if (var_types[vi] == ValaType.ARRAY) return false;
+                if (vi < 0) {
+                    if (cur_owner_class != "") {
+                        unowned var ocd = program.find_class (cur_owner_class);
+                        if (ocd != null) {
+                            ClassField? fld = null;
+                            if (class_field_offset_bytes (ocd, a.name, out fld) >= 0
+                                && fld != null && is_scalar_field (fld))
+                                return check_expr_supported (a.value);
+                        }
+                    }
+                    return false;
+                }
+                // Assigning an array/class would have to release the old reference
+                // and take one on the new value; the AST backend does that.
+                if (var_types[vi] == ValaType.ARRAY || var_types[vi] == ValaType.CLASS) return false;
                 return check_expr_supported (a.value);
+            }
+            if (s is FieldAssignStatement) {
+                var fa = (FieldAssignStatement) s;
+                if (fa.op != "=" && fa.op != "+=" && fa.op != "-=") return false;
+                if (!(fa.target is VarRef)) return false;
+                int vi = lookup_var (((VarRef) fa.target).name);
+                if (vi < 0 || var_types[vi] != ValaType.CLASS) return false;
+                unowned var cd = program.find_class (var_tnames[vi]);
+                if (cd == null || cd.is_compact) return false;
+                ClassField? fld = null;
+                if (class_field_offset_bytes (cd, fa.field_name, out fld) < 0
+                    || fld == null || !is_scalar_field (fld))
+                    return false;
+                return check_expr_supported (fa.value);
             }
             if (s is IndexAssignStatement) {
                 var ia = (IndexAssignStatement) s;
@@ -489,17 +707,24 @@ namespace Planc {
             }
             if (s is IfStatement) {
                 var ifs = (IfStatement) s;
-                return check_expr_supported (ifs.condition)
-                    && check_stmt_supported (ifs.then_body)
-                    && check_stmt_supported (ifs.else_body);
+                if (!check_expr_supported (ifs.condition)) return false;
+                check_block_depth++;
+                bool ok = check_stmt_supported (ifs.then_body) && check_stmt_supported (ifs.else_body);
+                check_block_depth--;
+                return ok;
             }
             if (s is WhileStatement) {
                 var ws = (WhileStatement) s;
-                return check_expr_supported (ws.condition) && check_stmt_supported (ws.body);
+                if (!check_expr_supported (ws.condition)) return false;
+                check_block_depth++;
+                bool ok = check_stmt_supported (ws.body);
+                check_block_depth--;
+                return ok;
             }
             if (s is ForStatement) {
                 var fs = (ForStatement) s;
                 int mark = var_names.length;
+                check_block_depth++;
                 bool ok = check_stmt_supported (fs.init)
                     && check_expr_supported (fs.condition)
                     && check_stmt_supported (fs.step);
@@ -546,6 +771,7 @@ namespace Planc {
                                 && match_idx_plus_var (src_ix.index, iv, out soff)
                                 && (doff == null || check_expr_supported (doff))
                                 && (soff == null || check_expr_supported (soff))) {
+                                check_block_depth--;
                                 var_names.length = mark;
                                 var_vregs.length = mark;
                                 var_types.length = mark;
@@ -556,6 +782,7 @@ namespace Planc {
                     }
                 }
                 ok = ok && check_stmt_supported (fs.body);
+                check_block_depth--;
                 var_names.length = mark;
                 var_vregs.length = mark;
                 var_types.length = mark;
@@ -645,10 +872,27 @@ namespace Planc {
             if (e is IncDecExpr)
                 return lower_inc_dec ((IncDecExpr) e, true);
             if (e is VarRef) {
-                int vi = lookup_var (((VarRef) e).name);
-                int v = var_vregs[vi];
-                touch_vreg (v);
-                return v;
+                string vname = ((VarRef) e).name;
+                int vi = lookup_var (vname);
+                if (vi >= 0) {
+                    int v = var_vregs[vi];
+                    touch_vreg (v);
+                    return v;
+                }
+                int this_vi = lookup_var ("this");
+                int this_v = var_vregs[this_vi];
+                touch_vreg (this_v);
+                unowned var ocd = program.find_class (cur_owner_class);
+                ClassField? fld = null;
+                int off = class_field_offset_bytes (ocd, vname, out fld);
+                bool fu32 = (fld.type_name == "uint32" || fld.type_name == "uint");
+                int d = new_vreg (false, is_unsigned_name (fld.type_name), fu32);
+                emit_ir (new IRInst () {
+                    op = IROp.FLD_LOAD, dst = d, lhs = this_v, imm = off,
+                    is_unsigned = is_unsigned_name (fld.type_name),
+                    is_32bit = fu32, bounds_check = false
+                });
+                return d;
             }
             if (e is UnaryExpr) {
                 var u = (UnaryExpr) e;
@@ -917,9 +1161,53 @@ namespace Planc {
             }
             if (e is MemberAccessExpr) {
                 var ma = (MemberAccessExpr) e;
-                int av = var_vregs[lookup_var (((VarRef) ma.target).name)];
-                int d = new_vreg ();
-                emit_ir (new IRInst () { op = IROp.ARR_LEN, dst = d, lhs = av });
+                string tname = ((VarRef) ma.target).name;
+                int vi = lookup_var (tname);
+                int tv = var_vregs[vi];
+                touch_vreg (tv);
+                if (ma.member == "length" && var_types[vi] == ValaType.ARRAY) {
+                    int d = new_vreg ();
+                    emit_ir (new IRInst () { op = IROp.ARR_LEN, dst = d, lhs = tv });
+                    return d;
+                }
+                unowned var cd = program.find_class (var_tnames[vi]);
+                ClassField? fld = null;
+                int off = class_field_offset_bytes (cd, ma.member, out fld);
+                bool fu32 = (fld.type_name == "uint32" || fld.type_name == "uint");
+                int d = new_vreg (false, is_unsigned_name (fld.type_name), fu32);
+                emit_ir (new IRInst () {
+                    op = IROp.FLD_LOAD, dst = d, lhs = tv, imm = off,
+                    is_unsigned = is_unsigned_name (fld.type_name),
+                    is_32bit = fu32, bounds_check = (tname != "this")
+                });
+                return d;
+            }
+            if (e is MethodCallExpr) {
+                var mc = (MethodCallExpr) e;
+                string tname = ((VarRef) mc.target).name;
+                int vi = lookup_var (tname);
+                int tv = var_vregs[vi];
+                touch_vreg (tv);
+                unowned var cd = program.find_class (var_tnames[vi]);
+                unowned var m = find_class_method (cd, mc.method_name);
+                bool devirt = can_devirtualize_method (m, cd);
+                var ins = new IRInst () {
+                    op = devirt ? IROp.CALL : IROp.CALL_VTABLE,
+                    str_val = m.name,
+                    imm = m.vtable_slot,
+                    bounds_check = (tname != "this")
+                };
+                ins.args.add (tv);
+                for (int i = 0; i < mc.args.length; i++)
+                    ins.args.add (lower_expr (mc.args[i]));
+                bool ru32 = (m.return_type == ValaType.INT)
+                    && (m.return_type_name == "uint32" || m.return_type_name == "uint");
+                int d = new_vreg (m.return_type == ValaType.ARRAY,
+                                  is_unsigned_name (m.return_type_name), ru32);
+                ins.dst = d;
+                if (m.return_type == ValaType.ARRAY)
+                    set_elem_kind (d, ElemLayout.kind (m.return_type_name));
+                emit_ir (ins);
                 return d;
             }
             if (e is CallExpr) {
@@ -1724,19 +2012,49 @@ namespace Planc {
             }
             if (s is VarDeclStatement) {
                 var d = (VarDeclStatement) s;
-                bool is_arr = (d.decl_type == ValaType.ARRAY) || (d.init is ArrayNewExpr);
-                bool is_u = is_unsigned_name (d.decl_type_name);
-                bool is_u32 = !is_arr && (d.decl_type_name == "uint32" || d.decl_type_name == "uint");
+                ValaType vt = d.decl_type;
+                string tn = d.decl_type_name;
+                if (d.infer_type) {
+                    if (d.init is ArrayNewExpr) { vt = ValaType.ARRAY; tn = "int[]"; }
+                    else if (d.init is BoolLiteral) { vt = ValaType.BOOL; tn = "bool"; }
+                    else if (d.init is CallExpr) {
+                        unowned var cf = program.find (((CallExpr) d.init).callee);
+                        if (cf != null && cf.return_type == ValaType.CLASS) {
+                            vt = ValaType.CLASS; tn = cf.return_type_name;
+                        } else { vt = ValaType.INT; tn = "int64"; }
+                    } else if (d.init is MethodCallExpr) {
+                        var mc = (MethodCallExpr) d.init;
+                        int mvi = lookup_var (((VarRef) mc.target).name);
+                        unowned var mcd = program.find_class (var_tnames[mvi]);
+                        unowned var mf = find_class_method (mcd, mc.method_name);
+                        if (mf != null && mf.return_type == ValaType.CLASS) {
+                            vt = ValaType.CLASS; tn = mf.return_type_name;
+                        } else { vt = ValaType.INT; tn = "int64"; }
+                    } else { vt = ValaType.INT; tn = "int64"; }
+                }
+                bool is_arr = (vt == ValaType.ARRAY) || (d.init is ArrayNewExpr);
+                bool is_cls = (vt == ValaType.CLASS);
+                bool is_u = is_unsigned_name (tn);
+                bool is_u32 = !is_arr && !is_cls && (tn == "uint32" || tn == "uint");
                 int v = new_vreg (is_arr, is_u, is_u32);
                 if (is_arr)
                     arr_locals.add (v);
+                if (is_cls) {
+                    ref_locals.add (v);
+                    var b0 = blocks[0].insts;
+                    var z_ins = new IRInst () { op = IROp.MOV_IMM, dst = v, imm = 0 };
+                    b0.add (z_ins);
+                    for (int bi = b0.length - 1; bi > 0; bi--)
+                        b0[bi] = b0[bi - 1];
+                    b0[0] = z_ins;
+                }
                 if (is_arr)
-                    set_elem_kind (v, arr_kind_of_init (d.decl_type_name, d.init));
+                    set_elem_kind (v, arr_kind_of_init (tn, d.init));
                 if (d.init != null) {
                     int iv = lower_expr (d.init);
                     if (is_u32 && !vreg_is_u32[iv])
                         emit_ir (new IRInst () { op = IROp.UNARY, dst = v, sop = "zext32", lhs = iv });
-                    else if (!is_arr && d.decl_type_name == "int32")
+                    else if (!is_arr && !is_cls && tn == "int32")
                         emit_ir (new IRInst () { op = IROp.UNARY, dst = v, sop = "sext32", lhs = iv });
                     else
                         emit_ir (new IRInst () { op = IROp.MOV, dst = v, lhs = iv });
@@ -1745,8 +2063,8 @@ namespace Planc {
                 }
                 var_names.add (d.name);
                 var_vregs.add (v);
-                var_types.add (is_arr ? ValaType.ARRAY : d.decl_type);
-                var_tnames.add (d.decl_type_name);
+                var_types.add (is_arr ? ValaType.ARRAY : vt);
+                var_tnames.add (tn);
                 if (d.init is ArrayNewExpr) {
                     bce_record_arr (v, ((ArrayNewExpr) d.init).length_expr);
                 } else if (d.init is MemberAccessExpr) {
@@ -1778,6 +2096,18 @@ namespace Planc {
             if (s is AssignStatement) {
                 var a = (AssignStatement) s;
                 int vi = lookup_var (a.name);
+                if (vi < 0) {
+                    int this_v = var_vregs[lookup_var ("this")];
+                    unowned var ocd = program.find_class (cur_owner_class);
+                    ClassField? fld = null;
+                    int off = class_field_offset_bytes (ocd, a.name, out fld);
+                    int rv = lower_expr (a.value);
+                    emit_ir (new IRInst () {
+                        op = IROp.FLD_STORE, dst = this_v, lhs = rv, imm = off,
+                        sop = "=", bounds_check = false
+                    });
+                    return;
+                }
                 int v = var_vregs[vi];
                 int rv = lower_expr (a.value);
                 string tname = var_tnames[vi];
@@ -1810,6 +2140,21 @@ namespace Planc {
                 bce_set_nonneg (v, keep_nonneg);
                 return;
             }
+            if (s is FieldAssignStatement) {
+                var fa = (FieldAssignStatement) s;
+                string tname = ((VarRef) fa.target).name;
+                int vi = lookup_var (tname);
+                int tv = var_vregs[vi];
+                unowned var cd = program.find_class (var_tnames[vi]);
+                ClassField? fld = null;
+                int off = class_field_offset_bytes (cd, fa.field_name, out fld);
+                int vv = lower_expr (fa.value);
+                emit_ir (new IRInst () {
+                    op = IROp.FLD_STORE, dst = tv, lhs = vv, imm = off,
+                    sop = fa.op, bounds_check = (tname != "this")
+                });
+                return;
+            }
             if (s is IndexAssignStatement) {
                 var ia = (IndexAssignStatement) s;
                 int av = var_vregs[lookup_var (((VarRef) ia.target).name)];
@@ -1825,7 +2170,7 @@ namespace Planc {
             }
             if (s is ReturnStatement) {
                 var r = (ReturnStatement) s;
-                if (r.value != null && arr_locals.length == 0) {
+                if (r.value != null && arr_locals.length == 0 && ref_locals.length == 0) {
                     if (r.value is CallExpr) {
                         var c = (CallExpr) r.value;
                         if (c.callee == cur_fn_name && c.args.length == cur_nparams && tre_loop_bb >= 0) {
@@ -2257,21 +2602,23 @@ namespace Planc {
                     var ins = insts[ii];
                     if (ins.lhs >= 0) add_use_bit (b * words, bb_use, bb_def, ins.lhs);
                     if (ins.rhs >= 0) add_use_bit (b * words, bb_use, bb_def, ins.rhs);
-                    if (ins.op == IROp.ARR_STORE && ins.dst >= 0)
+                    if ((ins.op == IROp.ARR_STORE || ins.op == IROp.FLD_STORE) && ins.dst >= 0)
                         add_use_bit (b * words, bb_use, bb_def, ins.dst);
                     for (int ai = 0; ai < ins.args.length; ai++)
                         add_use_bit (b * words, bb_use, bb_def, ins.args[ai]);
-                    if (ins.dst >= 0 && ins.op != IROp.ARR_STORE)
+                    if (ins.dst >= 0 && ins.op != IROp.ARR_STORE && ins.op != IROp.FLD_STORE)
                         set_bit (bb_def, b * words, ins.dst);
                     if (ins.op == IROp.TRE_JUMP) {
                         for (int pi = 0; pi < cur_nparams; pi++)
                             set_bit (bb_def, b * words, pi);
                     }
-                    if (program_uses_heap && arr_locals.length > 0
+                    if (has_heap_cleanup ()
                         && (ins.op == IROp.RET || ins.op == IROp.RET_VOID
                             || ins.op == IROp.TAIL_CALL)) {
                         for (int ai = 0; ai < arr_locals.length; ai++)
                             add_use_bit (b * words, bb_use, bb_def, arr_locals[ai]);
+                        for (int ri = 0; ri < ref_locals.length; ri++)
+                            add_use_bit (b * words, bb_use, bb_def, ref_locals[ri]);
                     }
                 }
             }
@@ -2318,11 +2665,13 @@ namespace Planc {
                 var insts = blocks[b].insts;
                 for (int ii = insts.length - 1; ii >= 0; ii--) {
                     var ins = insts[ii];
-                    bool is_call = (ins.op == IROp.CALL || ins.op == IROp.ARR_NEW
+                    bool is_call = (ins.op == IROp.CALL || ins.op == IROp.CALL_VTABLE
+                                    || ins.op == IROp.ARR_NEW
                                     || ins.op == IROp.PRINT_STR || ins.op == IROp.PRINT_INT);
                     if (is_call) has_calls = true;
 
-                    int def = (ins.dst >= 0 && ins.op != IROp.ARR_STORE) ? ins.dst : -1;
+                    int def = (ins.dst >= 0 && ins.op != IROp.ARR_STORE
+                               && ins.op != IROp.FLD_STORE) ? ins.dst : -1;
                     if (def >= 0) {
                         for (int w = 0; w < words; w++) {
                             uint64 m = cur_live[w];
@@ -2364,11 +2713,13 @@ namespace Planc {
                     // this, a vreg whose last real use is early (say the loop
                     // that walks the array) is free for reuse and its register
                     // holds garbage by the time the epilogue unrefs it.
-                    if (program_uses_heap && arr_locals.length > 0
+                    if (has_heap_cleanup ()
                         && (ins.op == IROp.RET || ins.op == IROp.RET_VOID
                             || ins.op == IROp.TAIL_CALL)) {
                         for (int ai = 0; ai < arr_locals.length; ai++)
                             set_bit (cur_live, 0, arr_locals[ai]);
+                        for (int ri = 0; ri < ref_locals.length; ri++)
+                            set_bit (cur_live, 0, ref_locals[ri]);
                     }
 
                     // Apply x86-64 puzzle board constraints for live-across vregs:
@@ -2383,7 +2734,7 @@ namespace Planc {
                                 m &= m - 1;
                             }
                         }
-                        if (ins.op == IROp.CALL) {
+                        if (ins.op == IROp.CALL || ins.op == IROp.CALL_VTABLE) {
                             for (int ai = 0; ai < ins.args.length && ai < 6; ai++) {
                                 if (hint_phys[ins.args[ai]] < 0)
                                     hint_phys[ins.args[ai]] = abi_arg_phys (ai);
@@ -2839,6 +3190,47 @@ namespace Planc {
             code.u8 ((uint8) disp);
         }
 
+        private void emit_load_disp (Reg dst, Reg base_r, int32 disp) {
+            if (disp >= -128 && disp <= 127) {
+                emit_load_disp8 (dst, base_r, (int8) disp);
+                return;
+            }
+            emit_rex (true, dst, base_r);
+            code.u8 (0x8B);
+            int b7 = (int) base_r & 7;
+            code.u8 ((uint8) (0x80 | (((int) dst & 7) << 3) | b7));
+            if (b7 == 4) code.u8 (0x24);
+            code.u32le ((uint32) disp);
+        }
+
+        private void emit_store_disp (Reg base_r, int32 disp, Reg src) {
+            emit_rex (true, src, base_r);
+            code.u8 (0x89);
+            int b7 = (int) base_r & 7;
+            if (disp >= -128 && disp <= 127) {
+                code.u8 ((uint8) (0x40 | (((int) src & 7) << 3) | b7));
+                if (b7 == 4) code.u8 (0x24);
+                code.u8 ((uint8) (int8) disp);
+            } else {
+                code.u8 ((uint8) (0x80 | (((int) src & 7) << 3) | b7));
+                if (b7 == 4) code.u8 (0x24);
+                code.u32le ((uint32) disp);
+            }
+        }
+
+        private void emit_heap_cleanup_unrefs () {
+            for (int ai = 0; ai < arr_locals.length; ai++) {
+                Reg av = read_vreg (arr_locals[ai], Reg.RDI);
+                emit_mov_rr (Reg.RDI, av);
+                emitter.call_rel32 ("__planc_unref");
+            }
+            for (int ri = 0; ri < ref_locals.length; ri++) {
+                Reg rv = read_vreg (ref_locals[ri], Reg.RDI);
+                emit_mov_rr (Reg.RDI, rv);
+                emitter.call_rel32 ("__planc_unref");
+            }
+        }
+
         private void emit_test_rr (Reg a, Reg b) {
             emit_rex (true, a, b);
             code.u8 (0x85);
@@ -2984,15 +3376,16 @@ namespace Planc {
             // push rbp (8) + callee_list (8 * k) + total_frame_bytes (mult of 16).
             // Since CALL pushed 8 bytes return addr, rbp is 16-aligned!
             // So total_frame_bytes + 8 * callee_list.length must be a multiple of 16 if has_calls!
+            if (has_heap_cleanup ()) has_calls = true;
             bool need_pad = has_calls && ((callee_list.length % 2) == 1);
             int total_sub = total_frame_bytes + (need_pad ? 8 : 0);
             bool omit_frame = (total_sub == 0 && callee_list.length == 0
-                               && !(program_uses_heap && arr_locals.length > 0) && !has_calls);
+                               && !has_heap_cleanup () && !has_calls);
 
             // Shrink-wrapping fast path for early-return guard at function entry
             if (!omit_frame && f.body.length > 0
                 && (f.return_type == ValaType.INT || f.return_type == ValaType.VOID)
-                && !(program_uses_heap && arr_locals.length > 0)
+                && !has_heap_cleanup ()
                 && f.body[0] is IfStatement) {
                 var ifs = (IfStatement) f.body[0];
                 ReturnStatement? rs = null;
@@ -3152,7 +3545,7 @@ namespace Planc {
                 }
             }
             Label? epilogue_label = (ret_count > 1 && (callee_list.length >= 2 || total_sub > 0
-                                                       || (program_uses_heap && arr_locals.length > 0)))
+                                                       || has_heap_cleanup ()))
                                     ? emitter.new_label () : null;
 
             var is_loop_header = new bool[blocks.length];
@@ -3384,10 +3777,68 @@ namespace Planc {
                             break;
                         }
                         case IROp.CALL: {
+                            if (ins.bounds_check && ins.args.length > 0) {
+                                Reg r0 = read_vreg (ins.args[0], Reg.RAX);
+                                emit_test_rr (r0, r0);
+                                used_null_panic = true;
+                                emitter.branch (BranchKind.JE, null_panic_label);
+                            }
                             emit_parallel_arg_moves (ins.args);
                             emitter.call_rel32 (ins.str_val);
                             if (ins.dst >= 0)
                                 write_vreg_from (ins.dst, Reg.RAX);
+                            break;
+                        }
+                        case IROp.CALL_VTABLE: {
+                            if (ins.bounds_check && ins.args.length > 0) {
+                                Reg r0 = read_vreg (ins.args[0], Reg.RAX);
+                                emit_test_rr (r0, r0);
+                                used_null_panic = true;
+                                emitter.branch (BranchKind.JE, null_panic_label);
+                            }
+                            emit_parallel_arg_moves (ins.args);
+                            emit_load_disp (Reg.RAX, Reg.RDI, 8);
+                            emit_load_disp (Reg.RAX, Reg.RAX, (int32) (24 + 8 * ins.imm));
+                            code.u8 (0xFF); code.u8 (0xD0); // call rax
+                            if (ins.dst >= 0)
+                                write_vreg_from (ins.dst, Reg.RAX);
+                            break;
+                        }
+                        case IROp.FLD_LOAD: {
+                            Reg obj = read_vreg (ins.lhs, Reg.R10);
+                            if (ins.bounds_check) {
+                                emit_test_rr (obj, obj);
+                                used_null_panic = true;
+                                emitter.branch (BranchKind.JE, null_panic_label);
+                            }
+                            Reg dst = (vreg_phys[ins.dst] >= 0) ? (Reg) vreg_phys[ins.dst] : Reg.RAX;
+                            emit_load_disp (dst, obj, (int32) ins.imm);
+                            write_vreg_from (ins.dst, dst);
+                            break;
+                        }
+                        case IROp.FLD_STORE: {
+                            Reg obj = read_vreg (ins.dst, Reg.R10);
+                            Reg val = read_vreg (ins.lhs, Reg.R11);
+                            if (obj == Reg.R11 && val == Reg.R10) {
+                                code.u8 (0x49); code.u8 (0x87); code.u8 (0xD3); // xchg r10, r11
+                                obj = Reg.R10; val = Reg.R11;
+                            }
+                            if (ins.bounds_check) {
+                                emit_test_rr (obj, obj);
+                                used_null_panic = true;
+                                emitter.branch (BranchKind.JE, null_panic_label);
+                            }
+                            int32 disp = (int32) ins.imm;
+                            if (ins.sop == "=") {
+                                emit_store_disp (obj, disp, val);
+                            } else {
+                                emit_load_disp (Reg.RAX, obj, disp);
+                                // add/sub rax, val
+                                emit_rex (true, val, Reg.RAX);
+                                code.u8 ((ins.sop == "+=") ? 0x01 : 0x29);
+                                code.u8 ((uint8) (0xC0 | (((int) val & 7) << 3)));
+                                emit_store_disp (obj, disp, Reg.RAX);
+                            }
                             break;
                         }
                         case IROp.ARR_NEW: {
@@ -3906,15 +4357,11 @@ namespace Planc {
                         }
                         case IROp.TAIL_CALL: {
                             emit_parallel_arg_moves (ins.args);
-                            if (program_uses_heap && arr_locals.length > 0) {
+                            if (has_heap_cleanup ()) {
                                 emitter.call_rel32 (ins.str_val);
                                 emitter.push_rax ();
                                 emitter.sub_rsp (8);
-                                for (int ai = 0; ai < arr_locals.length; ai++) {
-                                    Reg av = read_vreg (arr_locals[ai], Reg.RDI);
-                                    emit_mov_rr (Reg.RDI, av);
-                                    emitter.call_rel32 ("__planc_unref");
-                                }
+                                emit_heap_cleanup_unrefs ();
                                 emitter.add_rsp (8);
                                 emitter.pop_rax ();
                                 emitter.xor_edx ();
@@ -3948,20 +4395,15 @@ namespace Planc {
                                 emitter.branch (BranchKind.JMP, (Label) epilogue_label);
                                 break;
                             }
-                            if (program_uses_heap && arr_locals.length > 0) {
-                                // Save return value in R12? No, put ret in RAX after unref if ret != RAX?
-                                // Simpler: if ins.op == IROp.RET, push RAX (or save in R11? no, __planc_unref clobbers R11).
+                            if (has_heap_cleanup ()) {
+                                // Save return value in RAX across __planc_unref calls.
                                 if (ins.op == IROp.RET) {
                                     Reg r = read_vreg (ins.lhs, Reg.RAX);
                                     emit_mov_rr (Reg.RAX, r);
                                     emitter.push_rax ();
                                     emitter.sub_rsp (8);
                                 }
-                                for (int ai = 0; ai < arr_locals.length; ai++) {
-                                    Reg av = read_vreg (arr_locals[ai], Reg.RDI);
-                                    emit_mov_rr (Reg.RDI, av);
-                                    emitter.call_rel32 ("__planc_unref");
-                                }
+                                emit_heap_cleanup_unrefs ();
                                 if (ins.op == IROp.RET) {
                                     emitter.add_rsp (8);
                                     emitter.pop_rax ();
@@ -3989,14 +4431,10 @@ namespace Planc {
             }
             if (epilogue_label != null) {
                 emitter.bind ((Label) epilogue_label);
-                if (program_uses_heap && arr_locals.length > 0) {
+                if (has_heap_cleanup ()) {
                     emitter.push_rax ();
                     emitter.sub_rsp (8);
-                    for (int ai = 0; ai < arr_locals.length; ai++) {
-                        Reg av = read_vreg (arr_locals[ai], Reg.RDI);
-                        emit_mov_rr (Reg.RDI, av);
-                        emitter.call_rel32 ("__planc_unref");
-                    }
+                    emit_heap_cleanup_unrefs ();
                     emitter.add_rsp (8);
                     emitter.pop_rax ();
                 }
@@ -4009,7 +4447,7 @@ namespace Planc {
                     emitter.pop_rbp ();
                 emitter.ret ();
             }
-            if (!(program_uses_heap && arr_locals.length > 0)) {
+            if (!has_heap_cleanup ()) {
                 for (int ti = 0; ti < tail_targets.length; ti++) {
                     emitter.bind (tail_labels[ti]);
                     for (int i = callee_list.length - 1; i >= 0; i--)
@@ -4028,31 +4466,41 @@ namespace Planc {
                                                  GenericArray<Symbol> symbols,
                                                  bool bounds_check, bool check_overflow,
                                                  bool program_uses_heap, Label bounds_panic_label,
+                                                 bool abi_stable_classes,
+                                                 GenericArray<string> weak_used_classes,
+                                                 Label null_panic_label,
                                                  out bool used_write_str, out bool used_write_int,
-                                                 out bool used_bounds_panic) {
+                                                 out bool used_bounds_panic, out bool used_null_panic) {
             used_write_str = false;
             used_write_int = false;
             used_bounds_panic = false;
-            if (check_overflow || f.is_async || f.is_asm_body || f.is_dtor || f.is_compact_free
-                || f.from_lambda != null || f.can_throw || f.is_varargs || f.owner_class != "")
+            used_null_panic = false;
+            if (check_overflow || f.is_async || f.is_asm_body || f.is_ctor || f.is_dtor
+                || f.is_compact_free || f.from_lambda != null || f.can_throw || f.is_varargs)
                 return false;
+            if (f.owner_class != "") {
+                unowned var ocd = program.find_class (f.owner_class);
+                if (ocd == null || ocd.is_compact)
+                    return false;
+            }
             if (f.params.length > 6 || f.body == null)
                 return false;
-            // Returning an array hands its reference to the caller, and the
-            // epilogue of this backend releases every array local, so a
-            // `return a;` would release the value it just returned.
-            if (f.return_type == ValaType.ARRAY)
+            // Returning an array or class hands its reference to the caller, and
+            // the epilogue of this backend releases every owned array/class local.
+            if (f.return_type == ValaType.ARRAY || f.return_type == ValaType.CLASS)
                 return false;
-            if (f.return_type != ValaType.VOID && !is_supported_type (f.return_type, f.return_type_name))
+            if (f.return_type != ValaType.VOID && !is_supported_type (program, f.return_type, f.return_type_name))
                 return false;
             for (int i = 0; i < f.params.length; i++) {
                 var p = f.params[i];
-                if (p.is_ref || p.is_out || !is_supported_type (p.param_type, p.type_name))
+                if (p.is_ref || p.is_out || !is_supported_type (program, p.param_type, p.type_name))
                     return false;
             }
 
-            var ra = new PuzzleRA (emitter, program, bounds_check, program_uses_heap, bounds_panic_label);
+            var ra = new PuzzleRA (emitter, program, bounds_check, program_uses_heap, bounds_panic_label,
+                                   abi_stable_classes, weak_used_classes, null_panic_label);
             ra.cur_fn_name = f.name;
+            ra.cur_owner_class = f.owner_class;
             ra.cur_nparams = f.params.length;
             for (int i = 0; i < f.params.length; i++) {
                 var p = f.params[i];
@@ -4138,6 +4586,7 @@ namespace Planc {
             used_write_str = ra.used_write_str;
             used_write_int = ra.used_write_int;
             used_bounds_panic = ra.used_bounds_panic;
+            used_null_panic = ra.used_null_panic;
             return true;
         }
     }

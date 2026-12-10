@@ -8637,13 +8637,17 @@ namespace Planc {
                 bool p_ws = false;
                 bool p_wi = false;
                 bool p_bp = false;
+                bool p_np = false;
                 if (PuzzleRA.try_compile_function (emitter, program, f, symbols,
                                                    bounds_check, check_overflow,
                                                    program_uses_heap, bounds_panic_label,
-                                                   out p_ws, out p_wi, out p_bp)) {
+                                                   abi_stable_classes, weak_used_classes,
+                                                   null_panic_label,
+                                                   out p_ws, out p_wi, out p_bp, out p_np)) {
                     if (p_ws) need_write_str = true;
                     if (p_wi) need_write_int = true;
                     if (p_bp) need_bounds_panic = true;
+                    if (p_np) need_null_panic = true;
                     return;
                 }
             }
