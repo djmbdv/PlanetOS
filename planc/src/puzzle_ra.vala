@@ -21,6 +21,8 @@ namespace Planc {
         TRE_JUMP,
         TAIL_CALL,
         CALL_VTABLE,
+        VPTR_CMP_JMP_FALSE,
+        NULL_CHECK,
         FLD_LOAD,
         FLD_STORE,
         ARR_NEW,
@@ -151,6 +153,16 @@ namespace Planc {
         private int check_block_depth = 0;
         private int tre_loop_bb = -1;
         private int tre_acc_vreg = -1;
+        private int inline_depth = 0;
+        private int inline_ret_bb = -1;
+        private int inline_ret_dst = -1;
+        private bool in_unswitch = false;
+        private string unswitch_var = "";
+        private int unswitch_slot = -1;
+        private string unswitch_impl = "";
+        private bool cha_computed = false;
+        private bool cha_valid = false;
+        private GenericArray<string> cha_instantiated = new GenericArray<string> ();
 
         // Compile-time Bounds Check Elimination (BCE) state
         private GenericArray<int> bce_arr_vregs = new GenericArray<int> ();
@@ -343,7 +355,8 @@ namespace Planc {
         }
 
         private bool class_has_subclasses (string name) {
-            foreach (var cd in program.classes) {
+            for (int ci = 0; ci < program.classes.length; ci++) {
+                unowned var cd = program.classes[ci];
                 if (!cd.is_generic_template && cd.base_name == name)
                     return true;
             }
@@ -373,6 +386,561 @@ namespace Planc {
 
         private bool has_heap_cleanup () {
             return program_uses_heap && (arr_locals.length > 0 || ref_locals.length > 0);
+        }
+
+        private bool expr_safe_for_inline (Expr? e, string callee_name) {
+            if (e == null) return true;
+            if (e is ArrayNewExpr) return false;
+            if (e is CallExpr) {
+                var c = (CallExpr) e;
+                if (c.callee == callee_name || c.callee == cur_fn_name) return false;
+                for (int i = 0; i < c.args.length; i++) {
+                    if (!expr_safe_for_inline (c.args[i], callee_name)) return false;
+                }
+            } else if (e is MethodCallExpr) {
+                var mc = (MethodCallExpr) e;
+                if (!expr_safe_for_inline (mc.target, callee_name)) return false;
+                for (int i = 0; i < mc.args.length; i++) {
+                    if (!expr_safe_for_inline (mc.args[i], callee_name)) return false;
+                }
+            } else if (e is UnaryExpr) {
+                return expr_safe_for_inline (((UnaryExpr) e).operand, callee_name);
+            } else if (e is BinaryExpr) {
+                var b = (BinaryExpr) e;
+                return expr_safe_for_inline (b.left, callee_name)
+                    && expr_safe_for_inline (b.right, callee_name);
+            } else if (e is TypeCheckExpr) {
+                return expr_safe_for_inline (((TypeCheckExpr) e).operand, callee_name);
+            }
+            return true;
+        }
+
+        private bool stmt_safe_for_inline (Statement? s, string callee_name) {
+            if (s == null) return true;
+            if (s is BlockStatement) {
+                var blk = (BlockStatement) s;
+                for (int i = 0; i < blk.statements.length; i++) {
+                    if (!stmt_safe_for_inline (blk.statements[i], callee_name)) return false;
+                }
+                return true;
+            }
+            if (s is VarDeclStatement) {
+                var d = (VarDeclStatement) s;
+                if (d.decl_type == ValaType.ARRAY || d.decl_type == ValaType.CLASS) return false;
+                if (d.init is ArrayNewExpr) return false;
+                return expr_safe_for_inline (d.init, callee_name);
+            }
+            if (s is AssignStatement)
+                return expr_safe_for_inline (((AssignStatement) s).value, callee_name);
+            if (s is FieldAssignStatement)
+                return expr_safe_for_inline (((FieldAssignStatement) s).value, callee_name);
+            if (s is ReturnStatement)
+                return expr_safe_for_inline (((ReturnStatement) s).value, callee_name);
+            if (s is ExprStatement)
+                return expr_safe_for_inline (((ExprStatement) s).expr, callee_name);
+            if (s is IfStatement) {
+                var ifs = (IfStatement) s;
+                return expr_safe_for_inline (ifs.condition, callee_name)
+                    && stmt_safe_for_inline (ifs.then_body, callee_name)
+                    && stmt_safe_for_inline (ifs.else_body, callee_name);
+            }
+            if (s is WhileStatement || s is ForStatement) return false;
+            return true;
+        }
+
+        private bool can_inline_callee (Function? fn) {
+            if (inline_depth >= 2 || fn == null) return false;
+            if (fn.name == cur_fn_name || fn.is_async || fn.is_asm_body || fn.is_ctor
+                || fn.is_dtor || fn.is_compact_free || fn.from_lambda != null
+                || fn.can_throw || fn.is_varargs)
+                return false;
+            if (fn.body == null || fn.body.length == 0 || fn.body.length > 16
+                || fn.requires_exprs.length > 0)
+                return false;
+            if (fn.return_type == ValaType.ARRAY || fn.return_type == ValaType.CLASS)
+                return false;
+            if (fn.return_type != ValaType.VOID && !is_supported_type (program, fn.return_type, fn.return_type_name))
+                return false;
+            if (fn.owner_class != "") {
+                unowned var ocd = program.find_class (fn.owner_class);
+                if (ocd == null || ocd.is_compact) return false;
+            }
+            for (int i = 0; i < fn.params.length; i++) {
+                var p = fn.params[i];
+                if (p.is_ref || p.is_out || !is_supported_type (program, p.param_type, p.type_name))
+                    return false;
+            }
+            var sv_names = var_names;
+            var sv_vregs = var_vregs;
+            var sv_types = var_types;
+            var sv_tnames = var_tnames;
+            string sv_owner = cur_owner_class;
+            int sv_depth = check_block_depth;
+
+            var_names = new GenericArray<string> ();
+            var_vregs = new GenericArray<int> ();
+            var_types = new GenericArray<ValaType> ();
+            var_tnames = new GenericArray<string> ();
+            for (int i = 0; i < fn.params.length; i++) {
+                var p = fn.params[i];
+                var_names.add (p.name);
+                var_vregs.add (0);
+                var_types.add (p.param_type);
+                var_tnames.add (p.type_name);
+            }
+            cur_owner_class = fn.owner_class;
+            check_block_depth = 0;
+
+            bool ok = true;
+            for (int i = 0; i < fn.body.length; i++) {
+                if (!check_stmt_supported (fn.body[i]) || !stmt_safe_for_inline (fn.body[i], fn.name)) {
+                    ok = false;
+                    break;
+                }
+            }
+
+            var_names = sv_names;
+            var_vregs = sv_vregs;
+            var_types = sv_types;
+            var_tnames = sv_tnames;
+            cur_owner_class = sv_owner;
+            check_block_depth = sv_depth;
+            return ok;
+        }
+
+        private void inline_function_body (Function? fn, GenericArray<int> arg_vregs, int ret_dst) {
+            if (fn == null) return;
+            int ret_bb = new_bb ();
+            var sv_names = var_names;
+            var sv_vregs = var_vregs;
+            var sv_types = var_types;
+            var sv_tnames = var_tnames;
+            string sv_fn = cur_fn_name;
+            string sv_owner = cur_owner_class;
+            int sv_ret_bb = inline_ret_bb;
+            int sv_ret_dst = inline_ret_dst;
+            var sv_brk = break_bbs;
+            var sv_cont = continue_bbs;
+
+            var_names = new GenericArray<string> ();
+            var_vregs = new GenericArray<int> ();
+            var_types = new GenericArray<ValaType> ();
+            var_tnames = new GenericArray<string> ();
+            for (int i = 0; i < fn.params.length; i++) {
+                var p = fn.params[i];
+                var_names.add (p.name);
+                var_types.add (p.param_type);
+                var_tnames.add (p.type_name);
+                if (p.param_type == ValaType.INT || p.param_type == ValaType.BOOL) {
+                    bool pu32 = (p.param_type == ValaType.INT)
+                        && (p.type_name == "uint32" || p.type_name == "uint");
+                    int pv = new_vreg (false, is_unsigned_name (p.type_name), pu32);
+                    if (pu32 && !vreg_is_u32[arg_vregs[i]])
+                        emit_ir (new IRInst () { op = IROp.UNARY, dst = pv, sop = "zext32", lhs = arg_vregs[i] });
+                    else if (p.type_name == "int32")
+                        emit_ir (new IRInst () { op = IROp.UNARY, dst = pv, sop = "sext32", lhs = arg_vregs[i] });
+                    else
+                        emit_ir (new IRInst () { op = IROp.MOV, dst = pv, lhs = arg_vregs[i] });
+                    var_vregs.add (pv);
+                } else {
+                    var_vregs.add (arg_vregs[i]);
+                }
+            }
+            cur_fn_name = fn.name;
+            cur_owner_class = fn.owner_class;
+            inline_ret_bb = ret_bb;
+            inline_ret_dst = ret_dst;
+            break_bbs = new GenericArray<int> ();
+            continue_bbs = new GenericArray<int> ();
+
+            for (int i = 0; i < fn.body.length; i++)
+                lower_stmt (fn.body[i]);
+            if (!bb_ends_with_term (cur_bb)) {
+                if (fn.return_type != ValaType.VOID)
+                    emit_ir (new IRInst () { op = IROp.MOV_IMM, dst = ret_dst, imm = 0 });
+                emit_ir (new IRInst () { op = IROp.JMP, target_bb = ret_bb });
+                blocks[cur_bb].succs.add (ret_bb);
+            }
+            cur_bb = ret_bb;
+
+            var_names = sv_names;
+            var_vregs = sv_vregs;
+            var_types = sv_types;
+            var_tnames = sv_tnames;
+            cur_fn_name = sv_fn;
+            cur_owner_class = sv_owner;
+            inline_ret_bb = sv_ret_bb;
+            inline_ret_dst = sv_ret_dst;
+            break_bbs = sv_brk;
+            continue_bbs = sv_cont;
+        }
+
+        private unowned ClassDecl? find_speculative_target (ClassDecl base_cd, int vtable_slot) {
+            int fallback_idx = -1;
+            for (int ci = 0; ci < program.classes.length; ci++) {
+                unowned var cd = program.classes[ci];
+                if (cd.is_generic_template || cd.is_abstract || cd.is_compact
+                    || cd.vtable_rodata_offset < 0
+                    || vtable_slot >= cd.vtable_impl_symbols.length
+                    || cd.vtable_impl_symbols[vtable_slot] == "")
+                    continue;
+                if (cd == base_cd) {
+                    fallback_idx = ci;
+                    continue;
+                }
+                // Check if cd inherits from base_cd
+                unowned ClassDecl? cur = cd;
+                bool is_sub = false;
+                while (cur != null && cur.base_name != "") {
+                    if (cur.base_name == base_cd.name) { is_sub = true; break; }
+                    cur = program.find_class (cur.base_name);
+                }
+                if (is_sub) {
+                    unowned var m = program.find (cd.vtable_impl_symbols[vtable_slot]);
+                    if (can_inline_callee (m))
+                        return cd;
+                }
+            }
+            if (fallback_idx >= 0) {
+                unowned var fb = program.classes[fallback_idx];
+                unowned var fm = program.find (fb.vtable_impl_symbols[vtable_slot]);
+                if (can_inline_callee (fm))
+                    return fb;
+            }
+            return null;
+        }
+
+        private void cha_scan_expr (Expr? e) {
+            if (!cha_valid || e == null) return;
+            if (e is IntLiteral || e is BoolLiteral || e is FloatLiteral
+                || e is StringLiteral || e is NullLiteral || e is VarRef)
+                return;
+            if (e is ClassNewExpr) {
+                var cn = (ClassNewExpr) e;
+                bool seen = false;
+                for (int i = 0; i < cha_instantiated.length; i++) {
+                    if (cha_instantiated[i] == cn.class_name) { seen = true; break; }
+                }
+                if (!seen) cha_instantiated.add (cn.class_name);
+                for (int i = 0; i < cn.args.length; i++)
+                    cha_scan_expr (cn.args[i]);
+                return;
+            }
+            if (e is UnaryExpr) { cha_scan_expr (((UnaryExpr) e).operand); return; }
+            if (e is BinaryExpr) {
+                var b = (BinaryExpr) e;
+                cha_scan_expr (b.left); cha_scan_expr (b.right);
+                return;
+            }
+            if (e is TernaryExpr) {
+                var te = (TernaryExpr) e;
+                cha_scan_expr (te.condition); cha_scan_expr (te.then_expr); cha_scan_expr (te.else_expr);
+                return;
+            }
+            if (e is TypeCheckExpr) { cha_scan_expr (((TypeCheckExpr) e).operand); return; }
+            if (e is IncDecExpr) { cha_scan_expr (((IncDecExpr) e).target); return; }
+            if (e is MemberAccessExpr) { cha_scan_expr (((MemberAccessExpr) e).target); return; }
+            if (e is IndexExpr) {
+                var ix = (IndexExpr) e;
+                cha_scan_expr (ix.target); cha_scan_expr (ix.index);
+                return;
+            }
+            if (e is ArrayNewExpr) { cha_scan_expr (((ArrayNewExpr) e).length_expr); return; }
+            if (e is CallExpr) {
+                var c = (CallExpr) e;
+                for (int i = 0; i < c.args.length; i++) cha_scan_expr (c.args[i]);
+                return;
+            }
+            if (e is MethodCallExpr) {
+                var mc = (MethodCallExpr) e;
+                cha_scan_expr (mc.target);
+                for (int i = 0; i < mc.args.length; i++) cha_scan_expr (mc.args[i]);
+                return;
+            }
+            if (e is TemplateExpr) {
+                var tp = (TemplateExpr) e;
+                for (int i = 0; i < tp.parts.length; i++) cha_scan_expr (tp.parts[i]);
+                return;
+            }
+            cha_valid = false;
+        }
+
+        private void cha_scan_stmt (Statement? s) {
+            if (!cha_valid || s == null) return;
+            if (s is BlockStatement) {
+                var blk = (BlockStatement) s;
+                for (int i = 0; i < blk.statements.length; i++) cha_scan_stmt (blk.statements[i]);
+                return;
+            }
+            if (s is VarDeclStatement) { cha_scan_expr (((VarDeclStatement) s).init); return; }
+            if (s is AssignStatement) { cha_scan_expr (((AssignStatement) s).value); return; }
+            if (s is FieldAssignStatement) {
+                var fa = (FieldAssignStatement) s;
+                cha_scan_expr (fa.target); cha_scan_expr (fa.value);
+                return;
+            }
+            if (s is IndexAssignStatement) {
+                var ia = (IndexAssignStatement) s;
+                cha_scan_expr (ia.target); cha_scan_expr (ia.index); cha_scan_expr (ia.value);
+                return;
+            }
+            if (s is ReturnStatement) { cha_scan_expr (((ReturnStatement) s).value); return; }
+            if (s is ExprStatement) { cha_scan_expr (((ExprStatement) s).expr); return; }
+            if (s is PrintStatement) { cha_scan_expr (((PrintStatement) s).value); return; }
+            if (s is IfStatement) {
+                var ifs = (IfStatement) s;
+                cha_scan_expr (ifs.condition);
+                cha_scan_stmt (ifs.then_body);
+                cha_scan_stmt (ifs.else_body);
+                return;
+            }
+            if (s is WhileStatement) {
+                var ws = (WhileStatement) s;
+                cha_scan_expr (ws.condition); cha_scan_stmt (ws.body);
+                return;
+            }
+            if (s is ForStatement) {
+                var fs = (ForStatement) s;
+                cha_scan_stmt (fs.init); cha_scan_expr (fs.condition);
+                cha_scan_stmt (fs.step); cha_scan_stmt (fs.body);
+                return;
+            }
+            if (s is BreakStatement || s is ContinueStatement) return;
+            cha_valid = false;
+        }
+
+        private void ensure_cha_computed () {
+            if (cha_computed) return;
+            cha_computed = true;
+            if (abi_stable_classes) {
+                cha_valid = false;
+                return;
+            }
+            cha_valid = true;
+            for (int gi = 0; gi < program.globals.length && cha_valid; gi++)
+                cha_scan_expr (program.globals[gi].init_expr);
+            for (int fi = 0; fi < program.functions.length && cha_valid; fi++) {
+                unowned var fn = program.functions[fi];
+                if (fn.body != null) {
+                    for (int si = 0; si < fn.body.length && cha_valid; si++)
+                        cha_scan_stmt (fn.body[si]);
+                }
+            }
+        }
+
+        private bool is_cha_instantiated (string cname) {
+            for (int i = 0; i < cha_instantiated.length; i++) {
+                if (cha_instantiated[i] == cname) return true;
+            }
+            return false;
+        }
+
+        private unowned Function? find_cha_monomorphic_target (ClassDecl base_cd, int vtable_slot) {
+            ensure_cha_computed ();
+            if (!cha_valid || vtable_slot < 0) return null;
+            int count = 0;
+            int mono_idx = -1;
+            for (int ci = 0; ci < program.classes.length; ci++) {
+                unowned var cd = program.classes[ci];
+                if (cd.is_generic_template || cd.is_abstract || cd.is_compact) continue;
+                bool in_sub = (cd == base_cd);
+                if (!in_sub) {
+                    unowned ClassDecl? cur = cd;
+                    while (cur != null && cur.base_name != "") {
+                        if (cur.base_name == base_cd.name) { in_sub = true; break; }
+                        cur = program.find_class (cur.base_name);
+                    }
+                }
+                if (!in_sub) continue;
+                if (is_cha_instantiated (cd.name)) {
+                    count++;
+                    mono_idx = ci;
+                    if (count > 1) return null;
+                }
+            }
+            if (count != 1 || mono_idx < 0) return null;
+            unowned var mcd = program.classes[mono_idx];
+            if (vtable_slot >= mcd.vtable_impl_symbols.length
+                || mcd.vtable_impl_symbols[vtable_slot] == "")
+                return null;
+            return program.find (mcd.vtable_impl_symbols[vtable_slot]);
+        }
+
+        private bool expr_has_arr_new (Expr? e) {
+            if (e == null) return false;
+            if (e is ArrayNewExpr) return true;
+            if (e is UnaryExpr) return expr_has_arr_new (((UnaryExpr) e).operand);
+            if (e is BinaryExpr) {
+                var b = (BinaryExpr) e;
+                return expr_has_arr_new (b.left) || expr_has_arr_new (b.right);
+            }
+            if (e is TypeCheckExpr) return expr_has_arr_new (((TypeCheckExpr) e).operand);
+            if (e is CallExpr) {
+                var c = (CallExpr) e;
+                for (int i = 0; i < c.args.length; i++) {
+                    if (expr_has_arr_new (c.args[i])) return true;
+                }
+            } else if (e is MethodCallExpr) {
+                var mc = (MethodCallExpr) e;
+                if (expr_has_arr_new (mc.target)) return true;
+                for (int i = 0; i < mc.args.length; i++) {
+                    if (expr_has_arr_new (mc.args[i])) return true;
+                }
+            }
+            return false;
+        }
+
+        private bool stmt_has_arr_new (Statement? s) {
+            if (s == null) return false;
+            if (s is BlockStatement) {
+                var blk = (BlockStatement) s;
+                for (int i = 0; i < blk.statements.length; i++) {
+                    if (stmt_has_arr_new (blk.statements[i])) return true;
+                }
+                return false;
+            }
+            if (s is VarDeclStatement) return expr_has_arr_new (((VarDeclStatement) s).init);
+            if (s is AssignStatement) return expr_has_arr_new (((AssignStatement) s).value);
+            if (s is FieldAssignStatement) return expr_has_arr_new (((FieldAssignStatement) s).value);
+            if (s is ReturnStatement) return expr_has_arr_new (((ReturnStatement) s).value);
+            if (s is ExprStatement) return expr_has_arr_new (((ExprStatement) s).expr);
+            if (s is IfStatement) {
+                var ifs = (IfStatement) s;
+                return stmt_has_arr_new (ifs.then_body) || stmt_has_arr_new (ifs.else_body);
+            }
+            if (s is WhileStatement) return stmt_has_arr_new (((WhileStatement) s).body);
+            if (s is ForStatement) {
+                var fs = (ForStatement) s;
+                return stmt_has_arr_new (fs.init) || stmt_has_arr_new (fs.body);
+            }
+            return false;
+        }
+
+        private bool find_unswitch_in_expr (Expr? e, out string uvar, out int uslot,
+                                            out string uimpl, out int uvoff) {
+            uvar = ""; uslot = -1; uimpl = ""; uvoff = -1;
+            if (e == null) return false;
+            if (e is MethodCallExpr) {
+                var mc = (MethodCallExpr) e;
+                if (mc.target is VarRef) {
+                    string tname = ((VarRef) mc.target).name;
+                    int vi = lookup_var (tname);
+                    if (vi >= 0 && var_types[vi] == ValaType.CLASS) {
+                        unowned var cd = program.find_class (var_tnames[vi]);
+                        unowned var m = find_class_method (cd, mc.method_name);
+                        if (cd != null && m != null && !can_devirtualize_method (m, cd)
+                            && m.vtable_slot >= 0
+                            && find_cha_monomorphic_target (cd, m.vtable_slot) == null) {
+                            unowned var cand = find_speculative_target (cd, m.vtable_slot);
+                            if (cand != null) {
+                                uvar = tname;
+                                uslot = m.vtable_slot;
+                                uimpl = cand.vtable_impl_symbols[m.vtable_slot];
+                                uvoff = cand.vtable_rodata_offset;
+                                return true;
+                            }
+                        }
+                    }
+                }
+                for (int i = 0; i < mc.args.length; i++) {
+                    if (find_unswitch_in_expr (mc.args[i], out uvar, out uslot, out uimpl, out uvoff))
+                        return true;
+                }
+                return false;
+            }
+            if (e is UnaryExpr)
+                return find_unswitch_in_expr (((UnaryExpr) e).operand, out uvar, out uslot, out uimpl, out uvoff);
+            if (e is BinaryExpr) {
+                var b = (BinaryExpr) e;
+                return find_unswitch_in_expr (b.left, out uvar, out uslot, out uimpl, out uvoff)
+                    || find_unswitch_in_expr (b.right, out uvar, out uslot, out uimpl, out uvoff);
+            }
+            if (e is CallExpr) {
+                var c = (CallExpr) e;
+                for (int i = 0; i < c.args.length; i++) {
+                    if (find_unswitch_in_expr (c.args[i], out uvar, out uslot, out uimpl, out uvoff))
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        private bool find_unswitch_in_stmt (Statement? s, out string uvar, out int uslot,
+                                            out string uimpl, out int uvoff) {
+            uvar = ""; uslot = -1; uimpl = ""; uvoff = -1;
+            if (s == null) return false;
+            if (s is BlockStatement) {
+                var blk = (BlockStatement) s;
+                for (int i = 0; i < blk.statements.length; i++) {
+                    if (find_unswitch_in_stmt (blk.statements[i], out uvar, out uslot, out uimpl, out uvoff))
+                        return true;
+                }
+                return false;
+            }
+            if (s is VarDeclStatement)
+                return find_unswitch_in_expr (((VarDeclStatement) s).init, out uvar, out uslot, out uimpl, out uvoff);
+            if (s is AssignStatement)
+                return find_unswitch_in_expr (((AssignStatement) s).value, out uvar, out uslot, out uimpl, out uvoff);
+            if (s is FieldAssignStatement)
+                return find_unswitch_in_expr (((FieldAssignStatement) s).value, out uvar, out uslot, out uimpl, out uvoff);
+            if (s is ReturnStatement)
+                return find_unswitch_in_expr (((ReturnStatement) s).value, out uvar, out uslot, out uimpl, out uvoff);
+            if (s is ExprStatement)
+                return find_unswitch_in_expr (((ExprStatement) s).expr, out uvar, out uslot, out uimpl, out uvoff);
+            if (s is IfStatement) {
+                var ifs = (IfStatement) s;
+                return find_unswitch_in_expr (ifs.condition, out uvar, out uslot, out uimpl, out uvoff)
+                    || find_unswitch_in_stmt (ifs.then_body, out uvar, out uslot, out uimpl, out uvoff)
+                    || find_unswitch_in_stmt (ifs.else_body, out uvar, out uslot, out uimpl, out uvoff);
+            }
+            return false;
+        }
+
+        private bool try_lower_unswitched_loop (Statement loop_stmt, Statement? body) {
+            if (in_unswitch || inline_depth > 0 || stmt_has_arr_new (loop_stmt))
+                return false;
+            string uvar = "";
+            int uslot = -1;
+            string uimpl = "";
+            int uvoff = -1;
+            if (!find_unswitch_in_stmt (body, out uvar, out uslot, out uimpl, out uvoff))
+                return false;
+            int vi = lookup_var (uvar);
+            if (vi < 0) return false;
+            int tv = var_vregs[vi];
+            int bb_fast = new_bb ();
+            int bb_slow = new_bb ();
+            int bb_join = new_bb ();
+            emit_ir (new IRInst () {
+                op = IROp.VPTR_CMP_JMP_FALSE, lhs = tv, imm = uvoff,
+                target_bb = bb_slow, bounds_check = (uvar != "this")
+            });
+            blocks[cur_bb].succs.add (bb_fast);
+            blocks[cur_bb].succs.add (bb_slow);
+
+            in_unswitch = true;
+            cur_bb = bb_fast;
+            unswitch_var = uvar;
+            unswitch_slot = uslot;
+            unswitch_impl = uimpl;
+            lower_stmt (loop_stmt);
+            unswitch_var = "";
+            unswitch_slot = -1;
+            unswitch_impl = "";
+            if (!bb_ends_with_term (cur_bb)) {
+                emit_ir (new IRInst () { op = IROp.JMP, target_bb = bb_join });
+                blocks[cur_bb].succs.add (bb_join);
+            }
+
+            cur_bb = bb_slow;
+            lower_stmt (loop_stmt);
+            if (!bb_ends_with_term (cur_bb)) {
+                emit_ir (new IRInst () { op = IROp.JMP, target_bb = bb_join });
+                blocks[cur_bb].succs.add (bb_join);
+            }
+            in_unswitch = false;
+            cur_bb = bb_join;
+            return true;
         }
 
         private static bool is_unsigned_name (string tn) {
@@ -1191,33 +1759,142 @@ namespace Planc {
                 unowned var cd = program.find_class (var_tnames[vi]);
                 unowned var m = find_class_method (cd, mc.method_name);
                 bool devirt = can_devirtualize_method (m, cd);
-                var ins = new IRInst () {
-                    op = devirt ? IROp.CALL : IROp.CALL_VTABLE,
-                    str_val = m.name,
-                    imm = m.vtable_slot,
-                    bounds_check = (tname != "this")
-                };
-                ins.args.add (tv);
-                for (int i = 0; i < mc.args.length; i++)
-                    ins.args.add (lower_expr (mc.args[i]));
                 bool ru32 = (m.return_type == ValaType.INT)
                     && (m.return_type_name == "uint32" || m.return_type_name == "uint");
                 int d = new_vreg (m.return_type == ValaType.ARRAY,
                                   is_unsigned_name (m.return_type_name), ru32);
-                ins.dst = d;
                 if (m.return_type == ValaType.ARRAY)
                     set_elem_kind (d, ElemLayout.kind (m.return_type_name));
+
+                if (devirt && can_inline_callee (m)) {
+                    var avs = new GenericArray<int> ();
+                    avs.add (tv);
+                    for (int i = 0; i < mc.args.length; i++)
+                        avs.add (lower_expr (mc.args[i]));
+                    if (tname != "this")
+                        emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = tv });
+                    inline_depth++;
+                    inline_function_body (m, avs, d);
+                    inline_depth--;
+                    return d;
+                }
+
+                if (unswitch_var != "" && tname == unswitch_var && m.vtable_slot == unswitch_slot) {
+                    unowned var um = program.find (unswitch_impl);
+                    if (um != null && can_inline_callee (um)) {
+                        var avs = new GenericArray<int> ();
+                        avs.add (tv);
+                        for (int i = 0; i < mc.args.length; i++)
+                            avs.add (lower_expr (mc.args[i]));
+                        inline_depth++;
+                        inline_function_body (um, avs, d);
+                        inline_depth--;
+                        return d;
+                    }
+                }
+
+                if (!devirt && cd != null && m.vtable_slot >= 0) {
+                    unowned var cha_m = find_cha_monomorphic_target (cd, m.vtable_slot);
+                    if (cha_m != null) {
+                        var avs = new GenericArray<int> ();
+                        avs.add (tv);
+                        for (int i = 0; i < mc.args.length; i++)
+                            avs.add (lower_expr (mc.args[i]));
+                        if (can_inline_callee (cha_m)) {
+                            if (tname != "this")
+                                emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = tv });
+                            inline_depth++;
+                            inline_function_body (cha_m, avs, d);
+                            inline_depth--;
+                            return d;
+                        }
+                        var c_ins = new IRInst () {
+                            op = IROp.CALL, dst = d, str_val = cha_m.name,
+                            bounds_check = (tname != "this")
+                        };
+                        for (int i = 0; i < avs.length; i++)
+                            c_ins.args.add (avs[i]);
+                        emit_ir (c_ins);
+                        return d;
+                    }
+                }
+
+                if (!devirt && cd != null && m.vtable_slot >= 0) {
+                    unowned var cand_cd = find_speculative_target (cd, m.vtable_slot);
+                    if (cand_cd != null) {
+                        unowned var cand_m = program.find (cand_cd.vtable_impl_symbols[m.vtable_slot]);
+                        if (cand_m != null) {
+                            var avs = new GenericArray<int> ();
+                            avs.add (tv);
+                            for (int i = 0; i < mc.args.length; i++)
+                                avs.add (lower_expr (mc.args[i]));
+                            int bb_fast = new_bb ();
+                            int bb_slow = new_bb ();
+                            int bb_join = new_bb ();
+                            emit_ir (new IRInst () {
+                                op = IROp.VPTR_CMP_JMP_FALSE, lhs = tv,
+                                imm = cand_cd.vtable_rodata_offset,
+                                target_bb = bb_slow, bounds_check = (tname != "this")
+                            });
+                            blocks[cur_bb].succs.add (bb_fast);
+                            blocks[cur_bb].succs.add (bb_slow);
+
+                            cur_bb = bb_fast;
+                            inline_depth++;
+                            inline_function_body (cand_m, avs, d);
+                            inline_depth--;
+                            emit_ir (new IRInst () { op = IROp.JMP, target_bb = bb_join });
+                            blocks[cur_bb].succs.add (bb_join);
+
+                            cur_bb = bb_slow;
+                            var slow_ins = new IRInst () {
+                                op = IROp.CALL_VTABLE, dst = d, str_val = m.name,
+                                imm = m.vtable_slot, bounds_check = false
+                            };
+                            for (int i = 0; i < avs.length; i++)
+                                slow_ins.args.add (avs[i]);
+                            emit_ir (slow_ins);
+                            emit_ir (new IRInst () { op = IROp.JMP, target_bb = bb_join });
+                            blocks[cur_bb].succs.add (bb_join);
+
+                            cur_bb = bb_join;
+                            return d;
+                        }
+                    }
+                }
+
+                var ins = new IRInst () {
+                    op = devirt ? IROp.CALL : IROp.CALL_VTABLE,
+                    dst = d, str_val = m.name,
+                    imm = m.vtable_slot, bounds_check = (tname != "this")
+                };
+                ins.args.add (tv);
+                for (int i = 0; i < mc.args.length; i++)
+                    ins.args.add (lower_expr (mc.args[i]));
                 emit_ir (ins);
                 return d;
             }
             if (e is CallExpr) {
                 var c = (CallExpr) e;
+                unowned var callee_f = program.find (c.callee);
+                if (callee_f != null && can_inline_callee (callee_f)) {
+                    var avs = new GenericArray<int> ();
+                    for (int i = 0; i < c.args.length; i++)
+                        avs.add (lower_expr (c.args[i]));
+                    bool cu32 = (callee_f.return_type == ValaType.INT)
+                        && (callee_f.return_type_name == "uint32" || callee_f.return_type_name == "uint");
+                    int d = new_vreg (callee_f.return_type == ValaType.ARRAY,
+                                      is_unsigned_name (callee_f.return_type_name), cu32);
+                    inline_depth++;
+                    inline_function_body (callee_f, avs, d);
+                    inline_depth--;
+                    return d;
+                }
                 var ins = new IRInst () { op = IROp.CALL, str_val = c.callee };
                 for (int i = 0; i < c.args.length; i++)
                     ins.args.add (lower_expr (c.args[i]));
                 int d = new_vreg ();
                 ins.dst = d;
-                unowned var callee_f = program.find (c.callee);
                 if (callee_f != null && callee_f.return_type == ValaType.ARRAY)
                     set_elem_kind (d, ElemLayout.kind (callee_f.return_type_name));
                 emit_ir (ins);
@@ -2170,6 +2847,15 @@ namespace Planc {
             }
             if (s is ReturnStatement) {
                 var r = (ReturnStatement) s;
+                if (inline_ret_bb >= 0) {
+                    if (r.value != null) {
+                        int rv = lower_expr (r.value);
+                        emit_ir (new IRInst () { op = IROp.MOV, dst = inline_ret_dst, lhs = rv });
+                    }
+                    emit_ir (new IRInst () { op = IROp.JMP, target_bb = inline_ret_bb });
+                    blocks[cur_bb].succs.add (inline_ret_bb);
+                    return;
+                }
                 if (r.value != null && arr_locals.length == 0 && ref_locals.length == 0) {
                     if (r.value is CallExpr) {
                         var c = (CallExpr) r.value;
@@ -2305,6 +2991,8 @@ namespace Planc {
             }
             if (s is WhileStatement) {
                 var ws = (WhileStatement) s;
+                if (try_lower_unswitched_loop (ws, ws.body))
+                    return;
                 int bb_cond = new_bb ();
                 int bb_body = new_bb ();
                 int bb_end = new_bb ();
@@ -2336,6 +3024,8 @@ namespace Planc {
             if (s is ForStatement) {
                 var fs = (ForStatement) s;
                 if (try_lower_simd_for (fs))
+                    return;
+                if (try_lower_unswitched_loop (fs, fs.body))
                     return;
                 int mark = var_names.length;
                 if (fs.init != null)
@@ -2465,6 +3155,281 @@ namespace Planc {
         private int num_spills = 0;
         private bool[] used_callee = new bool[5]; // RBX, R12..R15
         private bool has_calls = false;
+
+        private static IRInst clone_ir_inst (IRInst src) {
+            var c = new IRInst () {
+                op = src.op, dst = src.dst, lhs = src.lhs, rhs = src.rhs,
+                aux1 = src.aux1, aux2 = src.aux2, aux3 = src.aux3, aux4 = src.aux4,
+                imm = src.imm, sop = src.sop, str_val = src.str_val,
+                target_bb = src.target_bb, is_unsigned = src.is_unsigned,
+                is_32bit = src.is_32bit, bounds_check = src.bounds_check
+            };
+            for (int i = 0; i < src.args.length; i++)
+                c.args.add (src.args[i]);
+            return c;
+        }
+
+        private void optimize_loop_fields () {
+            int orig_nbb = blocks.length;
+            for (int hdr = 0; hdr < orig_nbb; hdr++) {
+                // Find single back-edge (tail >= hdr) and single preheader (pre < hdr)
+                int back_tail = -1;
+                int back_cnt = 0;
+                int pre = -1;
+                int pre_cnt = 0;
+                for (int b = 0; b < blocks.length; b++) {
+                    var succs = blocks[b].succs;
+                    for (int si = 0; si < succs.length; si++) {
+                        if (succs[si] == hdr) {
+                            if (b >= hdr) { back_tail = b; back_cnt++; }
+                            else { pre = b; pre_cnt++; }
+                        }
+                    }
+                }
+                if (back_cnt != 1 || pre_cnt != 1 || back_tail < hdr || pre < 0)
+                    continue;
+                if (blocks[pre].succs.length != 1 || blocks[pre].succs[0] != hdr)
+                    continue;
+
+                // Require hdr to be a single-block condition with 2 succs (body + exit)
+                var h_insts = blocks[hdr].insts;
+                var h_succs = blocks[hdr].succs;
+                if (h_insts.length == 0 || h_succs.length != 2)
+                    continue;
+                int cmp_idx = h_insts.length - 1;
+                if (h_insts[cmp_idx].op == IROp.JMP) {
+                    if (cmp_idx < 1) continue;
+                    cmp_idx--;
+                }
+                var cmp_op = h_insts[cmp_idx].op;
+                if (cmp_op != IROp.CMP_JMP_FALSE && cmp_op != IROp.CMP_IMM_JMP_FALSE
+                    && cmp_op != IROp.TEST_JMP_FALSE)
+                    continue;
+                int bb_end = h_insts[cmp_idx].target_bb;
+                int bb_body = (h_succs[0] == bb_end) ? h_succs[1] : h_succs[0];
+                if (bb_end < 0 || bb_body < 0 || bb_end == bb_body)
+                    continue;
+
+                // Collect natural loop blocks via backward BFS from back_tail to hdr
+                var in_loop = new bool[blocks.length];
+                var work = new GenericArray<int> ();
+                in_loop[hdr] = true;
+                if (!in_loop[back_tail]) {
+                    in_loop[back_tail] = true;
+                    work.add (back_tail);
+                }
+                bool irreducible = false;
+                while (work.length > 0 && !irreducible) {
+                    int cur = work[work.length - 1];
+                    work.length = work.length - 1;
+                    if (cur < hdr) { irreducible = true; break; }
+                    for (int b = 0; b < blocks.length; b++) {
+                        var bs = blocks[b].succs;
+                        for (int si = 0; si < bs.length; si++) {
+                            if (bs[si] == cur && !in_loop[b]) {
+                                if (b < hdr) { irreducible = true; break; }
+                                in_loop[b] = true;
+                                work.add (b);
+                            }
+                        }
+                    }
+                }
+                if (irreducible || in_loop[bb_end] || !in_loop[bb_body])
+                    continue;
+
+                // Ensure no FLD_LOAD/FLD_STORE/NULL_CHECK in hdr itself
+                bool hdr_has_fld = false;
+                for (int ii = 0; ii < h_insts.length; ii++) {
+                    var op = h_insts[ii].op;
+                    if (op == IROp.FLD_LOAD || op == IROp.FLD_STORE || op == IROp.NULL_CHECK) {
+                        hdr_has_fld = true; break;
+                    }
+                }
+                if (hdr_has_fld) continue;
+
+                // Check loop safety: no calls/exits, single invariant obj_vreg
+                int obj_vreg = -1;
+                bool safe = true;
+                bool need_null = false;
+                var offs = new GenericArray<int> ();
+                var written = new GenericArray<bool> ();
+                var off_u = new GenericArray<bool> ();
+                var off_u32 = new GenericArray<bool> ();
+                for (int b = hdr; b < orig_nbb && safe; b++) {
+                    if (!in_loop[b]) continue;
+                    var insts = blocks[b].insts;
+                    for (int ii = 0; ii < insts.length; ii++) {
+                        var ins = insts[ii];
+                        if (ins.op == IROp.CALL || ins.op == IROp.CALL_VTABLE
+                            || ins.op == IROp.TAIL_CALL || ins.op == IROp.RET
+                            || ins.op == IROp.RET_VOID || ins.op == IROp.TRE_JUMP
+                            || ins.op == IROp.ARR_NEW || ins.op == IROp.ARR_STACK
+                            || ins.op == IROp.PRINT_STR || ins.op == IROp.PRINT_INT
+                            || ins.op == IROp.BOUNDS_PANIC) {
+                            safe = false; break;
+                        }
+                        if (ins.op == IROp.FLD_LOAD || ins.op == IROp.FLD_STORE
+                            || ins.op == IROp.NULL_CHECK) {
+                            int ov = (ins.op == IROp.FLD_STORE) ? ins.dst : ins.lhs;
+                            if (obj_vreg < 0) obj_vreg = ov;
+                            else if (obj_vreg != ov) { safe = false; break; }
+                            if (ins.op == IROp.NULL_CHECK || ins.bounds_check)
+                                need_null = true;
+                            if (ins.op == IROp.FLD_LOAD || ins.op == IROp.FLD_STORE) {
+                                int fi = -1;
+                                for (int k = 0; k < offs.length; k++) {
+                                    if (offs[k] == ins.imm) { fi = k; break; }
+                                }
+                                if (fi < 0) {
+                                    if (offs.length >= 4) { safe = false; break; }
+                                    offs.add ((int) ins.imm);
+                                    written.add (ins.op == IROp.FLD_STORE);
+                                    bool is_u = (ins.op == IROp.FLD_LOAD) ? ins.is_unsigned : vreg_is_unsigned[ins.lhs];
+                                    bool is_u32 = (ins.op == IROp.FLD_LOAD) ? ins.is_32bit : vreg_is_u32[ins.lhs];
+                                    off_u.add (is_u);
+                                    off_u32.add (is_u32);
+                                } else if (ins.op == IROp.FLD_STORE) {
+                                    written[fi] = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!safe || obj_vreg < 0 || offs.length == 0)
+                    continue;
+                // Ensure obj_vreg is loop-invariant (never defined inside loop)
+                for (int b = hdr; b < orig_nbb && safe; b++) {
+                    if (!in_loop[b]) continue;
+                    var insts = blocks[b].insts;
+                    for (int ii = 0; ii < insts.length; ii++) {
+                        var ins = insts[ii];
+                        if (ins.dst == obj_vreg && ins.op != IROp.ARR_STORE
+                            && ins.op != IROp.FLD_STORE) {
+                            safe = false; break;
+                        }
+                    }
+                }
+                if (!safe) continue;
+
+                // Allocate register vregs for each promoted field
+                var reg_v = new GenericArray<int> ();
+                for (int k = 0; k < offs.length; k++)
+                    reg_v.add (new_vreg (false, off_u[k], off_u32[k]));
+
+                // 1. Rotate entry: pre checks hdr condition -> bb_end (if false) or bb_pre_load (if true)
+                int bb_pre_load = new_bb ();
+                var pre_insts = blocks[pre].insts;
+                if (pre_insts.length > 0 && pre_insts[pre_insts.length - 1].op == IROp.JMP)
+                    pre_insts.length = pre_insts.length - 1;
+                for (int ii = 0; ii <= cmp_idx; ii++)
+                    pre_insts.add (clone_ir_inst (h_insts[ii]));
+                pre_insts.add (new IRInst () { op = IROp.JMP, target_bb = bb_pre_load });
+                blocks[pre].succs.length = 0;
+                blocks[pre].succs.add (bb_end);
+                blocks[pre].succs.add (bb_pre_load);
+
+                // 2. bb_pre_load: null-check once, load fields once, jump to bb_body
+                if (need_null)
+                    blocks[bb_pre_load].insts.add (new IRInst () { op = IROp.NULL_CHECK, lhs = obj_vreg });
+                for (int k = 0; k < offs.length; k++) {
+                    blocks[bb_pre_load].insts.add (new IRInst () {
+                        op = IROp.FLD_LOAD, dst = reg_v[k], lhs = obj_vreg,
+                        imm = offs[k], is_unsigned = off_u[k], is_32bit = off_u32[k],
+                        bounds_check = false
+                    });
+                }
+                blocks[bb_pre_load].insts.add (new IRInst () { op = IROp.JMP, target_bb = bb_body });
+                blocks[bb_pre_load].succs.add (bb_body);
+
+                // 3. Rewrite loop body: remove NULL_CHECK, replace FLD_LOAD/FLD_STORE with register ops
+                for (int b = hdr; b < orig_nbb; b++) {
+                    if (!in_loop[b]) continue;
+                    var old_insts = blocks[b].insts;
+                    var new_insts = new GenericArray<IRInst> ();
+                    for (int ii = 0; ii < old_insts.length; ii++) {
+                        var ins = old_insts[ii];
+                        if (ins.op == IROp.NULL_CHECK)
+                            continue;
+                        if (ins.op == IROp.FLD_LOAD) {
+                            int fi = -1;
+                            for (int k = 0; k < offs.length; k++) {
+                                if (offs[k] == ins.imm) { fi = k; break; }
+                            }
+                            new_insts.add (new IRInst () {
+                                op = IROp.MOV, dst = ins.dst, lhs = reg_v[fi]
+                            });
+                            continue;
+                        }
+                        if (ins.op == IROp.FLD_STORE) {
+                            int fi = -1;
+                            for (int k = 0; k < offs.length; k++) {
+                                if (offs[k] == ins.imm) { fi = k; break; }
+                            }
+                            if (ins.sop == "=") {
+                                new_insts.add (new IRInst () {
+                                    op = IROp.MOV, dst = reg_v[fi], lhs = ins.lhs
+                                });
+                            } else {
+                                string bop = (ins.sop == "+=") ? "+" : "-";
+                                new_insts.add (new IRInst () {
+                                    op = IROp.BIN, dst = reg_v[fi], sop = bop,
+                                    lhs = reg_v[fi], rhs = ins.lhs,
+                                    is_unsigned = off_u[fi], is_32bit = off_u32[fi]
+                                });
+                            }
+                            continue;
+                        }
+                        new_insts.add (ins);
+                    }
+                    blocks[b].insts = new_insts;
+                }
+
+                // 4. Write back modified fields on every exit edge from loop
+                bool any_written = false;
+                for (int k = 0; k < written.length; k++) {
+                    if (written[k]) { any_written = true; break; }
+                }
+                if (any_written) {
+                    var exit_outs = new GenericArray<int> ();
+                    var exit_wbs = new GenericArray<int> ();
+                    for (int b = hdr; b < orig_nbb; b++) {
+                        if (!in_loop[b]) continue;
+                        var bs = blocks[b].succs;
+                        for (int si = 0; si < bs.length; si++) {
+                            int out_bb = bs[si];
+                            if (out_bb < in_loop.length && in_loop[out_bb])
+                                continue;
+                            int wb_bb = -1;
+                            for (int ei = 0; ei < exit_outs.length; ei++) {
+                                if (exit_outs[ei] == out_bb) { wb_bb = exit_wbs[ei]; break; }
+                            }
+                            if (wb_bb < 0) {
+                                wb_bb = new_bb ();
+                                for (int k = 0; k < offs.length; k++) {
+                                    if (!written[k]) continue;
+                                    blocks[wb_bb].insts.add (new IRInst () {
+                                        op = IROp.FLD_STORE, dst = obj_vreg, lhs = reg_v[k],
+                                        imm = offs[k], sop = "=", bounds_check = false
+                                    });
+                                }
+                                blocks[wb_bb].insts.add (new IRInst () {
+                                    op = IROp.JMP, target_bb = out_bb
+                                });
+                                blocks[wb_bb].succs.add (out_bb);
+                                exit_outs.add (out_bb);
+                                exit_wbs.add (wb_bb);
+                            }
+                            bs[si] = wb_bb;
+                            var binsts = blocks[b].insts;
+                            for (int ii = 0; ii < binsts.length; ii++) {
+                                if (binsts[ii].target_bb == out_bb)
+                                    binsts[ii].target_bb = wb_bb;
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         private void promote_stack_arrays (int nparams) {
             int nv = next_vreg;
@@ -3804,6 +4769,27 @@ namespace Planc {
                                 write_vreg_from (ins.dst, Reg.RAX);
                             break;
                         }
+                        case IROp.VPTR_CMP_JMP_FALSE: {
+                            Reg obj = read_vreg (ins.lhs, Reg.R10);
+                            if (ins.bounds_check) {
+                                emit_test_rr (obj, obj);
+                                used_null_panic = true;
+                                emitter.branch (BranchKind.JE, null_panic_label);
+                            }
+                            emit_load_disp (Reg.R11, obj, 8);
+                            emitter.lea_rax_space ((int) ins.imm, PatchSpace.RODATA);
+                            // cmp r11, rax
+                            code.u8 (0x49); code.u8 (0x39); code.u8 (0xC3);
+                            emitter.branch (BranchKind.JNE, (Label) blocks[ins.target_bb].label);
+                            break;
+                        }
+                        case IROp.NULL_CHECK: {
+                            Reg obj = read_vreg (ins.lhs, Reg.R10);
+                            emit_test_rr (obj, obj);
+                            used_null_panic = true;
+                            emitter.branch (BranchKind.JE, null_panic_label);
+                            break;
+                        }
                         case IROp.FLD_LOAD: {
                             Reg obj = read_vreg (ins.lhs, Reg.R10);
                             if (ins.bounds_check) {
@@ -4581,6 +5567,7 @@ namespace Planc {
             if (ra.unsupported_layout)
                 return false;
             ra.promote_stack_arrays (f.params.length);
+            ra.optimize_loop_fields ();
             ra.solve_puzzles (f.params.length);
             ra.emit_machine_code (f, symbols);
             used_write_str = ra.used_write_str;
