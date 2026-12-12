@@ -706,7 +706,8 @@ namespace C2Plan {
                     if (!is_func && fp_va) is_varargs = true;
                 }
                 var fp = new CType (CTypeKind.FUNC_PTR, is_func ? "" : name);
-                fp.fp_ret = ctype;
+                CType ret_type = ctype;
+                fp.fp_ret = ret_type;
                 fp.fp_params = fp_params;
                 if (inner_fp != null && inner_fp.kind == CTypeKind.FUNC_PTR) {
                     fp.name = "";

@@ -92,6 +92,7 @@ namespace Planc {
         public string target_del_type { get; set; default = ""; }
         public bool is_null_cond { get; set; default = false; }
         public int nc_slot { get; set; default = -1; }
+        public bool skip_visibility_check { get; set; default = false; }
     }
 
     public class IndexExpr : Expr {
@@ -253,6 +254,7 @@ namespace Planc {
         public int bi_slot3 { get; set; default = -1; }
         public int bi_slot4 { get; set; default = -1; }
         public int bi_slot5 { get; set; default = -1; }
+        public bool skip_visibility_check { get; set; default = false; }
         public int bi_slot6 { get; set; default = -1; }
         public int bi_slot7 { get; set; default = -1; }
         public int bi_slot8 { get; set; default = -1; }
@@ -649,6 +651,7 @@ namespace Planc {
         public string this_ctor_subname { get; set; default = ""; }
         public GenericArray<Expr> base_args { get; private set; }
         public string owner_class { get; set; default = ""; }
+        public string access_class { get; set; default = ""; }
         public int vtable_slot { get; set; default = -1; }
         public int64 iface_id { get; set; default = -1; }
         public int iface_slot { get; set; default = -1; }

@@ -302,7 +302,8 @@ namespace GLib {
         public uint32 attach_source (Source source) {
             if (source.id == 0)
                 source.id = next_source_id ();
-            source.context = this;
+            var ctx = this;
+            source.context = ctx;
             source.removed = false;
             source.destroyed = false;
             sources.add (source);

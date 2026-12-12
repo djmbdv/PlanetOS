@@ -132,7 +132,8 @@ namespace Gtk {
             var prev = focus_owner
             if (prev != null && prev != this)
                 prev.drop_focus ()
-            focus_owner = this
+            var self_ref = this
+            focus_owner = self_ref
             if (!focused) {
                 focused = true
                 damage_self ()

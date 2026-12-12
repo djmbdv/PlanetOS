@@ -489,7 +489,7 @@ namespace Gtk {
 
     /** A row of buttons, one per page of a Stack. */
     public class StackSwitcher : Box {
-        private Stack? stack = null;
+        internal Stack? stack = null;
 
         public StackSwitcher () : base (Orientation.HORIZONTAL, 4) {
         }

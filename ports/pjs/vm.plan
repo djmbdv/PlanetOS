@@ -532,7 +532,7 @@ namespace PJS {
             return res;
         }
 
-        private static JSValue append_iterable (JSContext ctx, JSObject out_arr, JSValue v) {
+        internal static JSValue append_iterable (JSContext ctx, JSObject out_arr, JSValue v) {
             if (v.is_object ()) {
                 var obj = (!) v.obj_val;
                 if (obj.class_id == JSClassId.ARRAY) {

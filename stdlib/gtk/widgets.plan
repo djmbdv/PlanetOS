@@ -522,7 +522,7 @@ namespace Gtk {
         public int max_length = 0
         public char invisible_char = '*'
         public int cursor_pos = 0
-        private bool cursor_on = true
+        internal bool cursor_on = true
         private uint32 blink_id = 0
         private int scroll_x = 0
         private int sel_start = -1
@@ -1465,7 +1465,7 @@ namespace Gtk {
         public double step = 5.0
         public Orientation orientation = Orientation.HORIZONTAL
         public bool draw_value = false
-        private Adjustment? adj = null
+        internal Adjustment? adj = null
         private bool dragging = false
 
         public signal void value_changed (double val);

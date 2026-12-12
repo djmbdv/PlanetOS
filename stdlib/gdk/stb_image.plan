@@ -5188,7 +5188,7 @@ uint8[] stbi__tga_load (stbi__context? s, int[] x, int[] y, int[] comp, int req_
     }
     if ((tga_comp >= 3) && (!(tga_rgb16[0] != 0))) 
     {
-        unowned uchar[] tga_pixel = _c2v_slice_uchar (tga_data, _off_tga_data)
+        uchar[] tga_pixel = _c2v_slice_uchar (tga_data, _off_tga_data)
         int _off_tga_pixel = 0
         for (i = 0; i < (tga_width * tga_height); ++i) 
         {

@@ -140,7 +140,7 @@ namespace Planc {
         public bool strict_null { get; set; default = false; }
         public bool strict_unused { get; set; default = false; }
         public bool strict_visibility { get; set; default = false; }
-        public bool enforce_visibility { get; set; default = false; }
+        public bool enforce_visibility { get; set; default = true; }
         // Debug allocator: freed blocks are never recycled, so a stale
         // reference is detected instead of aliasing a new allocation.
         public bool debug_memory { get; set; default = false; }
@@ -150,7 +150,7 @@ namespace Planc {
         // boot runtime and the stdlib); the escape hatch exists for bring-up
         // work but stays off by default.
         public bool asm_anywhere { get; set; default = false; }
-        public bool strict_ownership { get; set; default = false; }
+        public bool strict_ownership { get; set; default = true; }
         public bool strict_bounds { get; set; default = false; }
         public bool strict_narrowing { get; set; default = false; }
 
@@ -170,7 +170,7 @@ namespace Planc {
             return false;
         }
 
-        private void check_borrow_escape (Expr? value, int line, int column, string where) throws SemanticError {
+        private void check_borrow_escape (Expr? value, int line, int column, string where, bool target_is_weak = false) throws SemanticError {
             if (!strict_ownership || value == null)
                 return;
             if (value is AddrOfExpr) {
@@ -180,11 +180,24 @@ namespace Planc {
             if (value is VarRef) {
                 var vn = ((VarRef) value).name;
                 int vi = lookup (vn);
+                if (where == "the return value") {
+                    if (current == null || !current.return_unowned)
+                        return;
+                    if (vi >= 0 && local_is_unowned[vi] && local_borrow_src[vi] >= 0) {
+                        throw new SemanticError.TYPE_MISMATCH (
+                            @"borrowed value '$vn' cannot escape through $where; take an owned copy first at $line:$column");
+                    }
+                    if (vi >= 0 && local_is_weak[vi]) {
+                        throw new SemanticError.TYPE_MISMATCH (
+                            @"weak reference '$vn' cannot escape through $where at $line:$column");
+                    }
+                    return;
+                }
                 if (vi >= 0 && local_by_ref[vi]) {
                     throw new SemanticError.TYPE_MISMATCH (
                         @"'ref'/'out' parameter '$vn' cannot escape through $where at $line:$column");
                 }
-                if (vi >= 0 && local_unmanaged[vi] && is_ref_type (local_types[vi])) {
+                if (!target_is_weak && vi >= 0 && local_unmanaged[vi] && is_ref_type (local_types[vi])) {
                     throw new SemanticError.TYPE_MISMATCH (
                         @"borrowed value '$vn' cannot escape through $where; take an owned copy first at $line:$column");
                 }
@@ -535,7 +548,8 @@ namespace Planc {
             // without an immutable Program they corrupt its name indexes.
             if (n_orig >= 8 && max_workers > 1 && alloc_sharded && !program_needs_serial_codegen ()) {
                 int nw = (max_workers < n_orig) ? max_workers : n_orig;
-                mt_cg_master = this;
+                var master_ref = this;
+                mt_cg_master = master_ref;
                 mt_cg_results = new CgFuncResult[n_orig];
                 mt_cg_n = n_orig;
                 mt_cg_next = 0;
@@ -3557,13 +3571,6 @@ namespace Planc {
                     return false;
                 }
             }
-            if (src_expr != null && is_storage_location (src_expr)) {
-                // A field/index/deref whose base is itself a temporary
-                // (`make ().field`) dies with that temporary.
-                local_borrow_src[dst_idx] = BORROW_TEMP;
-                local_borrow_dead[dst_idx] = true;
-                return true;
-            }
             if (src_expr != null && is_borrowing_temporary (src_expr)) {
                 local_borrow_src[dst_idx] = BORROW_TEMP;
                 local_borrow_dead[dst_idx] = true;
@@ -3585,6 +3592,12 @@ namespace Planc {
                 return ((UnaryExpr) e).op == "owned";
             if (e is BinaryExpr)
                 return ((BinaryExpr) e).op == "+";
+            if (e is MemberAccessExpr)
+                return is_borrowing_temporary (((MemberAccessExpr) e).target);
+            if (e is IndexExpr)
+                return is_borrowing_temporary (((IndexExpr) e).target);
+            if (e is DerefExpr)
+                return is_borrowing_temporary (((DerefExpr) e).target);
             if (e is TypeCheckExpr)
                 return is_borrowing_temporary (((TypeCheckExpr) e).operand);
             if (e is TernaryExpr) {
@@ -5762,6 +5775,7 @@ namespace Planc {
                 name = sym,
                 return_type = dd.return_type,
                 return_type_name = dd.return_type_name,
+                access_class = fn.owner_class,
                 line = fn.line,
                 column = fn.column
             };
@@ -7796,6 +7810,7 @@ namespace Planc {
                         return_type = dd.return_type,
                         return_type_name = dd.return_type_name,
                         owner_class = (captures_this && current_class != null) ? current_class.name : "",
+                        access_class = (current_class != null) ? current_class.name : ((current != null) ? current.access_class : ""),
                         from_lambda = lam,
                         line = lam.line,
                         column = lam.column
@@ -7950,12 +7965,11 @@ namespace Planc {
             need_async = true;
             current = f;
             current_file = f.file;
-            int ref_temp_start = 0;
-            var total_slots = prepare_function (f, out ref_temp_start);
-
             current_class = (f.owner_class != "") ? program.find_class (f.owner_class) : null;
             current_struct = (f.owner_class != "") ? program.find_struct (f.owner_class) : null;
             current_enum = (f.owner_class != "") ? program.find_enum (f.owner_class) : null;
+            int ref_temp_start = 0;
+            var total_slots = prepare_function (f, out ref_temp_start);
             if (opt_level >= 2 && !f.is_async && f.from_lambda == null && f.body != null) {
                 for (int i = 0; i < f.body.length; i++)
                     mark_stack_alloc_stmt (f, f.body[i]);
@@ -9183,12 +9197,11 @@ namespace Planc {
             }
             current = f;
             current_file = f.file;
-            int ref_temp_start = 0;
-            var total_slots = prepare_function (f, out ref_temp_start);
-
             current_class = (f.owner_class != "") ? program.find_class (f.owner_class) : null;
             current_struct = (f.owner_class != "") ? program.find_struct (f.owner_class) : null;
             current_enum = (f.owner_class != "") ? program.find_enum (f.owner_class) : null;
+            int ref_temp_start = 0;
+            var total_slots = prepare_function (f, out ref_temp_start);
             if (opt_level >= 2 && !f.is_async && f.from_lambda == null && f.body != null) {
                 for (int i = 0; i < f.body.length; i++)
                     mark_stack_alloc_stmt (f, f.body[i]);
@@ -10549,10 +10562,12 @@ namespace Planc {
             if (vis == Visibility.PUBLIC || vis == Visibility.INTERNAL || owner == "")
                 return;
             bool allowed = false;
-            if (current_class != null) {
-                if (current_class.name == owner)
+            string cur_cname = (current_class != null) ? current_class.name
+                : ((current != null) ? current.access_class : "");
+            if (cur_cname != "") {
+                if (cur_cname == owner)
                     allowed = true;
-                else if (vis == Visibility.PROTECTED && is_subclass_of (current_class.name, owner))
+                else if (vis == Visibility.PROTECTED && is_subclass_of (cur_cname, owner))
                     allowed = true;
             }
             if (allowed)
@@ -11479,14 +11494,15 @@ namespace Planc {
                     if (p.is_ref && is_nullable_type (pt, pt_name) != is_nullable_type (at, at_name))
                         throw new SemanticError.TYPE_MISMATCH (
                             @"ref argument $(i + 1) of '$(desc)' nullability mismatch: expected $(type_label (pt, pt_name)), got $(type_label (at, at_name)) at $(args[i].line):$(args[i].column)");
-                    if (strict_ownership && is_ref_type (pt)) {
+                    if (strict_ownership && is_ref_type (pt) && !p.is_unowned) {
                         int slot = -1;
                         if (args[i] is VarRef)
                             slot = lookup (((VarRef) args[i]).name);
                         else
                             slot = borrow_root_local (args[i]);
-                        if (slot >= 0 && (local_is_unowned[slot] || local_unmanaged[slot]
-                                          || local_by_ref[slot] || local_is_weak[slot])) {
+                        if (slot >= 0 && (local_is_unowned[slot]
+                                          || (local_unmanaged[slot] && !local_by_ref[slot])
+                                          || local_is_weak[slot])) {
                             throw new SemanticError.TYPE_MISMATCH (
                                 @"argument $(i + 1) of '$(desc)' passes the borrowed value '$(locals[slot])' to '$(p.is_out ? "out" : "ref")': the callee would write an owned reference into a slot this scope does not own at $(args[i].line):$(args[i].column)");
                         }
@@ -12713,7 +12729,8 @@ namespace Planc {
                     return ValaType.VOID;
                 }
                 if (m.owner_class != "")
-                    check_member_visibility (m.visibility, m.owner_class, mc.method_name, mc.line, mc.column);
+                    if (!mc.skip_visibility_check)
+                        check_member_visibility (m.visibility, m.owner_class, mc.method_name, mc.line, mc.column);
                 if (m.is_async) {
                     tname = make_async_task_type_name (m.return_type, m.return_type_name);
                     return ValaType.CLASS;
@@ -12816,7 +12833,8 @@ namespace Planc {
                     unowned var cd = program.find_class (cname);
                     unowned ClassField? cf = null;
                     if (cd != null && class_field_offset_slots (cd, m.member, out cf) >= 0 && cf != null) {
-                        check_member_visibility (cf.visibility, cd.name, m.member, m.line, m.column);
+                        if (!m.skip_visibility_check)
+                            check_member_visibility (cf.visibility, cd.name, m.member, m.line, m.column);
                         tname = maybe_narrow_member (m, cf.type_name);
                         return cf.field_type;
                     }
@@ -14074,7 +14092,8 @@ namespace Planc {
                     if (slot_off < 0 || cf == null)
                         throw new SemanticError.UNKNOWN_MEMBER (
                             @"class '$(cname)' has no field '$(ma.member)' at $(ma.line):$(ma.column)");
-                    check_member_visibility (cf.visibility, cd.name, ma.member, ma.line, ma.column);
+                    if (!ma.skip_visibility_check)
+                        check_member_visibility (cf.visibility, cd.name, ma.member, ma.line, ma.column);
                     gen_expr (ma.target);
                     emit_null_check_if_nullable_at (peek_t, peek_name, ma.line, ma.column);
                     emitter.add_rax_imm (class_field_base (cd) + 8 * slot_off);
@@ -15207,11 +15226,11 @@ namespace Planc {
                 var fa = (FieldAssignStatement) s;
                 check_target_not_const (fa.target, fa.line, fa.column);
                 reject_if_view_escape (fa.value, fa.line, fa.column);
-                check_borrow_escape (fa.value, fa.line, fa.column, @"field '$(fa.field_name)'");
                 if (fa.target is VarRef) {
                     var tvn = ((VarRef) fa.target).name;
                     int sg = static_field_global_of_type (tvn, fa.field_name);
                     if (sg >= 0) {
+                        check_borrow_escape (fa.value, fa.line, fa.column, @"field '$(fa.field_name)'");
                         var sgt = global_types[sg];
                         var sgtn = global_type_names[sg];
                         if (fa.op == "=")
@@ -15238,6 +15257,14 @@ namespace Planc {
                 }
                 string peek_name = "";
                 var peek_t = expr_type_full (fa.target, out peek_name);
+                bool fa_target_weak = false;
+                if (peek_t == ValaType.CLASS) {
+                    unowned var pk_cd = program.find_class (strip_null (peek_name));
+                    unowned ClassField? pk_cf = null;
+                    if (pk_cd != null && class_field_offset_slots (pk_cd, fa.field_name, out pk_cf) >= 0 && pk_cf != null)
+                        fa_target_weak = pk_cf.is_weak;
+                }
+                check_borrow_escape (fa.value, fa.line, fa.column, @"field '$(fa.field_name)'", fa_target_weak);
                 ValaType ft;
                 string ft_name;
                 string owner_label;

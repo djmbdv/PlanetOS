@@ -467,9 +467,9 @@ namespace Gtk {
     }
 
     public class ListView : Widget {
-        private GenericArray<string> labels
+        internal GenericArray<string> labels
         private GenericArray<string> icon_names
-        private Gio.ListStore<string>? bound_model = null
+        internal Gio.ListStore<string>? bound_model = null
         public int row_height = 28
         public bool single_click_activate = false
         private int selected_index = -1

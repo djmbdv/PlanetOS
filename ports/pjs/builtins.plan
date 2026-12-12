@@ -14,7 +14,7 @@ namespace PJS {
             target.set_own_property (ctx.atoms.intern (name), JSValue.from_object (f), JSPropFlags.WRITABLE | JSPropFlags.CONFIGURABLE);
         }
 
-        private static JSValue arg_at (JSValue[] args, int idx) {
+        internal static JSValue arg_at (JSValue[] args, int idx) {
             return (idx >= 0 && idx < args.length) ? args[idx] : JSValue.undefined ();
         }
 

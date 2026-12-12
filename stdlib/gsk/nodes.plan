@@ -562,7 +562,7 @@ namespace Gsk {
         }
 
         public override void draw_cairo (Context cr) {
-            unowned var ch = tree.first_child ()
+            var ch = tree.first_child ()
             while (ch != null) {
                 if (ch.data != null)
                     ch.data.draw_cairo (cr)

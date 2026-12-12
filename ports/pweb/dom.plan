@@ -162,7 +162,7 @@ namespace PWeb {
         }
 
         [NoAlloc]
-        private static bool str_eq_slice (string a, string b, int b_start, int b_len) {
+        internal static bool str_eq_slice (string a, string b, int b_start, int b_len) {
             if (a.length != b_len) return false;
             for (int i = 0; i < b_len; i++) {
                 if (a[i] != b[b_start + i]) return false;
@@ -171,7 +171,7 @@ namespace PWeb {
         }
 
         [NoAlloc]
-        private static bool str_eq_ci_slice (string lower_a, string b, int b_start, int b_len) {
+        internal static bool str_eq_ci_slice (string lower_a, string b, int b_start, int b_len) {
             if (lower_a.length != b_len) return false;
             for (int i = 0; i < b_len; i++) {
                 uint8 c = b[b_start + i];
@@ -182,7 +182,7 @@ namespace PWeb {
         }
 
         [NoAlloc]
-        private bool has_class_slice (string cls_src, int cls_start, int cls_len) {
+        internal bool has_class_slice (string cls_src, int cls_start, int cls_len) {
             if (cls_len <= 0) return false;
             string? ca = get_attr_exact ("class");
             if (ca == null) return false;

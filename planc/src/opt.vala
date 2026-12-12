@@ -137,6 +137,7 @@ namespace Planc {
                         return new MemberAccessExpr () {
                             target = new VarRef () { name = this_var, line = e.line, column = e.column },
                             member = vr.name,
+                            skip_visibility_check = true,
                             line = e.line,
                             column = e.column
                         };
@@ -156,6 +157,8 @@ namespace Planc {
             }
             if (e is MemberAccessExpr) {
                 var ma = (MemberAccessExpr) e;
+                if (cd != null && ma.target is VarRef && ((VarRef) ma.target).name == "this")
+                    ma.skip_visibility_check = true;
                 ma.target = subst_inline_expr (prog, ma.target, pnames, pargs, cd, this_var);
                 return ma;
             }
@@ -594,6 +597,7 @@ namespace Planc {
                         return new MemberAccessExpr () {
                             target = new VarRef () { name = obj_var, line = e.line, column = e.column },
                             member = vr.name,
+                            skip_visibility_check = true,
                             line = e.line,
                             column = e.column
                         };
@@ -613,6 +617,8 @@ namespace Planc {
             }
             if (e is MemberAccessExpr) {
                 var ma = (MemberAccessExpr) e;
+                if (cd != null && ma.target is VarRef && ((VarRef) ma.target).name == "this")
+                    ma.skip_visibility_check = true;
                 ma.target = subst_multi_expr (prog, ma.target, old_n, new_n, cd, obj_var);
                 return ma;
             }
@@ -637,8 +643,11 @@ namespace Planc {
             }
             if (e is MethodCallExpr) {
                 var mc = (MethodCallExpr) e;
-                if (mc.target != null)
+                if (mc.target != null) {
+                    if (cd != null && mc.target is VarRef && ((VarRef) mc.target).name == "this")
+                        mc.skip_visibility_check = true;
                     mc.target = subst_multi_expr (prog, mc.target, old_n, new_n, cd, obj_var);
+                }
                 for (int i = 0; i < mc.args.length; i++)
                     mc.args[i] = subst_multi_expr (prog, mc.args[i], old_n, new_n, cd, obj_var);
                 return mc;

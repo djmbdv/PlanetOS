@@ -22,7 +22,7 @@ namespace Planc {
         }
     }
 
-    private const string USAGE = "usage: planc <source.plan|source.vala>... -o <output> [-D NAME] [--target=planetos|windows|spirv] [--freestanding] [--boot=multiboot1|limine] [--nostdlib] [--image-base=ADDR] [--format=elf|plan|dlib] [--import-lib=NAME] [--import-dlib=PATH] [--library-dir=DIR] [--dump-text] [--no-bounds-check] [--no-null-check] [--check-leaks] [--debug-memory] [--trace-alloc[=N]] [--strict-ownership] [--strict-bounds] [--strict-visibility] [--enforce-visibility] [--allow-asm-anywhere] [--error-limit N] [--no-error-recovery] [--threads N]";
+    private const string USAGE = "usage: planc <source.plan|source.vala>... -o <output> [-D NAME] [--target=planetos|windows|spirv] [--freestanding] [--boot=multiboot1|limine] [--nostdlib] [--image-base=ADDR] [--format=elf|plan|dlib] [--import-lib=NAME] [--import-dlib=PATH] [--library-dir=DIR] [--dump-text] [--no-bounds-check] [--no-null-check] [--check-leaks] [--debug-memory] [--trace-alloc[=N]] [--strict-ownership] [--no-strict-ownership] [--strict-bounds] [--strict-visibility] [--no-enforce-visibility] [--allow-asm-anywhere] [--error-limit N] [--no-error-recovery] [--threads N]";
 
     private static int parse_uint (string s) {
         int v = 0;
@@ -78,10 +78,10 @@ namespace Planc {
         var strict_null = false;
         var strict_unused = false;
         var strict_visibility = false;
-        var enforce_visibility = false;
+        var enforce_visibility = true;
         var debug_memory = false;
         var asm_anywhere = false;
-        var strict_ownership = false;
+        var strict_ownership = true;
         var strict_bounds = false;
         var strict_narrowing = false;
         var warn_unused = true;
@@ -147,12 +147,16 @@ namespace Planc {
                 strict_visibility = true;
             } else if (a == "--enforce-visibility") {
                 enforce_visibility = true;
+            } else if (a == "--no-enforce-visibility") {
+                enforce_visibility = false;
             } else if (a == "--debug-memory") {
                 debug_memory = true;
             } else if (a == "--allow-asm-anywhere") {
                 asm_anywhere = true;
             } else if (a == "--strict-ownership") {
                 strict_ownership = true;
+            } else if (a == "--no-strict-ownership") {
+                strict_ownership = false;
             } else if (a == "--strict-bounds") {
                 strict_bounds = true;
             } else if (a == "--strict-narrowing") {

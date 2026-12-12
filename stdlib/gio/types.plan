@@ -180,7 +180,8 @@ namespace Gio {
         public Source create_source (SourceFunc func) {
             var h = new CancelSourceData ();
             h.func = func;
-            h.owner = this;
+            var self_ref = this;
+            h.owner = self_ref;
             var src = new Source (0, Source.KIND_TIMEOUT, 10, 0, () => {
                 if (!h.owner.is_cancelled ())
                     return true;
