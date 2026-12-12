@@ -22,7 +22,7 @@ namespace Planc {
         }
     }
 
-    private const string USAGE = "usage: planc <source.plan|source.vala>... -o <output> [-D NAME] [--target=planetos|windows|spirv] [--freestanding] [--boot=multiboot1|limine] [--nostdlib] [--image-base=ADDR] [--format=elf|plan|dlib] [--import-lib=NAME] [--import-dlib=PATH] [--library-dir=DIR] [--dump-text] [--no-bounds-check] [--no-null-check] [--check-leaks] [--debug-memory] [--trace-alloc[=N]] [--strict-ownership] [--strict-visibility] [--enforce-visibility] [--allow-asm-anywhere] [--error-limit N] [--no-error-recovery] [--threads N]";
+    private const string USAGE = "usage: planc <source.plan|source.vala>... -o <output> [-D NAME] [--target=planetos|windows|spirv] [--freestanding] [--boot=multiboot1|limine] [--nostdlib] [--image-base=ADDR] [--format=elf|plan|dlib] [--import-lib=NAME] [--import-dlib=PATH] [--library-dir=DIR] [--dump-text] [--no-bounds-check] [--no-null-check] [--check-leaks] [--debug-memory] [--trace-alloc[=N]] [--strict-ownership] [--strict-bounds] [--strict-visibility] [--enforce-visibility] [--allow-asm-anywhere] [--error-limit N] [--no-error-recovery] [--threads N]";
 
     private static int parse_uint (string s) {
         int v = 0;
@@ -82,6 +82,7 @@ namespace Planc {
         var debug_memory = false;
         var asm_anywhere = false;
         var strict_ownership = false;
+        var strict_bounds = false;
         var strict_narrowing = false;
         var warn_unused = true;
         var allow_asm = true;
@@ -152,6 +153,8 @@ namespace Planc {
                 asm_anywhere = true;
             } else if (a == "--strict-ownership") {
                 strict_ownership = true;
+            } else if (a == "--strict-bounds") {
+                strict_bounds = true;
             } else if (a == "--strict-narrowing") {
                 strict_narrowing = true;
             } else if (a == "--no-warn-unused") {
@@ -566,6 +569,7 @@ namespace Planc {
         codegen.debug_memory = debug_memory;
         codegen.asm_anywhere = asm_anywhere;
         codegen.strict_ownership = strict_ownership;
+        codegen.strict_bounds = strict_bounds;
         codegen.strict_narrowing = strict_narrowing;
         codegen.warn_unused = warn_unused;
         codegen.check_overflow = check_overflow;

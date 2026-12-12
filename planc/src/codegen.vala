@@ -21,6 +21,17 @@ namespace Planc {
         BAD_MAIN
     }
 
+    internal class SBBound : Object {
+        public string name = "";
+        public bool is_arr = false;
+        public bool has_min = false;
+        public bool has_max = false;
+        public int64 min_v = 0;
+        public int64 max_v = 0;
+        public string lt_arr = "";
+        public string le_arr = "";
+    }
+
     // One piece of a parsed `printf` format string: either literal text or one
     // conversion with its flags, width, precision and argument index.
     public sealed class PrintfPart : Object {
@@ -140,6 +151,7 @@ namespace Planc {
         // work but stays off by default.
         public bool asm_anywhere { get; set; default = false; }
         public bool strict_ownership { get; set; default = false; }
+        public bool strict_bounds { get; set; default = false; }
         public bool strict_narrowing { get; set; default = false; }
 
         private static bool asm_file_allowed (string file) {
@@ -638,6 +650,7 @@ namespace Planc {
             debug_memory = m.debug_memory;
             asm_anywhere = m.asm_anywhere;
             strict_ownership = m.strict_ownership;
+            strict_bounds = m.strict_bounds;
             warn_unused = m.warn_unused;
             allow_asm = m.allow_asm;
             opt_level = m.opt_level;
@@ -8610,6 +8623,522 @@ namespace Planc {
             emitter.add_rax_imm (16);
         }
 
+        private GenericArray<SBBound> sb_vars = new GenericArray<SBBound> ();
+        private int sb_try_depth = 0;
+        private int sb_cond_depth = 0;
+        private string sb_file = "";
+        private bool sb_in_bang = false;
+
+        private int sb_lookup (string name) {
+            for (int i = sb_vars.length - 1; i >= 0; i--) {
+                if (sb_vars[i].name == name)
+                    return i;
+            }
+            return -1;
+        }
+
+        private static bool sb_eval_const (Expr? e, out int64 val) {
+            val = 0;
+            if (e == null) return false;
+            if (e is IntLiteral) { val = ((IntLiteral) e).value; return true; }
+            if (e is UnaryExpr) {
+                var u = (UnaryExpr) e;
+                int64 v = 0;
+                if (u.op == "-" && sb_eval_const (u.operand, out v)) { val = -v; return true; }
+            }
+            if (e is BinaryExpr) {
+                var b = (BinaryExpr) e;
+                int64 l = 0; int64 r = 0;
+                if (sb_eval_const (b.left, out l) && sb_eval_const (b.right, out r)) {
+                    if (b.op == "+") { val = l + r; return true; }
+                    if (b.op == "-") { val = l - r; return true; }
+                    if (b.op == "*") { val = l * r; return true; }
+                }
+            }
+            if (e is TypeCheckExpr) {
+                var tc = (TypeCheckExpr) e;
+                if (tc.op == "cast" && tc.target_type == ValaType.INT)
+                    return sb_eval_const (tc.operand, out val);
+            }
+            return false;
+        }
+
+        private void sb_eval_range (Expr? e, out bool has_min, out int64 min_v,
+                                    out bool has_max, out int64 max_v,
+                                    out string lt_arr, out string le_arr) {
+            has_min = false; min_v = 0;
+            has_max = false; max_v = 0;
+            lt_arr = ""; le_arr = "";
+            if (e == null) return;
+            int64 cv = 0;
+            if (sb_eval_const (e, out cv)) {
+                has_min = true; min_v = cv;
+                has_max = true; max_v = cv;
+                return;
+            }
+            if (e is VarRef) {
+                int vi = sb_lookup (((VarRef) e).name);
+                if (vi >= 0) {
+                    var b = sb_vars[vi];
+                    has_min = b.has_min; min_v = b.min_v;
+                    has_max = b.has_max; max_v = b.max_v;
+                    lt_arr = b.lt_arr; le_arr = b.le_arr;
+                }
+                return;
+            }
+            if (e is TypeCheckExpr) {
+                var tc = (TypeCheckExpr) e;
+                if (tc.op == "cast" && tc.target_type == ValaType.INT)
+                    sb_eval_range (tc.operand, out has_min, out min_v, out has_max, out max_v, out lt_arr, out le_arr);
+                return;
+            }
+            if (e is BinaryExpr) {
+                var be = (BinaryExpr) e;
+                bool lmin = false; int64 lv0 = 0; bool lmax = false; int64 lv1 = 0;
+                string llt = ""; string lle = "";
+                bool rmin = false; int64 rv0 = 0; bool rmax = false; int64 rv1 = 0;
+                string rlt = ""; string rle = "";
+                sb_eval_range (be.left, out lmin, out lv0, out lmax, out lv1, out llt, out lle);
+                sb_eval_range (be.right, out rmin, out rv0, out rmax, out rv1, out rlt, out rle);
+                if (be.op == "+") {
+                    if (lmin && rmin) { has_min = true; min_v = lv0 + rv0; }
+                    if (lmax && rmax) { has_max = true; max_v = lv1 + rv1; }
+                } else if (be.op == "-") {
+                    if (lmin && rmax) { has_min = true; min_v = lv0 - rv1; }
+                    if (lmax && rmin) { has_max = true; max_v = lv1 - rv0; }
+                }
+            }
+        }
+
+        private void sb_invalidate (string name) {
+            int vi = sb_lookup (name);
+            if (vi >= 0) {
+                var b = sb_vars[vi];
+                b.has_min = false;
+                b.has_max = false;
+                b.lt_arr = "";
+                b.le_arr = "";
+            }
+        }
+
+        private void sb_apply_cond (Expr? cond, bool negate) {
+            if (cond == null) return;
+            if (cond is UnaryExpr && ((UnaryExpr) cond).op == "!") {
+                sb_apply_cond (((UnaryExpr) cond).operand, !negate);
+                return;
+            }
+            if (cond is BinaryExpr) {
+                var b = (BinaryExpr) cond;
+                if (!negate && b.op == "&&") {
+                    sb_apply_cond (b.left, false);
+                    sb_apply_cond (b.right, false);
+                    return;
+                }
+                if (negate && b.op == "||") {
+                    sb_apply_cond (b.left, true);
+                    sb_apply_cond (b.right, true);
+                    return;
+                }
+                string op = b.op;
+                if (negate) {
+                    if (op == "<") op = ">=";
+                    else if (op == "<=") op = ">";
+                    else if (op == ">") op = "<=";
+                    else if (op == ">=") op = "<";
+                    else if (op == "==") op = "!=";
+                    else if (op == "!=") op = "==";
+                    else return;
+                }
+                // Match `arr.length OP K`
+                if (b.left is MemberAccessExpr) {
+                    var ma = (MemberAccessExpr) b.left;
+                    int64 kv = 0;
+                    if (ma.member == "length" && ma.target is VarRef && sb_eval_const (b.right, out kv)) {
+                        int ai = sb_lookup (((VarRef) ma.target).name);
+                        if (ai >= 0 && sb_vars[ai].is_arr) {
+                            var ab = sb_vars[ai];
+                            if (op == ">=" && (!ab.has_min || kv > ab.min_v)) { ab.has_min = true; ab.min_v = kv; }
+                            else if (op == ">" && (!ab.has_min || kv + 1 > ab.min_v)) { ab.has_min = true; ab.min_v = kv + 1; }
+                            else if (op == "==") { ab.has_min = true; ab.min_v = kv; ab.has_max = true; ab.max_v = kv; }
+                        }
+                    }
+                }
+                // Match `idx OP bound` or `bound OP idx`
+                Expr? idx_e = null;
+                Expr? bnd_e = null;
+                string iop = op;
+                if (b.left is VarRef) {
+                    idx_e = b.left; bnd_e = b.right;
+                } else if (b.right is VarRef) {
+                    idx_e = b.right; bnd_e = b.left;
+                    if (op == "<") iop = ">";
+                    else if (op == "<=") iop = ">=";
+                    else if (op == ">") iop = "<";
+                    else if (op == ">=") iop = "<=";
+                } else {
+                    idx_e = b.left; bnd_e = b.right;
+                }
+                if (idx_e is VarRef && bnd_e != null) {
+                    int vi = sb_lookup (((VarRef) idx_e).name);
+                    if (vi >= 0 && !sb_vars[vi].is_arr) {
+                        var vb = sb_vars[vi];
+                        int64 kv = 0;
+                        if (sb_eval_const (bnd_e, out kv)) {
+                            if (iop == ">=" && (!vb.has_min || kv > vb.min_v)) { vb.has_min = true; vb.min_v = kv; }
+                            else if (iop == ">" && (!vb.has_min || kv + 1 > vb.min_v)) { vb.has_min = true; vb.min_v = kv + 1; }
+                            else if (iop == "<" && (!vb.has_max || kv - 1 < vb.max_v)) { vb.has_max = true; vb.max_v = kv - 1; }
+                            else if (iop == "<=" && (!vb.has_max || kv < vb.max_v)) { vb.has_max = true; vb.max_v = kv; }
+                            else if (iop == "==") { vb.has_min = true; vb.min_v = kv; vb.has_max = true; vb.max_v = kv; }
+                        } else if (bnd_e is MemberAccessExpr) {
+                            var ma = (MemberAccessExpr) bnd_e;
+                            if (ma.member == "length" && ma.target is VarRef) {
+                                string aname = ((VarRef) ma.target).name;
+                                int ai = sb_lookup (aname);
+                                if (ai >= 0 && sb_vars[ai].is_arr) {
+                                    if (iop == "<") vb.lt_arr = aname;
+                                    else if (iop == "<=") vb.le_arr = aname;
+                                }
+                            }
+                        }
+                    }
+                } else if (idx_e != null && bnd_e is MemberAccessExpr) {
+                    int64 kv = 0;
+                    var ma = (MemberAccessExpr) bnd_e;
+                    if (ma.member == "length" && ma.target is VarRef && sb_eval_const (idx_e, out kv)) {
+                        int ai = sb_lookup (((VarRef) ma.target).name);
+                        if (ai >= 0 && sb_vars[ai].is_arr) {
+                            var ab = sb_vars[ai];
+                            if (iop == "<" && (!ab.has_min || kv + 1 > ab.min_v)) { ab.has_min = true; ab.min_v = kv + 1; }
+                            else if (iop == "<=" && (!ab.has_min || kv > ab.min_v)) { ab.has_min = true; ab.min_v = kv; }
+                        }
+                    }
+                }
+            }
+        }
+
+        private void sb_check_index (Expr target, Expr index, int line, int col) throws SemanticError {
+            sb_check_expr (target);
+            sb_check_expr (index);
+            if (!(target is VarRef)) return;
+            string arr_name = ((VarRef) target).name;
+            int ai = sb_lookup (arr_name);
+            if (ai < 0 || !sb_vars[ai].is_arr) return;
+            var ab = sb_vars[ai];
+
+            bool imin_ok = false; int64 imin = 0;
+            bool imax_ok = false; int64 imax = 0;
+            string lt_arr = ""; string le_arr = "";
+            sb_eval_range (index, out imin_ok, out imin, out imax_ok, out imax, out lt_arr, out le_arr);
+
+            if (imax_ok && imax < 0) {
+                throw new SemanticError.TYPE_MISMATCH (
+                    @"static bounds error: negative array index on '$(arr_name)' at $(sb_file):$(line):$(col)");
+            }
+            if (sb_cond_depth == 0 && imin_ok && ab.has_max && imin >= ab.max_v) {
+                throw new SemanticError.TYPE_MISMATCH (
+                    @"static bounds error: index $(imin) >= array '$(arr_name)' length $(ab.max_v) at $(sb_file):$(line):$(col)");
+            }
+            if (sb_cond_depth == 0 && ab.has_max && le_arr == arr_name) {
+                throw new SemanticError.TYPE_MISMATCH (
+                    @"static bounds error: loop index on '$(arr_name)' can reach length $(ab.max_v) (off-by-one) at $(sb_file):$(line):$(col)");
+            }
+            if (sb_cond_depth == 0 && imax_ok && ab.has_max && imax >= ab.max_v && imin_ok && imin == imax) {
+                throw new SemanticError.TYPE_MISMATCH (
+                    @"static bounds error: index $(imax) >= array '$(arr_name)' length $(ab.max_v) at $(sb_file):$(line):$(col)");
+            }
+
+            bool proven_safe = (imin_ok && imin >= 0)
+                && (lt_arr == arr_name || (imax_ok && ab.has_min && imax < ab.min_v));
+            if (!proven_safe && strict_bounds && !sb_in_bang && sb_try_depth == 0) {
+                throw new SemanticError.TYPE_MISMATCH (
+                    @"unproven array bounds access on '$(arr_name)' under --strict-bounds at $(sb_file):$(line):$(col); guard with 'if', add 'requires', or use '!' / 'try'");
+            }
+        }
+
+        private void sb_check_expr (Expr? e) throws SemanticError {
+            if (e == null) return;
+            if (e is IndexExpr) {
+                var ix = (IndexExpr) e;
+                sb_check_index (ix.target, ix.index, ix.line, ix.column);
+                return;
+            }
+            if (e is UnaryExpr) {
+                var u = (UnaryExpr) e;
+                sb_check_expr (u.operand);
+                return;
+            }
+            if (e is BinaryExpr) {
+                var b = (BinaryExpr) e;
+                sb_check_expr (b.left);
+                if (b.op == "&&" || b.op == "||") {
+                    var saved_vars = sb_vars;
+                    sb_vars = sb_clone_vars (saved_vars);
+                    sb_apply_cond (b.left, b.op == "||");
+                    sb_check_expr (b.right);
+                    sb_vars = saved_vars;
+                } else {
+                    sb_check_expr (b.right);
+                }
+                return;
+            }
+            if (e is TernaryExpr) {
+                var te = (TernaryExpr) e;
+                sb_check_expr (te.condition);
+                sb_cond_depth++;
+                var saved_vars = sb_vars;
+                sb_vars = sb_clone_vars (saved_vars);
+                sb_apply_cond (te.condition, false);
+                sb_check_expr (te.then_expr);
+                sb_vars = sb_clone_vars (saved_vars);
+                sb_apply_cond (te.condition, true);
+                sb_check_expr (te.else_expr);
+                sb_vars = saved_vars;
+                sb_cond_depth--;
+                return;
+            }
+            if (e is TypeCheckExpr) { sb_check_expr (((TypeCheckExpr) e).operand); return; }
+            if (e is MemberAccessExpr) { sb_check_expr (((MemberAccessExpr) e).target); return; }
+            if (e is ArrayNewExpr) { sb_check_expr (((ArrayNewExpr) e).length_expr); return; }
+            if (e is IncDecExpr) {
+                var id = (IncDecExpr) e;
+                sb_check_expr (id.target);
+                if (id.target is VarRef) sb_invalidate (((VarRef) id.target).name);
+                return;
+            }
+            if (e is CallExpr) {
+                var c = (CallExpr) e;
+                for (int i = 0; i < c.args.length; i++) sb_check_expr (c.args[i]);
+                return;
+            }
+            if (e is MethodCallExpr) {
+                var mc = (MethodCallExpr) e;
+                sb_check_expr (mc.target);
+                for (int i = 0; i < mc.args.length; i++) sb_check_expr (mc.args[i]);
+                return;
+            }
+            if (e is ClassNewExpr) {
+                var cn = (ClassNewExpr) e;
+                for (int i = 0; i < cn.args.length; i++) sb_check_expr (cn.args[i]);
+                return;
+            }
+            if (e is ArrayLiteralExpr) {
+                var al = (ArrayLiteralExpr) e;
+                for (int i = 0; i < al.elements.length; i++) sb_check_expr (al.elements[i]);
+                return;
+            }
+            if (e is TemplateExpr) {
+                var tp = (TemplateExpr) e;
+                for (int i = 0; i < tp.parts.length; i++) sb_check_expr (tp.parts[i]);
+                return;
+            }
+        }
+
+        private bool sb_step_only_inc (Statement? s, string vname) {
+            if (s is ExprStatement && ((ExprStatement) s).expr is IncDecExpr) {
+                var id = (IncDecExpr) ((ExprStatement) s).expr;
+                return id.op == "++" && id.target is VarRef && ((VarRef) id.target).name == vname;
+            }
+            if (s is AssignStatement) {
+                var a = (AssignStatement) s;
+                if (a.name == vname && a.value is BinaryExpr) {
+                    var b = (BinaryExpr) a.value;
+                    int64 kv = 0;
+                    return b.op == "+" && b.left is VarRef && ((VarRef) b.left).name == vname
+                        && sb_eval_const (b.right, out kv) && kv > 0;
+                }
+            }
+            return false;
+        }
+
+        private GenericArray<SBBound> sb_clone_vars (GenericArray<SBBound> src) {
+            var dst = new GenericArray<SBBound> ();
+            for (int i = 0; i < src.length; i++) {
+                var orig = src[i];
+                dst.add (new SBBound () {
+                    name = orig.name, is_arr = orig.is_arr,
+                    has_min = orig.has_min, has_max = orig.has_max,
+                    min_v = orig.min_v, max_v = orig.max_v,
+                    lt_arr = orig.lt_arr, le_arr = orig.le_arr
+                });
+            }
+            return dst;
+        }
+
+        private void sb_check_stmt (Statement? s) throws SemanticError {
+            if (s == null) return;
+            if (s is BlockStatement) {
+                var blk = (BlockStatement) s;
+                int mark = sb_vars.length;
+                for (int i = 0; i < blk.statements.length; i++)
+                    sb_check_stmt (blk.statements[i]);
+                sb_vars.length = mark;
+                return;
+            }
+            if (s is VarDeclStatement) {
+                var d = (VarDeclStatement) s;
+                sb_check_expr (d.init);
+                var b = new SBBound () { name = d.name };
+                b.is_arr = (d.decl_type == ValaType.ARRAY)
+                    || (d.init is ArrayNewExpr)
+                    || (d.init is ArrayLiteralExpr);
+                if (b.is_arr) {
+                    if (d.init is ArrayNewExpr) {
+                        int64 kv = 0;
+                        if (sb_eval_const (((ArrayNewExpr) d.init).length_expr, out kv) && kv >= 0) {
+                            b.has_min = true; b.min_v = kv;
+                            b.has_max = true; b.max_v = kv;
+                        }
+                    } else if (d.init is ArrayLiteralExpr) {
+                        int64 kv = ((ArrayLiteralExpr) d.init).elements.length;
+                        b.has_min = true; b.min_v = kv;
+                        b.has_max = true; b.max_v = kv;
+                    }
+                } else if (d.decl_type == ValaType.INT || d.infer_type) {
+                    string lta = ""; string lea = "";
+                    sb_eval_range (d.init, out b.has_min, out b.min_v, out b.has_max, out b.max_v, out lta, out lea);
+                    b.lt_arr = lta; b.le_arr = lea;
+                }
+                sb_vars.add (b);
+                return;
+            }
+            if (s is AssignStatement) {
+                var a = (AssignStatement) s;
+                sb_check_expr (a.value);
+                sb_invalidate (a.name);
+                return;
+            }
+            if (s is FieldAssignStatement) {
+                var fa = (FieldAssignStatement) s;
+                sb_check_expr (fa.target);
+                sb_check_expr (fa.value);
+                return;
+            }
+            if (s is IndexAssignStatement) {
+                var ia = (IndexAssignStatement) s;
+                sb_check_expr (ia.value);
+                sb_check_index (ia.target, ia.index, ia.line, ia.column);
+                return;
+            }
+            if (s is ReturnStatement) { sb_check_expr (((ReturnStatement) s).value); return; }
+            if (s is ExprStatement) { sb_check_expr (((ExprStatement) s).expr); return; }
+            if (s is PrintStatement) { sb_check_expr (((PrintStatement) s).value); return; }
+            if (s is ThrowStatement) { sb_check_expr (((ThrowStatement) s).message); return; }
+            if (s is IfStatement) {
+                var ifs = (IfStatement) s;
+                sb_check_expr (ifs.condition);
+                sb_cond_depth++;
+                var saved_vars = sb_vars;
+                sb_vars = sb_clone_vars (saved_vars);
+                sb_apply_cond (ifs.condition, false);
+                sb_check_stmt (ifs.then_body);
+                if (ifs.else_body != null) {
+                    sb_vars = sb_clone_vars (saved_vars);
+                    sb_apply_cond (ifs.condition, true);
+                    sb_check_stmt (ifs.else_body);
+                }
+                sb_vars = saved_vars;
+                sb_cond_depth--;
+                if (ifs.else_body == null && stmt_always_exits (ifs.then_body))
+                    sb_apply_cond (ifs.condition, true);
+                return;
+            }
+            if (s is WhileStatement) {
+                var ws = (WhileStatement) s;
+                var wmod = new GenericArray<string> ();
+                if (Effects.collect_stmt (ws.body, wmod, true)) {
+                    for (int mi = 0; mi < wmod.length; mi++)
+                        sb_invalidate (wmod[mi]);
+                } else {
+                    for (int vi = 0; vi < sb_vars.length; vi++)
+                        sb_invalidate (sb_vars[vi].name);
+                }
+                sb_check_expr (ws.condition);
+                sb_cond_depth++;
+                sb_check_stmt (ws.body);
+                sb_cond_depth--;
+                return;
+            }
+            if (s is ForStatement) {
+                var fs = (ForStatement) s;
+                int mark = sb_vars.length;
+                sb_check_stmt (fs.init);
+                var fmod = new GenericArray<string> ();
+                bool fmod_ok = Effects.collect_stmt (fs.body, fmod, true)
+                    && Effects.collect_stmt (fs.step, fmod, true);
+                string init_v = "";
+                bool keep_init_nonneg = false;
+                if (fs.init is VarDeclStatement && fs.condition != null
+                    && sb_step_only_inc (fs.step, ((VarDeclStatement) fs.init).name)) {
+                    init_v = ((VarDeclStatement) fs.init).name;
+                    int ivi = sb_lookup (init_v);
+                    if (ivi >= 0 && sb_vars[ivi].has_min && sb_vars[ivi].min_v >= 0) {
+                        keep_init_nonneg = true;
+                        sb_vars[ivi].has_max = false;
+                        sb_vars[ivi].lt_arr = "";
+                        sb_vars[ivi].le_arr = "";
+                    }
+                }
+                if (fmod_ok) {
+                    for (int mi = 0; mi < fmod.length; mi++) {
+                        if (fmod[mi] != init_v)
+                            sb_invalidate (fmod[mi]);
+                    }
+                } else {
+                    for (int vi = 0; vi < sb_vars.length; vi++) {
+                        if (sb_vars[vi].name != init_v)
+                            sb_invalidate (sb_vars[vi].name);
+                    }
+                }
+                sb_check_expr (fs.condition);
+                bool uncond_loop = false;
+                if (keep_init_nonneg) {
+                    sb_apply_cond (fs.condition, false);
+                    uncond_loop = true;
+                }
+                if (!uncond_loop) sb_cond_depth++;
+                sb_check_stmt (fs.body);
+                if (!uncond_loop) sb_cond_depth--;
+                sb_vars.length = mark;
+                return;
+            }
+            if (s is TryStatement) {
+                var tr = (TryStatement) s;
+                sb_try_depth++;
+                for (int i = 0; i < tr.try_body.length; i++)
+                    sb_check_stmt (tr.try_body[i]);
+                sb_try_depth--;
+                for (int ci = 0; ci < tr.catches.length; ci++) {
+                    var cc = tr.catches[ci];
+                    for (int bi = 0; bi < cc.body.length; bi++)
+                        sb_check_stmt (cc.body[bi]);
+                }
+                for (int fi = 0; fi < tr.finally_body.length; fi++)
+                    sb_check_stmt (tr.finally_body[fi]);
+                return;
+            }
+        }
+
+        private void check_static_bounds_func (Function f) throws SemanticError {
+            if (!bounds_check || f.is_asm_body || f.is_async || f.body == null)
+                return;
+            sb_vars = new GenericArray<SBBound> ();
+            sb_try_depth = 0;
+            sb_cond_depth = 0;
+            sb_file = f.file;
+            sb_in_bang = f.is_bang_err;
+            for (int i = 0; i < f.params.length; i++) {
+                var p = f.params[i];
+                sb_vars.add (new SBBound () {
+                    name = p.name,
+                    is_arr = (p.param_type == ValaType.ARRAY)
+                });
+            }
+            for (int i = 0; i < f.requires_exprs.length; i++)
+                sb_apply_cond (f.requires_exprs[i], false);
+            for (int i = 0; i < f.body.length; i++)
+                sb_check_stmt (f.body[i]);
+        }
+
         private void generate_function_impl (Function f) throws SemanticError {
             if (imported_syms != null && imported_syms.lookup (f.name) >= 0)
                 return;
@@ -8633,6 +9162,7 @@ namespace Planc {
                 return;
             }
             check_unreachable_stmts (f.file, f.body);
+            check_static_bounds_func (f);
             if (opt_level >= 2) {
                 bool p_ws = false;
                 bool p_wi = false;
@@ -13055,6 +13585,15 @@ namespace Planc {
         }
 
         private void emit_bounds_branch_at (BranchKind ok_kind, int line, int column) {
+            if (current != null && current.is_bang_err && err_prop_slot >= 0) {
+                var l_ok = emitter.new_label ();
+                emitter.branch (ok_kind, l_ok);
+                emitter.mov_rax_imm (1);
+                emitter.store_local (err_prop_slot);
+                emit_error_jump ();
+                emitter.bind (l_ok);
+                return;
+            }
             if (line > 0) {
                 var l_ok = emitter.new_label ();
                 var msg = @"planc: panic: index out of bounds at $(current_file):$line:$column\n";
