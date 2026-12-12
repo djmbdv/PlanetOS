@@ -1464,6 +1464,21 @@ namespace Planc {
             }
             if (e is UnaryExpr) {
                 var u = (UnaryExpr) e;
+                if (u.op == "!" && u.operand is BinaryExpr) {
+                    var b = (BinaryExpr) u.operand;
+                    string inv_op = "";
+                    if (b.op == "==") inv_op = "!=";
+                    else if (b.op == "!=") inv_op = "==";
+                    else if (b.op == "<") inv_op = ">=";
+                    else if (b.op == "<=") inv_op = ">";
+                    else if (b.op == ">") inv_op = "<=";
+                    else if (b.op == ">=") inv_op = "<";
+                    if (inv_op != "") {
+                        return lower_expr (new BinaryExpr () {
+                            op = inv_op, left = b.left, right = b.right
+                        });
+                    }
+                }
                 int s = lower_expr (u.operand);
                 int d = new_vreg ();
                 emit_ir (new IRInst () { op = IROp.UNARY, dst = d, sop = u.op, lhs = s });
@@ -1484,13 +1499,14 @@ namespace Planc {
                     return d;
                 }
                 if (tc.target_type_name == "uint32" || tc.target_type_name == "uint") {
+                    if (vreg_is_u32[s])
+                        return s;
                     if (tc.operand is VarRef) {
                         int vi = lookup_var (((VarRef) tc.operand).name);
                         if (vi >= 0 && (var_tnames[vi] == "uint32" || var_tnames[vi] == "uint"))
                             return s;
                     }
-                    int d = new_vreg ();
-                    vreg_is_unsigned[d] = true;
+                    int d = new_vreg (false, true, true);
                     emit_ir (new IRInst () { op = IROp.UNARY, dst = d, sop = "zext32", lhs = s });
                     return d;
                 }
@@ -1689,12 +1705,15 @@ namespace Planc {
                 int64 imm = 0;
                 if (b.op != "/" && b.op != "%" && eval_const_int (b.right, out imm)) {
                     bool shift_ok = (b.op != "<<" && b.op != ">>") || (imm >= 0 && imm < 64);
-                    if (shift_ok && imm >= int32.MIN && imm <= int32.MAX) {
-                        bool u32_op = vreg_is_u32[lv]
-                            && (b.op == "+" || b.op == "-" || b.op == "*"
-                                || b.op == "&" || b.op == "|" || b.op == "^"
-                                || b.op == "<<" || b.op == ">>")
-                            && (!(b.op == "<<" || b.op == ">>") || imm < 32);
+                    bool u32_op = vreg_is_u32[lv]
+                        && (b.op == "+" || b.op == "-" || b.op == "*"
+                            || b.op == "&" || b.op == "|" || b.op == "^"
+                            || b.op == "<<" || b.op == ">>")
+                        && (!(b.op == "<<" || b.op == ">>") || (imm >= 0 && imm < 32));
+                    bool imm_ok = u32_op
+                        ? (imm >= 0 && imm <= (int64) uint32.MAX)
+                        : (imm >= int32.MIN && imm <= int32.MAX);
+                    if (shift_ok && imm_ok) {
                         int d = new_vreg (false, vreg_is_unsigned[lv], u32_op);
                         emit_ir (new IRInst () {
                             op = IROp.BIN_IMM, dst = d, sop = b.op, lhs = lv, imm = imm,
@@ -2993,17 +3012,38 @@ namespace Planc {
                 var ws = (WhileStatement) s;
                 if (try_lower_unswitched_loop (ws, ws.body))
                     return;
-                int bb_cond = new_bb ();
+                if (ws.condition is BoolLiteral && ((BoolLiteral) ws.condition).value) {
+                    int bb_body = new_bb ();
+                    int bb_end = new_bb ();
+                    if (cur_bb + 1 != bb_body)
+                        emit_ir (new IRInst () { op = IROp.JMP, target_bb = bb_body });
+                    blocks[cur_bb].succs.add (bb_body);
+
+                    int old_w = loop_weight;
+                    if (loop_weight < 1000) loop_weight *= 10;
+
+                    break_bbs.add (bb_end);
+                    continue_bbs.add (bb_body);
+                    cur_bb = bb_body;
+                    lower_stmt (ws.body);
+                    if (!bb_ends_with_term (cur_bb)) {
+                        emit_ir (new IRInst () { op = IROp.JMP, target_bb = bb_body });
+                        blocks[cur_bb].succs.add (bb_body);
+                    }
+                    break_bbs.length = break_bbs.length - 1;
+                    continue_bbs.length = continue_bbs.length - 1;
+                    loop_weight = old_w;
+                    cur_bb = bb_end;
+                    return;
+                }
                 int bb_body = new_bb ();
+                int bb_cond = new_bb ();
                 int bb_end = new_bb ();
                 emit_ir (new IRInst () { op = IROp.JMP, target_bb = bb_cond });
                 blocks[cur_bb].succs.add (bb_cond);
 
                 int old_w = loop_weight;
                 if (loop_weight < 1000) loop_weight *= 10;
-
-                cur_bb = bb_cond;
-                lower_cond_jump_false (ws.condition, bb_end, bb_body);
 
                 break_bbs.add (bb_end);
                 continue_bbs.add (bb_cond);
@@ -3012,9 +3052,13 @@ namespace Planc {
                 lower_stmt (ws.body);
                 if (pushed_w) bce_pop_bnd ();
                 if (!bb_ends_with_term (cur_bb)) {
-                    emit_ir (new IRInst () { op = IROp.JMP, target_bb = bb_cond });
+                    if (cur_bb + 1 != bb_cond)
+                        emit_ir (new IRInst () { op = IROp.JMP, target_bb = bb_cond });
                     blocks[cur_bb].succs.add (bb_cond);
                 }
+                cur_bb = bb_cond;
+                lower_cond_jump_true (ws.condition, bb_body, bb_end);
+
                 break_bbs.length = break_bbs.length - 1;
                 continue_bbs.length = continue_bbs.length - 1;
                 loop_weight = old_w;
