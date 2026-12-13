@@ -279,8 +279,9 @@ The `Planet.Pruebas` package is not a luxury: without it, verification inside th
 
 | Package / file | Content |
 |---|---|
-| `Planet.Sys` ([stdlib/planet_sys.vala](../../stdlib/planet_sys.vala)) | the only userland `int 0x80` trampoline plus typed wrappers for files, directories, processes, memory and console, validated before the call |
-| `GLib` ([stdlib/glib/](../../stdlib/glib/core.vala)) | `StringBuilder`, `FileUtils`, `Str`, `Environment`, `Math` (`stdlib/glib/math.vala`), `Process`/`SpawnError`/`SpawnFlags` (`stdlib/glib/process.vala`), `KeyFile` (`stdlib/glib/keyfile.vala`), `MainContext`/`MainLoop` (`stdlib/glib/mainloop.vala`), and memoized ReDoS-safe `Regex`/`MatchInfo` (`stdlib/glib/regex.vala`) |
+| `Planet.Sys` ([stdlib/planet_sys.plan](../../stdlib/planet_sys.plan)) | the only userland `int 0x80` trampoline plus typed wrappers for files, directories, processes, pipes (`SYS_PIPE`), tree kill (`kill_tree`), memory and console, validated before the call |
+| `GLib` ([stdlib/glib/](../../stdlib/glib/core.plan)) | `StringBuilder`, `FileUtils`, `Str`, `Environment`, `Math` (`stdlib/glib/math.plan`), `Process`/`SpawnError`/`SpawnFlags` (`stdlib/glib/process.plan`), `KeyFile` (`stdlib/glib/keyfile.vala`), `MainContext`/`MainLoop` (`stdlib/glib/mainloop.vala`), and memoized ReDoS-safe `Regex`/`MatchInfo` (`stdlib/glib/regex.vala`) |
+| `Planet.Term` ([stdlib/ecma48.plan](../../stdlib/ecma48.plan)) | ECMA-48 (5th ed.) state-machine parser (`Ecma48Parser`), 24-bit TrueColor (`38;2`/`48;2` and `38:2`/`48:2`) + 256-color SGR parsing, and `VteBuffer`/`VteLine` cell color tracking |
 | `Gee` ([stdlib/gee/](../../stdlib/gee/base.vala)) | `gee-0.8` generic delegates (`CompareDataFunc`, `HashDataFunc`, `EqualDataFunc`, `Predicate`, `ForallFunc`, `MapFunc`) and interfaces (`Iterator`, `Iterable`, `Collection`, `List`, `Set`, `Queue`, `Deque`), `ArrayList` (Introsort), `LinkedList`, `HashSet`/`HashMap` (Robin Hood hashing + backward-shift deletion), `ArrayQueue`, and `PriorityQueue` |
 | `Gio` ([stdlib/gio/](../../stdlib/gio/file.vala)) | `File` (with bitmask flags, `make_backup`, safe `load_contents`), `FileInfo`, `FileEnumerator`, `InputStream`/`OutputStream` (`write_string`, `Memory*`, `Buffered*`, `Data*`), `Cancellable`, `ListStore` (`splice`), `SimpleAction`, `AppInfo`, `Application` |
 | `Cairo` ([stdlib/cairo/](../../stdlib/cairo/context.vala)) | surfaces, context, AVX2 32-bit fill/blit, scanline + FMA3 polygon rasterizer |
@@ -291,7 +292,7 @@ The `Planet.Pruebas` package is not a luxury: without it, verification inside th
 | `Spv` ([stdlib/spirv_compat.vala](../../stdlib/spirv_compat.vala)) | SPIR-V 1.0 module loader and pure-Vala SSA evaluator: fragment color, `GLSL.std.450` scalar math, push-constant params (`set_params`) and local-coordinate origin (`set_origin`), plus word/insn counts |
 | `Pango` + `PangoCairo` ([stdlib/pango_compat.vala](../../stdlib/pango_compat.vala)) | font descriptions, layout metrics, word wrap, ellipsize, alignment and text drawing |
 | `GModule` ([stdlib/gmodule_compat.vala](../../stdlib/gmodule_compat.vala)) | `Module` with `NOT_SUPPORTED` for `open()` (no dynamic linker) and a static module/symbol registry |
-| `pluto` / `saturn` ([user/pluto.vala](../../user/pluto.vala), [user/saturn.vala](../../user/saturn.vala)) | native nano-style terminal editor (`pluto.elf`) and Geany-inspired GTK IDE (`saturn.elf`) |
+| `pluto` / `saturn` ([user/pluto.plan](../../user/pluto.plan), [user/saturn.vala](../../user/saturn.vala)) | native nano-style terminal editor (`pluto.elf`, Plan + ECMA-48 TrueColor) and Geany-inspired GTK IDE (`saturn.elf`) |
 
 The compatibility layers sit **above** `Planet.Sys`: they never issue a syscall
 themselves, and `Planet.Sys` depends on nothing but the compiler. Keeping the

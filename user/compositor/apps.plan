@@ -15,6 +15,7 @@
 
 using GLib;
 using Planet;
+using Planet.Term;
 using Pango;
 using PangoCairo;
 using Spv;
@@ -249,9 +250,10 @@ namespace Wm {
         public int scroll_off = 0;
         public int child_tid = -1;
         public int child_out_fd = -1;
+        private int child_pipe_rfd = -1;
         public string out_file = "";
         public int out_read_pos = 0;
-        private string partial_line = "";
+        private StringBuilder partial_sb = new StringBuilder ("");
         private int vte_seq = 0;
 
         public VteTerminal () {
@@ -329,26 +331,31 @@ namespace Wm {
             return (cwd == "/") ? ("/" + p) : (cwd + "/" + p);
         }
 
+        private VteBuffer vte = new VteBuffer ();
+
+        private uint8[] read_buf = new uint8[1024];
+
         private void feed_output_bytes (uint8[] buf, int count) {
-            for (int i = 0; i < count; i++) {
-                uint8 c = buf[i];
-                if (c == '\n') {
-                    push_line (partial_line);
-                    partial_line = "";
-                } else if (c == '\r') {
-                    partial_line = "";
-                } else if (c >= 32 && c < 127) {
-                    string ascii = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
-                    partial_line = partial_line + ascii.substring ((int) c - 32, 1);
-                    if (partial_line.length >= 64) {
-                        push_line (partial_line);
-                        partial_line = "";
-                    }
-                }
-            }
+            vte.feed_bytes (buf, count);
+        }
+
+        private void sync_lines () {
+            while (lines.length > 0)
+                lines.remove_index (0);
+            for (int i = 0; i < vte.lines.length; i++)
+                lines.add (vte.lines[i]);
         }
 
         private void drain_out_file () {
+            if (child_pipe_rfd >= 0) {
+                loop {
+                    int nr = Sys.read (child_pipe_rfd, read_buf, 1024);
+                    if (nr <= 0)
+                        break;
+                    feed_output_bytes (read_buf, nr);
+                }
+                return;
+            }
             if (out_file.length == 0)
                 return;
             int fd = Sys.open (out_file);
@@ -358,12 +365,11 @@ namespace Wm {
             int sz = Sys.file_size (fd);
             if (sz > out_read_pos) {
                 Sys.seek (fd, out_read_pos);
-                var buf = new uint8[1024];
                 while (out_read_pos < sz) {
-                    int nr = Sys.read (fd, buf, 1024);
+                    int nr = Sys.read (fd, read_buf, 1024);
                     if (nr <= 0)
                         break;
-                    feed_output_bytes (buf, nr);
+                    feed_output_bytes (read_buf, nr);
                     out_read_pos = out_read_pos + nr;
                 }
             }
@@ -371,8 +377,12 @@ namespace Wm {
 
         public void cancel_proc () {
             if (child_tid > 0) {
-                Sys.kill (child_tid);
+                Sys.kill_tree (child_tid, 15);
                 child_tid = -1;
+            }
+            if (child_pipe_rfd >= 0) {
+                Sys.close (child_pipe_rfd);
+                child_pipe_rfd = -1;
             }
             if (child_out_fd >= 0) {
                 Sys.close (child_out_fd);
@@ -389,21 +399,29 @@ namespace Wm {
             if (child_tid <= 0)
                 return false;
             int prev_len = lines.length;
-            int prev_part = partial_line.length;
+            int prev_part = (int) partial_sb.len;
             drain_out_file ();
             int rc = Sys.wait_nb (child_tid);
             if (rc != -2) {
-                if (child_out_fd >= 0) {
+                if (child_pipe_rfd >= 0) {
+                Sys.close (child_pipe_rfd);
+                child_pipe_rfd = -1;
+            }
+            if (child_out_fd >= 0) {
                     Sys.close (child_out_fd);
                     child_out_fd = -1;
                 }
                 drain_out_file ();
-                if (partial_line.length > 0) {
-                    push_line (partial_line);
-                    partial_line = "";
+                if (partial_sb.len > 0) {
+                    push_line (partial_sb.str);
+                    partial_sb.truncate (0);
                 }
                 push_line (@"[exit=$rc]");
                 child_tid = -1;
+                if (child_pipe_rfd >= 0) {
+                    Sys.close (child_pipe_rfd);
+                    child_pipe_rfd = -1;
+                }
                 if (out_file.length > 0) {
                     Sys.unlink (out_file);
                     out_file = "";
@@ -411,20 +429,32 @@ namespace Wm {
                 out_read_pos = 0;
                 return true;
             }
-            return (lines.length != prev_len || partial_line.length != prev_part);
+            bool was_dirty = vte.dirty;
+            if (was_dirty) {
+                vte.dirty = false;
+                sync_lines ();
+            }
+            return (was_dirty || lines.length != prev_len || (int) partial_sb.len != prev_part);
         }
 
         private void spawn_shell_cmd (string cmd) {
             vte_seq = vte_seq + 1;
-            Sys.mkdir ("/tmp");
-            out_file = @"/tmp/_vte_$(vte_seq).txt";
             out_read_pos = 0;
-            partial_line = "";
-            int out_fd = Sys.create (out_file);
-            if (out_fd < 0) {
-                push_line ("vte: cannot allocate output buffer");
+            partial_sb.truncate (0);
+            int rfd = -1;
+            int out_fd = -1;
+            if (Sys.pipe (out rfd, out out_fd) == 0) {
                 out_file = "";
-                return;
+                child_pipe_rfd = rfd;
+            } else {
+                Sys.mkdir ("/tmp");
+                out_file = @"/tmp/_vte_$(vte_seq).txt";
+                out_fd = Sys.create (out_file);
+                if (out_fd < 0) {
+                    push_line ("vte: cannot allocate output buffer");
+                    out_file = "";
+                    return;
+                }
             }
             Sys.setenv ("PLANET_CWD", cwd);
             Sys.set_stdio (-1, out_fd);
@@ -654,10 +684,34 @@ namespace Wm {
             if (end < 0) end = 0;
             int start = (end > hist_rows) ? (end - hist_rows) : 0;
             int y = cy + 8;
-            // Lunar White (#F0F4F8)
-            cr.set_source_rgb (0.920, 0.920, 0.925);
             for (int i = start; i < end; i++) {
-                TextHelper.draw_mono (cr, lines[i], cx + 10, y, 14.0);
+                string line = lines[i];
+                if (i < vte.vlines.length && vte.vlines[i].fgs.length == line.length && line.length > 0) {
+                    VteLine vl = vte.vlines[i];
+                    uint32[] fgs = vl.fgs;
+                    uint32[] bgs = vl.bgs;
+                    int run_start = 0;
+                    while (run_start < line.length) {
+                        uint32 fg = fgs[run_start];
+                        uint32 bg = bgs[run_start];
+                        int run_end = run_start + 1;
+                        while (run_end < line.length && fgs[run_end] == fg && bgs[run_end] == bg)
+                            run_end++;
+                        double rx = (double) (cx + 10) + (double) run_start * 8.4;
+                        if ((bg & 0x01000000u) != 0) {
+                            cr.set_source_rgb ((double) ((bg >> 16) & 0xFF) / 255.0, (double) ((bg >> 8) & 0xFF) / 255.0, (double) (bg & 0xFF) / 255.0);
+                            cr.rectangle (rx, (double) (y - 1), (double) (run_end - run_start) * 8.4, (double) row_h);
+                            cr.fill ();
+                        }
+                        cr.set_source_rgb ((double) ((fg >> 16) & 0xFF) / 255.0, (double) ((fg >> 8) & 0xFF) / 255.0, (double) (fg & 0xFF) / 255.0);
+                        string seg = (run_start == 0 && run_end == line.length) ? line : line.substring (run_start, run_end - run_start);
+                        TextHelper.draw_mono (cr, seg, (int) rx, y, 14.0);
+                        run_start = run_end;
+                    }
+                } else {
+                    cr.set_source_rgb (0.920, 0.920, 0.925);
+                    TextHelper.draw_mono (cr, line, cx + 10, y, 14.0);
+                }
                 y += row_h;
             }
             cr.set_source_rgb (ar, ag, ab);

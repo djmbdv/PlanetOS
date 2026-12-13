@@ -1,0 +1,52 @@
+// Rotating RGB barycentric triangle demo using ECMA-48 TrueColor (38;2;R;G;Bm).
+using GLib;
+using Planet;
+
+void main () {
+    int scale = 2;
+    int width = 20 * scale;
+    int height = 10 * scale;
+
+    double angle = 0.0;
+    double step = 2.0 * Math.PI / 3.0;
+    var sb = new StringBuilder ();
+
+    print ("\x1b[2J\x1b[H");
+    loop {
+        double x1 = Math.cos (angle + step * 0.0) * width * 0.5 + width * 0.5;
+        double y1 = Math.sin (angle + step * 0.0) * height * 0.5 + height * 0.5;
+        double x2 = Math.cos (angle + step * 1.0) * width * 0.5 + width * 0.5;
+        double y2 = Math.sin (angle + step * 1.0) * height * 0.5 + height * 0.5;
+        double x3 = Math.cos (angle + step * 2.0) * width * 0.5 + width * 0.5;
+        double y3 = Math.sin (angle + step * 2.0) * height * 0.5 + height * 0.5;
+
+        double detA = (x1 - x3) * (y2 - y3) - (x2 - x3) * (y1 - y3);
+        if (detA == 0.0) detA = 0.0001;
+
+        sb.truncate (0);
+        sb.append ("\x1b[H");
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                double dx = (double) x - x3;
+                double dy = (double) y - y3;
+                double u1 = (y2 - y3) * dx / detA - (x2 - x3) * dy / detA;
+                double u2 = (x1 - x3) * dy / detA - (y1 - y3) * dx / detA;
+                double u3 = 1.0 - u1 - u2;
+                if (u1 < 0.0 || u1 > 1.0 || u2 < 0.0 || u2 > 1.0 || u3 < 0.0 || u3 > 1.0) {
+                    sb.append_c (' ');
+                    continue;
+                }
+                int r = (int) (u1 * 255.0);
+                int g = (int) (u2 * 255.0);
+                int b = (int) (u3 * 255.0);
+                sb.append (@"\x1b[38;2;$r;$g;$(b)m#");
+            }
+            sb.append_c ('\n');
+        }
+        sb.append ("\x1b[0m");
+        print (sb.str);
+
+        angle += 0.01;
+        Sys.sleep_ms (16);
+    }
+}

@@ -101,9 +101,9 @@ wait_wave() {
     wave_pids=()
 }
 
-GLIB_SRCS=("$ROOT/stdlib/glib/core.vala" "$ROOT/stdlib/glib/filestream.plan" "$ROOT/stdlib/glib/utils.vala" "$ROOT/stdlib/glib/test_option.vala" "$ROOT/stdlib/glib/math.vala" "$ROOT/stdlib/glib/process.vala" "$ROOT/stdlib/glib/keyfile.vala" "$ROOT/stdlib/glib/mainloop.vala" "$ROOT/stdlib/glib/regex.vala" "$ROOT/stdlib/glib/variant.vala" "$ROOT/stdlib/glib/time.plan" "$ROOT/stdlib/glib/thread.vala" "$ROOT/stdlib/glib/uuid.plan" "$ROOT/stdlib/glib/bit.plan" "$ROOT/stdlib/glib/memory.plan" "$ROOT/stdlib/glib/slice.plan" "$ROOT/stdlib/glib/atomic.vala" "$ROOT/stdlib/glib/bytes.plan" "$ROOT/stdlib/glib/codec.vala" "$ROOT/stdlib/glib/hashtable.vala" "$ROOT/stdlib/glib/queue.plan" "$ROOT/stdlib/glib/uri.plan" "$ROOT/stdlib/glib/bookmark.vala" "$ROOT/stdlib/glib/arena.plan" "$ROOT/stdlib/glib/simd.plan" "$ROOT/stdlib/glib/str_rt.plan" "$ROOT/stdlib/glib/float_rt.plan" "$ROOT/stdlib/glib/bigint.plan")
-GEE_SRCS=("$ROOT/stdlib/gee/base.plan" "$ROOT/stdlib/gee/lists.plan" "$ROOT/stdlib/gee/maps.vala" "$ROOT/stdlib/gee/queues.plan" "$ROOT/stdlib/gee/trees.plan")
-GIO_SRCS=("$ROOT/stdlib/gio/types.plan" "$ROOT/stdlib/gio/streams.plan" "$ROOT/stdlib/gio/converter.plan" "$ROOT/stdlib/gio/file.plan" "$ROOT/stdlib/gio/models.plan" "$ROOT/stdlib/gio/planet.plan" "$ROOT/stdlib/gio/stack.plan" "$ROOT/stdlib/gio/net.plan" "$ROOT/stdlib/gio/tls.plan" "$ROOT/stdlib/gio/dns.plan" "$ROOT/stdlib/gio/subprocess.vala")
+GLIB_SRCS=("$ROOT/stdlib/glib/core.plan" "$ROOT/stdlib/glib/filestream.plan" "$ROOT/stdlib/glib/utils.vala" "$ROOT/stdlib/glib/test_option.vala" "$ROOT/stdlib/glib/math.plan" "$ROOT/stdlib/glib/process.plan" "$ROOT/stdlib/glib/keyfile.vala" "$ROOT/stdlib/glib/mainloop.vala" "$ROOT/stdlib/glib/regex.vala" "$ROOT/stdlib/glib/variant.vala" "$ROOT/stdlib/glib/time.plan" "$ROOT/stdlib/glib/thread.vala" "$ROOT/stdlib/glib/uuid.plan" "$ROOT/stdlib/glib/bit.plan" "$ROOT/stdlib/glib/memory.plan" "$ROOT/stdlib/glib/slice.plan" "$ROOT/stdlib/glib/atomic.plan" "$ROOT/stdlib/glib/bytes.plan" "$ROOT/stdlib/glib/codec.vala" "$ROOT/stdlib/glib/hashtable.plan" "$ROOT/stdlib/glib/queue.plan" "$ROOT/stdlib/glib/uri.plan" "$ROOT/stdlib/glib/bookmark.vala" "$ROOT/stdlib/glib/arena.plan" "$ROOT/stdlib/glib/simd.plan" "$ROOT/stdlib/glib/str_rt.plan" "$ROOT/stdlib/glib/float_rt.plan" "$ROOT/stdlib/glib/bigint.plan")
+GEE_SRCS=("$ROOT/stdlib/gee/base.plan" "$ROOT/stdlib/gee/lists.plan" "$ROOT/stdlib/gee/maps.plan" "$ROOT/stdlib/gee/queues.plan" "$ROOT/stdlib/gee/trees.plan")
+GIO_SRCS=("$ROOT/stdlib/gio/types.plan" "$ROOT/stdlib/gio/streams.plan" "$ROOT/stdlib/gio/converter.plan" "$ROOT/stdlib/gio/file.plan" "$ROOT/stdlib/gio/models.plan" "$ROOT/stdlib/gio/planet.plan" "$ROOT/stdlib/gio/stack.plan" "$ROOT/stdlib/gio/net.plan" "$ROOT/stdlib/gio/tls.plan" "$ROOT/stdlib/gio/dns.plan" "$ROOT/stdlib/gio/subprocess.plan")
 CAIRO_SRCS=("$ROOT/stdlib/cairo/surface.plan" "$ROOT/stdlib/cairo/context.plan")
 GDK_SRCS=("$ROOT/tools/c2plan_rt.plan" "$ROOT/stdlib/gdk/rgba.plan" "$ROOT/stdlib/gdk/event.plan" "$ROOT/stdlib/gdk/window.plan" "$ROOT/stdlib/gdk/clipboard.plan" "$ROOT/stdlib/gdk/display.plan" "$ROOT/stdlib/gdk/svg.plan" "$ROOT/stdlib/gdk/stb_image.plan")
 GSK_SRCS=("$ROOT/stdlib/gsk/path.plan" "$ROOT/stdlib/gsk/types.plan" "$ROOT/stdlib/gsk/nodes.plan" "$ROOT/stdlib/gsk/renderer.plan")
@@ -112,14 +112,14 @@ SOUP_SRCS=("$ROOT/stdlib/soup/status.plan" "$ROOT/stdlib/soup/headers.plan" "$RO
 GST_SRCS=("$ROOT/stdlib/gst/core.plan" "$ROOT/stdlib/gst/audio.plan" "$ROOT/stdlib/gst/dr_mp3.plan" "$ROOT/stdlib/gst/mp3dec.plan")
 PJS_SRCS=("$ROOT/ports/pjs/value.plan" "$ROOT/ports/pjs/atom.plan" "$ROOT/ports/pjs/object.plan" "$ROOT/ports/pjs/lexer.plan" "$ROOT/ports/pjs/bytecode.plan" "$ROOT/ports/pjs/vm.plan" "$ROOT/ports/pjs/compiler.plan" "$ROOT/ports/pjs/builtins.plan" "$ROOT/ports/pjs/node_ext.plan" "$ROOT/ports/pjs/engine.plan")
 PWEB_SRCS=("$ROOT/ports/pweb/dom.plan" "$ROOT/ports/pweb/css.plan" "$ROOT/ports/pweb/layout.plan" "$ROOT/ports/pweb/paint.plan" "$ROOT/ports/pweb/web_view.plan")
-COMPOSITOR_SRCS=("$ROOT/user/compositor/apps.plan" "$ROOT/user/compositor/win.plan" "$ROOT/user/compositor/wm.plan" "$ROOT/user/compositor/main.plan")
+COMPOSITOR_SRCS=("$ROOT/stdlib/ecma48.plan" "$ROOT/user/compositor/apps.plan" "$ROOT/user/compositor/win.plan" "$ROOT/user/compositor/wm.plan" "$ROOT/user/compositor/main.plan")
 
 LIBDIR="$OUT/library"
 mkdir -p "$LIBDIR"/{glib,gee,gio,cairo,gdk,pango,spirv,venus,gsk,gtk,gobject,gmodule,unsafe}
 LIB_FLAGS="--library-dir=$LIBDIR"
 
 # Wave 1: glib root (always starts at 0x1800000)
-"$PLANC" $OPT --target=planetos --nostdlib --format=dlib --image-base=0x1800000 "$ROOT/stdlib/planet_sys.vala" "${GLIB_SRCS[@]}" -o "$LIBDIR/glib/glib.dlib"
+"$PLANC" $OPT --target=planetos --nostdlib --format=dlib --image-base=0x1800000 "$ROOT/stdlib/planet_sys.plan" "${GLIB_SRCS[@]}" -o "$LIBDIR/glib/glib.dlib"
 
 build_dlib_waves() {
 eval "$(python3 "$ROOT/tools/dlib_layout.py" plan "$LIBDIR" --shell)"
@@ -144,7 +144,7 @@ run_job "$PLANC" $OPT --target=planetos --nostdlib --image-base=0x1C00000 "$ROOT
 run_job "$PLANC" --target=spirv "$ROOT/user/frag_planet.vala" -o "$OUT/frag.spv"
 run_job "$PLANC" --target=spirv "$ROOT/user/frag_pattern.vala" -o "$OUT/frag_pattern.spv"
 run_job "$PLANC" --target=spirv "$ROOT/user/quad_tex.vala" -o "$OUT/quad_tex.spv"
-run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/user/pluto.vala" -o "$OUT/pluto.elf"
+run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/user/pluto.plan" -o "$OUT/pluto.elf"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/user/jsmn_demo.vala" "$ROOT/tools/c2plan_rt.plan" -o "$OUT/jsmn_demo.elf"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/planc/src/buffer.vala" "$ROOT/planc/src/host_planetos.vala" \
     "$ROOT/tools/c2plan/ast.vala" "$ROOT/tools/c2plan/preproc.vala" "$ROOT/tools/c2plan/lexer.vala" \
@@ -178,9 +178,9 @@ run_job "$PLANC" $OPT -D KERNEL --strict-ownership --freestanding \
     "$ROOT/stdlib/glib/bit.plan" \
     "$ROOT/stdlib/glib/simd.plan" \
     "$ROOT/stdlib/glib/arena.plan" \
-    "$ROOT/stdlib/glib/hashtable.vala" \
+    "$ROOT/stdlib/glib/hashtable.plan" \
     "$ROOT/stdlib/glib/memory.plan" \
-    "$ROOT/stdlib/glib/atomic.vala" \
+    "$ROOT/stdlib/glib/atomic.plan" \
     "$ROOT/stdlib/glib/slice.plan" \
     "$ROOT/kernel/kernel_sys.plan" \
     "$ROOT/kernel/layout.plan" \
@@ -229,6 +229,7 @@ run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=cairo --format=d
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe --format=dlib --image-base="$BASE_gmodule" "$ROOT/stdlib/gmodule_compat.plan" -o "$LIBDIR/gmodule/gmodule.dlib"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gee "$ROOT/user/wc.plan" -o "$OUT/wc.elf"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/user/top.plan" -o "$OUT/top.elf"
+run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/user/colors.plan" -o "$OUT/colors.elf"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gobject "$ROOT/user/gobject_demo.vala" -o "$OUT/gobject_demo.elf"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe "$ROOT/user/sys_demo.vala" -o "$OUT/sys_demo.elf"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gee "$ROOT/user/shell.plan" -o "$OUT/shell.elf"
@@ -329,6 +330,7 @@ python3 "$ROOT/tools/mkdisk.py" "$OUT/disk.img" \
     --lib "$LIBDIR/pweb/pweb.dlib" --lib "$LIBDIR/pweb/pweb.hlib" \
     --add "quad_tex.spv=$OUT/quad_tex.spv" \
     --add "top.elf=$OUT/top.elf" \
+    --add "colors.elf=$OUT/colors.elf" \
     --add "mp3play.elf=$OUT/mp3play.elf" \
     ${MK_ADD+"${MK_ADD[@]}"}
 else

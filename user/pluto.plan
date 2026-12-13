@@ -1,4 +1,4 @@
-// Pluto: native nano-style terminal text editor for PlanetOS (100% pure Vala).
+// Pluto: native nano-style terminal text editor for PlanetOS (Plan + ECMA-48 TrueColor).
 
 using GLib;
 using Planet;
@@ -25,7 +25,7 @@ namespace PlutoEditor {
             lines.add ("");
         }
 
-        private static string sanitize_line (string ln) {
+        private static string sanitize_line (in string ln) {
             string s = Str.replace (ln, "\r", "");
             return Str.replace (s, "\t", "    ");
         }
@@ -68,6 +68,7 @@ namespace PlutoEditor {
             return true;
         }
 
+        [NoAlloc]
         private void clamp_cursor () {
             if (cy < 0) cy = 0;
             if (cy >= lines.length) cy = lines.length - 1;
@@ -180,7 +181,7 @@ namespace PlutoEditor {
             status = "[ Uncut line ]";
         }
 
-        public void find_next (string query) {
+        public void find_next (in string query) {
             if (query.length == 0)
                 return;
             for (int off = 0; off < lines.length; off++) {
@@ -199,10 +200,10 @@ namespace PlutoEditor {
             status = @"[ '$query' not found ]";
         }
 
-        private string prompt_input (string label) {
+        private string prompt_input (in string label) {
             var sb = new StringBuilder ();
-            while (true) {
-                print (@"\x1b[23;1H\x1b[7m$label: $(sb.str)\x1b[K\x1b[0m");
+            loop {
+                print (@"\x1b[23;1H\x1b[38;2;255;255;255;48;2;45;65;95m$label: $(sb.str)\x1b[K\x1b[0m");
                 int k = Sys.read_key ();
                 while (k < 0) {
                     Sys.yield_cpu ();
@@ -213,16 +214,15 @@ namespace PlutoEditor {
                 if (k == '\n' || k == '\r')
                     return sb.str;
                 if ((k == 8 || k == 127) && sb.len > 0) {
-                    string cur = sb.str;
-                    sb = new StringBuilder ();
-                    sb.append (cur.substring (0, cur.length - 1));
+                    sb.truncate (sb.len - 1);
                 } else if (k >= 32 && k < 127) {
                     sb.append_c ((char) k);
                 }
             }
         }
 
-        private static string pad_right (string s, int w) {
+        [Arena]
+        private static string pad_right (in string s, int w) {
             if (s.length >= w)
                 return s.substring (0, w);
             var sb = new StringBuilder ();
@@ -232,12 +232,14 @@ namespace PlutoEditor {
             return sb.str;
         }
 
+        [Arena]
         public void render () {
             clamp_cursor ();
             var out_sb = new StringBuilder ();
+            out_sb.append ("\x1b[?25l");
             string mod_str = dirty ? " [Modified]" : "";
             string hdr = pad_right (@"  Pluto 1.0          File: $filename$mod_str", SCREEN_COLS);
-            out_sb.append (@"\x1b[1;1H\x1b[7m$hdr\x1b[0m");
+            out_sb.append (@"\x1b[1;1H\x1b[38;2;240;244;248;48;2;40;60;90m$hdr\x1b[0m");
 
             for (int r = 0; r < VIEW_ROWS; r++) {
                 int li = row_off + r;
@@ -251,7 +253,7 @@ namespace PlutoEditor {
                         out_sb.append (vis);
                     }
                 } else {
-                    out_sb.append ("~");
+                    out_sb.append ("\x1b[38;2;92;99;112m~\x1b[0m");
                 }
                 out_sb.append ("\x1b[K");
             }
@@ -264,24 +266,39 @@ namespace PlutoEditor {
             for (int i = 0; i < gap; i++)
                 st_sb.append (" ");
             st_sb.append (st_right);
-            out_sb.append (@"\x1b[23;1H\x1b[7m$(pad_right (st_sb.str, SCREEN_COLS))\x1b[0m");
-            out_sb.append ("\x1b[24;1H^O Write Out   ^W Where Is    ^K Cut Line    ^U Uncut   ^Y Copy\x1b[K");
-            out_sb.append ("\x1b[25;1H^X Exit        ^L Goto Line   ^D Del Char    ^G Help    Esc Quit\x1b[K");
+            out_sb.append (@"\x1b[23;1H\x1b[38;2;240;244;248;48;2;40;60;90m$(pad_right (st_sb.str, SCREEN_COLS))\x1b[0m");
+            out_sb.append ("\x1b[24;1H\x1b[38;2;152;195;121m^O\x1b[0m Write Out   \x1b[38;2;152;195;121m^W\x1b[0m Where Is    \x1b[38;2;152;195;121m^K\x1b[0m Cut Line    \x1b[38;2;152;195;121m^U\x1b[0m Uncut   \x1b[38;2;152;195;121m^Y\x1b[0m Copy\x1b[K");
+            out_sb.append ("\x1b[25;1H\x1b[38;2;152;195;121m^X\x1b[0m Exit        \x1b[38;2;152;195;121m^L\x1b[0m Goto Line   \x1b[38;2;152;195;121m^D\x1b[0m Del Char    \x1b[38;2;152;195;121m^G\x1b[0m Help    \x1b[38;2;152;195;121mEsc\x1b[0m Quit\x1b[K");
 
             int scr_r = (cy - row_off) + 2;
             int scr_c = (cx - col_off) + 1;
-            out_sb.append (@"\x1b[$scr_r;$(scr_c)H");
+            out_sb.append (@"\x1b[$scr_r;$(scr_c)H\x1b[?25h");
             print (out_sb.str);
         }
 
         public void run () {
             print ("\x1b[2J\x1b[H");
             render ();
-            while (true) {
+            loop {
                 int k = Sys.read_key ();
                 if (k < 0) {
                     Sys.yield_cpu ();
                     continue;
+                }
+                if (k == 27) {
+                    int b1 = Sys.read_key ();
+                    if (b1 == '[') {
+                        int b2 = Sys.read_key ();
+                        if (b2 == 'A') k = 0x81;
+                        else if (b2 == 'B') k = 0x82;
+                        else if (b2 == 'D') k = 0x83;
+                        else if (b2 == 'C') k = 0x84;
+                        else if (b2 == 'H') k = 0x85;
+                        else if (b2 == 'F') k = 0x86;
+                        else continue;
+                    } else if (b1 >= 0) {
+                        continue;
+                    }
                 }
                 int mods = Sys.key_mods ();
                 bool ctrl = (mods & Sys.MOD_CTRL) != 0;

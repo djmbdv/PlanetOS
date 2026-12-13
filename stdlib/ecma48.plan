@@ -1,0 +1,478 @@
+// ECMA-48 (5th edition, June 1991) state-machine parser & termstandard/colors SGR helper.
+
+namespace Planet.Term {
+
+    public enum Ecma48State {
+        GROUND,
+        ESCAPE,
+        ESCAPE_INTERMEDIATE,
+        CSI_ENTRY,
+        CSI_PARAM,
+        CSI_INTERMEDIATE,
+        CSI_IGNORE,
+        OSC_STRING,
+        DCS_IGNORE
+    }
+
+    public enum Ecma48Action {
+        NONE,
+        PRINT,
+        EXECUTE_C0,
+        EXECUTE_C1,
+        ESC_DISPATCH,
+        CSI_DISPATCH,
+        OSC_START,
+        OSC_PUT,
+        OSC_END
+    }
+
+    public class Ecma48Parser : Object {
+        public const int MAX_PARAMS = 16;
+
+        public Ecma48State state = Ecma48State.GROUND;
+        public int[] params;
+        public int param_count = 0;
+        public uint8 private_prefix = 0;
+        public uint8 intermediate = 0;
+        public uint8 final_byte = 0;
+        public uint8 last_byte = 0;
+        public bool has_colon = false;
+
+        private int cur_param = 0;
+        private bool cur_param_set = false;
+
+        public Ecma48Parser () {
+            params = new int[MAX_PARAMS];
+            reset ();
+        }
+
+        [NoAlloc]
+        public void reset () {
+            state = Ecma48State.GROUND;
+            param_count = 0;
+            private_prefix = 0;
+            intermediate = 0;
+            final_byte = 0;
+            last_byte = 0;
+            has_colon = false;
+            cur_param = 0;
+            cur_param_set = false;
+        }
+
+        [NoAlloc]
+        private void clear_csi () {
+            param_count = 0;
+            private_prefix = 0;
+            intermediate = 0;
+            final_byte = 0;
+            has_colon = false;
+            cur_param = 0;
+            cur_param_set = false;
+            for (int i = 0; i < MAX_PARAMS; i++)
+                params[i] = 0;
+        }
+
+        [NoAlloc]
+        private void push_param () {
+            if (param_count < MAX_PARAMS) {
+                params[param_count] = cur_param_set ? cur_param : 0;
+                param_count++;
+            }
+            cur_param = 0;
+            cur_param_set = false;
+        }
+
+        [NoAlloc]
+        public Ecma48Action feed_byte (uint8 b) {
+            last_byte = b;
+
+            // Anywhere: CAN (0x18) or SUB (0x1A) aborts sequence -> GROUND
+            if (b == 0x18 || b == 0x1A) {
+                state = Ecma48State.GROUND;
+                return Ecma48Action.EXECUTE_C0;
+            }
+            // Anywhere: ESC (0x1B) enters ESCAPE
+            if (b == 0x1B) {
+                state = Ecma48State.ESCAPE;
+                intermediate = 0;
+                return Ecma48Action.NONE;
+            }
+            // Anywhere: 8-bit C1 CSI (0x9B)
+            if (b == 0x9B) {
+                clear_csi ();
+                state = Ecma48State.CSI_ENTRY;
+                return Ecma48Action.NONE;
+            }
+            // Anywhere: 8-bit C1 OSC (0x9D)
+            if (b == 0x9D) {
+                state = Ecma48State.OSC_STRING;
+                return Ecma48Action.OSC_START;
+            }
+            // Anywhere: 8-bit C1 ST (0x9C)
+            if (b == 0x9C) {
+                bool was_osc = (state == Ecma48State.OSC_STRING);
+                state = Ecma48State.GROUND;
+                return was_osc ? Ecma48Action.OSC_END : Ecma48Action.NONE;
+            }
+
+            switch (state) {
+                case Ecma48State.GROUND:
+                    if (b < 0x20)
+                        return Ecma48Action.EXECUTE_C0;
+                    if (b >= 0x80 && b <= 0x9F)
+                        return Ecma48Action.EXECUTE_C1;
+                    return Ecma48Action.PRINT;
+
+                case Ecma48State.ESCAPE:
+                    if (b < 0x20)
+                        return Ecma48Action.EXECUTE_C0;
+                    if (b >= 0x20 && b <= 0x2F) {
+                        intermediate = b;
+                        state = Ecma48State.ESCAPE_INTERMEDIATE;
+                        return Ecma48Action.NONE;
+                    }
+                    if (b == '[') {
+                        clear_csi ();
+                        state = Ecma48State.CSI_ENTRY;
+                        return Ecma48Action.NONE;
+                    }
+                    if (b == ']') {
+                        state = Ecma48State.OSC_STRING;
+                        return Ecma48Action.OSC_START;
+                    }
+                    if (b == 'P' || b == 'X' || b == '^' || b == '_') {
+                        state = Ecma48State.DCS_IGNORE;
+                        return Ecma48Action.NONE;
+                    }
+                    if (b >= 0x30 && b <= 0x7E) {
+                        final_byte = b;
+                        state = Ecma48State.GROUND;
+                        return Ecma48Action.ESC_DISPATCH;
+                    }
+                    state = Ecma48State.GROUND;
+                    return Ecma48Action.NONE;
+
+                case Ecma48State.ESCAPE_INTERMEDIATE:
+                    if (b < 0x20)
+                        return Ecma48Action.EXECUTE_C0;
+                    if (b >= 0x20 && b <= 0x2F) {
+                        intermediate = b;
+                        return Ecma48Action.NONE;
+                    }
+                    if (b >= 0x30 && b <= 0x7E) {
+                        final_byte = b;
+                        state = Ecma48State.GROUND;
+                        return Ecma48Action.ESC_DISPATCH;
+                    }
+                    state = Ecma48State.GROUND;
+                    return Ecma48Action.NONE;
+
+                case Ecma48State.CSI_ENTRY:
+                    if (b < 0x20)
+                        return Ecma48Action.EXECUTE_C0;
+                    if (b >= 0x3C && b <= 0x3F) {
+                        private_prefix = b;
+                        state = Ecma48State.CSI_PARAM;
+                        return Ecma48Action.NONE;
+                    }
+                    if (b >= '0' && b <= '9') {
+                        cur_param = (int) (b - '0');
+                        cur_param_set = true;
+                        state = Ecma48State.CSI_PARAM;
+                        return Ecma48Action.NONE;
+                    }
+                    if (b == ';' || b == ':') {
+                        if (b == ':') has_colon = true;
+                        push_param ();
+                        state = Ecma48State.CSI_PARAM;
+                        return Ecma48Action.NONE;
+                    }
+                    if (b >= 0x20 && b <= 0x2F) {
+                        intermediate = b;
+                        state = Ecma48State.CSI_INTERMEDIATE;
+                        return Ecma48Action.NONE;
+                    }
+                    if (b >= 0x40 && b <= 0x7E) {
+                        final_byte = b;
+                        state = Ecma48State.GROUND;
+                        return Ecma48Action.CSI_DISPATCH;
+                    }
+                    state = Ecma48State.CSI_IGNORE;
+                    return Ecma48Action.NONE;
+
+                case Ecma48State.CSI_PARAM:
+                    if (b < 0x20)
+                        return Ecma48Action.EXECUTE_C0;
+                    if (b >= '0' && b <= '9') {
+                        if (cur_param < 100000)
+                            cur_param = cur_param * 10 + (int) (b - '0');
+                        cur_param_set = true;
+                        return Ecma48Action.NONE;
+                    }
+                    if (b == ';' || b == ':') {
+                        if (b == ':') has_colon = true;
+                        push_param ();
+                        return Ecma48Action.NONE;
+                    }
+                    if (b >= 0x20 && b <= 0x2F) {
+                        push_param ();
+                        intermediate = b;
+                        state = Ecma48State.CSI_INTERMEDIATE;
+                        return Ecma48Action.NONE;
+                    }
+                    if (b >= 0x40 && b <= 0x7E) {
+                        push_param ();
+                        final_byte = b;
+                        state = Ecma48State.GROUND;
+                        return Ecma48Action.CSI_DISPATCH;
+                    }
+                    state = Ecma48State.CSI_IGNORE;
+                    return Ecma48Action.NONE;
+
+                case Ecma48State.CSI_INTERMEDIATE:
+                    if (b < 0x20)
+                        return Ecma48Action.EXECUTE_C0;
+                    if (b >= 0x20 && b <= 0x2F) {
+                        intermediate = b;
+                        return Ecma48Action.NONE;
+                    }
+                    if (b >= 0x40 && b <= 0x7E) {
+                        final_byte = b;
+                        state = Ecma48State.GROUND;
+                        return Ecma48Action.CSI_DISPATCH;
+                    }
+                    state = Ecma48State.CSI_IGNORE;
+                    return Ecma48Action.NONE;
+
+                case Ecma48State.CSI_IGNORE:
+                    if (b >= 0x40 && b <= 0x7E)
+                        state = Ecma48State.GROUND;
+                    return Ecma48Action.NONE;
+
+                case Ecma48State.OSC_STRING:
+                    if (b == 0x07) {
+                        state = Ecma48State.GROUND;
+                        return Ecma48Action.OSC_END;
+                    }
+                    if (b >= 0x20 && b <= 0x7E)
+                        return Ecma48Action.OSC_PUT;
+                    return Ecma48Action.NONE;
+
+                case Ecma48State.DCS_IGNORE:
+                    return Ecma48Action.NONE;
+            }
+            return Ecma48Action.NONE;
+        }
+
+        // Parse extended SGR color (38/48/58) supporting both ';' and ':' (termstandard/colors).
+        // Returns true if a valid color was parsed.
+        [NoAlloc]
+        public bool parse_sgr_color (int idx, out int consumed, out uint32 rgb, out bool is_24bit, out int palette_idx) {
+            consumed = 0;
+            rgb = 0;
+            is_24bit = false;
+            palette_idx = -1;
+
+            if (idx + 1 >= param_count)
+                return false;
+
+            int mode = params[idx + 1];
+            if (mode == 5 && idx + 2 < param_count) {
+                int p = params[idx + 2];
+                if (p < 0) p = 0;
+                if (p > 255) p = 255;
+                palette_idx = p;
+                consumed = 3;
+                return true;
+            }
+            if (mode == 2) {
+                // ITU-T T.416 colon form: 38:2::R:G:B (6 params) vs 38;2;R;G;B (5 params)
+                if (has_colon && idx + 5 < param_count) {
+                    int r = params[idx + 3] & 0xFF;
+                    int g = params[idx + 4] & 0xFF;
+                    int bl = params[idx + 5] & 0xFF;
+                    rgb = ((uint32) r << 16) | ((uint32) g << 8) | (uint32) bl;
+                    is_24bit = true;
+                    consumed = 6;
+                    return true;
+                }
+                if (idx + 4 < param_count) {
+                    int r = params[idx + 2] & 0xFF;
+                    int g = params[idx + 3] & 0xFF;
+                    int bl = params[idx + 4] & 0xFF;
+                    rgb = ((uint32) r << 16) | ((uint32) g << 8) | (uint32) bl;
+                    is_24bit = true;
+                    consumed = 5;
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    public class VteLine : Object {
+        public string text = "";
+        public uint32[] fgs;
+        public uint32[] bgs;
+
+        public VteLine (string t, uint32[] f, uint32[] b) {
+            text = t;
+            fgs = f;
+            bgs = b;
+        }
+    }
+
+    public class VteBuffer : Object {
+        public Ecma48Parser ecma = new Ecma48Parser ();
+        public GenericArray<string> lines = new GenericArray<string> ();
+        public GenericArray<VteLine> vlines = new GenericArray<VteLine> ();
+        public StringBuilder partial_sb = new StringBuilder ("");
+        public uint32 cur_fg = 0xEBEBECu;
+        public uint32 cur_bg = 0x000000u;
+        public bool has_bg = false;
+        public int max_cols = 64;
+        public int max_lines = 256;
+        public bool dirty = false;
+
+        private uint32[] partial_fgs = new uint32[64];
+        private uint32[] partial_bgs = new uint32[64];
+        private int partial_len = 0;
+
+        public void push_line (string s) {
+            if (s.length == 0) {
+                lines.add ("");
+                vlines.add (new VteLine ("", new uint32[0], new uint32[0]));
+            } else {
+                int pos = 0;
+                while (pos < s.length) {
+                    int take = s.length - pos;
+                    if (take > max_cols) take = max_cols;
+                    string sub = s.substring (pos, take);
+                    lines.add (sub);
+                    var fgs = new uint32[take];
+                    var bgs = new uint32[take];
+                    for (int k = 0; k < take; k++) {
+                        int src = pos + k;
+                        fgs[k] = (src < partial_len) ? partial_fgs[src] : cur_fg;
+                        bgs[k] = (src < partial_len) ? partial_bgs[src] : (has_bg ? (0x01000000u | cur_bg) : 0u);
+                    }
+                    vlines.add (new VteLine (sub, fgs, bgs));
+                    pos = pos + take;
+                }
+            }
+            while (lines.length > max_lines) {
+                lines.remove_index (0);
+                vlines.remove_index (0);
+            }
+        }
+
+        public void clear () {
+            while (lines.length > 0) {
+                lines.remove_index (0);
+                vlines.remove_index (0);
+            }
+            partial_sb.truncate (0);
+            partial_len = 0;
+            dirty = true;
+        }
+
+        private static uint32 ansi16_rgb (int idx) {
+            switch (idx) {
+                case 0: return 0x1E222Au;
+                case 1: return 0xE06C75u;
+                case 2: return 0x98C379u;
+                case 3: return 0xE5C07Bu;
+                case 4: return 0x61AFEFu;
+                case 5: return 0xC678DDu;
+                case 6: return 0x56B6C2u;
+                case 7: return 0xABB2BFu;
+                case 8: return 0x5C6370u;
+                case 9: return 0xFF7B86u;
+                case 10: return 0xB5E890u;
+                case 11: return 0xFFD68Au;
+                case 12: return 0x79C3FFu;
+                case 13: return 0xE292FFu;
+                case 14: return 0x73D8E6u;
+                case 15: return 0xFFFFFFu;
+                default: return 0xEBEBECu;
+            }
+        }
+
+        public void feed_bytes (uint8[] buf, int count) {
+            if (count > 0) dirty = true;
+            for (int i = 0; i < count; i++) {
+                uint8 c = buf[i];
+                Ecma48Action act = ecma.feed_byte (c);
+                if (act == Ecma48Action.EXECUTE_C0) {
+                    if (c == '\n') {
+                        push_line (partial_sb.str);
+                        partial_sb.truncate (0);
+                        partial_len = 0;
+                    } else if (c == '\r') {
+                        partial_sb.truncate (0);
+                        partial_len = 0;
+                    }
+                } else if (act == Ecma48Action.CSI_DISPATCH) {
+                    if ((ecma.final_byte == 'J' && ecma.param_count > 0 && ecma.params[0] == 2) || ecma.final_byte == 'H') {
+                        clear ();
+                    } else if (ecma.final_byte == 'm') {
+                        if (ecma.param_count == 0) {
+                            cur_fg = 0xEBEBECu;
+                            has_bg = false;
+                        } else {
+                            int pi = 0;
+                            while (pi < ecma.param_count) {
+                                int p = ecma.params[pi];
+                                if (p == 0) {
+                                    cur_fg = 0xEBEBECu;
+                                    has_bg = false;
+                                } else if (p == 39) {
+                                    cur_fg = 0xEBEBECu;
+                                } else if (p == 49) {
+                                    has_bg = false;
+                                } else if (p >= 30 && p <= 37) {
+                                    cur_fg = ansi16_rgb (p - 30);
+                                } else if (p >= 90 && p <= 97) {
+                                    cur_fg = ansi16_rgb (p - 90 + 8);
+                                } else if (p >= 40 && p <= 47) {
+                                    cur_bg = ansi16_rgb (p - 40);
+                                    has_bg = true;
+                                } else if (p >= 100 && p <= 107) {
+                                    cur_bg = ansi16_rgb (p - 100 + 8);
+                                    has_bg = true;
+                                } else if (p == 38 || p == 48) {
+                                    int cons = 0;
+                                    uint32 rgb = 0;
+                                    bool is24 = false;
+                                    int pal = -1;
+                                    if (ecma.parse_sgr_color (pi, out cons, out rgb, out is24, out pal)) {
+                                        if (is24) {
+                                            if (p == 38) cur_fg = rgb;
+                                            else { cur_bg = rgb; has_bg = true; }
+                                        }
+                                        pi += cons;
+                                        continue;
+                                    }
+                                }
+                                pi++;
+                            }
+                        }
+                    }
+                } else if (act == Ecma48Action.PRINT && c >= 32 && c < 127) {
+                    partial_sb.append_c ((char) c);
+                    if (partial_len < max_cols) {
+                        partial_fgs[partial_len] = cur_fg;
+                        partial_bgs[partial_len] = has_bg ? (0x01000000u | cur_bg) : 0u;
+                        partial_len++;
+                    }
+                    if (partial_sb.len >= max_cols) {
+                        push_line (partial_sb.str);
+                        partial_sb.truncate (0);
+                        partial_len = 0;
+                    }
+                }
+            }
+        }
+    }
+
+}

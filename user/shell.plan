@@ -556,6 +556,10 @@ namespace PlanetShell {
         should_exit = false;
         string cmd = args[0];
 
+        if (cmd == "clear") {
+            print ("\x1b[2J\x1b[H");
+            return 0;
+        }
         if (cmd == "exit") {
             should_exit = true;
             return (args.length > 1) ? parse_int_s (args[1]) : last_status;
@@ -1290,6 +1294,8 @@ namespace PlanetShell {
     int main (string[] args) {
         env_map = new HashMap<string, string> ();
         set_var ("SHELL", "shell.elf");
+        set_var ("TERM", "xterm-256color");
+        set_var ("COLORTERM", "truecolor");
         set_var ("PS1", "🪐 : ");
         set_var ("OS", Sys.getenv ("OS"));
         set_var ("ARCH", Sys.getenv ("ARCH"));
@@ -1330,6 +1336,17 @@ namespace PlanetShell {
                 if (ch < 0) {
                     Sys.yield_cpu ();
                     continue;
+                }
+                if (ch == 0x1B) {
+                    int b1 = Sys.read_key ();
+                    if (b1 == '[') {
+                        int b2 = Sys.read_key ();
+                        if (b2 == 'A') ch = 0x81;
+                        else if (b2 == 'B') ch = 0x82;
+                        else continue;
+                    } else {
+                        continue;
+                    }
                 }
                 if (ch == '\r' || ch == '\n') {
                     one[0] = (uint8) '\n';
