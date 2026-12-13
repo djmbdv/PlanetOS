@@ -921,6 +921,55 @@ namespace Planet.Kernel {
             return reap_zombie (tid);
         }
 
+        public static int kill_tree (int root_tid, int sig) {
+            int me = current_tid ();
+            if (root_tid <= 0 || root_tid >= MAX_TASKS || root_tid == me)
+                return -1;
+            int root_tcb = KernelLayout.TCB_TABLE + root_tid * TCB_SIZE;
+            if (mmio_read64 (root_tcb) == TASK_FREE)
+                return -1;
+
+            int code = (sig > 0) ? (128 + sig) : 143;
+            uint64 mask = 1UL << root_tid;
+            bool changed = true;
+            while (changed) {
+                changed = false;
+                for (int t = 1; t < MAX_TASKS; t++) {
+                    if (t == me || (mask & (1UL << t)) != 0)
+                        continue;
+                    int tcb = KernelLayout.TCB_TABLE + t * TCB_SIZE;
+                    if (mmio_read64 (tcb) == TASK_FREE)
+                        continue;
+                    int p = mmio_read64 (tcb + 32);
+                    if (p > 0 && p < MAX_TASKS && (mask & (1UL << p)) != 0) {
+                        mask |= (1UL << t);
+                        changed = true;
+                    }
+                }
+            }
+
+            // Terminate descendants first, then root_tid.
+            for (int t = 1; t < MAX_TASKS; t++) {
+                if (t == root_tid || (mask & (1UL << t)) == 0)
+                    continue;
+                int tcb = KernelLayout.TCB_TABLE + t * TCB_SIZE;
+                int st = mmio_read64 (tcb);
+                if (st != TASK_FREE && st != TASK_ZOMBIE) {
+                    mmio_write64 (tcb + 24, code);
+                    mmio_write64 (tcb + 0, TASK_ZOMBIE);
+                    Sched.wake_word (tcb, 16);
+                }
+                if (st != TASK_FREE)
+                    reap_zombie (t);
+            }
+            if (mmio_read64 (root_tcb) != TASK_ZOMBIE) {
+                mmio_write64 (root_tcb + 24, code);
+                mmio_write64 (root_tcb + 0, TASK_ZOMBIE);
+                Sched.wake_word (root_tcb, 16);
+            }
+            return reap_zombie (root_tid);
+        }
+
         private static int append_str (int buf, int pos, int max_b, string s) {
             for (int i = 0; i < s.length && pos < max_b; i++) {
                 mmio_write8 (buf + pos, (int) s[i]);

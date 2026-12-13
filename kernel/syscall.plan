@@ -19,6 +19,9 @@ namespace Planet.Kernel {
     private const int KIND_RING = 5;
     private const int KIND_RING_BLK = 6;
     private const int KIND_RING_NET = 7;
+    private const int KIND_PIPE = 8;
+    private const int MAX_PIPES = 8;
+    private const int PIPE_CAP = 4096;
     // Ring header (docs/08 6.1): magic, version, entries, entry size, head,
     // tail, seq, wake, doorbell epoch, status. Little-endian.
     private const int RING_MAGIC = 0x524E4C50; // bytes "PLNR"
@@ -386,6 +389,23 @@ namespace Planet.Kernel {
     // Releases the slot but keeps its generation, so a stale value cannot be
     // revived by the next allocation in the same index.
     private static void fd_release (int slot) {
+        if (fd_kind_of (slot) == KIND_PIPE) {
+            int p_idx = mmio_read64 (slot + 8);
+            int p_rights = (mmio_read64 (slot) >> 8) & 0xFF;
+            if (p_idx >= 0 && p_idx < MAX_PIPES) {
+                if ((p_rights & R_READ) != 0 && pipe_readers[p_idx] > 0)
+                    pipe_readers[p_idx] = pipe_readers[p_idx] - 1;
+                if ((p_rights & R_WRITE) != 0 && pipe_writers[p_idx] > 0)
+                    pipe_writers[p_idx] = pipe_writers[p_idx] - 1;
+                if (pipe_readers[p_idx] == 0 && pipe_writers[p_idx] == 0 && pipe_pa[p_idx] != 0) {
+                    Pmm.free_frame (pipe_pa[p_idx]);
+                    pipe_pa[p_idx] = 0;
+                    pipe_rpos[p_idx] = 0;
+                    pipe_wpos[p_idx] = 0;
+                    pipe_len[p_idx] = 0;
+                }
+            }
+        }
         int index = (slot - KernelLayout.FD_TABLE) / 32;
         int t = 0;
         while (t < GRANT_TASKS) {
@@ -823,6 +843,8 @@ namespace Planet.Kernel {
             console_out (buf, len);
             return len;
         }
+        if (fkind == KIND_PIPE)
+            return pipe_write_data (mmio_read64 (slot + 8), buf, len);
         if (fkind != 1 && fkind != 2)
             return -1;
         int rslot = mmio_read64 (slot + 8);
@@ -1091,6 +1113,17 @@ namespace Planet.Kernel {
                         return fail (E_INVAL);
                     ok ();
                     return 1;
+                }
+                if (kind7 == KIND_PIPE) {
+                    if (a2 <= 0) {
+                        ok ();
+                        return 0;
+                    }
+                    int got7p = pipe_read_data (id7, a1, a2);
+                    if (got7p < 0)
+                        return fail (E_IO);
+                    ok ();
+                    return got7p;
                 }
                 int fsz7 = mmio_read64 (slot7 + 16);
                 int pos7 = mmio_read64 (slot7 + 24);
@@ -1486,7 +1519,9 @@ namespace Planet.Kernel {
                 return VirtioGpu.create_3d_mapped (a0, a1, a2, a3);
             case 48: // SYS_WAIT_NB(tid) -> exit_code, -2 if running, -1 if invalid
                 return Sched.try_wait_tid (a0);
-            case 49: // SYS_KILL(tid) -> exit_code or -1
+            case 49: // SYS_KILL(tid, sig_or_0) -> exit_code or -1 (a1 != 0 kills process tree)
+                if (a1 != 0)
+                    return Sched.kill_tree (a0, a1);
                 return Sched.kill_tid (a0);
             // Also how a client attaches a surface the compositor allocated, so the
             // floor is the first frame the Pmm can hand out (RESERVED_END) and not a
@@ -2054,6 +2089,40 @@ namespace Planet.Kernel {
                 Hda.stop ();
                 ok ();
                 return 0;
+            case 82: // SYS_PIPE(out_fds_ptr) -> 0 | -1
+                if (!user_ok_w (a0, 8))
+                    return fail (E_INVAL);
+                int pidx = pipe_alloc ();
+                if (pidx < 0)
+                    return fail (E_NOSPC);
+                int rfd = fd_alloc (KIND_PIPE, R_READ | R_POLL | R_CLOSE, pidx, 0);
+                if (rfd < 0) {
+                    pipe_readers[pidx] = 0;
+                    pipe_writers[pidx] = 0;
+                    Pmm.free_frame (pipe_pa[pidx]);
+                    pipe_pa[pidx] = 0;
+                    return fail (E_NOSPC);
+                }
+                int wfd = fd_alloc (KIND_PIPE, R_WRITE | R_POLL | R_CLOSE, pidx, 0);
+                if (wfd < 0) {
+                    fd_release (handle_slot (rfd));
+                    return fail (E_NOSPC);
+                }
+                int sc82 = KernelIo.scratch_addr ();
+                if (sc82 == 0) {
+                    fd_release (handle_slot (rfd));
+                    fd_release (handle_slot (wfd));
+                    return fail (E_IO);
+                }
+                mmio_write32 (sc82, rfd);
+                mmio_write32 (sc82 + 4, wfd);
+                if (copy_guarded (a0, sc82, 8) != 0) {
+                    fd_release (handle_slot (rfd));
+                    fd_release (handle_slot (wfd));
+                    return fail (E_INVAL);
+                }
+                ok ();
+                return 0;
             default:
                 return -1;
         }
@@ -2250,6 +2319,84 @@ namespace Planet.Kernel {
     ")]
     public extern int invoke_syscall (int num, int a0, int a1, int a2);
 
+    private int[] pipe_pa;
+    private int[] pipe_rpos;
+    private int[] pipe_wpos;
+    private int[] pipe_len;
+    private int[] pipe_readers;
+    private int[] pipe_writers;
+
+    private int pipe_alloc () {
+        for (int i = 0; i < MAX_PIPES; i++) {
+            if (pipe_pa[i] == 0) {
+                int pa = Pmm.alloc_frame ();
+                if (pa == 0)
+                    return -1;
+                pipe_pa[i] = pa;
+                pipe_rpos[i] = 0;
+                pipe_wpos[i] = 0;
+                pipe_len[i] = 0;
+                pipe_readers[i] = 1;
+                pipe_writers[i] = 1;
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private uint8 pipe_read8 (int addr) {
+        int w = mmio_read32 (addr & ~3);
+        return (uint8) ((w >> ((addr & 3) * 8)) & 0xFF);
+    }
+
+    private int pipe_write_data (int idx, int src_buf, int len) {
+        if (idx < 0 || idx >= MAX_PIPES || pipe_pa[idx] == 0 || len <= 0)
+            return -1;
+        int pa = pipe_pa[idx];
+        int rp = pipe_rpos[idx];
+        int wp = pipe_wpos[idx];
+        int cur_len = pipe_len[idx];
+        for (int i = 0; i < len; i++) {
+            uint8 b = pipe_read8 (src_buf + i);
+            if (cur_len >= PIPE_CAP) {
+                rp = (rp + 1) & (PIPE_CAP - 1);
+                cur_len = PIPE_CAP - 1;
+            }
+            mmio_write8 (pa + wp, b);
+            wp = (wp + 1) & (PIPE_CAP - 1);
+            cur_len++;
+        }
+        pipe_rpos[idx] = rp;
+        pipe_wpos[idx] = wp;
+        pipe_len[idx] = cur_len;
+        return len;
+    }
+
+    private int pipe_read_data (int idx, int user_buf, int max_len) {
+        if (idx < 0 || idx >= MAX_PIPES || pipe_pa[idx] == 0)
+            return -1;
+        int avail = pipe_len[idx];
+        if (avail <= 0)
+            return 0;
+        int want = (max_len < avail) ? max_len : avail;
+        if (want > KernelIo.CHUNK)
+            want = KernelIo.CHUNK;
+        int sc = KernelIo.scratch_addr ();
+        if (sc == 0)
+            return -1;
+        int pa = pipe_pa[idx];
+        int rp = pipe_rpos[idx];
+        for (int i = 0; i < want; i++) {
+            mmio_write8 (sc + i, pipe_read8 (pa + rp));
+            rp = (rp + 1) & (PIPE_CAP - 1);
+        }
+        if (copy_guarded (user_buf, sc, want) != 0)
+            return -1;
+        pipe_rpos[idx] = rp;
+        pipe_len[idx] = avail - want;
+        return want;
+    }
+
     public sealed class Syscalls : Object {
         public static void init () {
             mmio_write32 (KernelLayout.TICK + 0x34, 0);
@@ -2286,6 +2433,12 @@ namespace Planet.Kernel {
                 mmio_write32 (KernelLayout.GRANT_ACL + i * 4, 0);
             handle_inbox = new int[16 * INBOX_SLOTS];
             kick_seen_leases = new int[RING_MAX_ENTRIES];
+            pipe_pa = new int[MAX_PIPES];
+            pipe_rpos = new int[MAX_PIPES];
+            pipe_wpos = new int[MAX_PIPES];
+            pipe_len = new int[MAX_PIPES];
+            pipe_readers = new int[MAX_PIPES];
+            pipe_writers = new int[MAX_PIPES];
             Hal.set_idt_gate_dpl (0x80, addr_isr_syscall (), 1);
         }
     }
