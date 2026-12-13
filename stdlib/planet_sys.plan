@@ -88,32 +88,43 @@ namespace Planet {
 
         // --- raw forms -----------------------------------------------------
 
+        [NoAlloc]
+        [AlwaysInline]
         public static int sys (int num, int a0, int a1, int a2) {
             return __sys4 (num, a0, a1, a2, 0);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static int sys4 (int num, int a0, int a1, int a2, int a3) {
             return __sys4 (num, a0, a1, a2, a3);
         }
 
         // --- helpers -------------------------------------------------------
 
-        private static bool path_ok (string path) {
+        [NoAlloc]
+        [AlwaysInline]
+        private static bool path_ok (in string path) {
             return path.length > 0 && path.length <= MAX_PATH;
         }
 
-        private static bool range_ok (uint8[] buf, int count) {
+        [NoAlloc]
+        [AlwaysInline]
+        private static bool range_ok (in uint8[] buf, int count) {
             return count >= 0 && count <= buf.length && count <= MAX_IO;
         }
 
         // --- console and time ----------------------------------------------
 
-        public static int console_write (uint8[] buf, int count) {
+        [NoAlloc]
+        public static int console_write (in uint8[] buf, int count) {
             if (!range_ok (buf, count))
                 return -1;
             return __sys4 (15, 1, __arr_data (buf), count, 0);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static int ticks () {
             return __sys4 (2, 0, 0, 0, 0);
         }
@@ -501,8 +512,26 @@ namespace Planet {
             return __sys4 (48, tid, 0, 0, 0);
         }
 
+        [NoAlloc]
         public static int kill (int tid) {
             return __sys4 (49, tid, 0, 0, 0);
+        }
+
+        [NoAlloc]
+        public static int kill_tree (int tid, int sig = 15) {
+            return __sys4 (49, tid, sig, 0, 0);
+        }
+
+        public static int pipe (out int rfd, out int wfd) {
+            rfd = -1;
+            wfd = -1;
+            var fds = new int[2];
+            int rc = __sys4 (82, __iarr_data (fds), 0, 0, 0);
+            if (rc == 0) {
+                rfd = fds[0];
+                wfd = fds[1];
+            }
+            return rc;
         }
 
         public static int map_user_at (int vaddr, int size) {

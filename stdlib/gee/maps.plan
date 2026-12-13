@@ -15,6 +15,7 @@ namespace Gee {
             pos = -1;
         }
 
+        [NoAlloc]
         public bool has_next () {
             for (int i = pos + 1; i < cap_ref; i++) {
                 if (hashes_ref[i] >= 0)
@@ -23,6 +24,7 @@ namespace Gee {
             return false;
         }
 
+        [NoAlloc]
         public bool next () {
             for (int i = pos + 1; i < cap_ref; i++) {
                 if (hashes_ref[i] >= 0) {

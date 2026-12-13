@@ -26,25 +26,35 @@ namespace GLib {
         ")]
         public static extern double bits_to_dbl (uint64 b);
 
+        [NoAlloc]
+        [AlwaysInline]
         private static double nan_val () {
             return bits_to_dbl (0x7FF8000000000000UL);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         private static double pos_inf () {
             return bits_to_dbl (0x7FF0000000000000UL);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         private static double neg_inf () {
             return bits_to_dbl (0xFFF0000000000000UL);
         }
 
         // ---- IEEE-754 classification & bit manipulation ----
 
+        [NoAlloc]
+        [AlwaysInline]
         public static int isnan (double value) {
             uint64 b = dbl_bits (value) & 0x7FFFFFFFFFFFFFFFUL;
             return (b > 0x7FF0000000000000UL) ? 1 : 0;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static int isnanf (float value) {
             return isnan ((double) value);
         }

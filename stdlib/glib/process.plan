@@ -1,4 +1,4 @@
-// Pure-Vala GLib.Process, SpawnError, SpawnFlags, and ProcessSignal (non-deprecated API).
+// Pure-Plan GLib.Process, SpawnError, SpawnFlags, and ProcessSignal (non-deprecated API).
 using Planet;
 
 namespace GLib {
@@ -67,7 +67,8 @@ namespace GLib {
 
     public class Process : Object {
 
-        private static string join_cmdline (string[] argv) {
+        [Arena]
+        private static string join_cmdline (in string[] argv) {
             var sb = new StringBuilder ();
             for (int i = 0; i < argv.length; i++) {
                 if (i > 0)
@@ -105,7 +106,7 @@ namespace GLib {
             return argv;
         }
 
-        public static bool spawn_async (string? working_directory, string[] argv, string[]? envp, SpawnFlags flags, SpawnChildSetupFunc? child_setup, out int child_pid) throws SpawnError {
+        public static bool spawn_async (string? working_directory, in string[] argv, in string[]? envp, SpawnFlags flags, SpawnChildSetupFunc? child_setup, out int child_pid) throws SpawnError {
             child_pid = 0;
             if (argv.length == 0 || argv[0].length == 0)
                 throw new SpawnError.INVAL ("Empty argv");
@@ -124,13 +125,13 @@ namespace GLib {
             return true;
         }
 
-        public static bool spawn_async_with_fds (string? working_directory, string[] argv, string[]? envp, SpawnFlags flags, SpawnChildSetupFunc? child_setup, out int child_pid, int stdin_fd = -1, int stdout_fd = -1, int stderr_fd = -1) throws SpawnError {
+        public static bool spawn_async_with_fds (string? working_directory, in string[] argv, in string[]? envp, SpawnFlags flags, SpawnChildSetupFunc? child_setup, out int child_pid, int stdin_fd = -1, int stdout_fd = -1, int stderr_fd = -1) throws SpawnError {
             if (stdin_fd >= 0 || stdout_fd >= 0 || stderr_fd >= 0)
                 throw new SpawnError.INVAL ("Custom fd redirection is not supported on PlanetOS");
             return spawn_async (working_directory, argv, envp, flags, child_setup, out child_pid);
         }
 
-        public static bool spawn_async_with_pipes (string? working_directory, string[] argv, string[]? envp, SpawnFlags flags, SpawnChildSetupFunc? child_setup, out int child_pid, out int standard_input, out int standard_output, out int standard_error) throws SpawnError {
+        public static bool spawn_async_with_pipes (string? working_directory, in string[] argv, in string[]? envp, SpawnFlags flags, SpawnChildSetupFunc? child_setup, out int child_pid, out int standard_input, out int standard_output, out int standard_error) throws SpawnError {
             child_pid = 0;
             standard_input = -1;
             standard_output = -1;
@@ -138,7 +139,7 @@ namespace GLib {
             return spawn_async (working_directory, argv, envp, flags, child_setup, out child_pid);
         }
 
-        public static bool spawn_sync (string? working_directory, string[] argv, string[]? envp, SpawnFlags flags, SpawnChildSetupFunc? child_setup, out string standard_output, out string standard_error, out int wait_status) throws SpawnError {
+        public static bool spawn_sync (string? working_directory, in string[] argv, in string[]? envp, SpawnFlags flags, SpawnChildSetupFunc? child_setup, out string standard_output, out string standard_error, out int wait_status) throws SpawnError {
             standard_output = "";
             standard_error = "";
             wait_status = 0;
@@ -163,6 +164,7 @@ namespace GLib {
             return spawn_sync (null, argv, null, SpawnFlags.SEARCH_PATH, null, out standard_output, out standard_error, out wait_status);
         }
 
+        [NoAlloc]
         public static void close_pid (int pid) {
             // PlanetOS task IDs do not hold a separate descriptor.
         }
@@ -181,47 +183,66 @@ namespace GLib {
             throw new SpawnError.FAILED ("Child process did not exit normally");
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static bool if_exited (int status) {
             return (status & 0x7F) == 0;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static int exit_status (int status) {
             return (status >> 8) & 0xFF;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static bool if_signaled (int status) {
             int low = status & 0x7F;
             return low != 0 && low != 0x7F;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static ProcessSignal term_sig (int status) {
             return (ProcessSignal) (status & 0x7F);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static bool core_dump (int status) {
             return (status & 0x80) != 0;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static bool if_stopped (int status) {
             return (status & 0xFF) == 0x7F;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static ProcessSignal stop_sig (int status) {
             return (ProcessSignal) ((status >> 8) & 0xFF);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static bool if_continued (int status) {
             return status == 0xFFFF;
         }
 
+        [NoAlloc]
         public static void abort () {
             exit (134);
         }
 
+        [NoAlloc]
         public static void exit (int status) {
             Sys.sys (11, status, 0, 0);
         }
 
+        [NoAlloc]
         public static int raise (ProcessSignal sig) {
             if (sig == ProcessSignal.ABRT || sig == ProcessSignal.KILL
                 || sig == ProcessSignal.TERM || sig == ProcessSignal.INT

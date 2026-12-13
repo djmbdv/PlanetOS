@@ -325,14 +325,14 @@ if (-not $NoBuild) {
     # stale reference panics instead of aliasing a new allocation.
     if ($DebugMemory) { $Opt += '--debug-memory' }
 
-    $PlanetSys = Join-Path $StdDir 'planet_sys.vala'
+    $PlanetSys = Join-Path $StdDir 'planet_sys.plan'
     $GlibSrcs = @(
-        (Join-Path $StdDir 'glib\core.vala'),
+        (Join-Path $StdDir 'glib\core.plan'),
         (Join-Path $StdDir 'glib\filestream.plan'),
         (Join-Path $StdDir 'glib\utils.vala'),
         (Join-Path $StdDir 'glib\test_option.vala'),
-        (Join-Path $StdDir 'glib\math.vala'),
-        (Join-Path $StdDir 'glib\process.vala'),
+        (Join-Path $StdDir 'glib\math.plan'),
+        (Join-Path $StdDir 'glib\process.plan'),
         (Join-Path $StdDir 'glib\keyfile.vala'),
         (Join-Path $StdDir 'glib\mainloop.vala'),
         (Join-Path $StdDir 'glib\regex.vala'),
@@ -343,10 +343,10 @@ if (-not $NoBuild) {
         (Join-Path $StdDir 'glib\bit.plan'),
         (Join-Path $StdDir 'glib\memory.plan'),
         (Join-Path $StdDir 'glib\slice.plan'),
-        (Join-Path $StdDir 'glib\atomic.vala'),
+        (Join-Path $StdDir 'glib\atomic.plan'),
         (Join-Path $StdDir 'glib\bytes.plan'),
         (Join-Path $StdDir 'glib\codec.vala'),
-        (Join-Path $StdDir 'glib\hashtable.vala'),
+        (Join-Path $StdDir 'glib\hashtable.plan'),
         (Join-Path $StdDir 'glib\queue.plan'),
         (Join-Path $StdDir 'glib\uri.plan'),
         (Join-Path $StdDir 'glib\bookmark.vala'),
@@ -359,7 +359,7 @@ if (-not $NoBuild) {
     $GeeSrcs = @(
         (Join-Path $StdDir 'gee\base.plan'),
         (Join-Path $StdDir 'gee\lists.plan'),
-        (Join-Path $StdDir 'gee\maps.vala'),
+        (Join-Path $StdDir 'gee\maps.plan'),
         (Join-Path $StdDir 'gee\queues.plan'),
         (Join-Path $StdDir 'gee\trees.plan')
     )
@@ -374,7 +374,7 @@ if (-not $NoBuild) {
         (Join-Path $StdDir 'gio\net.plan'),
         (Join-Path $StdDir 'gio\tls.plan'),
         (Join-Path $StdDir 'gio\dns.plan'),
-        (Join-Path $StdDir 'gio\subprocess.vala')
+        (Join-Path $StdDir 'gio\subprocess.plan')
     )
     $CairoSrcs = @(
         (Join-Path $StdDir 'cairo\surface.plan'),
@@ -513,7 +513,7 @@ if (-not $NoBuild) {
     Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--import-lib=gio', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=pango', '--import-lib=spirv', '--import-lib=venus', '--import-lib=gsk', '--import-lib=gtk') + $CompositorSrcs + @('-o', (Out-Path 'compositor.elf')))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=cairo', '--import-lib=pango', (Join-Path $UserDir 'pango_demo.vala'), '-o', (Out-Path 'pango_demo.elf'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gee', '--import-lib=gio', '--import-lib=spirv', '--import-lib=venus', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=gsk', '--import-lib=pango', '--import-lib=gtk', (Join-Path $UserDir 'pcm4.plan'), '-o', (Out-Path 'pcm4.elf'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, (Join-Path $UserDir 'pluto.vala'), '-o', (Out-Path 'pluto.elf'))
+    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, (Join-Path $UserDir 'pluto.plan'), '-o', (Out-Path 'pluto.elf'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--import-lib=gee', '--import-lib=gio', '--import-lib=spirv', '--import-lib=venus', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=gsk', '--import-lib=pango', '--import-lib=gtk', (Join-Path $UserDir 'saturn.plan'), '-o', (Out-Path 'saturn.elf'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, (Join-Path $UserDir 'jsmn_demo.vala'), (Join-Path (Join-Path $Root 'tools') 'c2plan_rt.plan'), '-o', (Out-Path 'jsmn_demo.elf'))
     # sys_demo carries the `system` case checks (handles, grants, rings, blk):
@@ -573,9 +573,9 @@ if (-not $NoBuild) {
         (Join-Path $StdDir 'glib\bit.plan'),
         (Join-Path $StdDir 'glib\simd.plan'),
         (Join-Path $StdDir 'glib\arena.plan'),
-        (Join-Path $StdDir 'glib\hashtable.vala'),
+        (Join-Path $StdDir 'glib\hashtable.plan'),
         (Join-Path $StdDir 'glib\memory.plan'),
-        (Join-Path $StdDir 'glib\atomic.vala'),
+        (Join-Path $StdDir 'glib\atomic.plan'),
         (Join-Path $StdDir 'glib\slice.plan'),
         (Join-Path $KernelDir 'kernel_sys.plan'),
         (Join-Path $KernelDir 'layout.plan'),

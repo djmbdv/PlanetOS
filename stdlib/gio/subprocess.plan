@@ -27,7 +27,7 @@ namespace Gio {
         private InputStream? stdout_stream = null;
         private OutputStream? stdin_stream = null;
 
-        public Subprocess.newv (string[] argv, SubprocessFlags flags) throws IOError {
+        public Subprocess.newv (in string[] argv, SubprocessFlags flags) throws IOError {
             var launcher = new SubprocessLauncher (flags);
             var sub = launcher.spawnv (argv);
             this.tid = sub.tid;
@@ -50,6 +50,8 @@ namespace Gio {
             cleanup_temp ();
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         internal static int alloc_seq () {
             return next_seq++;
         }
@@ -65,6 +67,8 @@ namespace Gio {
             }
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public int get_tid () {
             return tid;
         }
@@ -94,6 +98,7 @@ namespace Gio {
             return true;
         }
 
+        [NoAlloc]
         public bool get_if_exited () {
             if (!waited && tid > 0) {
                 int st = Sys.wait_nb (tid);
@@ -105,14 +110,19 @@ namespace Gio {
             return waited;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public bool get_successful () {
             return waited && exit_status == 0;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public int get_exit_status () {
             return exit_status;
         }
 
+        [NoAlloc]
         public void force_exit () {
             if (tid > 0 && !waited) {
                 Sys.kill (tid);

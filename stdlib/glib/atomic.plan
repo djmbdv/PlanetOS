@@ -67,12 +67,16 @@ namespace GLib {
      */
     public class AtomicPointer : Object {
 
+        [NoAlloc]
+        [AlwaysInline]
         public static int get (int atomic_addr) {
             if (atomic_addr == 0)
                 return 0;
             return __atomic_get (atomic_addr);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static void set (int atomic_addr, int newval) {
             if (atomic_addr == 0)
                 return;
