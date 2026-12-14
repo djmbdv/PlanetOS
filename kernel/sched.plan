@@ -924,6 +924,18 @@ namespace Planet.Kernel {
             int st = mmio_read64 (tcb);
             if (st == TASK_FREE)
                 return -1;
+            int ucr3 = mmio_read64 (tcb + 88);
+            if (ucr3 != 0) {
+                int me = current_tid ();
+                for (int ot = 1; ot < MAX_TASKS; ot++) {
+                    if (ot == tid || ot == me)
+                        continue;
+                    int otcb = KernelLayout.TCB_TABLE + ot * TCB_SIZE;
+                    if (mmio_read64 (otcb) != TASK_FREE && mmio_read64 (otcb + 88) == ucr3 && mmio_read64 (otcb + 32) == tid) {
+                        kill_tid (ot);
+                    }
+                }
+            }
             if (st != TASK_ZOMBIE) {
                 mmio_write64 (tcb + 24, 143);
                 mmio_write64 (tcb + 0, TASK_ZOMBIE);
