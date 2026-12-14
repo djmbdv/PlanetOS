@@ -51,6 +51,12 @@
     this terminal instead of <out>\serial.log, so a program can be typed while
     the framebuffer is visible. Without it a windowed run cannot be typed into.
 
+.PARAMETER Audio
+    Enables Intel HDA audio (-device ich9-intel-hda -device hda-duplex).
+
+.PARAMETER NoUsb
+    Disables the default xHCI USB controller + usb-kbd/usb-mouse devices.
+
 .PARAMETER Add
     Extra files to place in the image, e.g. a port's binary and its data files.
     Each one lands in the image root under its own name. The image is written
@@ -115,6 +121,8 @@ param(
     [int]$Smp = 1,
     [ValidateSet('ide','nvme','ahci')][string]$Storage = 'ide',
     [switch]$Usb,
+    [switch]$NoUsb,
+    [switch]$Audio,
     [ValidateSet('virtio','e1000')][string]$Net = 'virtio',
     # Extra files to place in the image (a port's binary and its data files).
     [string[]]$Add = @(),
@@ -417,6 +425,12 @@ if (-not $NoBuild) {
         (Join-Path $StdDir 'soup\h2.plan'),
         (Join-Path $StdDir 'soup\session.plan')
     )
+    $GstSrcs = @(
+        (Join-Path $StdDir 'gst\core.plan'),
+        (Join-Path $StdDir 'gst\audio.plan'),
+        (Join-Path $StdDir 'gst\dr_mp3.plan'),
+        (Join-Path $StdDir 'gst\mp3dec.plan')
+    )
     $PjsSrcs = @(
         (Join-Path $Root 'ports\pjs\value.plan'),
         (Join-Path $Root 'ports\pjs\atom.plan'),
@@ -446,7 +460,7 @@ if (-not $NoBuild) {
     )
 
     $LibDir = Out-Path 'library'
-    foreach ($pkg in @('glib','gee','gio','cairo','gdk','pango','spirv','venus','gsk','gtk','gobject','gmodule','unsafe','soup','pjs','pweb')) {
+    foreach ($pkg in @('glib','gee','gio','cairo','gdk','pango','spirv','venus','gsk','gtk','gobject','gmodule','unsafe','soup','gst','pjs','pweb')) {
         New-Item -ItemType Directory -Force -Path (Join-Path $LibDir $pkg) | Out-Null
     }
     $LibFlags = '--library-dir=' + $LibDir
@@ -464,6 +478,7 @@ if (-not $NoBuild) {
     Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--format=dlib', "--image-base=$($DlibBases['gee'])") + $GeeSrcs + @('-o', (Lib-Dlib 'gee')))
     Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--format=dlib', "--image-base=$($DlibBases['gio'])") + $GioSrcs + @('-o', (Lib-Dlib 'gio')))
     Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=gio', '--format=dlib', "--image-base=$($DlibBases['soup'])") + $SoupSrcs + @('-o', (Lib-Dlib 'soup')))
+    Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=gio', '--format=dlib', "--image-base=$($DlibBases['gst'])") + $GstSrcs + @('-o', (Lib-Dlib 'gst')))
     Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--format=dlib', "--image-base=$($DlibBases['cairo'])") + $CairoSrcs + @('-o', (Lib-Dlib 'cairo')))
     Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--import-lib=cairo', '--format=dlib', "--image-base=$($DlibBases['gdk'])") + $GdkSrcs + @('-o', (Lib-Dlib 'gdk')))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=cairo', '--format=dlib', "--image-base=$($DlibBases['pango'])", (Join-Path $StdDir 'schrift.plan'), (Join-Path $StdDir 'pango_compat.plan'), '-o', (Lib-Dlib 'pango'))
@@ -498,6 +513,8 @@ if (-not $NoBuild) {
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, (Join-Path $UserDir 'worker.vala'), '-o', (Out-Path 'worker.elf'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, (Join-Path $UserDir 'banner.vala'), '-o', (Out-Path 'banner.elf'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gee', (Join-Path $UserDir 'wc.plan'), '-o', (Out-Path 'wc.elf'))
+    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, (Join-Path $UserDir 'top.plan'), '-o', (Out-Path 'top.elf'))
+    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, (Join-Path $UserDir 'colors.plan'), '-o', (Out-Path 'colors.elf'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gio', (Join-Path $UserDir 'gio_demo.vala'), '-o', (Out-Path 'gio_demo.elf'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gee', '--import-lib=gio', '--import-lib=soup', (Join-Path $UserDir 'curl.plan'), '-o', (Out-Path 'curl.elf'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gobject', (Join-Path $UserDir 'gobject_demo.vala'), '-o', (Out-Path 'gobject_demo.elf'))
@@ -510,13 +527,16 @@ if (-not $NoBuild) {
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=cairo', '--import-lib=gdk', (Join-Path $UserDir 'cairo_demo.vala'), '-o', (Out-Path 'cairo_demo.elf'))
     Invoke-Planc @('--target=spirv', (Join-Path $UserDir 'frag_planet.vala'), '-o', (Out-Path 'frag.spv'))
     Invoke-Planc @('--target=spirv', (Join-Path $UserDir 'frag_pattern.vala'), '-o', (Out-Path 'frag_pattern.spv'))
+    Invoke-Planc @('--target=spirv', (Join-Path $UserDir 'quad_tex.vala'), '-o', (Out-Path 'quad_tex.spv'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=spirv', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=unsafe', (Join-Path $UserDir 'spv_demo.vala'), '-o', (Out-Path 'spv_demo.elf'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=spirv', '--import-lib=venus', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=gsk', (Join-Path $UserDir 'vk_demo.vala'), '-o', (Out-Path 'vk_demo.elf'))
     Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--import-lib=gio', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=pango', '--import-lib=spirv', '--import-lib=venus', '--import-lib=gsk', '--import-lib=gtk') + $CompositorSrcs + @('-o', (Out-Path 'compositor.elf')))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=cairo', '--import-lib=pango', (Join-Path $UserDir 'pango_demo.vala'), '-o', (Out-Path 'pango_demo.elf'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gee', '--import-lib=gio', '--import-lib=spirv', '--import-lib=venus', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=gsk', '--import-lib=pango', '--import-lib=gtk', (Join-Path $UserDir 'pcm4.plan'), '-o', (Out-Path 'pcm4.elf'))
+    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gst', (Join-Path $UserDir 'mp3play.plan'), '-o', (Out-Path 'mp3play.elf'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, (Join-Path $UserDir 'pluto.plan'), '-o', (Out-Path 'pluto.elf'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--import-lib=gee', '--import-lib=gio', '--import-lib=spirv', '--import-lib=venus', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=gsk', '--import-lib=pango', '--import-lib=gtk', (Join-Path $UserDir 'saturn.plan'), '-o', (Out-Path 'saturn.elf'))
+    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--import-lib=gee', '--import-lib=gio', '--import-lib=spirv', '--import-lib=venus', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=gsk', '--import-lib=pango', '--import-lib=gtk', (Join-Path $UserDir 'gtk_demo.vala'), '-o', (Out-Path 'gtk_demo.elf'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, (Join-Path $UserDir 'jsmn_demo.vala'), (Join-Path (Join-Path $Root 'tools') 'c2plan_rt.plan'), '-o', (Out-Path 'jsmn_demo.elf'))
     # sys_demo carries the `system` case checks (handles, grants, rings, blk):
     # without this line the suite runs whatever stale binary the image had.
@@ -696,8 +716,14 @@ foreach ($addFile in $Add) {
         '--lib' (Lib-Dlib 'gmodule') '--lib' (Lib-Hlib 'gmodule') `
         '--lib' (Lib-Dlib 'unsafe') '--lib' (Lib-Hlib 'unsafe') `
         '--lib' (Lib-Dlib 'soup') '--lib' (Lib-Hlib 'soup') `
+        '--lib' (Lib-Dlib 'gst') '--lib' (Lib-Hlib 'gst') `
         '--lib' (Lib-Dlib 'pjs') '--lib' (Lib-Hlib 'pjs') `
         '--lib' (Lib-Dlib 'pweb') '--lib' (Lib-Hlib 'pweb') `
+        '--add' ("quad_tex.spv=" + (Out-Path 'quad_tex.spv')) `
+        '--add' ("top.elf=" + (Out-Path 'top.elf')) `
+        '--add' ("colors.elf=" + (Out-Path 'colors.elf')) `
+        '--add' ("gtk_demo.elf=" + (Out-Path 'gtk_demo.elf')) `
+        '--add' ("mp3play.elf=" + (Out-Path 'mp3play.elf')) `
         @addArgs
     if ($LASTEXITCODE -ne 0) {
         Fail 'mkdisk.py failed'
@@ -821,8 +847,14 @@ switch ($Storage) {
 }
 
 $usbArgs = @()
-if ($Usb) {
+if ($Usb -or -not $NoUsb) {
     $usbArgs = @('-device', 'qemu-xhci,id=xhci', '-device', 'usb-kbd,bus=xhci.0', '-device', 'usb-mouse,bus=xhci.0')
+}
+
+$audioArgs = @()
+if ($Audio) {
+    $audioBackend = if ($Headless) { 'none' } else { 'dsound' }
+    $audioArgs = @('-audiodev', ($audioBackend + ',id=snd0'), '-device', 'ich9-intel-hda', '-device', 'hda-duplex,audiodev=snd0')
 }
 
 $qemuArgs = $accelArgs + @(
@@ -830,7 +862,7 @@ $qemuArgs = $accelArgs + @(
 ) + $smpArgs + @(
     '-m', '1024M',
     '-kernel', (To-QemuPath $kernelPath)
-) + $storageArgs + $usbArgs + @(
+) + $storageArgs + $usbArgs + $audioArgs + @(
     '-drive', ('file=' + (To-QemuPath $diskPath) + ',format=raw,if=none,id=vd0,readonly=on'),
     '-device', 'virtio-blk-pci,drive=vd0',
     '-netdev', 'user,id=net0',
