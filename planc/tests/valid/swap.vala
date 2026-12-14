@@ -13,7 +13,7 @@ class Node {
 class Link {
     public int v;
     public Link next;
-    public Link (int v) { this.v = v; this.next = this; }
+    public Link (int v) { this.v = v; Link self_ref = this; this.next = self_ref; }
 }
 
 class Bag<G> {

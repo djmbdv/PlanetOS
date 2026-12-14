@@ -110,7 +110,7 @@ GSK_SRCS=("$ROOT/stdlib/gsk/path.plan" "$ROOT/stdlib/gsk/types.plan" "$ROOT/stdl
 GTK_SRCS=("$ROOT/stdlib/gtk/style.plan" "$ROOT/stdlib/gtk/text.plan" "$ROOT/stdlib/gtk/widget.plan" "$ROOT/stdlib/gtk/widgets.plan" "$ROOT/stdlib/gtk/container.plan" "$ROOT/stdlib/gtk/scrolled.plan" "$ROOT/stdlib/gtk/listview.plan" "$ROOT/stdlib/gtk/image.plan" "$ROOT/stdlib/gtk/layout.plan" "$ROOT/stdlib/gtk/textview.plan" "$ROOT/stdlib/gtk/popup.plan" "$ROOT/stdlib/gtk/window.plan")
 SOUP_SRCS=("$ROOT/stdlib/soup/status.plan" "$ROOT/stdlib/soup/headers.plan" "$ROOT/stdlib/soup/http1.plan" "$ROOT/stdlib/soup/h2.plan" "$ROOT/stdlib/soup/session.plan")
 GST_SRCS=("$ROOT/stdlib/gst/core.plan" "$ROOT/stdlib/gst/audio.plan" "$ROOT/stdlib/gst/dr_mp3.plan" "$ROOT/stdlib/gst/mp3dec.plan")
-PJS_SRCS=("$ROOT/ports/pjs/value.plan" "$ROOT/ports/pjs/atom.plan" "$ROOT/ports/pjs/object.plan" "$ROOT/ports/pjs/lexer.plan" "$ROOT/ports/pjs/bytecode.plan" "$ROOT/ports/pjs/vm.plan" "$ROOT/ports/pjs/compiler.plan" "$ROOT/ports/pjs/builtins.plan" "$ROOT/ports/pjs/node_ext.plan" "$ROOT/ports/pjs/engine.plan")
+PJS_SRCS=("$ROOT/ports/pjs/value.plan" "$ROOT/ports/pjs/atom.plan" "$ROOT/ports/pjs/object.plan" "$ROOT/ports/pjs/lexer.plan" "$ROOT/ports/pjs/bytecode.plan" "$ROOT/ports/pjs/vm.plan" "$ROOT/ports/pjs/compiler.plan" "$ROOT/ports/pjs/builtins.plan" "$ROOT/ports/pjs/web_api.plan" "$ROOT/ports/pjs/node_ext.plan" "$ROOT/ports/pjs/engine.plan")
 PWEB_SRCS=("$ROOT/ports/pweb/dom.plan" "$ROOT/ports/pweb/css.plan" "$ROOT/ports/pweb/layout.plan" "$ROOT/ports/pweb/paint.plan" "$ROOT/ports/pweb/web_view.plan")
 COMPOSITOR_SRCS=("$ROOT/stdlib/ecma48.plan" "$ROOT/user/compositor/apps.plan" "$ROOT/user/compositor/win.plan" "$ROOT/user/compositor/wm.plan" "$ROOT/user/compositor/main.plan")
 
@@ -239,7 +239,6 @@ wait_wave
 # Wave 4: gsk + binaries using Wave 3 libs
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe --import-lib=cairo --import-lib=gdk --import-lib=spirv --import-lib=venus --format=dlib --image-base="$BASE_gsk" "${GSK_SRCS[@]}" -o "$LIBDIR/gsk/gsk.dlib"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio "$ROOT/user/gio_demo.vala" -o "$OUT/gio_demo.elf"
-run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gee --import-lib=gio "$ROOT/user/curl.vala" -o "$OUT/curl.elf"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gmodule "$ROOT/user/gmodule_demo.vala" -o "$OUT/gmodule_demo.elf"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe --import-lib=gmodule "$ROOT/user/plan_demo.plan" -o "$OUT/plan_demo.b"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio "$ROOT/user/mainloop_demo.vala" -o "$OUT/mainloop_demo.elf"
@@ -261,6 +260,7 @@ wait_wave
 # Wave 6: pjs + gtk apps
 mkdir -p "$LIBDIR/pjs"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio --import-lib=soup --format=dlib --image-base="$BASE_pjs" "${PJS_SRCS[@]}" -o "$LIBDIR/pjs/pjs.dlib"
+run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gee --import-lib=gio --import-lib=soup "$ROOT/user/curl.plan" -o "$OUT/curl.elf"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe --import-lib=gio --import-lib=cairo --import-lib=gdk --import-lib=pango --import-lib=spirv --import-lib=venus --import-lib=gsk --import-lib=gtk "${COMPOSITOR_SRCS[@]}" -o "$OUT/compositor.elf"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gee --import-lib=gio --import-lib=spirv --import-lib=venus --import-lib=cairo --import-lib=gdk --import-lib=gsk --import-lib=pango --import-lib=gtk "$ROOT/user/pcm4.plan" -o "$OUT/pcm4.elf"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gst "$ROOT/user/mp3play.plan" -o "$OUT/mp3play.elf"

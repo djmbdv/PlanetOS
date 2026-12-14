@@ -593,7 +593,8 @@ namespace PWebApp {
         }
 
         public void start_async_navigate (string target_url, bool push_hist = true) {
-            BrowserState.active = this;
+            var self_ref = this;
+            BrowserState.active = self_ref;
             cancel_pending_nav ();
             prune_retired_threads ();
             string u = target_url.strip ();

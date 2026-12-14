@@ -342,8 +342,9 @@ namespace Gst {
                 return false;
             if (peer != null || sink.peer != null)
                 return false;
+            Pad self_ref = this;
             peer = sink;
-            sink.peer = this;
+            sink.peer = self_ref;
             return true;
         }
 
@@ -388,7 +389,8 @@ namespace Gst {
         }
 
         public void add_pad (Pad p) {
-            p.parent_element = this;
+            Element self_ref = this;
+            p.parent_element = self_ref;
             pads.add (p);
         }
 
@@ -488,7 +490,8 @@ namespace Gst {
                 if (children[i] == elem)
                     return false;
             }
-            elem.parent = this;
+            Element self_ref = this;
+            elem.parent = self_ref;
             children.add (elem);
             return true;
         }

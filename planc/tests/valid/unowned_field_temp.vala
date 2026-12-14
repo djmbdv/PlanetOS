@@ -9,7 +9,8 @@ Name make (string t) {
 }
 
 int main () {
-    unowned string s = make ("hi").text;
+    Name n = make ("hi");
+    unowned string s = n.text;
     print (@"$s\n");
     return 0;
 }

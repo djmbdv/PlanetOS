@@ -1,0 +1,2348 @@
+// PlanetOS JS Engine (PJS) — ECMA-429 Minimum Common Web API
+// Block 1: DOMException, Event, EventTarget, AbortController, AbortSignal,
+//          Blob, File, URL, URLSearchParams, performance, navigator, crypto.
+
+using GLib;
+using Gio;
+using Soup;
+
+namespace PJS {
+
+    internal sealed class BlobData : Object {
+        public uint8[] bytes;
+        public string mime_type;
+
+        public BlobData (uint8[] bytes, string mime_type = "") {
+            this.bytes = bytes;
+            this.mime_type = mime_type;
+        }
+    }
+
+    internal sealed class EvListenerItem : Object {
+        public string ev_type;
+        public JSValue fn;
+        public bool once;
+
+        public EvListenerItem (string ev_type, JSValue fn, bool once) {
+            this.ev_type = ev_type;
+            this.fn = fn;
+            this.once = once;
+        }
+    }
+
+    internal sealed class EvTargetData : Object {
+        public GenericArray<EvListenerItem> listeners = new GenericArray<EvListenerItem> ();
+    }
+
+    internal sealed class JSValBox : Object {
+        public JSValue val;
+        public JSValBox (JSValue v) { val = v; }
+    }
+
+    internal sealed class ReadableStreamState : Object {
+        public GenericArray<JSValBox> queue = new GenericArray<JSValBox> ();
+        public bool closed = false;
+        public bool errored = false;
+        public JSValue error_val = JSValue.undefined ();
+        public bool locked = false;
+        public JSValue pull_fn = JSValue.undefined ();
+        public JSValue cancel_fn = JSValue.undefined ();
+        public JSObject? ctrl_obj = null;
+    }
+
+    internal sealed class WritableStreamState : Object {
+        public bool closed = false;
+        public bool errored = false;
+        public JSValue error_val = JSValue.undefined ();
+        public bool locked = false;
+        public JSValue write_fn = JSValue.undefined ();
+        public JSValue close_fn = JSValue.undefined ();
+        public JSValue abort_fn = JSValue.undefined ();
+        public JSObject? sink_obj = null;
+        public JSObject? ctrl_obj = null;
+    }
+
+    internal sealed class HeaderMapData : Object {
+        public GenericArray<string> keys = new GenericArray<string> ();
+        public GenericArray<string> vals = new GenericArray<string> ();
+    }
+
+    internal sealed class CryptoKeyData : Object {
+        public string ktype = "secret";
+        public string alg_name = "";
+        public string hash_name = "SHA-256";
+        public int key_bits = 128;
+        public bool extractable = true;
+        public uint8[] raw = new uint8[0];
+        public GenericArray<string> usages = new GenericArray<string> ();
+    }
+
+    internal sealed class BroadcastChanEntry : Object {
+        public string name = "";
+        public JSObject port_obj;
+        public bool closed = false;
+        public BroadcastChanEntry (string n, JSObject o) { name = n; port_obj = o; }
+    }
+
+    public sealed class WebApi : Object {
+
+        private static int ta_elem_bytes (int ta_kind) {
+            if (ta_kind == 0) return 1;
+            if (ta_kind == 2) return 8;
+            return 4;
+        }
+
+        public static uint8[]? extract_bytes (JSValue v) {
+            if (v.is_string ()) {
+                return TextCodec.encode_utf8 (v.str_val);
+            }
+            if (!v.is_object () || v.obj_val == null) return null;
+            var o = (!) v.obj_val;
+            if (o.class_id == JSClassId.ARRAY_BUFFER && o.buf_data != null) {
+                return (!) o.buf_data;
+            }
+            if (o.class_id == JSClassId.TYPED_ARRAY && o.ta_buffer != null) {
+                var ab = (!) o.ta_buffer;
+                if (ab.buf_data != null) {
+                    var raw = (!) ab.buf_data;
+                    int bpe = ta_elem_bytes (o.ta_kind);
+                    int blen = o.ta_length * bpe;
+                    if (o.ta_offset >= 0 && blen >= 0 && o.ta_offset + blen <= raw.length) {
+                        var slice = new uint8[blen];
+                        if (blen > 0) Memory.copy (Sys.byte_arr_addr (slice), Sys.byte_arr_addr (raw) + o.ta_offset, (size_t) blen);
+                        return slice;
+                    }
+                }
+            }
+            if (o.native_data != null && o.native_data is BlobData) {
+                return ((BlobData) (!) o.native_data).bytes;
+            }
+            return null;
+        }
+
+        public static JSObject make_array_buffer (JSContext ctx, uint8[] data) {
+            var ab = new JSObject (JSClassId.ARRAY_BUFFER, ctx.ab_proto);
+            ab.buf_data = data;
+            return ab;
+        }
+
+        public static JSObject make_uint8_array (JSContext ctx, uint8[] data) {
+            var ab = make_array_buffer (ctx, data);
+            var u8 = new JSObject (JSClassId.TYPED_ARRAY, ctx.u8_proto);
+            u8.ta_kind = 0;
+            u8.ta_buffer = ab;
+            u8.ta_offset = 0;
+            u8.ta_length = data.length;
+            return u8;
+        }
+
+        public static JSObject make_dom_exception (JSContext ctx, string msg, string name = "Error") {
+            var obj = new JSObject (JSClassId.ERROR, ctx.error_proto);
+            obj.set_own_property (ctx.atoms.atom_name, JSValue.from_string (name));
+            obj.set_own_property (ctx.atoms.atom_message, JSValue.from_string (msg));
+            int code = 0;
+            if (name == "NotSupportedError") code = 9;
+            else if (name == "InvalidStateError") code = 11;
+            else if (name == "SyntaxError") code = 12;
+            else if (name == "AbortError") code = 20;
+            else if (name == "QuotaExceededError") code = 22;
+            else if (name == "TimeoutError") code = 23;
+            else if (name == "DataCloneError") code = 25;
+            obj.set_own_property (ctx.atoms.intern ("code"), JSValue.from_int (code));
+            return obj;
+        }
+
+        private static string ascii_lower (string s) {
+            var sb = new StringBuilder.sized (s.length);
+            for (int i = 0; i < s.length; i++) {
+                uint8 c = (uint8) s[i];
+                if (c >= 'A' && c <= 'Z') c = (uint8) (c + 32);
+                sb.append_c ((char) c);
+            }
+            return sb.str;
+        }
+
+        private static JSObject make_url_search_params (JSContext ctx, string raw_q) {
+            var sp_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            var keys = new GenericArray<string> ();
+            var vals = new GenericArray<string> ();
+            string q = raw_q.strip ();
+            if (q.has_prefix ("?")) q = q.substring (1);
+            if (q.length > 0) {
+                string[] pairs = q.split ("&");
+                for (int i = 0; i < pairs.length; i++) {
+                    string p = pairs[i];
+                    if (p.length == 0) continue;
+                    int eq = p.index_of_char ('=');
+                    size_t ill_k = 0;
+                    size_t ill_v = 0;
+                    string k = (eq >= 0) ? Uri.unescape_string (p.substring (0, eq).replace ("+", " "), out ill_k) : Uri.unescape_string (p.replace ("+", " "), out ill_k);
+                    string v = (eq >= 0) ? Uri.unescape_string (p.substring (eq + 1).replace ("+", " "), out ill_v) : "";
+                    keys.add (k);
+                    vals.add (v);
+                }
+            }
+            Builtins.def_fn (ctx, sp_obj, "get", (c, tv, a) => {
+                string k = Builtins.arg_at (a, 0).to_js_string ();
+                for (int i = 0; i < keys.length; i++) {
+                    if (keys[i] == k) return JSValue.from_string (vals[i]);
+                }
+                return JSValue.null_val ();
+            });
+            Builtins.def_fn (ctx, sp_obj, "getAll", (c, tv, a) => {
+                string k = Builtins.arg_at (a, 0).to_js_string ();
+                var arr = JSObject.new_array (c.array_proto);
+                for (int i = 0; i < keys.length; i++) {
+                    if (keys[i] == k) arr.set_element (arr.elem_count, JSValue.from_string (vals[i]));
+                }
+                return JSValue.from_object (arr);
+            });
+            Builtins.def_fn (ctx, sp_obj, "has", (c, tv, a) => {
+                string k = Builtins.arg_at (a, 0).to_js_string ();
+                for (int i = 0; i < keys.length; i++) {
+                    if (keys[i] == k) return JSValue.from_bool (true);
+                }
+                return JSValue.from_bool (false);
+            });
+            Builtins.def_fn (ctx, sp_obj, "set", (c, tv, a) => {
+                string k = Builtins.arg_at (a, 0).to_js_string ();
+                string v = Builtins.arg_at (a, 1).to_js_string ();
+                bool found = false;
+                for (int i = keys.length - 1; i >= 0; i--) {
+                    if (keys[i] == k) {
+                        if (!found) { vals[i] = v; found = true; }
+                        else { keys.remove_index (i); vals.remove_index (i); }
+                    }
+                }
+                if (!found) { keys.add (k); vals.add (v); }
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, sp_obj, "append", (c, tv, a) => {
+                keys.add (Builtins.arg_at (a, 0).to_js_string ());
+                vals.add (Builtins.arg_at (a, 1).to_js_string ());
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, sp_obj, "delete", (c, tv, a) => {
+                string k = Builtins.arg_at (a, 0).to_js_string ();
+                for (int i = keys.length - 1; i >= 0; i--) {
+                    if (keys[i] == k) { keys.remove_index (i); vals.remove_index (i); }
+                }
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, sp_obj, "forEach", (c, tv, a) => {
+                var cb = Builtins.arg_at (a, 0);
+                if (!cb.is_object ()) return JSValue.undefined ();
+                for (int i = 0; i < keys.length; i++) {
+                    var args3 = new JSValue[3];
+                    args3[0] = JSValue.from_string (vals[i]);
+                    args3[1] = JSValue.from_string (keys[i]);
+                    args3[2] = JSValue.from_object (sp_obj);
+                    VM.call_value (c, cb, JSValue.undefined (), args3);
+                }
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, sp_obj, "keys", (c, tv, a) => {
+                var arr = JSObject.new_array (c.array_proto);
+                for (int i = 0; i < keys.length; i++) arr.set_element (i, JSValue.from_string (keys[i]));
+                return JSValue.from_object (arr);
+            });
+            Builtins.def_fn (ctx, sp_obj, "values", (c, tv, a) => {
+                var arr = JSObject.new_array (c.array_proto);
+                for (int i = 0; i < vals.length; i++) arr.set_element (i, JSValue.from_string (vals[i]));
+                return JSValue.from_object (arr);
+            });
+            Builtins.def_fn (ctx, sp_obj, "entries", (c, tv, a) => {
+                var arr = JSObject.new_array (c.array_proto);
+                for (int i = 0; i < keys.length; i++) {
+                    var pair = JSObject.new_array (c.array_proto);
+                    pair.set_element (0, JSValue.from_string (keys[i]));
+                    pair.set_element (1, JSValue.from_string (vals[i]));
+                    arr.set_element (i, JSValue.from_object (pair));
+                }
+                return JSValue.from_object (arr);
+            });
+            var sz_get = JSObject.new_native_func ("get size", (c, tv, a) => {
+                return JSValue.from_int (keys.length);
+            }, ctx.function_proto);
+            sp_obj.define_accessor (ctx.atoms.intern ("size"), sz_get, null);
+            Builtins.def_fn (ctx, sp_obj, "toString", (c, tv, a) => {
+                var sb = new StringBuilder ();
+                for (int i = 0; i < keys.length; i++) {
+                    if (i > 0) sb.append_c ('&');
+                    sb.append (Soup.Session.url_encode (keys[i]));
+                    sb.append_c ('=');
+                    sb.append (Soup.Session.url_encode (vals[i]));
+                }
+                return JSValue.from_string (sb.str);
+            });
+            return sp_obj;
+        }
+
+        private static string resolve_url_pair (string base_u, string rel) {
+            if (rel.has_prefix ("http://") || rel.has_prefix ("https://") || rel.has_prefix ("data:")) return rel;
+            if (base_u.length == 0) return rel;
+            int sc = base_u.index_of ("://");
+            if (sc < 0) return rel;
+            string scheme = base_u.substring (0, sc);
+            if (rel.has_prefix ("//")) return scheme + ":" + rel;
+            int sl = base_u.index_of_char ('/', sc + 3);
+            string origin = (sl >= 0) ? base_u.substring (0, sl) : base_u;
+            if (rel.has_prefix ("/")) return origin + rel;
+            if (rel.has_prefix ("?")) {
+                int q = base_u.index_of_char ('?');
+                int h = base_u.index_of_char ('#');
+                int cut = base_u.length;
+                if (q >= 0 && q < cut) cut = q;
+                if (h >= 0 && h < cut) cut = h;
+                return base_u.substring (0, cut) + rel;
+            }
+            if (rel.has_prefix ("#")) {
+                int h = base_u.index_of_char ('#');
+                return ((h >= 0) ? base_u.substring (0, h) : base_u) + rel;
+            }
+            string bpath = (sl >= 0) ? base_u.substring (sl) : "/";
+            int bq = bpath.index_of_char ('?');
+            if (bq >= 0) bpath = bpath.substring (0, bq);
+            int bh = bpath.index_of_char ('#');
+            if (bh >= 0) bpath = bpath.substring (0, bh);
+            int lsl = bpath.last_index_of_char ('/');
+            string dir = (lsl >= 0) ? bpath.substring (0, lsl + 1) : "/";
+            string combined = dir + rel;
+            var segs = new GenericArray<string> ();
+            string[] parts = combined.split ("/");
+            for (int i = 0; i < parts.length; i++) {
+                string pt = parts[i];
+                if (pt.length == 0 || pt == ".") continue;
+                if (pt == "..") {
+                    if (segs.length > 0) segs.remove_index (segs.length - 1);
+                } else {
+                    segs.add (pt);
+                }
+            }
+            var nsb = new StringBuilder ("/");
+            for (int i = 0; i < segs.length; i++) {
+                if (i > 0) nsb.append_c ('/');
+                nsb.append (segs[i]);
+            }
+            if (combined.has_suffix ("/") && !nsb.str.has_suffix ("/")) nsb.append_c ('/');
+            return origin + nsb.str;
+        }
+
+        private static JSObject make_url_obj (JSContext ctx, string raw, string base_u, out bool valid) {
+            valid = true;
+            string full = (base_u.length > 0) ? resolve_url_pair (base_u, raw) : raw;
+            int sc = full.index_of ("://");
+            if (sc <= 0) {
+                valid = false;
+                return new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            }
+            var uo = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            string proto = full.substring (0, sc + 1);
+            string rest = full.substring (sc + 3);
+            string hash_s = "";
+            int hi = rest.index_of_char ('#');
+            if (hi >= 0) { hash_s = rest.substring (hi); rest = rest.substring (0, hi); }
+            string search_s = "";
+            int qi = rest.index_of_char ('?');
+            if (qi >= 0) { search_s = rest.substring (qi); rest = rest.substring (0, qi); }
+            int si = rest.index_of_char ('/');
+            string host_s = (si >= 0) ? rest.substring (0, si) : rest;
+            string path_s = (si >= 0) ? rest.substring (si) : "/";
+            int ci = host_s.index_of_char (':');
+            string hostname_s = (ci >= 0) ? host_s.substring (0, ci) : host_s;
+            string port_s = (ci >= 0) ? host_s.substring (ci + 1) : "";
+            string origin_s = proto + "//" + host_s;
+            uo.set_own_property (ctx.atoms.intern ("href"), JSValue.from_string (full));
+            uo.set_own_property (ctx.atoms.intern ("protocol"), JSValue.from_string (proto));
+            uo.set_own_property (ctx.atoms.intern ("host"), JSValue.from_string (host_s));
+            uo.set_own_property (ctx.atoms.intern ("hostname"), JSValue.from_string (hostname_s));
+            uo.set_own_property (ctx.atoms.intern ("port"), JSValue.from_string (port_s));
+            uo.set_own_property (ctx.atoms.intern ("pathname"), JSValue.from_string (path_s));
+            uo.set_own_property (ctx.atoms.intern ("search"), JSValue.from_string (search_s));
+            uo.set_own_property (ctx.atoms.intern ("hash"), JSValue.from_string (hash_s));
+            uo.set_own_property (ctx.atoms.intern ("origin"), JSValue.from_string (origin_s));
+            uo.set_own_property (ctx.atoms.intern ("searchParams"), JSValue.from_object (make_url_search_params (ctx, search_s)));
+            Builtins.def_fn (ctx, uo, "toString", (c2, tv2, a2) => JSValue.from_string (full));
+            Builtins.def_fn (ctx, uo, "toJSON", (c2, tv2, a2) => JSValue.from_string (full));
+            return uo;
+        }
+
+        private static JSObject make_event_obj (JSContext ctx, string ev_type, JSObject? init = null) {
+            var ev = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            bool bubbles = false;
+            bool cancelable = false;
+            if (init != null) {
+                var io = (!) init;
+                bubbles = io.get_property (ctx.atoms, ctx.atoms.intern ("bubbles")).to_boolean ();
+                cancelable = io.get_property (ctx.atoms, ctx.atoms.intern ("cancelable")).to_boolean ();
+            }
+            ev.set_own_property (ctx.atoms.intern ("type"), JSValue.from_string (ev_type));
+            ev.set_own_property (ctx.atoms.intern ("bubbles"), JSValue.from_bool (bubbles));
+            ev.set_own_property (ctx.atoms.intern ("cancelable"), JSValue.from_bool (cancelable));
+            ev.set_own_property (ctx.atoms.intern ("defaultPrevented"), JSValue.from_bool (false));
+            ev.set_own_property (ctx.atoms.intern ("target"), JSValue.null_val ());
+            ev.set_own_property (ctx.atoms.intern ("currentTarget"), JSValue.null_val ());
+            ev.set_own_property (ctx.atoms.intern ("timeStamp"), JSValue.from_double ((double) Sys.ticks () * 10.0));
+            ev.set_own_property (ctx.atoms.intern ("__stop_immed"), JSValue.from_bool (false));
+            Builtins.def_fn (ctx, ev, "preventDefault", (c, tv, a) => {
+                if (cancelable) ev.set_own_property (c.atoms.intern ("defaultPrevented"), JSValue.from_bool (true));
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, ev, "stopPropagation", (c, tv, a) => JSValue.undefined ());
+            Builtins.def_fn (ctx, ev, "stopImmediatePropagation", (c, tv, a) => {
+                ev.set_own_property (c.atoms.intern ("__stop_immed"), JSValue.from_bool (true));
+                return JSValue.undefined ();
+            });
+            return ev;
+        }
+
+        private static void init_event_target (JSContext ctx, JSObject obj) {
+            var td = new EvTargetData ();
+            obj.native_data = td;
+            Builtins.def_fn (ctx, obj, "addEventListener", (c, tv, a) => {
+                string et = Builtins.arg_at (a, 0).to_js_string ();
+                var fn = Builtins.arg_at (a, 1);
+                if (!fn.is_object ()) return JSValue.undefined ();
+                bool once = false;
+                if (a.length > 2 && a[2].is_object ()) {
+                    once = ((!) a[2].obj_val).get_property (c.atoms, c.atoms.intern ("once")).to_boolean ();
+                }
+                td.listeners.add (new EvListenerItem (et, fn, once));
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, obj, "removeEventListener", (c, tv, a) => {
+                string et = Builtins.arg_at (a, 0).to_js_string ();
+                var fn = Builtins.arg_at (a, 1);
+                if (!fn.is_object ()) return JSValue.undefined ();
+                for (int i = td.listeners.length - 1; i >= 0; i--) {
+                    var li = td.listeners[i];
+                    if (li.ev_type == et && li.fn.is_object () && li.fn.obj_val == fn.obj_val) {
+                        td.listeners.remove_index (i);
+                    }
+                }
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, obj, "dispatchEvent", (c, tv, a) => {
+                var ev_v = Builtins.arg_at (a, 0);
+                if (!ev_v.is_object () || ev_v.obj_val == null) return JSValue.from_bool (true);
+                var ev = (!) ev_v.obj_val;
+                string et = ev.get_property (c.atoms, c.atoms.intern ("type")).to_js_string ();
+                ev.set_own_property (c.atoms.intern ("target"), JSValue.from_object (obj));
+                ev.set_own_property (c.atoms.intern ("currentTarget"), JSValue.from_object (obj));
+                var snap = new GenericArray<EvListenerItem> ();
+                for (int i = 0; i < td.listeners.length; i++) {
+                    if (td.listeners[i].ev_type == et) snap.add (td.listeners[i]);
+                }
+                for (int i = 0; i < snap.length; i++) {
+                    var li = snap[i];
+                    if (li.once) {
+                        for (int k = td.listeners.length - 1; k >= 0; k--) {
+                            if (td.listeners[k] == li) { td.listeners.remove_index (k); break; }
+                        }
+                    }
+                    VM.call_value (c, li.fn, JSValue.from_object (obj), JSValue.arr1 (ev_v));
+                    if (ev.get_property (c.atoms, c.atoms.intern ("__stop_immed")).to_boolean ()) break;
+                }
+                return JSValue.from_bool (!ev.get_property (c.atoms, c.atoms.intern ("defaultPrevented")).to_boolean ());
+            });
+        }
+
+        private static JSObject make_abort_signal (JSContext ctx) {
+            var sig = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            init_event_target (ctx, sig);
+            sig.set_own_property (ctx.atoms.intern ("aborted"), JSValue.from_bool (false));
+            sig.set_own_property (ctx.atoms.intern ("reason"), JSValue.undefined ());
+            sig.set_own_property (ctx.atoms.intern ("onabort"), JSValue.null_val ());
+            Builtins.def_fn (ctx, sig, "throwIfAborted", (c, tv, a) => {
+                if (sig.get_property (c.atoms, c.atoms.intern ("aborted")).to_boolean ()) {
+                    c.current_exception = sig.get_property (c.atoms, c.atoms.intern ("reason"));
+                    c.has_exception = true;
+                    return JSValue.exception ();
+                }
+                return JSValue.undefined ();
+            });
+            return sig;
+        }
+
+        private static void fire_abort_signal (JSContext ctx, JSObject sig, JSValue reason) {
+            if (sig.get_property (ctx.atoms, ctx.atoms.intern ("aborted")).to_boolean ()) return;
+            var use_reason = (!reason.is_undefined ()) ? reason : JSValue.from_object (make_dom_exception (ctx, "The operation was aborted.", "AbortError"));
+            sig.set_own_property (ctx.atoms.intern ("aborted"), JSValue.from_bool (true));
+            sig.set_own_property (ctx.atoms.intern ("reason"), use_reason);
+            var ev = make_event_obj (ctx, "abort");
+            var onab = sig.get_property (ctx.atoms, ctx.atoms.intern ("onabort"));
+            if (onab.is_object ()) {
+                VM.call_value (ctx, onab, JSValue.from_object (sig), JSValue.arr1 (JSValue.from_object (ev)));
+            }
+            var disp = sig.get_property (ctx.atoms, ctx.atoms.intern ("dispatchEvent"));
+            if (disp.is_object ()) {
+                VM.call_value (ctx, disp, JSValue.from_object (sig), JSValue.arr1 (JSValue.from_object (ev)));
+            }
+        }
+
+        private static JSObject make_blob_obj (JSContext ctx, uint8[] data, string mime, string? file_name = null, int64 last_mod = 0) {
+            var bo = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            bo.native_data = new BlobData (data, mime);
+            bo.set_own_property (ctx.atoms.intern ("size"), JSValue.from_int (data.length));
+            bo.set_own_property (ctx.atoms.intern ("type"), JSValue.from_string (mime));
+            if (file_name != null) {
+                bo.set_own_property (ctx.atoms.intern ("name"), JSValue.from_string ((!) file_name));
+                bo.set_own_property (ctx.atoms.intern ("lastModified"), JSValue.from_double ((double) last_mod));
+            }
+            Builtins.def_fn (ctx, bo, "text", (c, tv, a) => {
+                var p = Builtins.new_promise (c);
+                Builtins.promise_resolve (c, p, JSValue.from_string (TextCodec.decode (data, "utf-8")));
+                return JSValue.from_object (p);
+            });
+            Builtins.def_fn (ctx, bo, "arrayBuffer", (c, tv, a) => {
+                var p = Builtins.new_promise (c);
+                var cp = new uint8[data.length];
+                if (data.length > 0) Memory.copy (Sys.byte_arr_addr (cp), Sys.byte_arr_addr (data), (size_t) data.length);
+                Builtins.promise_resolve (c, p, JSValue.from_object (WebApi.make_array_buffer (c, cp)));
+                return JSValue.from_object (p);
+            });
+            Builtins.def_fn (ctx, bo, "bytes", (c, tv, a) => {
+                var p = Builtins.new_promise (c);
+                var cp = new uint8[data.length];
+                if (data.length > 0) Memory.copy (Sys.byte_arr_addr (cp), Sys.byte_arr_addr (data), (size_t) data.length);
+                Builtins.promise_resolve (c, p, JSValue.from_object (WebApi.make_uint8_array (c, cp)));
+                return JSValue.from_object (p);
+            });
+            Builtins.def_fn (ctx, bo, "slice", (c, tv, a) => {
+                int len = data.length;
+                int s = (a.length > 0 && !a[0].is_undefined ()) ? a[0].to_int32 () : 0;
+                int e = (a.length > 1 && !a[1].is_undefined ()) ? a[1].to_int32 () : len;
+                if (s < 0) s = len + s;
+                if (e < 0) e = len + e;
+                if (s < 0) s = 0;
+                if (e > len) e = len;
+                int slen = (e > s) ? (e - s) : 0;
+                var sub = new uint8[slen];
+                if (slen > 0) Memory.copy (Sys.byte_arr_addr (sub), Sys.byte_arr_addr (data) + s, (size_t) slen);
+                string ct = (a.length > 2 && !a[2].is_undefined ()) ? WebApi.ascii_lower (a[2].to_js_string ()) : "";
+                return JSValue.from_object (WebApi.make_blob_obj (c, sub, ct));
+            });
+            Builtins.def_fn (ctx, bo, "stream", (c, tv, a) => {
+                var cp = new uint8[data.length];
+                if (data.length > 0) Memory.copy (Sys.byte_arr_addr (cp), Sys.byte_arr_addr (data), (size_t) data.length);
+                var rs = WebApi.make_readable_stream (c);
+                var st = (ReadableStreamState) ((!) rs.native_data);
+                if (cp.length > 0) st.queue.add (new JSValBox (JSValue.from_object (WebApi.make_uint8_array (c, cp))));
+                st.closed = true;
+                return JSValue.from_object (rs);
+            });
+            return bo;
+        }
+
+        private static uint8[] concat_blob_parts (JSContext ctx, JSValue parts_v) {
+            if (!parts_v.is_object () || parts_v.obj_val == null) return new uint8[0];
+            var arr = (!) parts_v.obj_val;
+            var ba = new ByteArray ();
+            for (int i = 0; i < arr.elem_count; i++) {
+                var el = arr.get_element (i);
+                uint8[]? bs = extract_bytes (el);
+                if (bs != null && ((!) bs).length > 0) ba.append ((!) bs);
+                else if (!el.is_undefined () && !el.is_null ()) {
+                    uint8[] utf8 = TextCodec.encode_utf8 (el.to_js_string ());
+                    if (utf8.length > 0) ba.append (utf8);
+                }
+            }
+            return ba.data;
+        }
+
+        public static void install (JSContext ctx) {
+            int64 start_ticks_us = (int64) Sys.ticks () * 10000L;
+
+            // 1. DOMException
+            var de_ctor = JSObject.new_native_func ("DOMException", (c, tv, a) => {
+                string msg = (a.length > 0 && !a[0].is_undefined ()) ? a[0].to_js_string () : "";
+                string nm = (a.length > 1 && !a[1].is_undefined ()) ? a[1].to_js_string () : "Error";
+                return JSValue.from_object (WebApi.make_dom_exception (c, msg, nm));
+            }, ctx.function_proto);
+            de_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (ctx.error_proto), 0);
+            de_ctor.is_constructor = true;
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("DOMException"), JSValue.from_object (de_ctor));
+
+            // 2. Event & EventTarget
+            var ev_ctor = JSObject.new_native_func ("Event", (c, tv, a) => {
+                string t = Builtins.arg_at (a, 0).to_js_string ();
+                JSObject? init = (a.length > 1 && a[1].is_object ()) ? a[1].obj_val : null;
+                return JSValue.from_object (WebApi.make_event_obj (c, t, init));
+            }, ctx.function_proto);
+            ev_ctor.is_constructor = true;
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("Event"), JSValue.from_object (ev_ctor));
+
+            var et_ctor = JSObject.new_native_func ("EventTarget", (c, tv, a) => {
+                var o = new JSObject (JSClassId.OBJECT, c.object_proto);
+                WebApi.init_event_target (c, o);
+                return JSValue.from_object (o);
+            }, ctx.function_proto);
+            et_ctor.is_constructor = true;
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("EventTarget"), JSValue.from_object (et_ctor));
+
+            // 3. AbortSignal & AbortController
+            var as_ctor = JSObject.new_native_func ("AbortSignal", (c, tv, a) => {
+                return JSValue.from_object (WebApi.make_abort_signal (c));
+            }, ctx.function_proto);
+            Builtins.def_fn (ctx, as_ctor, "abort", (c, tv, a) => {
+                var sig = WebApi.make_abort_signal (c);
+                WebApi.fire_abort_signal (c, sig, Builtins.arg_at (a, 0));
+                return JSValue.from_object (sig);
+            });
+            Builtins.def_fn (ctx, as_ctor, "timeout", (c, tv, a) => {
+                int ms = Builtins.arg_at (a, 0).to_int32 ();
+                if (ms < 0) ms = 0;
+                var sig = WebApi.make_abort_signal (c);
+                var st_fn = c.global_obj.get_property (c.atoms, c.atoms.intern ("setTimeout"));
+                if (st_fn.is_object ()) {
+                    var cb = JSObject.new_native_func ("abortTimeout", (c2, tv2, a2) => {
+                        WebApi.fire_abort_signal (c2, sig, JSValue.from_object (WebApi.make_dom_exception (c2, "The operation timed out.", "TimeoutError")));
+                        return JSValue.undefined ();
+                    }, c.function_proto);
+                    var args2 = new JSValue[2];
+                    args2[0] = JSValue.from_object (cb);
+                    args2[1] = JSValue.from_int (ms);
+                    VM.call_value (c, st_fn, JSValue.undefined (), args2);
+                }
+                return JSValue.from_object (sig);
+            });
+            Builtins.def_fn (ctx, as_ctor, "any", (c, tv, a) => {
+                var out_sig = WebApi.make_abort_signal (c);
+                var arr_v = Builtins.arg_at (a, 0);
+                if (arr_v.is_object () && arr_v.obj_val != null) {
+                    var arr = (!) arr_v.obj_val;
+                    for (int i = 0; i < arr.elem_count; i++) {
+                        var sv = arr.get_element (i);
+                        if (!sv.is_object () || sv.obj_val == null) continue;
+                        var so = (!) sv.obj_val;
+                        if (so.get_property (c.atoms, c.atoms.intern ("aborted")).to_boolean ()) {
+                            WebApi.fire_abort_signal (c, out_sig, so.get_property (c.atoms, c.atoms.intern ("reason")));
+                            break;
+                        }
+                        var add_fn = so.get_property (c.atoms, c.atoms.intern ("addEventListener"));
+                        if (add_fn.is_object ()) {
+                            var fwd = JSObject.new_native_func ("abortAny", (c2, tv2, a2) => {
+                                WebApi.fire_abort_signal (c2, out_sig, so.get_property (c2.atoms, c2.atoms.intern ("reason")));
+                                return JSValue.undefined ();
+                            }, c.function_proto);
+                            var a2 = new JSValue[2];
+                            a2[0] = JSValue.from_string ("abort");
+                            a2[1] = JSValue.from_object (fwd);
+                            VM.call_value (c, add_fn, sv, a2);
+                        }
+                    }
+                }
+                return JSValue.from_object (out_sig);
+            });
+            as_ctor.is_constructor = true;
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("AbortSignal"), JSValue.from_object (as_ctor));
+
+            var ac_ctor = JSObject.new_native_func ("AbortController", (c, tv, a) => {
+                var ac = new JSObject (JSClassId.OBJECT, c.object_proto);
+                var sig = WebApi.make_abort_signal (c);
+                ac.set_own_property (c.atoms.intern ("signal"), JSValue.from_object (sig));
+                Builtins.def_fn (c, ac, "abort", (c2, tv2, a2) => {
+                    WebApi.fire_abort_signal (c2, sig, Builtins.arg_at (a2, 0));
+                    return JSValue.undefined ();
+                });
+                return JSValue.from_object (ac);
+            }, ctx.function_proto);
+            ac_ctor.is_constructor = true;
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("AbortController"), JSValue.from_object (ac_ctor));
+
+            // 4. Blob & File
+            var blob_ctor = JSObject.new_native_func ("Blob", (c, tv, a) => {
+                uint8[] bytes = (a.length > 0) ? WebApi.concat_blob_parts (c, a[0]) : new uint8[0];
+                string mime = "";
+                if (a.length > 1 && a[1].is_object () && a[1].obj_val != null) {
+                    var tv_p = ((!) a[1].obj_val).get_property (c.atoms, c.atoms.intern ("type"));
+                    if (!tv_p.is_undefined () && !tv_p.is_null ()) mime = WebApi.ascii_lower (tv_p.to_js_string ());
+                }
+                return JSValue.from_object (WebApi.make_blob_obj (c, bytes, mime));
+            }, ctx.function_proto);
+            blob_ctor.is_constructor = true;
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("Blob"), JSValue.from_object (blob_ctor));
+
+            var file_ctor = JSObject.new_native_func ("File", (c, tv, a) => {
+                uint8[] bytes = (a.length > 0) ? WebApi.concat_blob_parts (c, a[0]) : new uint8[0];
+                string fname = Builtins.arg_at (a, 1).to_js_string ();
+                string mime = "";
+                int64 lm = get_real_time () / 1000;
+                if (a.length > 2 && a[2].is_object () && a[2].obj_val != null) {
+                    var opt = (!) a[2].obj_val;
+                    var tv_p = opt.get_property (c.atoms, c.atoms.intern ("type"));
+                    if (!tv_p.is_undefined () && !tv_p.is_null ()) mime = WebApi.ascii_lower (tv_p.to_js_string ());
+                    var lmv = opt.get_property (c.atoms, c.atoms.intern ("lastModified"));
+                    if (lmv.is_number ()) lm = (int64) lmv.to_number ();
+                }
+                return JSValue.from_object (WebApi.make_blob_obj (c, bytes, mime, fname, lm));
+            }, ctx.function_proto);
+            file_ctor.is_constructor = true;
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("File"), JSValue.from_object (file_ctor));
+
+            // 5. URL & URLSearchParams
+            var usp_ctor = JSObject.new_native_func ("URLSearchParams", (c, tv, a) => {
+                string raw = (a.length > 0 && !a[0].is_undefined ()) ? a[0].to_js_string () : "";
+                return JSValue.from_object (WebApi.make_url_search_params (c, raw));
+            }, ctx.function_proto);
+            usp_ctor.is_constructor = true;
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("URLSearchParams"), JSValue.from_object (usp_ctor));
+
+            var url_ctor = JSObject.new_native_func ("URL", (c, tv, a) => {
+                string raw = Builtins.arg_at (a, 0).to_js_string ();
+                string base_u = (a.length > 1 && !a[1].is_undefined ()) ? a[1].to_js_string () : "";
+                bool ok = false;
+                var uo = WebApi.make_url_obj (c, raw, base_u, out ok);
+                if (!ok) return c.throw_error ("TypeError", @"Invalid URL: $(raw)");
+                return JSValue.from_object (uo);
+            }, ctx.function_proto);
+            Builtins.def_fn (ctx, url_ctor, "canParse", (c, tv, a) => {
+                string raw = Builtins.arg_at (a, 0).to_js_string ();
+                string base_u = (a.length > 1 && !a[1].is_undefined ()) ? a[1].to_js_string () : "";
+                bool ok = false;
+                WebApi.make_url_obj (c, raw, base_u, out ok);
+                return JSValue.from_bool (ok);
+            });
+            url_ctor.is_constructor = true;
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("URL"), JSValue.from_object (url_ctor));
+
+            // 6. performance, navigator, globalThis.crypto
+            var perf_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            Builtins.def_fn (ctx, perf_obj, "now", (c, tv, a) => {
+                int64 dt = ((int64) Sys.ticks () * 10000L) - start_ticks_us;
+                if (dt < 0) dt = 0;
+                return JSValue.from_double ((double) dt / 1000.0);
+            });
+            perf_obj.set_own_property (ctx.atoms.intern ("timeOrigin"), JSValue.from_double ((double) (get_real_time () / 1000)));
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("performance"), JSValue.from_object (perf_obj));
+
+            var nav_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            nav_obj.set_own_property (ctx.atoms.intern ("userAgent"), JSValue.from_string ("PlanetOS-PJS/1.0"));
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("navigator"), JSValue.from_object (nav_obj));
+
+            var crypto_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            Builtins.def_fn (ctx, crypto_obj, "randomUUID", (c, tv, a) => {
+                return JSValue.from_string (Uuid.string_random ());
+            });
+            Builtins.def_fn (ctx, crypto_obj, "getRandomValues", (c, tv, a) => {
+                var v = Builtins.arg_at (a, 0);
+                if (!v.is_object () || v.obj_val == null || ((!) v.obj_val).class_id != JSClassId.TYPED_ARRAY) {
+                    return c.throw_error ("TypeError", "crypto.getRandomValues requires a TypedArray");
+                }
+                var ta = (!) v.obj_val;
+                if (ta.ta_kind == 2 || ta.ta_kind == 3 || ta.ta_buffer == null || ((!) ta.ta_buffer).buf_data == null) {
+                    return c.throw_error ("TypeError", "crypto.getRandomValues requires an integer TypedArray");
+                }
+                int bpe = WebApi.ta_elem_bytes (ta.ta_kind);
+                int blen = ta.ta_length * bpe;
+                if (blen > 65536) {
+                    c.current_exception = JSValue.from_object (WebApi.make_dom_exception (c, "Quota exceeded (>65536 bytes)", "QuotaExceededError"));
+                    c.has_exception = true;
+                    return JSValue.exception ();
+                }
+                var buf = (!) ((!) ta.ta_buffer).buf_data;
+                uint64 seed = ((uint64) get_real_time ()) ^ ((uint64) Sys.ticks () * 0x9e3779b97f4a7c15UL);
+                for (int i = 0; i < blen && ta.ta_offset + i < buf.length; i++) {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    buf[ta.ta_offset + i] = (uint8) ((seed >> 24) & 0xFF);
+                }
+                return v;
+            });
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("crypto"), JSValue.from_object (crypto_obj));
+
+            install_block2_streams_and_fetch (ctx);
+            install_block3_crypto_and_extras (ctx);
+        }
+
+        private static JSObject make_readable_stream (JSContext ctx, JSObject? src_obj = null) {
+            var rs = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            var st = new ReadableStreamState ();
+            rs.native_data = st;
+            var ctrl = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            st.ctrl_obj = ctrl;
+            Builtins.def_fn (ctx, ctrl, "enqueue", (c, tv, a) => {
+                if (!st.closed && !st.errored) st.queue.add (new JSValBox (Builtins.arg_at (a, 0)));
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, ctrl, "close", (c, tv, a) => {
+                st.closed = true;
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, ctrl, "error", (c, tv, a) => {
+                st.errored = true;
+                st.error_val = Builtins.arg_at (a, 0);
+                return JSValue.undefined ();
+            });
+            var ds_get = JSObject.new_native_func ("get desiredSize", (c, tv, a) => {
+                if (st.errored) return JSValue.null_val ();
+                if (st.closed) return JSValue.from_int (0);
+                int rem = 1 - st.queue.length;
+                return JSValue.from_int (rem > 0 ? rem : 0);
+            }, ctx.function_proto);
+            ctrl.define_accessor (ctx.atoms.intern ("desiredSize"), ds_get, null);
+
+            if (src_obj != null) {
+                var so = (!) src_obj;
+                st.pull_fn = so.get_property (ctx.atoms, ctx.atoms.intern ("pull"));
+                st.cancel_fn = so.get_property (ctx.atoms, ctx.atoms.intern ("cancel"));
+                var start_fn = so.get_property (ctx.atoms, ctx.atoms.intern ("start"));
+                if (start_fn.is_object ()) {
+                    VM.call_value (ctx, start_fn, JSValue.from_object (so), JSValue.arr1 (JSValue.from_object (ctrl)));
+                }
+            }
+
+            var lock_get = JSObject.new_native_func ("get locked", (c, tv, a) => JSValue.from_bool (st.locked), ctx.function_proto);
+            rs.define_accessor (ctx.atoms.intern ("locked"), lock_get, null);
+
+            Builtins.def_fn (ctx, rs, "getReader", (c, tv, a) => {
+                if (st.locked) return c.throw_error ("TypeError", "ReadableStream is locked");
+                st.locked = true;
+                var rdr = new JSObject (JSClassId.OBJECT, c.object_proto);
+                var closed_p = Builtins.new_promise (c);
+                if (st.closed) Builtins.promise_resolve (c, closed_p, JSValue.undefined ());
+                rdr.set_own_property (c.atoms.intern ("closed"), JSValue.from_object (closed_p));
+                Builtins.def_fn (c, rdr, "read", (c2, tv2, a2) => {
+                    var rp = Builtins.new_promise (c2);
+                    if (st.errored) {
+                        Builtins.promise_reject (c2, rp, st.error_val);
+                        return JSValue.from_object (rp);
+                    }
+                    if (st.queue.length == 0 && !st.closed && st.pull_fn.is_object () && src_obj != null) {
+                        VM.call_value (c2, st.pull_fn, JSValue.from_object ((!) src_obj), JSValue.arr1 (JSValue.from_object (ctrl)));
+                    }
+                    var res_o = new JSObject (JSClassId.OBJECT, c2.object_proto);
+                    if (st.queue.length > 0) {
+                        var chunk = st.queue[0].val;
+                        st.queue.remove_index (0);
+                        res_o.set_own_property (c2.atoms.intern ("value"), chunk);
+                        res_o.set_own_property (c2.atoms.intern ("done"), JSValue.from_bool (false));
+                    } else {
+                        res_o.set_own_property (c2.atoms.intern ("value"), JSValue.undefined ());
+                        res_o.set_own_property (c2.atoms.intern ("done"), JSValue.from_bool (true));
+                        st.closed = true;
+                        Builtins.promise_resolve (c2, closed_p, JSValue.undefined ());
+                    }
+                    Builtins.promise_resolve (c2, rp, JSValue.from_object (res_o));
+                    return JSValue.from_object (rp);
+                });
+                Builtins.def_fn (c, rdr, "releaseLock", (c2, tv2, a2) => {
+                    st.locked = false;
+                    return JSValue.undefined ();
+                });
+                Builtins.def_fn (c, rdr, "cancel", (c2, tv2, a2) => {
+                    st.closed = true;
+                    st.queue = new GenericArray<JSValBox> ();
+                    if (st.cancel_fn.is_object () && src_obj != null) {
+                        VM.call_value (c2, st.cancel_fn, JSValue.from_object ((!) src_obj), JSValue.arr1 (Builtins.arg_at (a2, 0)));
+                    }
+                    var cp = Builtins.new_promise (c2);
+                    Builtins.promise_resolve (c2, cp, JSValue.undefined ());
+                    return JSValue.from_object (cp);
+                });
+                return JSValue.from_object (rdr);
+            });
+
+            Builtins.def_fn (ctx, rs, "cancel", (c, tv, a) => {
+                st.closed = true;
+                st.queue = new GenericArray<JSValBox> ();
+                if (st.cancel_fn.is_object () && src_obj != null) {
+                    VM.call_value (c, st.cancel_fn, JSValue.from_object ((!) src_obj), JSValue.arr1 (Builtins.arg_at (a, 0)));
+                }
+                var cp = Builtins.new_promise (c);
+                Builtins.promise_resolve (c, cp, JSValue.undefined ());
+                return JSValue.from_object (cp);
+            });
+
+            Builtins.def_fn (ctx, rs, "pipeTo", (c, tv, a) => {
+                var dest_v = Builtins.arg_at (a, 0);
+                var pp = Builtins.new_promise (c);
+                if (!dest_v.is_object () || dest_v.obj_val == null) {
+                    Builtins.promise_reject (c, pp, JSValue.from_object (WebApi.make_dom_exception (c, "Invalid WritableStream", "TypeError")));
+                    return JSValue.from_object (pp);
+                }
+                var dest = (!) dest_v.obj_val;
+                var gw = dest.get_property (c.atoms, c.atoms.intern ("getWriter"));
+                var gr = rs.get_property (c.atoms, c.atoms.intern ("getReader"));
+                if (!gw.is_object () || !gr.is_object ()) {
+                    Builtins.promise_reject (c, pp, JSValue.from_object (WebApi.make_dom_exception (c, "Invalid stream", "TypeError")));
+                    return JSValue.from_object (pp);
+                }
+                var wtr = VM.call_value (c, gw, dest_v, new JSValue[0]);
+                var rdr = VM.call_value (c, gr, JSValue.from_object (rs), new JSValue[0]);
+                if (!wtr.is_object () || !rdr.is_object ()) {
+                    Builtins.promise_reject (c, pp, JSValue.from_object (WebApi.make_dom_exception (c, "Stream locked", "TypeError")));
+                    return JSValue.from_object (pp);
+                }
+                var wo = (!) wtr.obj_val;
+                var ro = (!) rdr.obj_val;
+                var w_fn = wo.get_property (c.atoms, c.atoms.intern ("write"));
+                var c_fn = wo.get_property (c.atoms, c.atoms.intern ("close"));
+                while (true) {
+                    if (st.queue.length == 0 && !st.closed && st.pull_fn.is_object () && src_obj != null) {
+                        VM.call_value (c, st.pull_fn, JSValue.from_object ((!) src_obj), JSValue.arr1 (JSValue.from_object (ctrl)));
+                    }
+                    if (st.queue.length == 0) break;
+                    var chunk = st.queue[0].val;
+                    st.queue.remove_index (0);
+                    if (w_fn.is_object ()) VM.call_value (c, w_fn, wtr, JSValue.arr1 (chunk));
+                }
+                st.closed = true;
+                if (c_fn.is_object ()) VM.call_value (c, c_fn, wtr, new JSValue[0]);
+                var rrel = ro.get_property (c.atoms, c.atoms.intern ("releaseLock"));
+                if (rrel.is_object ()) VM.call_value (c, rrel, rdr, new JSValue[0]);
+                var wrel = wo.get_property (c.atoms, c.atoms.intern ("releaseLock"));
+                if (wrel.is_object ()) VM.call_value (c, wrel, wtr, new JSValue[0]);
+                Builtins.promise_resolve (c, pp, JSValue.undefined ());
+                return JSValue.from_object (pp);
+            });
+
+            Builtins.def_fn (ctx, rs, "pipeThrough", (c, tv, a) => {
+                var tr_v = Builtins.arg_at (a, 0);
+                if (!tr_v.is_object () || tr_v.obj_val == null) return c.throw_error ("TypeError", "Invalid TransformStream");
+                var tr = (!) tr_v.obj_val;
+                var writable = tr.get_property (c.atoms, c.atoms.intern ("writable"));
+                var readable = tr.get_property (c.atoms, c.atoms.intern ("readable"));
+                var pt_fn = rs.get_property (c.atoms, c.atoms.intern ("pipeTo"));
+                if (pt_fn.is_object ()) VM.call_value (c, pt_fn, JSValue.from_object (rs), JSValue.arr1 (writable));
+                return readable;
+            });
+
+            Builtins.def_fn (ctx, rs, "tee", (c, tv, a) => {
+                var s1 = WebApi.make_readable_stream (c);
+                var s2 = WebApi.make_readable_stream (c);
+                var st1 = (ReadableStreamState) ((!) s1.native_data);
+                var st2 = (ReadableStreamState) ((!) s2.native_data);
+                for (int i = 0; i < st.queue.length; i++) {
+                    st1.queue.add (st.queue[i]);
+                    st2.queue.add (st.queue[i]);
+                }
+                st1.closed = true;
+                st2.closed = true;
+                st.queue = new GenericArray<JSValBox> ();
+                st.closed = true;
+                var pair = JSObject.new_array (c.array_proto);
+                pair.set_element (0, JSValue.from_object (s1));
+                pair.set_element (1, JSValue.from_object (s2));
+                return JSValue.from_object (pair);
+            });
+            return rs;
+        }
+
+        private static JSObject make_writable_stream (JSContext ctx, JSObject? sink_obj = null) {
+            var ws = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            var st = new WritableStreamState ();
+            st.sink_obj = sink_obj;
+            ws.native_data = st;
+            var ctrl = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            st.ctrl_obj = ctrl;
+            Builtins.def_fn (ctx, ctrl, "error", (c, tv, a) => {
+                st.errored = true;
+                st.error_val = Builtins.arg_at (a, 0);
+                return JSValue.undefined ();
+            });
+            if (sink_obj != null) {
+                var so = (!) sink_obj;
+                st.write_fn = so.get_property (ctx.atoms, ctx.atoms.intern ("write"));
+                st.close_fn = so.get_property (ctx.atoms, ctx.atoms.intern ("close"));
+                st.abort_fn = so.get_property (ctx.atoms, ctx.atoms.intern ("abort"));
+                var start_fn = so.get_property (ctx.atoms, ctx.atoms.intern ("start"));
+                if (start_fn.is_object ()) {
+                    VM.call_value (ctx, start_fn, JSValue.from_object (so), JSValue.arr1 (JSValue.from_object (ctrl)));
+                }
+            }
+            var lock_get = JSObject.new_native_func ("get locked", (c, tv, a) => JSValue.from_bool (st.locked), ctx.function_proto);
+            ws.define_accessor (ctx.atoms.intern ("locked"), lock_get, null);
+
+            Builtins.def_fn (ctx, ws, "getWriter", (c, tv, a) => {
+                if (st.locked) return c.throw_error ("TypeError", "WritableStream is locked");
+                st.locked = true;
+                var wtr = new JSObject (JSClassId.OBJECT, c.object_proto);
+                var ready_p = Builtins.new_promise (c);
+                Builtins.promise_resolve (c, ready_p, JSValue.undefined ());
+                wtr.set_own_property (c.atoms.intern ("ready"), JSValue.from_object (ready_p));
+                var closed_p = Builtins.new_promise (c);
+                if (st.closed) Builtins.promise_resolve (c, closed_p, JSValue.undefined ());
+                wtr.set_own_property (c.atoms.intern ("closed"), JSValue.from_object (closed_p));
+                Builtins.def_fn (c, wtr, "write", (c2, tv2, a2) => {
+                    var wp = Builtins.new_promise (c2);
+                    if (st.errored) {
+                        Builtins.promise_reject (c2, wp, st.error_val);
+                        return JSValue.from_object (wp);
+                    }
+                    if (st.write_fn.is_object () && st.sink_obj != null) {
+                        var a_w = new JSValue[2];
+                        a_w[0] = Builtins.arg_at (a2, 0);
+                        a_w[1] = JSValue.from_object (ctrl);
+                        VM.call_value (c2, st.write_fn, JSValue.from_object ((!) st.sink_obj), a_w);
+                    }
+                    Builtins.promise_resolve (c2, wp, JSValue.undefined ());
+                    return JSValue.from_object (wp);
+                });
+                Builtins.def_fn (c, wtr, "close", (c2, tv2, a2) => {
+                    st.closed = true;
+                    if (st.close_fn.is_object () && st.sink_obj != null) {
+                        VM.call_value (c2, st.close_fn, JSValue.from_object ((!) st.sink_obj), new JSValue[0]);
+                    }
+                    Builtins.promise_resolve (c2, closed_p, JSValue.undefined ());
+                    var cp = Builtins.new_promise (c2);
+                    Builtins.promise_resolve (c2, cp, JSValue.undefined ());
+                    return JSValue.from_object (cp);
+                });
+                Builtins.def_fn (c, wtr, "abort", (c2, tv2, a2) => {
+                    st.errored = true;
+                    st.error_val = Builtins.arg_at (a2, 0);
+                    if (st.abort_fn.is_object () && st.sink_obj != null) {
+                        VM.call_value (c2, st.abort_fn, JSValue.from_object ((!) st.sink_obj), JSValue.arr1 (st.error_val));
+                    }
+                    var ap = Builtins.new_promise (c2);
+                    Builtins.promise_resolve (c2, ap, JSValue.undefined ());
+                    return JSValue.from_object (ap);
+                });
+                Builtins.def_fn (c, wtr, "releaseLock", (c2, tv2, a2) => {
+                    st.locked = false;
+                    return JSValue.undefined ();
+                });
+                return JSValue.from_object (wtr);
+            });
+            return ws;
+        }
+
+        private static JSObject make_transform_stream (JSContext ctx, JSObject? tr_obj = null) {
+            var ts = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            var rs = make_readable_stream (ctx);
+            var rst = (ReadableStreamState) ((!) rs.native_data);
+            var ctrl = (!) rst.ctrl_obj;
+            var sink = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            if (tr_obj != null) {
+                var to = (!) tr_obj;
+                var start_fn = to.get_property (ctx.atoms, ctx.atoms.intern ("start"));
+                if (start_fn.is_object ()) VM.call_value (ctx, start_fn, JSValue.from_object (to), JSValue.arr1 (JSValue.from_object (ctrl)));
+                var tr_box = new JSValBox (to.get_property (ctx.atoms, ctx.atoms.intern ("transform")));
+                var fl_box = new JSValBox (to.get_property (ctx.atoms, ctx.atoms.intern ("flush")));
+                Builtins.def_fn (ctx, sink, "write", (c, tv, a) => {
+                    if (tr_box.val.is_object ()) {
+                        var a2 = new JSValue[2];
+                        a2[0] = Builtins.arg_at (a, 0);
+                        a2[1] = JSValue.from_object (ctrl);
+                        VM.call_value (c, tr_box.val, JSValue.from_object (to), a2);
+                    } else {
+                        rst.queue.add (new JSValBox (Builtins.arg_at (a, 0)));
+                    }
+                    return JSValue.undefined ();
+                });
+                Builtins.def_fn (ctx, sink, "close", (c, tv, a) => {
+                    if (fl_box.val.is_object ()) {
+                        VM.call_value (c, fl_box.val, JSValue.from_object (to), JSValue.arr1 (JSValue.from_object (ctrl)));
+                    }
+                    rst.closed = true;
+                    return JSValue.undefined ();
+                });
+            } else {
+                Builtins.def_fn (ctx, sink, "write", (c, tv, a) => {
+                    rst.queue.add (new JSValBox (Builtins.arg_at (a, 0)));
+                    return JSValue.undefined ();
+                });
+                Builtins.def_fn (ctx, sink, "close", (c, tv, a) => {
+                    rst.closed = true;
+                    return JSValue.undefined ();
+                });
+            }
+            var ws = make_writable_stream (ctx, sink);
+            ts.set_own_property (ctx.atoms.intern ("readable"), JSValue.from_object (rs));
+            ts.set_own_property (ctx.atoms.intern ("writable"), JSValue.from_object (ws));
+            return ts;
+        }
+
+        private static JSObject make_headers_obj (JSContext ctx, JSValue init_v = JSValue.undefined ()) {
+            var ho = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            var hd = new HeaderMapData ();
+            ho.native_data = hd;
+            if (init_v.is_object () && init_v.obj_val != null) {
+                var src = (!) init_v.obj_val;
+                if (src.native_data != null && src.native_data is HeaderMapData) {
+                    var shd = (HeaderMapData) (!) src.native_data;
+                    for (int i = 0; i < shd.keys.length; i++) {
+                        hd.keys.add (shd.keys[i]);
+                        hd.vals.add (shd.vals[i]);
+                    }
+                } else {
+                    int[] atoms = src.own_enumerable_atoms ();
+                    for (int i = 0; i < atoms.length; i++) {
+                        hd.keys.add (ascii_lower (ctx.atoms.get_name (atoms[i])));
+                        hd.vals.add (src.get_property (ctx.atoms, atoms[i]).to_js_string ());
+                    }
+                }
+            }
+            Builtins.def_fn (ctx, ho, "get", (c, tv, a) => {
+                string k = WebApi.ascii_lower (Builtins.arg_at (a, 0).to_js_string ());
+                for (int i = 0; i < hd.keys.length; i++) {
+                    if (hd.keys[i] == k) return JSValue.from_string (hd.vals[i]);
+                }
+                return JSValue.null_val ();
+            });
+            Builtins.def_fn (ctx, ho, "has", (c, tv, a) => {
+                string k = WebApi.ascii_lower (Builtins.arg_at (a, 0).to_js_string ());
+                for (int i = 0; i < hd.keys.length; i++) {
+                    if (hd.keys[i] == k) return JSValue.from_bool (true);
+                }
+                return JSValue.from_bool (false);
+            });
+            Builtins.def_fn (ctx, ho, "set", (c, tv, a) => {
+                string k = WebApi.ascii_lower (Builtins.arg_at (a, 0).to_js_string ());
+                string v = Builtins.arg_at (a, 1).to_js_string ();
+                bool found = false;
+                for (int i = hd.keys.length - 1; i >= 0; i--) {
+                    if (hd.keys[i] == k) {
+                        if (!found) { hd.vals[i] = v; found = true; }
+                        else { hd.keys.remove_index (i); hd.vals.remove_index (i); }
+                    }
+                }
+                if (!found) { hd.keys.add (k); hd.vals.add (v); }
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, ho, "append", (c, tv, a) => {
+                string k = WebApi.ascii_lower (Builtins.arg_at (a, 0).to_js_string ());
+                string v = Builtins.arg_at (a, 1).to_js_string ();
+                for (int i = 0; i < hd.keys.length; i++) {
+                    if (hd.keys[i] == k) { hd.vals[i] = hd.vals[i] + ", " + v; return JSValue.undefined (); }
+                }
+                hd.keys.add (k);
+                hd.vals.add (v);
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, ho, "delete", (c, tv, a) => {
+                string k = WebApi.ascii_lower (Builtins.arg_at (a, 0).to_js_string ());
+                for (int i = hd.keys.length - 1; i >= 0; i--) {
+                    if (hd.keys[i] == k) { hd.keys.remove_index (i); hd.vals.remove_index (i); }
+                }
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, ho, "forEach", (c, tv, a) => {
+                var cb = Builtins.arg_at (a, 0);
+                if (!cb.is_object ()) return JSValue.undefined ();
+                for (int i = 0; i < hd.keys.length; i++) {
+                    var a3 = new JSValue[3];
+                    a3[0] = JSValue.from_string (hd.vals[i]);
+                    a3[1] = JSValue.from_string (hd.keys[i]);
+                    a3[2] = JSValue.from_object (ho);
+                    VM.call_value (c, cb, JSValue.undefined (), a3);
+                }
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, ho, "keys", (c, tv, a) => {
+                var arr = JSObject.new_array (c.array_proto);
+                for (int i = 0; i < hd.keys.length; i++) arr.set_element (i, JSValue.from_string (hd.keys[i]));
+                return JSValue.from_object (arr);
+            });
+            Builtins.def_fn (ctx, ho, "values", (c, tv, a) => {
+                var arr = JSObject.new_array (c.array_proto);
+                for (int i = 0; i < hd.vals.length; i++) arr.set_element (i, JSValue.from_string (hd.vals[i]));
+                return JSValue.from_object (arr);
+            });
+            Builtins.def_fn (ctx, ho, "entries", (c, tv, a) => {
+                var arr = JSObject.new_array (c.array_proto);
+                for (int i = 0; i < hd.keys.length; i++) {
+                    var pair = JSObject.new_array (c.array_proto);
+                    pair.set_element (0, JSValue.from_string (hd.keys[i]));
+                    pair.set_element (1, JSValue.from_string (hd.vals[i]));
+                    arr.set_element (i, JSValue.from_object (pair));
+                }
+                return JSValue.from_object (arr);
+            });
+            return ho;
+        }
+
+        public static JSObject make_response_obj (JSContext ctx, uint8[] body_bytes, int status = 200, string status_text = "OK", string url = "", JSObject? hdrs_obj = null) {
+            var ro = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            ro.native_data = new BlobData (body_bytes, "");
+            ro.set_own_property (ctx.atoms.intern ("status"), JSValue.from_int (status));
+            ro.set_own_property (ctx.atoms.intern ("ok"), JSValue.from_bool (status >= 200 && status < 300));
+            ro.set_own_property (ctx.atoms.intern ("statusText"), JSValue.from_string (status_text));
+            ro.set_own_property (ctx.atoms.intern ("url"), JSValue.from_string (url));
+            ro.set_own_property (ctx.atoms.intern ("bodyUsed"), JSValue.from_bool (false));
+            var ho = (hdrs_obj != null) ? (!) hdrs_obj : make_headers_obj (ctx);
+            ro.set_own_property (ctx.atoms.intern ("headers"), JSValue.from_object (ho));
+            var rs = make_readable_stream (ctx);
+            var rst = (ReadableStreamState) ((!) rs.native_data);
+            if (body_bytes.length > 0) rst.queue.add (new JSValBox (JSValue.from_object (make_uint8_array (ctx, body_bytes))));
+            rst.closed = true;
+            ro.set_own_property (ctx.atoms.intern ("body"), JSValue.from_object (rs));
+
+            Builtins.def_fn (ctx, ro, "text", (c, tv, a) => {
+                ro.set_own_property (c.atoms.intern ("bodyUsed"), JSValue.from_bool (true));
+                var p = Builtins.new_promise (c);
+                Builtins.promise_resolve (c, p, JSValue.from_string (TextCodec.decode (body_bytes, "utf-8")));
+                return JSValue.from_object (p);
+            });
+            Builtins.def_fn (ctx, ro, "json", (c, tv, a) => {
+                ro.set_own_property (c.atoms.intern ("bodyUsed"), JSValue.from_bool (true));
+                var p = Builtins.new_promise (c);
+                var j_obj = c.global_obj.get_property (c.atoms, c.atoms.intern ("JSON"));
+                var p_fn = j_obj.is_object () ? ((!) j_obj.obj_val).get_property (c.atoms, c.atoms.intern ("parse")) : JSValue.undefined ();
+                if (p_fn.is_object ()) {
+                    var parsed = VM.call_value (c, p_fn, j_obj, JSValue.arr1 (JSValue.from_string (TextCodec.decode (body_bytes, "utf-8"))));
+                    if (c.has_exception) {
+                        var ex = c.current_exception;
+                        c.has_exception = false;
+                        c.current_exception = JSValue.undefined ();
+                        Builtins.promise_reject (c, p, ex);
+                    } else {
+                        Builtins.promise_resolve (c, p, parsed);
+                    }
+                } else {
+                    Builtins.promise_resolve (c, p, JSValue.undefined ());
+                }
+                return JSValue.from_object (p);
+            });
+            Builtins.def_fn (ctx, ro, "arrayBuffer", (c, tv, a) => {
+                ro.set_own_property (c.atoms.intern ("bodyUsed"), JSValue.from_bool (true));
+                var p = Builtins.new_promise (c);
+                var cp = new uint8[body_bytes.length];
+                if (body_bytes.length > 0) Memory.copy (Sys.byte_arr_addr (cp), Sys.byte_arr_addr (body_bytes), (size_t) body_bytes.length);
+                Builtins.promise_resolve (c, p, JSValue.from_object (WebApi.make_array_buffer (c, cp)));
+                return JSValue.from_object (p);
+            });
+            Builtins.def_fn (ctx, ro, "bytes", (c, tv, a) => {
+                ro.set_own_property (c.atoms.intern ("bodyUsed"), JSValue.from_bool (true));
+                var p = Builtins.new_promise (c);
+                var cp = new uint8[body_bytes.length];
+                if (body_bytes.length > 0) Memory.copy (Sys.byte_arr_addr (cp), Sys.byte_arr_addr (body_bytes), (size_t) body_bytes.length);
+                Builtins.promise_resolve (c, p, JSValue.from_object (WebApi.make_uint8_array (c, cp)));
+                return JSValue.from_object (p);
+            });
+            Builtins.def_fn (ctx, ro, "blob", (c, tv, a) => {
+                ro.set_own_property (c.atoms.intern ("bodyUsed"), JSValue.from_bool (true));
+                var p = Builtins.new_promise (c);
+                var cp = new uint8[body_bytes.length];
+                if (body_bytes.length > 0) Memory.copy (Sys.byte_arr_addr (cp), Sys.byte_arr_addr (body_bytes), (size_t) body_bytes.length);
+                Builtins.promise_resolve (c, p, JSValue.from_object (WebApi.make_blob_obj (c, cp, "")));
+                return JSValue.from_object (p);
+            });
+            Builtins.def_fn (ctx, ro, "clone", (c, tv, a) => {
+                var cp = new uint8[body_bytes.length];
+                if (body_bytes.length > 0) Memory.copy (Sys.byte_arr_addr (cp), Sys.byte_arr_addr (body_bytes), (size_t) body_bytes.length);
+                return JSValue.from_object (WebApi.make_response_obj (c, cp, status, status_text, url, WebApi.make_headers_obj (c, JSValue.from_object (ho))));
+            });
+            return ro;
+        }
+
+        private static void install_block2_streams_and_fetch (JSContext ctx) {
+            // Queuing strategies
+            var blq_ctor = JSObject.new_native_func ("ByteLengthQueuingStrategy", (c, tv, a) => {
+                var o = new JSObject (JSClassId.OBJECT, c.object_proto);
+                int hwm = 0;
+                if (a.length > 0 && a[0].is_object () && a[0].obj_val != null) {
+                    hwm = ((!) a[0].obj_val).get_property (c.atoms, c.atoms.intern ("highWaterMark")).to_int32 ();
+                }
+                o.set_own_property (c.atoms.intern ("highWaterMark"), JSValue.from_int (hwm));
+                Builtins.def_fn (c, o, "size", (c2, tv2, a2) => {
+                    var ch = Builtins.arg_at (a2, 0);
+                    if (ch.is_object () && ch.obj_val != null) {
+                        var bl = ((!) ch.obj_val).get_property (c2.atoms, c2.atoms.intern ("byteLength"));
+                        if (bl.is_number ()) return bl;
+                    }
+                    return JSValue.from_int (0);
+                });
+                return JSValue.from_object (o);
+            }, ctx.function_proto);
+            blq_ctor.is_constructor = true;
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("ByteLengthQueuingStrategy"), JSValue.from_object (blq_ctor));
+
+            var cq_ctor = JSObject.new_native_func ("CountQueuingStrategy", (c, tv, a) => {
+                var o = new JSObject (JSClassId.OBJECT, c.object_proto);
+                int hwm = 0;
+                if (a.length > 0 && a[0].is_object () && a[0].obj_val != null) {
+                    hwm = ((!) a[0].obj_val).get_property (c.atoms, c.atoms.intern ("highWaterMark")).to_int32 ();
+                }
+                o.set_own_property (c.atoms.intern ("highWaterMark"), JSValue.from_int (hwm));
+                Builtins.def_fn (c, o, "size", (c2, tv2, a2) => JSValue.from_int (1));
+                return JSValue.from_object (o);
+            }, ctx.function_proto);
+            cq_ctor.is_constructor = true;
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("CountQueuingStrategy"), JSValue.from_object (cq_ctor));
+
+            // ReadableStream, WritableStream, TransformStream
+            var rs_ctor = JSObject.new_native_func ("ReadableStream", (c, tv, a) => {
+                JSObject? src = (a.length > 0 && a[0].is_object ()) ? a[0].obj_val : null;
+                return JSValue.from_object (WebApi.make_readable_stream (c, src));
+            }, ctx.function_proto);
+            Builtins.def_fn (ctx, rs_ctor, "from", (c, tv, a) => {
+                var rs = WebApi.make_readable_stream (c);
+                var st = (ReadableStreamState) ((!) rs.native_data);
+                var it_v = Builtins.arg_at (a, 0);
+                if (it_v.is_object () && it_v.obj_val != null) {
+                    var arr = (!) it_v.obj_val;
+                    for (int i = 0; i < arr.elem_count; i++) st.queue.add (new JSValBox (arr.get_element (i)));
+                }
+                st.closed = true;
+                return JSValue.from_object (rs);
+            });
+            rs_ctor.is_constructor = true;
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("ReadableStream"), JSValue.from_object (rs_ctor));
+
+            var ws_ctor = JSObject.new_native_func ("WritableStream", (c, tv, a) => {
+                JSObject? sink = (a.length > 0 && a[0].is_object ()) ? a[0].obj_val : null;
+                return JSValue.from_object (WebApi.make_writable_stream (c, sink));
+            }, ctx.function_proto);
+            ws_ctor.is_constructor = true;
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("WritableStream"), JSValue.from_object (ws_ctor));
+
+            var ts_ctor = JSObject.new_native_func ("TransformStream", (c, tv, a) => {
+                JSObject? tr = (a.length > 0 && a[0].is_object ()) ? a[0].obj_val : null;
+                return JSValue.from_object (WebApi.make_transform_stream (c, tr));
+            }, ctx.function_proto);
+            ts_ctor.is_constructor = true;
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("TransformStream"), JSValue.from_object (ts_ctor));
+
+            // TextEncoderStream & TextDecoderStream
+            var tes_ctor = JSObject.new_native_func ("TextEncoderStream", (c, tv, a) => {
+                var tr = new JSObject (JSClassId.OBJECT, c.object_proto);
+                Builtins.def_fn (c, tr, "transform", (c2, tv2, a2) => {
+                    var chunk = Builtins.arg_at (a2, 0);
+                    var ctrl = (!) Builtins.arg_at (a2, 1).obj_val;
+                    uint8[] enc = TextCodec.encode_utf8 (chunk.to_js_string ());
+                    var eq = ctrl.get_property (c2.atoms, c2.atoms.intern ("enqueue"));
+                    if (eq.is_object ()) VM.call_value (c2, eq, Builtins.arg_at (a2, 1), JSValue.arr1 (JSValue.from_object (WebApi.make_uint8_array (c2, enc))));
+                    return JSValue.undefined ();
+                });
+                var ts = WebApi.make_transform_stream (c, tr);
+                ts.set_own_property (c.atoms.intern ("encoding"), JSValue.from_string ("utf-8"));
+                return JSValue.from_object (ts);
+            }, ctx.function_proto);
+            tes_ctor.is_constructor = true;
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("TextEncoderStream"), JSValue.from_object (tes_ctor));
+
+            var tds_ctor = JSObject.new_native_func ("TextDecoderStream", (c, tv, a) => {
+                string enc = (a.length > 0 && !a[0].is_undefined ()) ? WebApi.ascii_lower (a[0].to_js_string ()) : "utf-8";
+                var tr = new JSObject (JSClassId.OBJECT, c.object_proto);
+                Builtins.def_fn (c, tr, "transform", (c2, tv2, a2) => {
+                    uint8[]? bs = WebApi.extract_bytes (Builtins.arg_at (a2, 0));
+                    if (bs != null) {
+                        var ctrl = (!) Builtins.arg_at (a2, 1).obj_val;
+                        var eq = ctrl.get_property (c2.atoms, c2.atoms.intern ("enqueue"));
+                        if (eq.is_object ()) VM.call_value (c2, eq, Builtins.arg_at (a2, 1), JSValue.arr1 (JSValue.from_string (TextCodec.decode ((!) bs, enc))));
+                    }
+                    return JSValue.undefined ();
+                });
+                var ts = WebApi.make_transform_stream (c, tr);
+                ts.set_own_property (c.atoms.intern ("encoding"), JSValue.from_string (enc));
+                return JSValue.from_object (ts);
+            }, ctx.function_proto);
+            tds_ctor.is_constructor = true;
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("TextDecoderStream"), JSValue.from_object (tds_ctor));
+
+            // CompressionStream & DecompressionStream (backed by Gio.ZlibCompressor / ZlibDecompressor)
+            var cs_ctor = JSObject.new_native_func ("CompressionStream", (c, tv, a) => {
+                string fmt_s = WebApi.ascii_lower (Builtins.arg_at (a, 0).to_js_string ());
+                ZlibCompressorFormat fmt = ZlibCompressorFormat.GZIP;
+                if (fmt_s == "deflate") fmt = ZlibCompressorFormat.ZLIB;
+                else if (fmt_s == "deflate-raw") fmt = ZlibCompressorFormat.RAW;
+                else if (fmt_s != "gzip") return c.throw_error ("TypeError", @"Unsupported CompressionStream format: $(fmt_s)");
+                var acc = new ByteArray ();
+                var tr = new JSObject (JSClassId.OBJECT, c.object_proto);
+                Builtins.def_fn (c, tr, "transform", (c2, tv2, a2) => {
+                    uint8[]? bs = WebApi.extract_bytes (Builtins.arg_at (a2, 0));
+                    if (bs != null && ((!) bs).length > 0) acc.append ((!) bs);
+                    return JSValue.undefined ();
+                });
+                Builtins.def_fn (c, tr, "flush", (c2, tv2, a2) => {
+                    uint8[] out_b = ZlibCompressor.compress_all (acc.data, fmt);
+                    var ctrl = (!) Builtins.arg_at (a2, 0).obj_val;
+                    var eq = ctrl.get_property (c2.atoms, c2.atoms.intern ("enqueue"));
+                    if (eq.is_object ()) VM.call_value (c2, eq, Builtins.arg_at (a2, 0), JSValue.arr1 (JSValue.from_object (WebApi.make_uint8_array (c2, out_b))));
+                    return JSValue.undefined ();
+                });
+                return JSValue.from_object (WebApi.make_transform_stream (c, tr));
+            }, ctx.function_proto);
+            cs_ctor.is_constructor = true;
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("CompressionStream"), JSValue.from_object (cs_ctor));
+
+            var ds_ctor = JSObject.new_native_func ("DecompressionStream", (c, tv, a) => {
+                string fmt_s = WebApi.ascii_lower (Builtins.arg_at (a, 0).to_js_string ());
+                ZlibCompressorFormat fmt = ZlibCompressorFormat.GZIP;
+                if (fmt_s == "deflate") fmt = ZlibCompressorFormat.ZLIB;
+                else if (fmt_s == "deflate-raw") fmt = ZlibCompressorFormat.RAW;
+                else if (fmt_s != "gzip") return c.throw_error ("TypeError", @"Unsupported DecompressionStream format: $(fmt_s)");
+                var acc = new ByteArray ();
+                var tr = new JSObject (JSClassId.OBJECT, c.object_proto);
+                Builtins.def_fn (c, tr, "transform", (c2, tv2, a2) => {
+                    uint8[]? bs = WebApi.extract_bytes (Builtins.arg_at (a2, 0));
+                    if (bs != null && ((!) bs).length > 0) acc.append ((!) bs);
+                    return JSValue.undefined ();
+                });
+                Builtins.def_fn (c, tr, "flush", (c2, tv2, a2) => {
+                    try {
+                        uint8[] out_b = ZlibDecompressor.decompress_all (acc.data, fmt, 32 * 1024 * 1024);
+                        var ctrl = (!) Builtins.arg_at (a2, 0).obj_val;
+                        var eq = ctrl.get_property (c2.atoms, c2.atoms.intern ("enqueue"));
+                        if (eq.is_object ()) VM.call_value (c2, eq, Builtins.arg_at (a2, 0), JSValue.arr1 (JSValue.from_object (WebApi.make_uint8_array (c2, out_b))));
+                    } catch (IOError e) {
+                        return c2.throw_error ("TypeError", e.message);
+                    }
+                    return JSValue.undefined ();
+                });
+                return JSValue.from_object (WebApi.make_transform_stream (c, tr));
+            }, ctx.function_proto);
+            ds_ctor.is_constructor = true;
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("DecompressionStream"), JSValue.from_object (ds_ctor));
+
+            // Headers
+            var hdrs_ctor = JSObject.new_native_func ("Headers", (c, tv, a) => {
+                JSValue init_v = (a.length > 0) ? a[0] : JSValue.undefined ();
+                return JSValue.from_object (WebApi.make_headers_obj (c, init_v));
+            }, ctx.function_proto);
+            hdrs_ctor.is_constructor = true;
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("Headers"), JSValue.from_object (hdrs_ctor));
+
+            // FormData
+            var fd_ctor = JSObject.new_native_func ("FormData", (c, tv, a) => {
+                var fo = new JSObject (JSClassId.OBJECT, c.object_proto);
+                var keys = new GenericArray<string> ();
+                var vals = new GenericArray<JSValBox> ();
+                Builtins.def_fn (c, fo, "append", (c2, tv2, a2) => {
+                    keys.add (Builtins.arg_at (a2, 0).to_js_string ());
+                    var v = Builtins.arg_at (a2, 1);
+                    vals.add (new JSValBox ((v.is_object () && v.obj_val != null && ((!) v.obj_val).native_data is BlobData) ? v : JSValue.from_string (v.to_js_string ())));
+                    return JSValue.undefined ();
+                });
+                Builtins.def_fn (c, fo, "set", (c2, tv2, a2) => {
+                    string k = Builtins.arg_at (a2, 0).to_js_string ();
+                    var v = Builtins.arg_at (a2, 1);
+                    var nv = (v.is_object () && v.obj_val != null && ((!) v.obj_val).native_data is BlobData) ? v : JSValue.from_string (v.to_js_string ());
+                    bool found = false;
+                    for (int i = keys.length - 1; i >= 0; i--) {
+                        if (keys[i] == k) {
+                            if (!found) { vals[i].val = nv; found = true; }
+                            else { keys.remove_index (i); vals.remove_index (i); }
+                        }
+                    }
+                    if (!found) { keys.add (k); vals.add (new JSValBox (nv)); }
+                    return JSValue.undefined ();
+                });
+                Builtins.def_fn (c, fo, "get", (c2, tv2, a2) => {
+                    string k = Builtins.arg_at (a2, 0).to_js_string ();
+                    for (int i = 0; i < keys.length; i++) {
+                        if (keys[i] == k) return vals[i].val;
+                    }
+                    return JSValue.null_val ();
+                });
+                Builtins.def_fn (c, fo, "getAll", (c2, tv2, a2) => {
+                    string k = Builtins.arg_at (a2, 0).to_js_string ();
+                    var arr = JSObject.new_array (c2.array_proto);
+                    for (int i = 0; i < keys.length; i++) {
+                        if (keys[i] == k) arr.set_element (arr.elem_count, vals[i].val);
+                    }
+                    return JSValue.from_object (arr);
+                });
+                Builtins.def_fn (c, fo, "has", (c2, tv2, a2) => {
+                    string k = Builtins.arg_at (a2, 0).to_js_string ();
+                    for (int i = 0; i < keys.length; i++) {
+                        if (keys[i] == k) return JSValue.from_bool (true);
+                    }
+                    return JSValue.from_bool (false);
+                });
+                Builtins.def_fn (c, fo, "delete", (c2, tv2, a2) => {
+                    string k = Builtins.arg_at (a2, 0).to_js_string ();
+                    for (int i = keys.length - 1; i >= 0; i--) {
+                        if (keys[i] == k) { keys.remove_index (i); vals.remove_index (i); }
+                    }
+                    return JSValue.undefined ();
+                });
+                Builtins.def_fn (c, fo, "entries", (c2, tv2, a2) => {
+                    var arr = JSObject.new_array (c2.array_proto);
+                    for (int i = 0; i < keys.length; i++) {
+                        var pair = JSObject.new_array (c2.array_proto);
+                        pair.set_element (0, JSValue.from_string (keys[i]));
+                        pair.set_element (1, vals[i].val);
+                        arr.set_element (i, JSValue.from_object (pair));
+                    }
+                    return JSValue.from_object (arr);
+                });
+                return JSValue.from_object (fo);
+            }, ctx.function_proto);
+            fd_ctor.is_constructor = true;
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("FormData"), JSValue.from_object (fd_ctor));
+
+            // Request & Response
+            var req_ctor = JSObject.new_native_func ("Request", (c, tv, a) => {
+                var inp = Builtins.arg_at (a, 0);
+                string url = inp.to_js_string ();
+                if (inp.is_object () && inp.obj_val != null) {
+                    var u_p = ((!) inp.obj_val).get_property (c.atoms, c.atoms.intern ("url"));
+                    if (u_p.is_string ()) url = u_p.str_val;
+                    else {
+                        var h_p = ((!) inp.obj_val).get_property (c.atoms, c.atoms.intern ("href"));
+                        if (h_p.is_string ()) url = h_p.str_val;
+                    }
+                }
+                string meth = "GET";
+                var hdrs = WebApi.make_headers_obj (c);
+                var sig = JSValue.undefined ();
+                uint8[] body_b = new uint8[0];
+                if (a.length > 1 && a[1].is_object () && a[1].obj_val != null) {
+                    var init = (!) a[1].obj_val;
+                    var mv = init.get_property (c.atoms, c.atoms.intern ("method"));
+                    if (!mv.is_undefined () && !mv.is_null ()) meth = mv.to_js_string ();
+                    var hv = init.get_property (c.atoms, c.atoms.intern ("headers"));
+                    if (hv.is_object ()) hdrs = WebApi.make_headers_obj (c, hv);
+                    sig = init.get_property (c.atoms, c.atoms.intern ("signal"));
+                    var bv = init.get_property (c.atoms, c.atoms.intern ("body"));
+                    if (!bv.is_undefined () && !bv.is_null ()) {
+                        uint8[]? eb = WebApi.extract_bytes (bv);
+                        body_b = (eb != null) ? (!) eb : TextCodec.encode_utf8 (bv.to_js_string ());
+                    }
+                }
+                var rq = new JSObject (JSClassId.OBJECT, c.object_proto);
+                rq.native_data = new BlobData (body_b, "");
+                rq.set_own_property (c.atoms.intern ("url"), JSValue.from_string (url));
+                rq.set_own_property (c.atoms.intern ("method"), JSValue.from_string (meth));
+                rq.set_own_property (c.atoms.intern ("headers"), JSValue.from_object (hdrs));
+                rq.set_own_property (c.atoms.intern ("signal"), sig);
+                Builtins.def_fn (c, rq, "text", (c2, tv2, a2) => {
+                    var p = Builtins.new_promise (c2);
+                    Builtins.promise_resolve (c2, p, JSValue.from_string (TextCodec.decode (body_b, "utf-8")));
+                    return JSValue.from_object (p);
+                });
+                Builtins.def_fn (c, rq, "arrayBuffer", (c2, tv2, a2) => {
+                    var p = Builtins.new_promise (c2);
+                    Builtins.promise_resolve (c2, p, JSValue.from_object (WebApi.make_array_buffer (c2, body_b)));
+                    return JSValue.from_object (p);
+                });
+                return JSValue.from_object (rq);
+            }, ctx.function_proto);
+            req_ctor.is_constructor = true;
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("Request"), JSValue.from_object (req_ctor));
+
+            var resp_ctor = JSObject.new_native_func ("Response", (c, tv, a) => {
+                uint8[] body_b = new uint8[0];
+                if (a.length > 0 && !a[0].is_undefined () && !a[0].is_null ()) {
+                    uint8[]? eb = WebApi.extract_bytes (a[0]);
+                    body_b = (eb != null) ? (!) eb : TextCodec.encode_utf8 (a[0].to_js_string ());
+                }
+                int st = 200;
+                string st_txt = "OK";
+                var hdrs = WebApi.make_headers_obj (c);
+                if (a.length > 1 && a[1].is_object () && a[1].obj_val != null) {
+                    var init = (!) a[1].obj_val;
+                    var sv = init.get_property (c.atoms, c.atoms.intern ("status"));
+                    if (sv.is_number ()) st = sv.to_int32 ();
+                    var stv = init.get_property (c.atoms, c.atoms.intern ("statusText"));
+                    if (stv.is_string ()) st_txt = stv.str_val;
+                    var hv = init.get_property (c.atoms, c.atoms.intern ("headers"));
+                    if (hv.is_object ()) hdrs = WebApi.make_headers_obj (c, hv);
+                }
+                return JSValue.from_object (WebApi.make_response_obj (c, body_b, st, st_txt, "", hdrs));
+            }, ctx.function_proto);
+            Builtins.def_fn (ctx, resp_ctor, "json", (c, tv, a) => {
+                var j_obj = c.global_obj.get_property (c.atoms, c.atoms.intern ("JSON"));
+                var s_fn = ((!) j_obj.obj_val).get_property (c.atoms, c.atoms.intern ("stringify"));
+                string js_s = VM.call_value (c, s_fn, j_obj, JSValue.arr1 (Builtins.arg_at (a, 0))).to_js_string ();
+                var hdrs = WebApi.make_headers_obj (c);
+                var set_fn = hdrs.get_property (c.atoms, c.atoms.intern ("set"));
+                var args2 = new JSValue[2];
+                args2[0] = JSValue.from_string ("content-type");
+                args2[1] = JSValue.from_string ("application/json");
+                VM.call_value (c, set_fn, JSValue.from_object (hdrs), args2);
+                int st = 200;
+                if (a.length > 1 && a[1].is_object () && a[1].obj_val != null) {
+                    var sv = ((!) a[1].obj_val).get_property (c.atoms, c.atoms.intern ("status"));
+                    if (sv.is_number ()) st = sv.to_int32 ();
+                }
+                return JSValue.from_object (WebApi.make_response_obj (c, TextCodec.encode_utf8 (js_s), st, "OK", "", hdrs));
+            });
+            Builtins.def_fn (ctx, resp_ctor, "error", (c, tv, a) => {
+                return JSValue.from_object (WebApi.make_response_obj (c, new uint8[0], 0, ""));
+            });
+            resp_ctor.is_constructor = true;
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("Response"), JSValue.from_object (resp_ctor));
+
+            // Standard fetch() (available globally, respects AbortSignal, returns Response)
+            Builtins.def_fn (ctx, ctx.global_obj, "fetch", (c, tv, a) => {
+                var p = Builtins.new_promise (c);
+                var inp = Builtins.arg_at (a, 0);
+                string url = inp.to_js_string ();
+                string method = "GET";
+                uint8[]? req_body = null;
+                var hdrs_in = WebApi.make_headers_obj (c);
+                var sig = JSValue.undefined ();
+                if (inp.is_object () && inp.obj_val != null) {
+                    var io = (!) inp.obj_val;
+                    var uv = io.get_property (c.atoms, c.atoms.intern ("url"));
+                    if (uv.is_string ()) url = uv.str_val;
+                    else {
+                        var hv = io.get_property (c.atoms, c.atoms.intern ("href"));
+                        if (hv.is_string ()) url = hv.str_val;
+                    }
+                    var mv = io.get_property (c.atoms, c.atoms.intern ("method"));
+                    if (mv.is_string ()) method = mv.str_val;
+                    var rh = io.get_property (c.atoms, c.atoms.intern ("headers"));
+                    if (rh.is_object ()) hdrs_in = WebApi.make_headers_obj (c, rh);
+                    sig = io.get_property (c.atoms, c.atoms.intern ("signal"));
+                    if (io.native_data != null && io.native_data is BlobData && ((BlobData) (!) io.native_data).bytes.length > 0) {
+                        req_body = ((BlobData) (!) io.native_data).bytes;
+                    }
+                }
+                if (a.length > 1 && a[1].is_object () && a[1].obj_val != null) {
+                    var opt = (!) a[1].obj_val;
+                    var mv = opt.get_property (c.atoms, c.atoms.intern ("method"));
+                    if (!mv.is_undefined () && !mv.is_null ()) method = mv.to_js_string ();
+                    var hv = opt.get_property (c.atoms, c.atoms.intern ("headers"));
+                    if (hv.is_object ()) hdrs_in = WebApi.make_headers_obj (c, hv);
+                    var sv = opt.get_property (c.atoms, c.atoms.intern ("signal"));
+                    if (!sv.is_undefined () && !sv.is_null ()) sig = sv;
+                    var bv = opt.get_property (c.atoms, c.atoms.intern ("body"));
+                    if (!bv.is_undefined () && !bv.is_null ()) {
+                        uint8[]? eb = WebApi.extract_bytes (bv);
+                        req_body = (eb != null) ? (!) eb : TextCodec.encode_utf8 (bv.to_js_string ());
+                    }
+                }
+                if (sig.is_object () && sig.obj_val != null) {
+                    var so = (!) sig.obj_val;
+                    if (so.get_property (c.atoms, c.atoms.intern ("aborted")).to_boolean ()) {
+                        Builtins.promise_reject (c, p, so.get_property (c.atoms, c.atoms.intern ("reason")));
+                        return JSValue.from_object (p);
+                    }
+                }
+                if (url.length == 0) {
+                    Builtins.promise_reject (c, p, JSValue.from_object (WebApi.make_dom_exception (c, "fetch() requires a URL", "TypeError")));
+                    return JSValue.from_object (p);
+                }
+                try {
+                    var sess = new Soup.Session ();
+                    var msg = new Soup.Message (method, url);
+                    var hd = (HeaderMapData) (!) hdrs_in.native_data;
+                    string ct = "";
+                    for (int i = 0; i < hd.keys.length; i++) {
+                        msg.request_headers.replace (hd.keys[i], hd.vals[i]);
+                        if (hd.keys[i] == "content-type") ct = hd.vals[i];
+                    }
+                    if (req_body != null && ((!) req_body).length > 0) {
+                        msg.set_request_body_from_bytes (ct.length > 0 ? ct : "text/plain;charset=UTF-8", new Bytes ((!) req_body));
+                    }
+                    var body = sess.send_and_read (msg);
+                    var r_hdrs = WebApi.make_headers_obj (c);
+                    var rhd = (HeaderMapData) (!) r_hdrs.native_data;
+                    for (int i = 0; i < msg.response_headers.count (); i++) {
+                        var e = msg.response_headers.get_entry (i);
+                        rhd.keys.add (WebApi.ascii_lower (e.name));
+                        rhd.vals.add (e.value);
+                    }
+                    var resp = WebApi.make_response_obj (c, body.get_data (), (int) msg.status_code, msg.reason_phrase, msg.uri, r_hdrs);
+                    Builtins.promise_resolve (c, p, JSValue.from_object (resp));
+                } catch (IOError e) {
+                    Builtins.promise_reject (c, p, JSValue.from_object (WebApi.make_dom_exception (c, e.message, "TypeError")));
+                }
+                return JSValue.from_object (p);
+            });
+        }
+
+        private static string ascii_upper (string s) {
+            var sb = new StringBuilder ();
+            for (int i = 0; i < s.length; i++) {
+                char c = s[i];
+                if (c >= 'a' && c <= 'z') sb.append_c ((char) (c - 32));
+                else sb.append_c (c);
+            }
+            return sb.str;
+        }
+
+        private static string get_alg_name (JSContext ctx, JSValue v) {
+            if (v.is_string ()) return ascii_lower (v.to_js_string ());
+            if (v.is_object () && v.obj_val != null) {
+                var nm = ((!) v.obj_val).get_property (ctx.atoms, ctx.atoms.intern ("name"));
+                if (!nm.is_undefined ()) return ascii_lower (nm.to_js_string ());
+            }
+            return "";
+        }
+
+        private static string get_alg_hash (JSContext ctx, JSValue v) {
+            if (v.is_object () && v.obj_val != null) {
+                var hv = ((!) v.obj_val).get_property (ctx.atoms, ctx.atoms.intern ("hash"));
+                if (!hv.is_undefined ()) return get_alg_name (ctx, hv);
+            }
+            return "sha-256";
+        }
+
+        private static uint8[] random_bytes (int len) {
+            var out_b = new uint8[len];
+            uint64 seed = ((uint64) get_real_time ()) ^ ((uint64) Sys.ticks () * 0x9e3779b97f4a7c15UL);
+            for (int i = 0; i < len; i++) {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                out_b[i] = (uint8) ((seed >> 24) & 0xFF);
+            }
+            return out_b;
+        }
+
+        private static string b64url_encode (uint8[] data) {
+            string b64 = GLib.Base64.encode (data);
+            var sb = new StringBuilder ();
+            for (int i = 0; i < b64.length; i++) {
+                char c = b64[i];
+                if (c == '+') sb.append_c ('-');
+                else if (c == '/') sb.append_c ('_');
+                else if (c != '=') sb.append_c (c);
+            }
+            return sb.str;
+        }
+
+        private static uint8[] b64url_decode (string s) {
+            var sb = new StringBuilder ();
+            for (int i = 0; i < s.length; i++) {
+                char c = s[i];
+                if (c == '-') sb.append_c ('+');
+                else if (c == '_') sb.append_c ('/');
+                else sb.append_c (c);
+            }
+            while ((sb.len % 4) != 0) sb.append_c ('=');
+            return GLib.Base64.decode (sb.str);
+        }
+
+        private static JSObject make_crypto_key_obj (JSContext ctx, CryptoKeyData kd) {
+            var ko = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            ko.native_data = kd;
+            ko.set_own_property (ctx.atoms.intern ("type"), JSValue.from_string (kd.ktype));
+            ko.set_own_property (ctx.atoms.intern ("extractable"), JSValue.from_bool (kd.extractable));
+            var alg_o = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            alg_o.set_own_property (ctx.atoms.intern ("name"), JSValue.from_string (kd.alg_name));
+            if (kd.alg_name == "AES-GCM") alg_o.set_own_property (ctx.atoms.intern ("length"), JSValue.from_int (kd.key_bits));
+            else if (kd.alg_name == "HMAC") {
+                var ho = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+                ho.set_own_property (ctx.atoms.intern ("name"), JSValue.from_string (kd.hash_name));
+                alg_o.set_own_property (ctx.atoms.intern ("hash"), JSValue.from_object (ho));
+            }
+            ko.set_own_property (ctx.atoms.intern ("algorithm"), JSValue.from_object (alg_o));
+            var uarr = JSObject.new_array (ctx.array_proto);
+            for (int i = 0; i < kd.usages.length; i++) uarr.set_element (i, JSValue.from_string (kd.usages[i]));
+            ko.set_own_property (ctx.atoms.intern ("usages"), JSValue.from_object (uarr));
+            return ko;
+        }
+
+        private static uint8[] pbkdf2_sha256 (uint8[] password, uint8[] salt, int iterations, int out_bytes) {
+            var dk = new uint8[out_bytes];
+            int blocks = (out_bytes + 31) / 32;
+            int pos = 0;
+            for (int b = 1; b <= blocks; b++) {
+                var sb = new uint8[salt.length + 4];
+                if (salt.length > 0) Memory.copy (Sys.byte_arr_addr (sb), Sys.byte_arr_addr (salt), (size_t) salt.length);
+                sb[salt.length + 0] = (uint8) ((b >> 24) & 0xFF);
+                sb[salt.length + 1] = (uint8) ((b >> 16) & 0xFF);
+                sb[salt.length + 2] = (uint8) ((b >> 8) & 0xFF);
+                sb[salt.length + 3] = (uint8) (b & 0xFF);
+                var u = Gio.TlsCrypto.hmac_sha256 (password, sb);
+                var t = new uint8[32];
+                Memory.copy (Sys.byte_arr_addr (t), Sys.byte_arr_addr (u), 32);
+                for (int it = 1; it < iterations; it++) {
+                    u = Gio.TlsCrypto.hmac_sha256 (password, u);
+                    for (int k = 0; k < 32; k++) t[k] ^= u[k];
+                }
+                int take = out_bytes - pos;
+                if (take > 32) take = 32;
+                Memory.copy (Sys.byte_arr_addr (dk) + pos, Sys.byte_arr_addr (t), (size_t) take);
+                pos += take;
+            }
+            return dk;
+        }
+
+        private static bool match_pattern_segment (string pat, string val, GenericArray<string> gnames, GenericArray<string> gvals) {
+            if (pat == "" || pat == "*") {
+                if (pat == "*") { gnames.add ("0"); gvals.add (val); }
+                return true;
+            }
+            // Fast path: exact match when no ':' or '*'
+            if (pat.index_of_char (':') < 0 && pat.index_of_char ('*') < 0) return pat == val;
+            string[] p_parts = pat.split ("/");
+            string[] v_parts = val.split ("/");
+            int pi = 0;
+            int vi = 0;
+            int wild_idx = 0;
+            while (pi < p_parts.length) {
+                string pp = p_parts[pi];
+                if (pp == "*") {
+                    var rest = new StringBuilder ();
+                    for (int k = vi; k < v_parts.length; k++) {
+                        if (k > vi) rest.append_c ('/');
+                        rest.append (v_parts[k]);
+                    }
+                    gnames.add (@"$(wild_idx++)");
+                    gvals.add (rest.str);
+                    return true;
+                }
+                if (vi >= v_parts.length) return false;
+                string vp = v_parts[vi];
+                if (pp.has_prefix (":")) {
+                    string gname = pp.substring (1);
+                    if (gname.has_suffix ("?")) gname = gname.substring (0, gname.length - 1);
+                    if (vp.length == 0 && !pp.has_suffix ("?")) return false;
+                    gnames.add (gname);
+                    gvals.add (vp);
+                } else {
+                    int star = pp.index_of_char ('*');
+                    if (star >= 0) {
+                        string pre = pp.substring (0, star);
+                        string suf = pp.substring (star + 1);
+                        if (!vp.has_prefix (pre) || !vp.has_suffix (suf) || vp.length < pre.length + suf.length) return false;
+                        gnames.add (@"$(wild_idx++)");
+                        gvals.add (vp.substring (pre.length, vp.length - pre.length - suf.length));
+                    } else if (pp != vp) {
+                        return false;
+                    }
+                }
+                pi++;
+                vi++;
+            }
+            return vi == v_parts.length;
+        }
+
+        private static void install_block3_crypto_and_extras (JSContext ctx) {
+            // 1. crypto.subtle (SubtleCrypto backed by Gio.TlsCrypto)
+            var subtle = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            Builtins.def_fn (ctx, subtle, "digest", (c, tv, a) => {
+                var p = Builtins.new_promise (c);
+                string alg = WebApi.get_alg_name (c, Builtins.arg_at (a, 0));
+                var data = WebApi.extract_bytes (Builtins.arg_at (a, 1));
+                if (data == null) {
+                    Builtins.promise_reject (c, p, JSValue.from_object (WebApi.make_dom_exception (c, "Invalid data", "TypeError")));
+                    return JSValue.from_object (p);
+                }
+                var d = (!) data;
+                if (alg == "sha-256") {
+                    Builtins.promise_resolve (c, p, JSValue.from_object (WebApi.make_array_buffer (c, Gio.TlsCrypto.sha256 (d))));
+                } else {
+                    Builtins.promise_reject (c, p, JSValue.from_object (WebApi.make_dom_exception (c, @"Unsupported digest: $(alg)", "NotSupportedError")));
+                }
+                return JSValue.from_object (p);
+            });
+
+            Builtins.def_fn (ctx, subtle, "importKey", (c, tv, a) => {
+                var p = Builtins.new_promise (c);
+                string fmt = WebApi.ascii_lower (Builtins.arg_at (a, 0).to_js_string ());
+                var kd_val = Builtins.arg_at (a, 1);
+                var alg_v = Builtins.arg_at (a, 2);
+                string alg = WebApi.get_alg_name (c, alg_v);
+                bool ext = Builtins.arg_at (a, 3).to_boolean ();
+                uint8[]? raw_b = null;
+                if (fmt == "raw") {
+                    raw_b = WebApi.extract_bytes (kd_val);
+                } else if (fmt == "jwk" && kd_val.is_object () && kd_val.obj_val != null) {
+                    var kv = ((!) kd_val.obj_val).get_property (c.atoms, c.atoms.intern ("k"));
+                    if (kv.is_string ()) raw_b = WebApi.b64url_decode (kv.to_js_string ());
+                }
+                if (raw_b == null) {
+                    Builtins.promise_reject (c, p, JSValue.from_object (WebApi.make_dom_exception (c, "Invalid key data", "DataError")));
+                    return JSValue.from_object (p);
+                }
+                var kd = new CryptoKeyData ();
+                kd.raw = (!) raw_b;
+                kd.extractable = ext;
+                kd.key_bits = kd.raw.length * 8;
+                if (alg == "aes-gcm") kd.alg_name = "AES-GCM";
+                else if (alg == "hmac") { kd.alg_name = "HMAC"; kd.hash_name = WebApi.ascii_upper (WebApi.get_alg_hash (c, alg_v)); }
+                else if (alg == "hkdf") kd.alg_name = "HKDF";
+                else if (alg == "pbkdf2") kd.alg_name = "PBKDF2";
+                else kd.alg_name = WebApi.ascii_upper (alg);
+                var uv = Builtins.arg_at (a, 4);
+                if (uv.is_object () && uv.obj_val != null) {
+                    var ua = (!) uv.obj_val;
+                    for (int i = 0; i < ua.elem_count; i++) kd.usages.add (ua.get_element (i).to_js_string ());
+                }
+                Builtins.promise_resolve (c, p, JSValue.from_object (WebApi.make_crypto_key_obj (c, kd)));
+                return JSValue.from_object (p);
+            });
+
+            Builtins.def_fn (ctx, subtle, "exportKey", (c, tv, a) => {
+                var p = Builtins.new_promise (c);
+                string fmt = WebApi.ascii_lower (Builtins.arg_at (a, 0).to_js_string ());
+                var kv = Builtins.arg_at (a, 1);
+                if (!kv.is_object () || kv.obj_val == null || !(((!) kv.obj_val).native_data is CryptoKeyData)) {
+                    Builtins.promise_reject (c, p, JSValue.from_object (WebApi.make_dom_exception (c, "Invalid CryptoKey", "TypeError")));
+                    return JSValue.from_object (p);
+                }
+                var kd = (CryptoKeyData) (!) ((!) kv.obj_val).native_data;
+                if (!kd.extractable) {
+                    Builtins.promise_reject (c, p, JSValue.from_object (WebApi.make_dom_exception (c, "Key is not extractable", "InvalidAccessError")));
+                    return JSValue.from_object (p);
+                }
+                if (fmt == "raw") {
+                    Builtins.promise_resolve (c, p, JSValue.from_object (WebApi.make_array_buffer (c, kd.raw)));
+                } else if (fmt == "jwk") {
+                    var jwk = new JSObject (JSClassId.OBJECT, c.object_proto);
+                    jwk.set_own_property (c.atoms.intern ("kty"), JSValue.from_string ("oct"));
+                    jwk.set_own_property (c.atoms.intern ("k"), JSValue.from_string (WebApi.b64url_encode (kd.raw)));
+                    jwk.set_own_property (c.atoms.intern ("ext"), JSValue.from_bool (kd.extractable));
+                    var ops = JSObject.new_array (c.array_proto);
+                    for (int i = 0; i < kd.usages.length; i++) ops.set_element (i, JSValue.from_string (kd.usages[i]));
+                    jwk.set_own_property (c.atoms.intern ("key_ops"), JSValue.from_object (ops));
+                    Builtins.promise_resolve (c, p, JSValue.from_object (jwk));
+                } else {
+                    Builtins.promise_reject (c, p, JSValue.from_object (WebApi.make_dom_exception (c, "Unsupported format", "NotSupportedError")));
+                }
+                return JSValue.from_object (p);
+            });
+
+            Builtins.def_fn (ctx, subtle, "generateKey", (c, tv, a) => {
+                var p = Builtins.new_promise (c);
+                var alg_v = Builtins.arg_at (a, 0);
+                string alg = WebApi.get_alg_name (c, alg_v);
+                bool ext = Builtins.arg_at (a, 1).to_boolean ();
+                var kd = new CryptoKeyData ();
+                kd.extractable = ext;
+                int bits = 128;
+                if (alg == "aes-gcm") {
+                    if (alg_v.is_object () && alg_v.obj_val != null) {
+                        var lv = ((!) alg_v.obj_val).get_property (c.atoms, c.atoms.intern ("length"));
+                        if (lv.is_number ()) bits = lv.to_int32 ();
+                    }
+                    kd.alg_name = "AES-GCM";
+                    kd.key_bits = bits;
+                    kd.raw = WebApi.random_bytes (bits / 8);
+                } else if (alg == "hmac") {
+                    kd.alg_name = "HMAC";
+                    kd.hash_name = "SHA-256";
+                    kd.key_bits = 256;
+                    kd.raw = WebApi.random_bytes (32);
+                } else {
+                    Builtins.promise_reject (c, p, JSValue.from_object (WebApi.make_dom_exception (c, @"Unsupported algorithm: $(alg)", "NotSupportedError")));
+                    return JSValue.from_object (p);
+                }
+                var uv = Builtins.arg_at (a, 2);
+                if (uv.is_object () && uv.obj_val != null) {
+                    var ua = (!) uv.obj_val;
+                    for (int i = 0; i < ua.elem_count; i++) kd.usages.add (ua.get_element (i).to_js_string ());
+                }
+                Builtins.promise_resolve (c, p, JSValue.from_object (WebApi.make_crypto_key_obj (c, kd)));
+                return JSValue.from_object (p);
+            });
+
+            Builtins.def_fn (ctx, subtle, "sign", (c, tv, a) => {
+                var p = Builtins.new_promise (c);
+                var kv = Builtins.arg_at (a, 1);
+                var data = WebApi.extract_bytes (Builtins.arg_at (a, 2));
+                if (!kv.is_object () || kv.obj_val == null || !(((!) kv.obj_val).native_data is CryptoKeyData) || data == null) {
+                    Builtins.promise_reject (c, p, JSValue.from_object (WebApi.make_dom_exception (c, "Invalid sign arguments", "TypeError")));
+                    return JSValue.from_object (p);
+                }
+                var kd = (CryptoKeyData) (!) ((!) kv.obj_val).native_data;
+                var mac = Gio.TlsCrypto.hmac_sha256 (kd.raw, (!) data);
+                Builtins.promise_resolve (c, p, JSValue.from_object (WebApi.make_array_buffer (c, mac)));
+                return JSValue.from_object (p);
+            });
+
+            Builtins.def_fn (ctx, subtle, "verify", (c, tv, a) => {
+                var p = Builtins.new_promise (c);
+                var kv = Builtins.arg_at (a, 1);
+                var sig = WebApi.extract_bytes (Builtins.arg_at (a, 2));
+                var data = WebApi.extract_bytes (Builtins.arg_at (a, 3));
+                if (!kv.is_object () || kv.obj_val == null || !(((!) kv.obj_val).native_data is CryptoKeyData) || sig == null || data == null) {
+                    Builtins.promise_reject (c, p, JSValue.from_object (WebApi.make_dom_exception (c, "Invalid verify arguments", "TypeError")));
+                    return JSValue.from_object (p);
+                }
+                var kd = (CryptoKeyData) (!) ((!) kv.obj_val).native_data;
+                var mac = Gio.TlsCrypto.hmac_sha256 (kd.raw, (!) data);
+                var sb = (!) sig;
+                bool eq = (mac.length == sb.length);
+                if (eq) {
+                    uint8 diff = 0;
+                    for (int i = 0; i < mac.length; i++) diff |= mac[i] ^ sb[i];
+                    eq = (diff == 0);
+                }
+                Builtins.promise_resolve (c, p, JSValue.from_bool (eq));
+                return JSValue.from_object (p);
+            });
+
+            Builtins.def_fn (ctx, subtle, "encrypt", (c, tv, a) => {
+                var p = Builtins.new_promise (c);
+                var alg_v = Builtins.arg_at (a, 0);
+                var kv = Builtins.arg_at (a, 1);
+                var pt = WebApi.extract_bytes (Builtins.arg_at (a, 2));
+                if (!alg_v.is_object () || alg_v.obj_val == null || !kv.is_object () || kv.obj_val == null || !(((!) kv.obj_val).native_data is CryptoKeyData) || pt == null) {
+                    Builtins.promise_reject (c, p, JSValue.from_object (WebApi.make_dom_exception (c, "Invalid encrypt arguments", "TypeError")));
+                    return JSValue.from_object (p);
+                }
+                var kd = (CryptoKeyData) (!) ((!) kv.obj_val).native_data;
+                var ao = (!) alg_v.obj_val;
+                var iv_b = WebApi.extract_bytes (ao.get_property (c.atoms, c.atoms.intern ("iv")));
+                var aad_b = WebApi.extract_bytes (ao.get_property (c.atoms, c.atoms.intern ("additionalData")));
+                if (iv_b == null || ((!) iv_b).length != 12 || kd.raw.length != 16) {
+                    Builtins.promise_reject (c, p, JSValue.from_object (WebApi.make_dom_exception (c, "AES-GCM requires 128-bit key and 12-byte iv", "OperationError")));
+                    return JSValue.from_object (p);
+                }
+                var ct = Gio.TlsCrypto.aes128_gcm_seal (kd.raw, (!) iv_b, (aad_b != null) ? (!) aad_b : new uint8[0], (!) pt);
+                Builtins.promise_resolve (c, p, JSValue.from_object (WebApi.make_array_buffer (c, ct)));
+                return JSValue.from_object (p);
+            });
+
+            Builtins.def_fn (ctx, subtle, "decrypt", (c, tv, a) => {
+                var p = Builtins.new_promise (c);
+                var alg_v = Builtins.arg_at (a, 0);
+                var kv = Builtins.arg_at (a, 1);
+                var ct = WebApi.extract_bytes (Builtins.arg_at (a, 2));
+                if (!alg_v.is_object () || alg_v.obj_val == null || !kv.is_object () || kv.obj_val == null || !(((!) kv.obj_val).native_data is CryptoKeyData) || ct == null) {
+                    Builtins.promise_reject (c, p, JSValue.from_object (WebApi.make_dom_exception (c, "Invalid decrypt arguments", "TypeError")));
+                    return JSValue.from_object (p);
+                }
+                var kd = (CryptoKeyData) (!) ((!) kv.obj_val).native_data;
+                var ao = (!) alg_v.obj_val;
+                var iv_b = WebApi.extract_bytes (ao.get_property (c.atoms, c.atoms.intern ("iv")));
+                var aad_b = WebApi.extract_bytes (ao.get_property (c.atoms, c.atoms.intern ("additionalData")));
+                if (iv_b == null || ((!) iv_b).length != 12 || kd.raw.length != 16) {
+                    Builtins.promise_reject (c, p, JSValue.from_object (WebApi.make_dom_exception (c, "AES-GCM requires 128-bit key and 12-byte iv", "OperationError")));
+                    return JSValue.from_object (p);
+                }
+                var pt = Gio.TlsCrypto.aes128_gcm_open (kd.raw, (!) iv_b, (aad_b != null) ? (!) aad_b : new uint8[0], (!) ct);
+                if (pt == null) {
+                    Builtins.promise_reject (c, p, JSValue.from_object (WebApi.make_dom_exception (c, "AES-GCM authentication failed", "OperationError")));
+                } else {
+                    Builtins.promise_resolve (c, p, JSValue.from_object (WebApi.make_array_buffer (c, (!) pt)));
+                }
+                return JSValue.from_object (p);
+            });
+
+            Builtins.def_fn (ctx, subtle, "deriveBits", (c, tv, a) => {
+                var p = Builtins.new_promise (c);
+                var alg_v = Builtins.arg_at (a, 0);
+                var kv = Builtins.arg_at (a, 1);
+                int bits = Builtins.arg_at (a, 2).to_int32 ();
+                if (!alg_v.is_object () || alg_v.obj_val == null || !kv.is_object () || kv.obj_val == null || !(((!) kv.obj_val).native_data is CryptoKeyData) || bits <= 0 || (bits % 8) != 0) {
+                    Builtins.promise_reject (c, p, JSValue.from_object (WebApi.make_dom_exception (c, "Invalid deriveBits arguments", "OperationError")));
+                    return JSValue.from_object (p);
+                }
+                var kd = (CryptoKeyData) (!) ((!) kv.obj_val).native_data;
+                var ao = (!) alg_v.obj_val;
+                string alg = WebApi.get_alg_name (c, alg_v);
+                var salt_b = WebApi.extract_bytes (ao.get_property (c.atoms, c.atoms.intern ("salt")));
+                uint8[] salt = (salt_b != null) ? (!) salt_b : new uint8[0];
+                if (alg == "hkdf") {
+                    var info_b = WebApi.extract_bytes (ao.get_property (c.atoms, c.atoms.intern ("info")));
+                    uint8[] info = (info_b != null) ? (!) info_b : new uint8[0];
+                    var prk = Gio.TlsCrypto.hkdf_extract (salt, kd.raw);
+                    var okm = Gio.TlsCrypto.hkdf_expand (prk, info, bits / 8);
+                    Builtins.promise_resolve (c, p, JSValue.from_object (WebApi.make_array_buffer (c, okm)));
+                } else if (alg == "pbkdf2") {
+                    int iters = ao.get_property (c.atoms, c.atoms.intern ("iterations")).to_int32 ();
+                    if (iters < 1) iters = 1;
+                    var dk = WebApi.pbkdf2_sha256 (kd.raw, salt, iters, bits / 8);
+                    Builtins.promise_resolve (c, p, JSValue.from_object (WebApi.make_array_buffer (c, dk)));
+                } else {
+                    Builtins.promise_reject (c, p, JSValue.from_object (WebApi.make_dom_exception (c, @"Unsupported KDF: $(alg)", "NotSupportedError")));
+                }
+                return JSValue.from_object (p);
+            });
+
+            Builtins.def_fn (ctx, subtle, "deriveKey", (c, tv, a) => {
+                var db_fn = subtle.get_property (c.atoms, c.atoms.intern ("deriveBits"));
+                var dt_v = Builtins.arg_at (a, 2);
+                int bits = 128;
+                if (dt_v.is_object () && dt_v.obj_val != null) {
+                    var lv = ((!) dt_v.obj_val).get_property (c.atoms, c.atoms.intern ("length"));
+                    if (lv.is_number ()) bits = lv.to_int32 ();
+                }
+                var db_args = new JSValue[3];
+                db_args[0] = Builtins.arg_at (a, 0);
+                db_args[1] = Builtins.arg_at (a, 1);
+                db_args[2] = JSValue.from_int (bits);
+                var bp = VM.call_value (c, db_fn, JSValue.from_object (subtle), db_args);
+                var out_p = Builtins.new_promise (c);
+                if (bp.is_object () && bp.obj_val != null) {
+                    var then_fn = ((!) bp.obj_val).get_property (c.atoms, c.atoms.intern ("then"));
+                    var ext_v = Builtins.arg_at (a, 3).to_boolean ();
+                    string d_alg = WebApi.get_alg_name (c, dt_v);
+                    var on_ok = JSObject.new_native_func ("dkOk", (c2, tv2, a2) => {
+                        var raw_b = WebApi.extract_bytes (Builtins.arg_at (a2, 0));
+                        var kd = new CryptoKeyData ();
+                        kd.raw = (raw_b != null) ? (!) raw_b : new uint8[0];
+                        kd.extractable = ext_v;
+                        kd.key_bits = kd.raw.length * 8;
+                        kd.alg_name = (d_alg == "aes-gcm") ? "AES-GCM" : WebApi.ascii_upper (d_alg);
+                        Builtins.promise_resolve (c2, out_p, JSValue.from_object (WebApi.make_crypto_key_obj (c2, kd)));
+                        return JSValue.undefined ();
+                    }, c.function_proto);
+                    var on_err = JSObject.new_native_func ("dkErr", (c2, tv2, a2) => {
+                        Builtins.promise_reject (c2, out_p, Builtins.arg_at (a2, 0));
+                        return JSValue.undefined ();
+                    }, c.function_proto);
+                    var ta = new JSValue[2];
+                    ta[0] = JSValue.from_object (on_ok);
+                    ta[1] = JSValue.from_object (on_err);
+                    VM.call_value (c, then_fn, bp, ta);
+                }
+                return JSValue.from_object (out_p);
+            });
+
+            var crypto_v = ctx.global_obj.get_property (ctx.atoms, ctx.atoms.intern ("crypto"));
+            if (crypto_v.is_object () && crypto_v.obj_val != null) {
+                ((!) crypto_v.obj_val).set_own_property (ctx.atoms.intern ("subtle"), JSValue.from_object (subtle));
+            }
+
+            // 2. URLPattern
+            var up_ctor = JSObject.new_native_func ("URLPattern", (c, tv, a) => {
+                var uo = new JSObject (JSClassId.OBJECT, c.object_proto);
+                string pat_proto = "*";
+                string pat_host = "*";
+                string pat_port = "*";
+                string pat_path = "*";
+                string pat_search = "*";
+                string pat_hash = "*";
+                var inp = Builtins.arg_at (a, 0);
+                string base_u = (a.length > 1 && !a[1].is_undefined ()) ? a[1].to_js_string () : "";
+                if (inp.is_string ()) {
+                    string raw = inp.to_js_string ();
+                    bool ok = false;
+                    var parsed = WebApi.make_url_obj (c, raw, base_u, out ok);
+                    if (ok) {
+                        string pr = parsed.get_property (c.atoms, c.atoms.intern ("protocol")).to_js_string ();
+                        pat_proto = pr.has_suffix (":") ? pr.substring (0, pr.length - 1) : pr;
+                        pat_host = parsed.get_property (c.atoms, c.atoms.intern ("hostname")).to_js_string ();
+                        string pt = parsed.get_property (c.atoms, c.atoms.intern ("port")).to_js_string ();
+                        pat_port = (pt.length > 0) ? pt : "*";
+                        pat_path = parsed.get_property (c.atoms, c.atoms.intern ("pathname")).to_js_string ();
+                        string sr = parsed.get_property (c.atoms, c.atoms.intern ("search")).to_js_string ();
+                        pat_search = (sr.length > 0) ? (sr.has_prefix ("?") ? sr.substring (1) : sr) : "*";
+                        string hs = parsed.get_property (c.atoms, c.atoms.intern ("hash")).to_js_string ();
+                        pat_hash = (hs.length > 0) ? (hs.has_prefix ("#") ? hs.substring (1) : hs) : "*";
+                    } else if (raw.has_prefix ("/")) {
+                        pat_path = raw;
+                    }
+                } else if (inp.is_object () && inp.obj_val != null) {
+                    var io = (!) inp.obj_val;
+                    var pv = io.get_property (c.atoms, c.atoms.intern ("protocol"));
+                    if (pv.is_string ()) pat_proto = pv.to_js_string ();
+                    var hv = io.get_property (c.atoms, c.atoms.intern ("hostname"));
+                    if (hv.is_string ()) pat_host = hv.to_js_string ();
+                    var ptv = io.get_property (c.atoms, c.atoms.intern ("port"));
+                    if (ptv.is_string ()) pat_port = ptv.to_js_string ();
+                    var pth = io.get_property (c.atoms, c.atoms.intern ("pathname"));
+                    if (pth.is_string ()) pat_path = pth.to_js_string ();
+                    var srv = io.get_property (c.atoms, c.atoms.intern ("search"));
+                    if (srv.is_string ()) pat_search = srv.to_js_string ();
+                    var hsv = io.get_property (c.atoms, c.atoms.intern ("hash"));
+                    if (hsv.is_string ()) pat_hash = hsv.to_js_string ();
+                }
+                uo.set_own_property (c.atoms.intern ("protocol"), JSValue.from_string (pat_proto));
+                uo.set_own_property (c.atoms.intern ("hostname"), JSValue.from_string (pat_host));
+                uo.set_own_property (c.atoms.intern ("port"), JSValue.from_string (pat_port));
+                uo.set_own_property (c.atoms.intern ("pathname"), JSValue.from_string (pat_path));
+                uo.set_own_property (c.atoms.intern ("search"), JSValue.from_string (pat_search));
+                uo.set_own_property (c.atoms.intern ("hash"), JSValue.from_string (pat_hash));
+
+                Builtins.def_fn (c, uo, "exec", (c2, tv2, a2) => {
+                    var iv = Builtins.arg_at (a2, 0);
+                    string bu = (a2.length > 1 && !a2[1].is_undefined ()) ? a2[1].to_js_string () : "";
+                    bool ok = false;
+                    var u = WebApi.make_url_obj (c2, iv.is_string () ? iv.to_js_string () : "", bu, out ok);
+                    if (!ok) return JSValue.null_val ();
+                    string pr = u.get_property (c2.atoms, c2.atoms.intern ("protocol")).to_js_string ();
+                    if (pr.has_suffix (":")) pr = pr.substring (0, pr.length - 1);
+                    string hs = u.get_property (c2.atoms, c2.atoms.intern ("hostname")).to_js_string ();
+                    string pt = u.get_property (c2.atoms, c2.atoms.intern ("port")).to_js_string ();
+                    string pth = u.get_property (c2.atoms, c2.atoms.intern ("pathname")).to_js_string ();
+                    string sr = u.get_property (c2.atoms, c2.atoms.intern ("search")).to_js_string ();
+                    if (sr.has_prefix ("?")) sr = sr.substring (1);
+                    string hsh = u.get_property (c2.atoms, c2.atoms.intern ("hash")).to_js_string ();
+                    if (hsh.has_prefix ("#")) hsh = hsh.substring (1);
+
+                    var res = new JSObject (JSClassId.OBJECT, c2.object_proto);
+                    string[] cnames = { "protocol", "hostname", "port", "pathname", "search", "hash" };
+                    string[] pats = { pat_proto, pat_host, pat_port, pat_path, pat_search, pat_hash };
+                    string[] vals = { pr, hs, pt, pth, sr, hsh };
+                    for (int i = 0; i < 6; i++) {
+                        var gn = new GenericArray<string> ();
+                        var gv = new GenericArray<string> ();
+                        if (!WebApi.match_pattern_segment (pats[i], vals[i], gn, gv)) return JSValue.null_val ();
+                        var comp = new JSObject (JSClassId.OBJECT, c2.object_proto);
+                        comp.set_own_property (c2.atoms.intern ("input"), JSValue.from_string (vals[i]));
+                        var grps = new JSObject (JSClassId.OBJECT, c2.object_proto);
+                        for (int k = 0; k < gn.length; k++) grps.set_own_property (c2.atoms.intern (gn[k]), JSValue.from_string (gv[k]));
+                        comp.set_own_property (c2.atoms.intern ("groups"), JSValue.from_object (grps));
+                        res.set_own_property (c2.atoms.intern (cnames[i]), JSValue.from_object (comp));
+                    }
+                    return JSValue.from_object (res);
+                });
+                Builtins.def_fn (c, uo, "test", (c2, tv2, a2) => {
+                    var ex_fn = uo.get_property (c2.atoms, c2.atoms.intern ("exec"));
+                    var r = VM.call_value (c2, ex_fn, JSValue.from_object (uo), a2);
+                    return JSValue.from_bool (!r.is_null () && !r.is_undefined ());
+                });
+                return JSValue.from_object (uo);
+            }, ctx.function_proto);
+            up_ctor.is_constructor = true;
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("URLPattern"), JSValue.from_object (up_ctor));
+
+            // 3. MessageChannel, MessagePort, BroadcastChannel
+            var mc_ctor = JSObject.new_native_func ("MessageChannel", (c, tv, a) => {
+                var mc = new JSObject (JSClassId.OBJECT, c.object_proto);
+                var p1 = new JSObject (JSClassId.OBJECT, c.object_proto);
+                var p2 = new JSObject (JSClassId.OBJECT, c.object_proto);
+                WebApi.init_event_target (c, p1);
+                WebApi.init_event_target (c, p2);
+                bool p1_closed = false;
+                bool p2_closed = false;
+                Builtins.def_fn (c, p1, "start", (c2, tv2, a2) => JSValue.undefined ());
+                Builtins.def_fn (c, p2, "start", (c2, tv2, a2) => JSValue.undefined ());
+                Builtins.def_fn (c, p1, "close", (c2, tv2, a2) => { p1_closed = true; return JSValue.undefined (); });
+                Builtins.def_fn (c, p2, "close", (c2, tv2, a2) => { p2_closed = true; return JSValue.undefined (); });
+                Builtins.def_fn (c, p1, "postMessage", (c2, tv2, a2) => {
+                    if (p1_closed || p2_closed) return JSValue.undefined ();
+                    var msg_box = new JSValBox (Builtins.arg_at (a2, 0));
+                    var st_fn = c2.global_obj.get_property (c2.atoms, c2.atoms.intern ("setTimeout"));
+                    var cb = JSObject.new_native_func ("mcDeliver", (c3, tv3, a3) => {
+                        var ev = WebApi.make_event_obj (c3, "message");
+                        ev.set_own_property (c3.atoms.intern ("data"), msg_box.val);
+                        var df = p2.get_property (c3.atoms, c3.atoms.intern ("dispatchEvent"));
+                        if (df.is_object ()) VM.call_value (c3, df, JSValue.from_object (p2), JSValue.arr1 (JSValue.from_object (ev)));
+                        var om = p2.get_property (c3.atoms, c3.atoms.intern ("onmessage"));
+                        if (om.is_object ()) VM.call_value (c3, om, JSValue.from_object (p2), JSValue.arr1 (JSValue.from_object (ev)));
+                        return JSValue.undefined ();
+                    }, c2.function_proto);
+                    if (st_fn.is_object ()) {
+                        var sa = new JSValue[2]; sa[0] = JSValue.from_object (cb); sa[1] = JSValue.from_int (0);
+                        VM.call_value (c2, st_fn, JSValue.undefined (), sa);
+                    }
+                    return JSValue.undefined ();
+                });
+                Builtins.def_fn (c, p2, "postMessage", (c2, tv2, a2) => {
+                    if (p1_closed || p2_closed) return JSValue.undefined ();
+                    var msg_box = new JSValBox (Builtins.arg_at (a2, 0));
+                    var st_fn = c2.global_obj.get_property (c2.atoms, c2.atoms.intern ("setTimeout"));
+                    var cb = JSObject.new_native_func ("mcDeliver2", (c3, tv3, a3) => {
+                        var ev = WebApi.make_event_obj (c3, "message");
+                        ev.set_own_property (c3.atoms.intern ("data"), msg_box.val);
+                        var df = p1.get_property (c3.atoms, c3.atoms.intern ("dispatchEvent"));
+                        if (df.is_object ()) VM.call_value (c3, df, JSValue.from_object (p1), JSValue.arr1 (JSValue.from_object (ev)));
+                        var om = p1.get_property (c3.atoms, c3.atoms.intern ("onmessage"));
+                        if (om.is_object ()) VM.call_value (c3, om, JSValue.from_object (p1), JSValue.arr1 (JSValue.from_object (ev)));
+                        return JSValue.undefined ();
+                    }, c2.function_proto);
+                    if (st_fn.is_object ()) {
+                        var sa = new JSValue[2]; sa[0] = JSValue.from_object (cb); sa[1] = JSValue.from_int (0);
+                        VM.call_value (c2, st_fn, JSValue.undefined (), sa);
+                    }
+                    return JSValue.undefined ();
+                });
+                mc.set_own_property (c.atoms.intern ("port1"), JSValue.from_object (p1));
+                mc.set_own_property (c.atoms.intern ("port2"), JSValue.from_object (p2));
+                return JSValue.from_object (mc);
+            }, ctx.function_proto);
+            mc_ctor.is_constructor = true;
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("MessageChannel"), JSValue.from_object (mc_ctor));
+
+            var bc_registry = new GenericArray<BroadcastChanEntry> ();
+            var bc_ctor = JSObject.new_native_func ("BroadcastChannel", (c, tv, a) => {
+                string cname = Builtins.arg_at (a, 0).to_js_string ();
+                var bco = new JSObject (JSClassId.OBJECT, c.object_proto);
+                WebApi.init_event_target (c, bco);
+                bco.set_own_property (c.atoms.intern ("name"), JSValue.from_string (cname));
+                var entry = new BroadcastChanEntry (cname, bco);
+                bc_registry.add (entry);
+                Builtins.def_fn (c, bco, "close", (c2, tv2, a2) => {
+                    entry.closed = true;
+                    return JSValue.undefined ();
+                });
+                Builtins.def_fn (c, bco, "postMessage", (c2, tv2, a2) => {
+                    if (entry.closed) return c2.throw_error ("InvalidStateError", "BroadcastChannel is closed");
+                    var msg_box = new JSValBox (Builtins.arg_at (a2, 0));
+                    var st_fn = c2.global_obj.get_property (c2.atoms, c2.atoms.intern ("setTimeout"));
+                    var cb = JSObject.new_native_func ("bcDeliver", (c3, tv3, a3) => {
+                        for (int i = 0; i < bc_registry.length; i++) {
+                            var peer = bc_registry[i];
+                            if (!peer.closed && peer.name == cname && peer.port_obj != bco) {
+                                var ev = WebApi.make_event_obj (c3, "message");
+                                ev.set_own_property (c3.atoms.intern ("data"), msg_box.val);
+                                var df = peer.port_obj.get_property (c3.atoms, c3.atoms.intern ("dispatchEvent"));
+                                if (df.is_object ()) VM.call_value (c3, df, JSValue.from_object (peer.port_obj), JSValue.arr1 (JSValue.from_object (ev)));
+                                var om = peer.port_obj.get_property (c3.atoms, c3.atoms.intern ("onmessage"));
+                                if (om.is_object ()) VM.call_value (c3, om, JSValue.from_object (peer.port_obj), JSValue.arr1 (JSValue.from_object (ev)));
+                            }
+                        }
+                        return JSValue.undefined ();
+                    }, c2.function_proto);
+                    if (st_fn.is_object ()) {
+                        var sa = new JSValue[2]; sa[0] = JSValue.from_object (cb); sa[1] = JSValue.from_int (0);
+                        VM.call_value (c2, st_fn, JSValue.undefined (), sa);
+                    }
+                    return JSValue.undefined ();
+                });
+                return JSValue.from_object (bco);
+            }, ctx.function_proto);
+            bc_ctor.is_constructor = true;
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("BroadcastChannel"), JSValue.from_object (bc_ctor));
+
+            // 4. reportError(err)
+            Builtins.def_fn (ctx, ctx.global_obj, "reportError", (c, tv, a) => {
+                var err = Builtins.arg_at (a, 0);
+                var ev = WebApi.make_event_obj (c, "error");
+                ev.set_own_property (c.atoms.intern ("error"), err);
+                ev.set_own_property (c.atoms.intern ("message"), JSValue.from_string (err.to_js_string ()));
+                var oe = c.global_obj.get_property (c.atoms, c.atoms.intern ("onerror"));
+                if (oe.is_object ()) VM.call_value (c, oe, JSValue.from_object (c.global_obj), JSValue.arr1 (JSValue.from_object (ev)));
+                return JSValue.undefined ();
+            });
+
+            // 5. console extras (info, debug, assert, time/timeEnd/timeLog, count/countReset, dir, table)
+            var con_v = ctx.global_obj.get_property (ctx.atoms, ctx.atoms.intern ("console"));
+            if (con_v.is_object () && con_v.obj_val != null) {
+                var con = (!) con_v.obj_val;
+                var log_fn = con.get_property (ctx.atoms, ctx.atoms.intern ("log"));
+                if (log_fn.is_object ()) {
+                    con.set_own_property (ctx.atoms.intern ("info"), log_fn);
+                    con.set_own_property (ctx.atoms.intern ("debug"), log_fn);
+                    con.set_own_property (ctx.atoms.intern ("dir"), log_fn);
+                    con.set_own_property (ctx.atoms.intern ("table"), log_fn);
+                }
+                Builtins.def_fn (ctx, con, "assert", (c, tv, a) => {
+                    if (!Builtins.arg_at (a, 0).to_boolean ()) {
+                        print ("Assertion failed:");
+                        for (int i = 1; i < a.length; i++) print (@" $(a[i].to_js_string ())");
+                        print ("\n");
+                    }
+                    return JSValue.undefined ();
+                });
+                var timer_keys = new GenericArray<string> ();
+                var timer_vals = new GenericArray<int64> ();
+                Builtins.def_fn (ctx, con, "time", (c, tv, a) => {
+                    string lbl = (a.length > 0 && !a[0].is_undefined ()) ? a[0].to_js_string () : "default";
+                    int64 now = (int64) Sys.ticks () * 10000L;
+                    for (int i = 0; i < timer_keys.length; i++) {
+                        if (timer_keys[i] == lbl) { timer_vals[i] = now; return JSValue.undefined (); }
+                    }
+                    timer_keys.add (lbl); timer_vals.add (now);
+                    return JSValue.undefined ();
+                });
+                Builtins.def_fn (ctx, con, "timeEnd", (c, tv, a) => {
+                    string lbl = (a.length > 0 && !a[0].is_undefined ()) ? a[0].to_js_string () : "default";
+                    int64 now = (int64) Sys.ticks () * 10000L;
+                    for (int i = 0; i < timer_keys.length; i++) {
+                        if (timer_keys[i] == lbl) {
+                            double ms = (double) (now - timer_vals[i]) / 1000.0;
+                            print (@"$(lbl): $(ms)ms\n");
+                            timer_keys.remove_index (i); timer_vals.remove_index (i);
+                            break;
+                        }
+                    }
+                    return JSValue.undefined ();
+                });
+                var cnt_keys = new GenericArray<string> ();
+                var cnt_vals = new GenericArray<int> ();
+                Builtins.def_fn (ctx, con, "count", (c, tv, a) => {
+                    string lbl = (a.length > 0 && !a[0].is_undefined ()) ? a[0].to_js_string () : "default";
+                    for (int i = 0; i < cnt_keys.length; i++) {
+                        if (cnt_keys[i] == lbl) { cnt_vals[i] = cnt_vals[i] + 1; print (@"$(lbl): $(cnt_vals[i])\n"); return JSValue.undefined (); }
+                    }
+                    cnt_keys.add (lbl); cnt_vals.add (1);
+                    print (@"$(lbl): 1\n");
+                    return JSValue.undefined ();
+                });
+                Builtins.def_fn (ctx, con, "countReset", (c, tv, a) => {
+                    string lbl = (a.length > 0 && !a[0].is_undefined ()) ? a[0].to_js_string () : "default";
+                    for (int i = 0; i < cnt_keys.length; i++) {
+                        if (cnt_keys[i] == lbl) { cnt_vals[i] = 0; break; }
+                    }
+                    return JSValue.undefined ();
+                });
+            }
+        }
+    }
+}

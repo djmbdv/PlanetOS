@@ -1246,7 +1246,7 @@ namespace PWeb {
             return p;
         }
 
-        private static bool parse_css_color (string raw, out RGBA res, RGBA? cur_color = null) {
+        public static bool parse_css_color (string raw, out RGBA res, RGBA? cur_color = null) {
             res = new RGBA ();
             string s = DomNode.ascii_lower (raw.strip ());
             if (s.length == 0 || s == "transparent" || s == "none") return false;

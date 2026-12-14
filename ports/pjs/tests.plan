@@ -12,6 +12,7 @@ namespace PJS {
         private static void check (string name, string source, string expected) {
             var ctx = new JSContext ();
             Builtins.install (ctx);
+            WebApi.install (ctx);
             var comp = new Compiler (ctx, source);
             var bc = comp.compile_program ();
             if (bc == null) {
@@ -50,9 +51,10 @@ namespace PJS {
         private static void check_async (string name, string source, string after_expr, string expected) {
             var ctx = new JSContext ();
             Builtins.install (ctx);
+            WebApi.install (ctx);
             var c1 = new Compiler (ctx, source);
             var bc1 = c1.compile_program ();
-            if (bc1 == null) { print (@"FAIL [$(name)]: compile error\n"); failed++; return; }
+            if (bc1 == null) { print (@"FAIL [$(name)]: compile error ($(c1.error_msg))\n"); failed++; return; }
             var r1 = VM.exec_bytecode (ctx, (!) bc1, null, JSValue.from_object (ctx.global_obj), new JSValue[0]);
             if (r1.is_exception ()) { print (@"FAIL [$(name)]: uncaught\n"); failed++; return; }
             ctx.drain_jobs ();
@@ -257,6 +259,15 @@ namespace PJS {
             // 41. Class fields, #private fields, static {} blocks, regex/div, do-while ASI
             check ("class_fields_static_block_regex_asi", "class Counter { count = 10; #secret = 42; static total = 0; static { this.total = 5; } getSecret() { return this.#secret; } } class SubCounter extends Counter { extra = 7; } let c = new SubCounter(); let x = 0; do { x++; } while (x < 3) if (true) {} /ab+c/.test('abbc') + '|' + (10 / 2) + '|' + c.count + ',' + c.getSecret() + ',' + c.extra + ',' + Counter.total + ',' + x", "true|5|10,42,7,5,3");
             check ("for_in_of_existing_var", "let k, ks = [], v, vs = []; let obj = { a: 1, b: 2 }; for (k in obj) ks.push(k); for (v of [10, 20]) vs.push(v); ks.join(',') + '|' + vs.join(',')", "a,b|10,20");
+
+            // 42. ECMA-429 Block 1: DOMException, Event, EventTarget, AbortController, Blob, File, URL, crypto, performance
+            check_async ("ecma429_block1_base", "b1_out = ''; let de = new DOMException('bad', 'AbortError'); let et = new EventTarget(); let ev_cnt = 0; et.addEventListener('ping', e => { ev_cnt++; }); et.dispatchEvent(new Event('ping')); let ac = new AbortController(); let ab_seen = false; ac.signal.addEventListener('abort', () => { ab_seen = true; }); ac.abort('stop'); let bl = new Blob(['Hello ', new Uint8Array([87, 111, 114, 108, 100])], { type: 'text/plain' }); let fl = new File(['abc'], 'a.txt', { type: 'text/plain' }); let u = new URL('https://example.com/a?x=1'); let rnd = new Uint8Array(8); crypto.getRandomValues(rnd); let uuid = crypto.randomUUID(); bl.text().then(t => { b1_out = de.name + ':' + de.code + '|' + ev_cnt + '|' + ab_seen + ':' + ac.signal.reason + '|' + t + ':' + fl.name + ':' + fl.size + '|' + u.hostname + ':' + URL.canParse('https://a.b') + '|' + (performance.now() >= 0) + '|' + (rnd.length === 8 && uuid.length === 36); });", "b1_out", "AbortError:20|1|true:stop|Hello World:a.txt:3|example.com:true|true|true");
+
+            // 43. ECMA-429 Block 2: Streams, TextEncoder/DecoderStream, Compression/DecompressionStream, Headers, FormData, Request, Response, fetch(abort)
+            check_async ("ecma429_block2_streams_fetch", "b2_out = ''; let h = new Headers({ 'Content-Type': 'text/plain' }); h.append('X-Test', '1'); h.append('X-Test', '2'); let fd = new FormData(); fd.append('k', 'v1'); fd.set('k', 'v2'); let req = new Request('https://example.com/api', { method: 'POST', headers: h, body: 'hi' }); let res = new Response('{\"ok\":true}', { status: 201, headers: { 'X-R': 'yes' } }); let cs = new CompressionStream('gzip'); let ds = new DecompressionStream('gzip'); let cw = cs.writable.getWriter(); cw.write('PlanetOS gzip stream test!'); cw.close(); let cr = cs.readable.pipeThrough(ds).pipeThrough(new TextDecoderStream()).getReader(); let ac = new AbortController(); ac.abort(); let fab = ''; fetch('https://example.com', { signal: ac.signal }).catch(e => { fab = e.name; }); Promise.all([res.json(), cr.read()]).then(arr => { b2_out = h.get('x-test') + '|' + fd.get('k') + '|' + req.method + '|' + res.status + ':' + res.headers.get('x-r') + ':' + arr[0].ok + '|' + arr[1].value + '|' + fab; });", "b2_out", "1, 2|v2|POST|201:yes:true|PlanetOS gzip stream test!|AbortError");
+
+            // 44. ECMA-429 Block 3: crypto.subtle (SHA-256, HMAC, AES-GCM, HKDF, PBKDF2), URLPattern, MessageChannel, BroadcastChannel, reportError, console extras
+            check_async ("ecma429_block3_webcrypto_channels_extras", "b3_out = ''; let up = new URLPattern({ pathname: '/users/:id' }); let m = up.exec('https://example.com/users/42'); let mc = new MessageChannel(); mc_msg = ''; mc.port2.onmessage = e => { mc_msg = e.data; }; mc.port1.postMessage('ping'); let bc1 = new BroadcastChannel('ch'); let bc2 = new BroadcastChannel('ch'); bc_msg = ''; bc2.onmessage = e => { bc_msg = e.data; }; bc1.postMessage('hi'); let rep = ''; globalThis.onerror = e => { rep = e.message; }; reportError('oops'); console.time('t'); console.count('c'); console.countReset('c'); console.timeEnd('t'); let enc = new TextEncoder(); let dec = new TextDecoder(); let msgBytes = enc.encode('secret'); let iv = new Uint8Array(12); Promise.all([crypto.subtle.digest('SHA-256', enc.encode('abc')), crypto.subtle.generateKey({ name: 'AES-GCM', length: 128 }, true, ['encrypt', 'decrypt']), crypto.subtle.importKey('raw', enc.encode('hmac-key-12345678'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify'])]).then(r1 => { let dig = r1[0]; let aesKey = r1[1]; let hmacKey = r1[2]; return Promise.all([crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv }, aesKey, msgBytes), crypto.subtle.sign('HMAC', hmacKey, msgBytes)]).then(r2 => { let ct = r2[0]; let sig = r2[1]; return Promise.all([crypto.subtle.decrypt({ name: 'AES-GCM', iv: iv }, aesKey, ct), crypto.subtle.verify('HMAC', hmacKey, sig, msgBytes)]).then(r3 => { let pt_u8 = new Uint8Array(r3[0]); let dig_u8 = new Uint8Array(dig); let vok = r3[1]; b3_out = m.pathname.groups.id + '|' + up.test('https://example.com/posts/1') + '|' + rep + '|' + dig_u8.length + '|' + dec.decode(pt_u8) + '|' + vok; }); }); });", "b3_out + '|' + mc_msg + '|' + bc_msg", "42|false|oops|32|secret|true|ping|hi");
 
             print (@"PJS Regression Suite: $(passed) passed, $(failed) failed\n");
             if (failed == 0) {

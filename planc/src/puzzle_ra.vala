@@ -1909,7 +1909,7 @@ namespace Planc {
                     inline_depth--;
                     return d;
                 }
-                var ins = new IRInst () { op = IROp.CALL, str_val = c.callee };
+                var ins = new IRInst () { op = IROp.CALL, str_val = c.callee, bounds_check = false };
                 for (int i = 0; i < c.args.length; i++)
                     ins.args.add (lower_expr (c.args[i]));
                 int d = new_vreg ();

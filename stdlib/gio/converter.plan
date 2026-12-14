@@ -554,4 +554,69 @@ namespace Gio {
             throw new IOError.INVALID_DATA ("Invalid Huffman code");
         }
     }
+
+    public class ZlibCompressor : Object {
+        public static uint8[] compress_all (uint8[] data, ZlibCompressorFormat format = ZlibCompressorFormat.ZLIB) {
+            var out_ba = new ByteArray ();
+            if (format == ZlibCompressorFormat.ZLIB) {
+                out_ba.append_byte (0x78);
+                out_ba.append_byte (0x01);
+            } else if (format == ZlibCompressorFormat.GZIP) {
+                uint8[] ghdr = { 0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff };
+                out_ba.append (ghdr);
+            }
+
+            // RFC 1951 stored DEFLATE blocks (max 65535 bytes per block)
+            int off = 0;
+            do {
+                int chunk = data.length - off;
+                if (chunk > 65535) chunk = 65535;
+                bool is_last = (off + chunk >= data.length);
+                out_ba.append_byte (is_last ? (uint8) 0x01 : (uint8) 0x00);
+                uint16 len16 = (uint16) chunk;
+                uint16 nlen16 = (uint16) (~len16);
+                out_ba.append_byte ((uint8) (len16 & 0xFF));
+                out_ba.append_byte ((uint8) ((len16 >> 8) & 0xFF));
+                out_ba.append_byte ((uint8) (nlen16 & 0xFF));
+                out_ba.append_byte ((uint8) ((nlen16 >> 8) & 0xFF));
+                if (chunk > 0) {
+                    out_ba.append_slice (data, off, chunk);
+                }
+                off += chunk;
+            } while (off < data.length);
+
+            if (format == ZlibCompressorFormat.ZLIB) {
+                uint32 s1 = 1;
+                uint32 s2 = 0;
+                for (int i = 0; i < data.length; i++) {
+                    s1 = (s1 + (uint32) data[i]) % 65521U;
+                    s2 = (s2 + s1) % 65521U;
+                }
+                uint32 adler = (s2 << 16) | s1;
+                out_ba.append_byte ((uint8) ((adler >> 24) & 0xFF));
+                out_ba.append_byte ((uint8) ((adler >> 16) & 0xFF));
+                out_ba.append_byte ((uint8) ((adler >> 8) & 0xFF));
+                out_ba.append_byte ((uint8) (adler & 0xFF));
+            } else if (format == ZlibCompressorFormat.GZIP) {
+                uint32 crc = 0xFFFFFFFFU;
+                for (int i = 0; i < data.length; i++) {
+                    crc ^= (uint32) data[i];
+                    for (int b = 0; b < 8; b++) {
+                        crc = ((crc & 1U) != 0) ? ((crc >> 1) ^ 0xEDB88320U) : (crc >> 1);
+                    }
+                }
+                crc ^= 0xFFFFFFFFU;
+                uint32 isz = (uint32) (data.length & 0xFFFFFFFF);
+                out_ba.append_byte ((uint8) (crc & 0xFF));
+                out_ba.append_byte ((uint8) ((crc >> 8) & 0xFF));
+                out_ba.append_byte ((uint8) ((crc >> 16) & 0xFF));
+                out_ba.append_byte ((uint8) ((crc >> 24) & 0xFF));
+                out_ba.append_byte ((uint8) (isz & 0xFF));
+                out_ba.append_byte ((uint8) ((isz >> 8) & 0xFF));
+                out_ba.append_byte ((uint8) ((isz >> 16) & 0xFF));
+                out_ba.append_byte ((uint8) ((isz >> 24) & 0xFF));
+            }
+            return out_ba.data;
+        }
+    }
 }

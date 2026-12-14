@@ -8930,6 +8930,8 @@ namespace Planc {
                 var mc = (MethodCallExpr) e;
                 sb_check_expr (mc.target);
                 for (int i = 0; i < mc.args.length; i++) sb_check_expr (mc.args[i]);
+                if (mc.method_name == "resize" && mc.target is VarRef)
+                    sb_invalidate (((VarRef) mc.target).name);
                 return;
             }
             if (e is ClassNewExpr) {
@@ -14569,7 +14571,9 @@ namespace Planc {
             string bn = "";
             var at = expr_type_full ((!) blk.swap_a, out an);
             var bt = expr_type_full ((!) blk.swap_b, out bn);
-            if (at != bt || an != bn)
+            bool same_prim = (at == bt) && (at == ValaType.STRING || at == ValaType.BOOL
+                                            || at == ValaType.DOUBLE || at == ValaType.FLOAT);
+            if (at != bt || (!same_prim && an != bn))
                 throw new SemanticError.TYPE_MISMATCH (
                     @"swap requires operands of the same type, got $(swap_type_label (at, an)) and $(swap_type_label (bt, bn)) at $(blk.line):$(blk.column)");
         }
