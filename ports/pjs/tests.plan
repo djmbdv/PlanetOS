@@ -238,6 +238,26 @@ namespace PJS {
             check ("text_encoder_decoder", "let enc = new TextEncoder(); let u8 = enc.encode('Hola'); let dec = new TextDecoder('utf-8'); let ldec = new TextDecoder('latin1'); let l8 = new Uint8Array([0x63, 0x61, 0x66, 0xE9]); dec.decode(u8) + '|' + u8.length + '|' + ldec.decode(l8)", "Hola|4|café");
             check_async ("set_interval_clear", "icnt = 0; iid = setInterval(() => { icnt++; if (icnt >= 3) clearInterval(iid); }, 1);", "icnt", "3");
 
+            // 39. ES2021-2024 syntax & builtins
+            check ("es2021_num_sep_logical_assign", "let n = 1_000_000; let h = 0xFF_00; let x = 0; x ||= 5; let y = 2; y &&= 9; let z = null; z ??= 7; let o = { a: null, b: 3 }; o.a ??= 4; o.b &&= 8; let arr = [1, 2]; arr[0] ||= 9; arr[1] &&= 6; n + ',' + h + ',' + x + ',' + y + ',' + z + ',' + o.a + ',' + o.b + ',' + arr.join(',')", "1000000,65280,5,9,7,4,8,1,6");
+            check ("es2021_2024_builtins", "let s = 'a-b-c'.replaceAll('-', ':'); let sa = 'abc'.at(-1); let aa = [10, 20, 30].at(-2); let fl = [1, 4, 2, 5].findLast(x => x < 5); let fli = [1, 4, 2, 5].findLastIndex(x => x < 5); let orig = [3, 1, 2]; let rev = orig.toReversed(); let srt = orig.toSorted(); let ho = Object.hasOwn({ a: 1 }, 'a') + ',' + Object.hasOwn({ a: 1 }, 'b'); let b64 = atob(btoa('PlanetOS')); let cl = structuredClone({ a: [1, 2], d: new Date(1000) }); cl.a.push(99); s + '|' + sa + ',' + aa + '|' + fl + ',' + fli + '|' + orig.join(',') + ':' + rev.join(',') + ':' + srt.join(',') + '|' + ho + '|' + b64 + '|' + cl.a.length + ',' + cl.d.getTime()", "a:b:c|c,20|2,2|3,1,2:2,1,3:1,2,3|true,false|PlanetOS|3,1000");
+            check_async ("promise_any", "any_out = ''; Promise.any([Promise.reject('e1'), Promise.resolve('ok')]).then(v => { any_out = v; }); any_err = ''; Promise.any([Promise.reject('a')]).catch(e => { any_err = e.message; });", "any_out + '|' + any_err", "ok|All promises were rejected");
+
+            // 40. Non-blocking eval_script(..., false) with setInterval
+            var nb_eng = new Engine (false, false);
+            var nb_r = nb_eng.eval_script ("var nb_c = 0; var nb_id = setInterval(() => { nb_c++; }, 50); nb_c;", "nb.js", false);
+            if (!nb_r.is_exception () && nb_r.to_int32 () == 0) {
+                print ("PASS [nonblocking_eval_script]\n");
+                passed++;
+            } else {
+                print ("FAIL [nonblocking_eval_script]\n");
+                failed++;
+            }
+
+            // 41. Class fields, #private fields, static {} blocks, regex/div, do-while ASI
+            check ("class_fields_static_block_regex_asi", "class Counter { count = 10; #secret = 42; static total = 0; static { this.total = 5; } getSecret() { return this.#secret; } } class SubCounter extends Counter { extra = 7; } let c = new SubCounter(); let x = 0; do { x++; } while (x < 3) if (true) {} /ab+c/.test('abbc') + '|' + (10 / 2) + '|' + c.count + ',' + c.getSecret() + ',' + c.extra + ',' + Counter.total + ',' + x", "true|5|10,42,7,5,3");
+            check ("for_in_of_existing_var", "let k, ks = [], v, vs = []; let obj = { a: 1, b: 2 }; for (k in obj) ks.push(k); for (v of [10, 20]) vs.push(v); ks.join(',') + '|' + vs.join(',')", "a,b|10,20");
+
             print (@"PJS Regression Suite: $(passed) passed, $(failed) failed\n");
             if (failed == 0) {
                 print ("ALL TESTS PASSED\n");

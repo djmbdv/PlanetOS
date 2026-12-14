@@ -349,6 +349,7 @@ namespace Soup {
         private HpackCodec hpack;
 
         private bool complete = false;
+        private bool goaway_received = false;
         private uint status_code = 0;
         private string reason_phrase = "";
         private MessageHeaders resp_headers;
@@ -400,6 +401,12 @@ namespace Soup {
 
         public void send_request (Message msg, string host_header, string path_query) throws IOError {
             ensure_preface ();
+            complete = false;
+            status_code = 0;
+            reason_phrase = "";
+            resp_headers = new MessageHeaders ();
+            body_buf = new FastBuf (4096);
+            hdr_block_acc = new FastBuf (256);
             int sid = next_stream_id;
             next_stream_id += 2;
             active_stream_id = sid;
@@ -487,6 +494,7 @@ namespace Soup {
                 return;
             }
             if (ftype == H2FrameType.GOAWAY) {
+                goaway_received = true;
                 if (!complete) throw new IOError.FAILED ("HTTP/2 GOAWAY received before stream completion");
                 return;
             }
@@ -558,6 +566,7 @@ namespace Soup {
         }
 
         public bool is_response_complete () { return complete; }
+        public bool is_reusable () { return preface_sent && complete && !goaway_received; }
         public uint get_status_code () { return status_code; }
         public string get_reason_phrase () { return reason_phrase; }
         public MessageHeaders get_response_headers () { return resp_headers; }

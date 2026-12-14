@@ -117,6 +117,9 @@ namespace PJS {
         SHL_EQ,      // <<=
         SHR_EQ,      // >>=
         USHR_EQ,     // >>>=
+        AND_AND_EQ,  // &&=
+        OR_OR_EQ,    // ||=
+        QQ_EQ,       // ??=
 
         ERROR
     }
@@ -294,7 +297,6 @@ namespace PJS {
                 case TokKind.TEMPLATE_NO_SUB:
                 case TokKind.RPAREN:
                 case TokKind.RBRACKET:
-                case TokKind.RBRACE:
                 case TokKind.PLUSPLUS:
                 case TokKind.MINUSMINUS:
                 case TokKind.KW_THIS:
@@ -319,6 +321,19 @@ namespace PJS {
             }
 
             uint8 c = peek ();
+
+            // Private Identifiers (#name)
+            if (c == '#' && is_ident_start (peek (1))) {
+                advance ();
+                int start = pos;
+                advance ();
+                while (pos < len && is_ident_part (peek ())) {
+                    advance ();
+                }
+                var tok = new Token (TokKind.IDENT, tok_line, tok_col, nl);
+                tok.text = "__priv_" + src.substring (start, pos - start);
+                return tok;
+            }
 
             // Identifiers & Keywords (ES7 §11.6)
             if (is_ident_start (c)) {
@@ -379,7 +394,11 @@ namespace PJS {
                 case ',': return new Token (TokKind.COMMA, tok_line, tok_col, nl);
                 case ':': return new Token (TokKind.COLON, tok_line, tok_col, nl);
                 case '?':
-                    if (peek () == '?') { advance (); return new Token (TokKind.QUESTION_QUESTION, tok_line, tok_col, nl); }
+                    if (peek () == '?') {
+                        advance ();
+                        if (match_char ('=')) return new Token (TokKind.QQ_EQ, tok_line, tok_col, nl);
+                        return new Token (TokKind.QUESTION_QUESTION, tok_line, tok_col, nl);
+                    }
                     if (peek () == '.' && !is_digit (peek (1))) { advance (); return new Token (TokKind.QUESTION_DOT, tok_line, tok_col, nl); }
                     return new Token (TokKind.QUESTION, tok_line, tok_col, nl);
                 case '~': return new Token (TokKind.TILDE, tok_line, tok_col, nl);
@@ -412,11 +431,17 @@ namespace PJS {
                     if (match_char ('=')) return new Token (TokKind.PERCENT_EQ, tok_line, tok_col, nl);
                     return new Token (TokKind.PERCENT, tok_line, tok_col, nl);
                 case '&':
-                    if (match_char ('&')) return new Token (TokKind.ANDAND, tok_line, tok_col, nl);
+                    if (match_char ('&')) {
+                        if (match_char ('=')) return new Token (TokKind.AND_AND_EQ, tok_line, tok_col, nl);
+                        return new Token (TokKind.ANDAND, tok_line, tok_col, nl);
+                    }
                     if (match_char ('=')) return new Token (TokKind.AMP_EQ, tok_line, tok_col, nl);
                     return new Token (TokKind.AMP, tok_line, tok_col, nl);
                 case '|':
-                    if (match_char ('|')) return new Token (TokKind.OROR, tok_line, tok_col, nl);
+                    if (match_char ('|')) {
+                        if (match_char ('=')) return new Token (TokKind.OR_OR_EQ, tok_line, tok_col, nl);
+                        return new Token (TokKind.OROR, tok_line, tok_col, nl);
+                    }
                     if (match_char ('=')) return new Token (TokKind.PIPE_EQ, tok_line, tok_col, nl);
                     return new Token (TokKind.PIPE, tok_line, tok_col, nl);
                 case '^':
@@ -548,21 +573,30 @@ namespace PJS {
                     return scan_radix_int (8, tok_line, tok_col, nl);
                 }
             }
-            int start = pos;
+            var nsb = new StringBuilder ();
             bool is_int = true;
-            while (is_digit (peek ())) advance ();
+            while (is_digit (peek ()) || peek () == '_') {
+                uint8 c = advance ();
+                if (c != '_') nsb.append_c ((char) c);
+            }
             if (peek () == '.') {
                 is_int = false;
-                advance ();
-                while (is_digit (peek ())) advance ();
+                nsb.append_c ((char) advance ());
+                while (is_digit (peek ()) || peek () == '_') {
+                    uint8 c = advance ();
+                    if (c != '_') nsb.append_c ((char) c);
+                }
             }
             if (peek () == 'e' || peek () == 'E') {
                 is_int = false;
-                advance ();
-                if (peek () == '+' || peek () == '-') advance ();
-                while (is_digit (peek ())) advance ();
+                nsb.append_c ((char) advance ());
+                if (peek () == '+' || peek () == '-') nsb.append_c ((char) advance ());
+                while (is_digit (peek ()) || peek () == '_') {
+                    uint8 c = advance ();
+                    if (c != '_') nsb.append_c ((char) c);
+                }
             }
-            string num_str = src.substring (start, pos - start);
+            string num_str = nsb.str;
             if (peek () == 'n') {
                 if (!is_int || num_str.length == 0) {
                     error_msg = @"Invalid BigInt literal at $(tok_line):$(tok_col)";
@@ -580,24 +614,29 @@ namespace PJS {
         }
 
         private Token scan_radix_int (int radix, int tok_line, int tok_col, bool nl) {
-            int start = pos;
-            advance (); // '0'
-            advance (); // 'x'/'b'/'o'
+            var rsb = new StringBuilder ();
+            rsb.append_c ((char) advance ()); // '0'
+            rsb.append_c ((char) advance ()); // 'x'/'b'/'o'
             double val = 0.0;
             int digits = 0;
             while (pos < len) {
-                int d = hex_val (peek ());
+                uint8 pc = peek ();
+                if (pc == '_') {
+                    advance ();
+                    continue;
+                }
+                int d = hex_val (pc);
                 if (d < 0 || d >= radix) break;
                 val = val * (double) radix + (double) d;
                 digits++;
-                advance ();
+                rsb.append_c ((char) advance ());
             }
             if (digits == 0) {
                 error_msg = @"Invalid numeric literal at $(tok_line):$(tok_col)";
                 return new Token (TokKind.ERROR, tok_line, tok_col, nl);
             }
             if (peek () == 'n') {
-                string raw = src.substring (start, pos - start);
+                string raw = rsb.str;
                 advance ();
                 var btok = new Token (TokKind.BIGINT_LIT, tok_line, tok_col, nl);
                 btok.text = raw;

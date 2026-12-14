@@ -133,6 +133,10 @@ namespace PJS {
         }
 
         public JSValue eval (string source, string filename = "<eval>") {
+            return eval_script (source, filename, true);
+        }
+
+        public JSValue eval_script (string source, string filename = "<eval>", bool drain_timers = true) {
             ctx.steps_executed = 0;
             var prev_rec = JSObject.rec;
             var prev_persist = JSObject.rec_persist;
@@ -151,7 +155,8 @@ namespace PJS {
                 }
                 var res = VM.exec_bytecode (ctx, (!) bc, null, JSValue.from_object (ctx.global_obj), new JSValue[0]);
                 if (!res.is_exception ()) {
-                    ctx.drain_jobs ();
+                    if (drain_timers) ctx.drain_jobs ();
+                    else ctx.drain_microtasks ();
                 }
                 return res;
             } finally {

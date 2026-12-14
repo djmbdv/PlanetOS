@@ -990,6 +990,14 @@ namespace GLib {
             used = used + bytes.length;
         }
 
+        public void append_slice (uint8[] bytes, int offset, int length) {
+            if (offset < 0 || length <= 0 || offset + length > bytes.length)
+                return;
+            ensure (length);
+            Memory.copy (Sys.byte_arr_addr (buf) + used, Sys.byte_arr_addr (bytes) + offset, (size_t) length);
+            used = used + length;
+        }
+
         public void append_byte (uint8 b) {
             ensure (1);
             buf[used] = b;

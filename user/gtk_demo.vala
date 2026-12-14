@@ -76,7 +76,19 @@ int main (string[] args) {
         main_quit ();
     });
 
+    var spin = new SpinButton (0.0, 100.0, 1.0);
+    spin.value_changed.connect ((sender) => {
+        status_lbl.set_text (@"Spin: $(spin.get_value_as_int ())");
+    });
+
+    var btn_resize = new Button ("Resize 800x520");
+    btn_resize.clicked.connect ((sender) => {
+        win.resize (800, 520);
+    });
+
     hbox.pack_start (btn_inc);
+    hbox.pack_start (spin);
+    hbox.pack_start (btn_resize);
     hbox.pack_start (btn_quit);
 
     vbox.pack_start (title_lbl);

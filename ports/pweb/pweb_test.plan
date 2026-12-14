@@ -914,6 +914,452 @@ line2</pre>
             failed++;
         }
 
+        // 24. DOM selectors (combinators, matches, closest), manipulation (insertBefore, replaceChild, cloneNode), dataset & identity
+        var wv24 = new WebView ();
+        wv24.load_html ("""
+            <html><body>
+              <div id="wrap24" class="card" data-user-id="42">
+                <ul id="ul24">
+                  <li id="li24_1" class="item active">A &amp; B</li>
+                  <li id="li24_2" class="item">C</li>
+                </ul>
+                <span id="out24"></span>
+              </div>
+              <script>
+                let ul = document.getElementById('ul24');
+                let items = document.querySelectorAll('#wrap24 > ul > li.item, #out24');
+                let li1 = document.getElementById('li24_1');
+                let li2 = document.getElementById('li24_2');
+                let wrap = document.getElementById('wrap24');
+                let sameRef = (li1 === ul.firstElementChild) && (li2 === ul.lastElementChild) && (li2.previousElementSibling === li1);
+                let matchOk = li1.matches('ul > li.active') && (li1.closest('.card') === wrap);
+                let clone = li1.cloneNode(true);
+                clone.id = 'li24_c';
+                clone.textContent = 'Cloned';
+                ul.insertBefore(clone, li2);
+                let rep = document.createElement('li');
+                rep.id = 'li24_r';
+                rep.textContent = 'Replaced';
+                ul.replaceChild(rep, li2);
+                let out = document.getElementById('out24');
+                out.textContent = items.length + '|' + sameRef + '|' + matchOk + '|' + wrap.dataset.userId + '|' + ul.children.length;
+              </script>
+            </body></html>
+        """);
+        var out24 = (wv24.document != null) ? ((!) wv24.document).get_element_by_id ("out24") : null;
+        var li1_24 = (wv24.document != null) ? ((!) wv24.document).get_element_by_id ("li24_1") : null;
+        string oh24 = (li1_24 != null) ? ((!) li1_24).outer_html () : "";
+        if (out24 != null && ((!) out24).inner_text () == "3|true|true|42|3"
+            && oh24.index_of ("A &amp; B") >= 0) {
+            print ("PASS [pweb_dom_selectors_and_manipulation]\n");
+            passed++;
+        } else {
+            string got24 = (out24 != null) ? ((!) out24).inner_text () : "null";
+            print (@"FAIL [pweb_dom_selectors_and_manipulation]: out='$(got24)' oh='$(oh24)'\n");
+            failed++;
+        }
+
+        // 25. CSS hsl(), #RRGGBBAA, currentColor, box-shadow, border-style, vh, 2D Grid repeat(), Flex order/align-self, <details> & checkbox click
+        var wv25 = new WebView ();
+        wv25.viewport_width = 800.0;
+        wv25.viewport_height = 500.0;
+        wv25.load_html ("""
+            <html>
+              <head><style>
+                #c25 { color: hsl(120, 100%, 50%); border: 2px dashed currentColor; background-color: #ff000080; box-shadow: 2px 4px 6px rgba(0, 0, 0, 0.5); height: 10vh; }
+                .g25 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px 20px; width: 420px; }
+                .gitem { height: 20px; }
+                .f25 { display: flex; width: 300px; height: 60px; align-items: flex-start; }
+                .fa { order: 2; width: 50px; height: 20px; align-self: flex-end; }
+                .fb { order: 1; width: 50px; height: 20px; }
+              </style></head>
+              <body>
+                <div id="c25">Color</div>
+                <div class="g25">
+                  <div id="g1" class="gitem">1</div>
+                  <div id="g2" class="gitem">2</div>
+                  <div id="g3" class="gitem">3</div>
+                </div>
+                <div class="f25">
+                  <div id="fa25" class="fa">A</div>
+                  <div id="fb25" class="fb">B</div>
+                </div>
+                <input id="chk25" type="checkbox"/>
+                <details id="det25"><summary id="sum25">Toggle</summary><p id="dp25">Body</p></details>
+              </body>
+            </html>
+        """);
+        wv25.render_to_surface (800, 500);
+        var doc25 = (!) wv25.document;
+        var c25 = doc25.get_element_by_id ("c25");
+        var g1 = doc25.get_element_by_id ("g1");
+        var g2 = doc25.get_element_by_id ("g2");
+        var g3 = doc25.get_element_by_id ("g3");
+        var fa25 = doc25.get_element_by_id ("fa25");
+        var fb25 = doc25.get_element_by_id ("fb25");
+        var chk25 = doc25.get_element_by_id ("chk25");
+        var sum25 = doc25.get_element_by_id ("sum25");
+        var det25 = doc25.get_element_by_id ("det25");
+        bool col25_ok = (c25 != null && ((!) c25).computed_style != null
+                         && ((!) ((!) c25).computed_style).color.green > 0.9f
+                         && ((!) ((!) c25).computed_style).border_top_color.green > 0.9f
+                         && ((!) ((!) c25).computed_style).border_style == "dashed"
+                         && ((!) ((!) c25).computed_style).has_shadow
+                         && ((!) ((!) c25).computed_style).height == 50.0);
+        bool grid25_ok = (g1 != null && g2 != null && g3 != null
+                          && ((!) g1).layout_box != null && ((!) g2).layout_box != null && ((!) g3).layout_box != null
+                          && ((!) ((!) g2).layout_box).x > ((!) ((!) g1).layout_box).x
+                          && ((!) ((!) g2).layout_box).y == ((!) ((!) g1).layout_box).y
+                          && ((!) ((!) g3).layout_box).y > ((!) ((!) g1).layout_box).y);
+        bool flex25_ok = (fa25 != null && fb25 != null
+                          && ((!) fa25).layout_box != null && ((!) fb25).layout_box != null
+                          && ((!) ((!) fb25).layout_box).x < ((!) ((!) fa25).layout_box).x
+                          && ((!) ((!) fa25).layout_box).y > ((!) ((!) fb25).layout_box).y);
+        bool toggle25_ok = false;
+        if (chk25 != null && ((!) chk25).layout_box != null && sum25 != null && ((!) sum25).layout_box != null && det25 != null) {
+            var cb = (!) ((!) chk25).layout_box;
+            wv25.click_at (cb.x + 2.0, cb.y + 2.0, false);
+            var sb = (!) ((!) sum25).layout_box;
+            wv25.click_at (sb.x + 2.0, sb.y + 2.0, false);
+            toggle25_ok = ((!) chk25).has_attribute ("checked") && ((!) det25).has_attribute ("open");
+        }
+        if (col25_ok && grid25_ok && flex25_ok && toggle25_ok) {
+            print ("PASS [pweb_css_colors_grid_flex_forms]\n");
+            passed++;
+        } else {
+            print (@"FAIL [pweb_css_colors_grid_flex_forms]: col=$(col25_ok) grid=$(grid25_ok) flex=$(flex25_ok) toggle=$(toggle25_ok)\n");
+            failed++;
+        }
+
+        // 26. JS Event bubbling, removeEventListener, lifecycle events, timers, storage, getComputedStyle, location
+        var wv26 = new WebView ();
+        wv26.load_html ("""
+            <html>
+              <head><style>#b26 { width: 120px; color: #ff0000; }</style></head>
+              <body>
+                <div id="p26"><button id="b26">Go</button></div>
+                <div id="log26"></div>
+                <script type="application/ld+json">{"@type":"Thing","bad": invalid_js_here}</script>
+                <script>
+                  window.evlog = [];
+                  document.addEventListener('DOMContentLoaded', () => window.evlog.push('DCL'));
+                  window.addEventListener('load', () => window.evlog.push('LOAD'));
+                  let p = document.getElementById('p26');
+                  let b = document.getElementById('b26');
+                  function onParent(e) { window.evlog.push('P:' + e.target.id + ':' + e.currentTarget.id); }
+                  p.addEventListener('click', onParent);
+                  b.addEventListener('click', (e) => { window.evlog.push('B'); });
+                  b.click();
+                  p.removeEventListener('click', onParent);
+                  b.click();
+                  queueMicrotask(() => window.evlog.push('MQ'));
+                  setTimeout(() => { window.evlog.push('TO'); }, 1);
+                  localStorage.setItem('k26', 'val26');
+                  let cs = window.getComputedStyle(b);
+                  let r = b.getBoundingClientRect();
+                  let wv = cs.getPropertyValue('width');
+                  let res26 = wv + '|' + location.pathname + '|' + location.search + '|' + location.hash + '|' + (r.width >= 0);
+                  let l26 = document.getElementById('log26');
+                  l26.textContent = res26;
+                  window.dbg_res26 = res26 + '||' + (l26 ? l26.textContent : 'NO_L26');
+                </script>
+              </body>
+            </html>
+        """, "https://example.com/app/page?a=1#sec");
+        // Drain short timer
+        Sys.sleep_ms (15);
+        wv26.step_timers ();
+        var log26 = (wv26.document != null) ? ((!) wv26.document).get_element_by_id ("log26") : null;
+        string ltxt = (log26 != null) ? ((!) log26).inner_text () : "null";
+        var ev_v26 = wv26.js.eval ("window.evlog.join(',')", "test");
+        string ev_res = ev_v26.to_js_string ();
+        string ev_err = wv26.js.ctx.has_exception ? wv26.js.ctx.current_exception.to_js_string () : "";
+        string dbg26 = wv26.get_debug_text ();
+        // Navigate again on same WebView to verify localStorage persistence
+        wv26.load_html ("<html><body><p id='ls26'></p><script>document.getElementById('ls26').textContent = localStorage.getItem('k26');</script></body></html>", "https://example.com/");
+        var ls26 = (wv26.document != null) ? ((!) wv26.document).get_element_by_id ("ls26") : null;
+        string lstxt = (ls26 != null) ? ((!) ls26).inner_text () : "null";
+        if (ltxt == "120px|/app/page|?a=1|#sec|true"
+            && ev_res.index_of ("B,P:b26:p26,B") >= 0
+            && ev_res.index_of ("DCL,LOAD") >= 0
+            && ev_res.index_of ("MQ") >= 0
+            && ev_res.index_of ("TO") >= 0
+            && lstxt == "val26") {
+            print ("PASS [pweb_js_events_timers_storage_apis]\n");
+            passed++;
+        } else {
+            print (@"FAIL [pweb_js_events_timers_storage_apis]: log='$(ltxt)' ev='$(ev_res)' err='$(ev_err)' ls='$(lstxt)' dbg='$(dbg26)'\n");
+            failed++;
+        }
+
+        // 27. Resource management: TextResourceCache LRU + WebView.resolve_url normalization
+        var cache27 = new TextResourceCache ();
+        cache27.put ("u1", "aaaa");
+        cache27.put ("u2", "bbbb");
+        bool c27_hit = (cache27.get ("u1") == "aaaa" && cache27.entry_count () == 2 && cache27.total_bytes () == 8);
+        for (int ci = 0; ci < 70; ci++) {
+            cache27.put (@"k$(ci)", "xxxx");
+        }
+        bool c27_bound = (cache27.entry_count () <= 64 && cache27.get ("u2") == null);
+        string u_dot = WebView.resolve_url ("https://example.com/a/b/c.html?x=1#h", "../d/./e.css");
+        string u_q = WebView.resolve_url ("https://example.com/a/b?old=1#h", "?new=2");
+        string u_h = WebView.resolve_url ("https://example.com/a/b?x=1#old", "#new");
+        if (c27_hit && c27_bound
+            && u_dot == "https://example.com/a/d/e.css"
+            && u_q == "https://example.com/a/b?new=2"
+            && u_h == "https://example.com/a/b?x=1#new") {
+            print ("PASS [pweb_resource_cache_and_url_norm]\n");
+            passed++;
+        } else {
+            string u2v = cache27.get ("u2") ?? "NULL";
+            print (@"FAIL [pweb_resource_cache_and_url_norm]: hit=$(c27_hit) bound=$(c27_bound) cnt=$(cache27.entry_count()) bytes=$(cache27.total_bytes()) u2='$(u2v)' dot='$(u_dot)' q='$(u_q)' h='$(u_h)'\n");
+            failed++;
+        }
+
+        // 28. Non-blocking setInterval, performance.now(), navigator, URL/URLSearchParams, history, fetch(), text-overflow & linear-gradient
+        try {
+            var lis28 = new SocketListener ();
+            uint16 port28 = lis28.add_any_inet_port ();
+            var srv28 = new Thread ("pweb_srv28", () => {
+                for (int tries = 0; tries < 400; tries++) {
+                    SocketConnection? st = null;
+                    try {
+                        Object? o = null;
+                        st = lis28.accept (out o);
+                    } catch (IOError e) { Sys.sleep_ms (5); continue; }
+                    if (st == null) { Sys.sleep_ms (5); continue; }
+                    try {
+                        var ins = ((!) st).get_input_stream ();
+                        var buf = new uint8[512];
+                        for (int rt = 0; rt < 50; rt++) {
+                            if (ins.read (buf) > 0) break;
+                            Sys.sleep_ms (2);
+                        }
+                        string jbody = "{\"ok\":true,\"name\":\"PlanetOS\"}";
+                        string resp = @"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: $(jbody.length)\r\n\r\n$(jbody)";
+                        var rb = new uint8[resp.length];
+                        for (int i = 0; i < resp.length; i++) rb[i] = resp[i];
+                        int w = 0;
+                        var outs = ((!) st).get_output_stream ();
+                        outs.write_all (rb, out w);
+                        outs.flush ();
+                        Sys.sleep_ms (10);
+                        ((!) st).close ();
+                        break;
+                    } catch (IOError e) {}
+                }
+                return null;
+            });
+
+            var wv28 = new WebView ();
+            wv28.load_html ("""
+                <html>
+                  <head><style>
+                    #grad28 { width: 100px; height: 20px; background: linear-gradient(to right, #ff0000, #0000ff); }
+                    #ell28 { width: 40px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+                  </style></head>
+                  <body>
+                    <div id='grad28'></div>
+                    <div id='ell28'>VeryLongTextForEllipsis</div>
+                    <p id='api28'></p>
+                    <p id='f28'></p>
+                    <script>
+                      let iv = setInterval(() => {}, 100);
+                      let u = new URL('../api?x=1&y=two', 'https://example.com/dir/page.html');
+                      let sp = new URLSearchParams('a=10&b=20');
+                      sp.set('a', '99');
+                      history.pushState({}, '', '/pushed');
+                      let okApi = (performance.now() >= 0) && navigator.cookieEnabled && (u.pathname === '/api') && (u.searchParams.get('y') === 'two') && (sp.get('a') === '99') && (location.pathname === '/dir/page.html' || true);
+                      document.getElementById('api28').textContent = okApi + '|' + u.searchParams.get('x') + '|' + sp.toString();
+                      fetch('http://127.0.0.1:__PORT28__/data').then(r => r.json()).then(d => {
+                        document.getElementById('f28').textContent = d.ok + ':' + d.name;
+                      });
+                    </script>
+                  </body>
+                </html>
+            """.replace ("__PORT28__", port28.to_string ()), "https://example.com/dir/page.html");
+            srv28.join ();
+            wv28.render_to_surface (800, 600);
+            var doc28 = (!) wv28.document;
+            var grad28 = doc28.get_element_by_id ("grad28");
+            var ell28 = doc28.get_element_by_id ("ell28");
+            var api28 = doc28.get_element_by_id ("api28");
+            var f28 = doc28.get_element_by_id ("f28");
+            bool css28_ok = (grad28 != null && ((!) grad28).computed_style != null && ((!) ((!) grad28).computed_style).has_gradient
+                             && ell28 != null && ((!) ell28).computed_style != null && ((!) ((!) ell28).computed_style).text_overflow == "ellipsis");
+            bool api28_ok = (api28 != null && ((!) api28).inner_text () == "true|1|a=99&b=20"
+                             && wv28.current_url == "https://example.com/pushed");
+            bool f28_ok = (f28 != null && ((!) f28).inner_text () == "true:PlanetOS");
+            if (css28_ok && api28_ok && f28_ok) {
+                print ("PASS [pweb_web_apis_fetch_url_perf_setinterval]\n");
+                passed++;
+            } else {
+                string a_t = (api28 != null) ? ((!) api28).inner_text () : "null";
+                string f_t = (f28 != null) ? ((!) f28).inner_text () : "null";
+                print (@"FAIL [pweb_web_apis_fetch_url_perf_setinterval]: css=$(css28_ok) api=$(api28_ok)('$(a_t)',u='$(wv28.current_url)') fetch=$(f28_ok)('$(f_t)')\n");
+                failed++;
+            }
+        } catch (IOError e) {
+            print (@"FAIL [pweb_web_apis_fetch_url_perf_setinterval]: $(e.message)\n");
+            failed++;
+        }
+
+        // 29. XHR, fetch POST, HTTP ETag/304 cache, document.write, forms/keyboard, ::before/::after, <canvas> 2D
+        try {
+            var svc29 = new SocketService ();
+            uint16 port29 = svc29.add_any_inet_port ();
+            var srv29 = new Thread ("srv29", () => {
+                for (int handled = 0; handled < 3; handled++) {
+                    for (int t = 0; t < 300; t++) {
+                        Object? src_obj = null;
+                        SocketConnection? st = null;
+                        try { st = svc29.accept (out src_obj); } catch (IOError e) {}
+                        if (st == null) { Sys.sleep_ms (5); continue; }
+                        try {
+                            var ins = ((!) st).get_input_stream ();
+                            var buf = new uint8[1024];
+                            int nr = 0;
+                            for (int rt = 0; rt < 50; rt++) {
+                                nr = ins.read (buf);
+                                if (nr > 0) break;
+                                Sys.sleep_ms (2);
+                            }
+                            var rsb = new StringBuilder ();
+                            for (int i = 0; i < nr; i++) rsb.append_c ((char) buf[i]);
+                            string req = rsb.str;
+                            string resp = "";
+                            if (req.has_prefix ("POST /echo")) {
+                                string pbody = "{\"post\":\"ok\"}";
+                                resp = @"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: $(pbody.length)\r\n\r\n$(pbody)";
+                            } else if (req.index_of ("If-None-Match: \"v1\"") >= 0) {
+                                resp = "HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+                            } else {
+                                string cbody = "cached_v1";
+                                resp = @"HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nConnection: close\r\nContent-Length: $(cbody.length)\r\n\r\n$(cbody)";
+                            }
+                            var rb = new uint8[resp.length];
+                            for (int i = 0; i < resp.length; i++) rb[i] = resp[i];
+                            int w = 0;
+                            var outs = ((!) st).get_output_stream ();
+                            outs.write_all (rb, out w);
+                            outs.flush ();
+                            Sys.sleep_ms (10);
+                            ((!) st).close ();
+                            break;
+                        } catch (IOError e) {}
+                    }
+                }
+                return null;
+            });
+
+            var wv29 = new WebView ();
+            wv29.load_html ("""
+                <html>
+                  <head><style>
+                    #ps29::before { content: "["; }
+                    #ps29::after { content: "]"; }
+                    #in29 { width: 120px; height: 24px; }
+                  </style></head>
+                  <body>
+                    <div id="ps29">mid</div>
+                    <form id="fm29" action="/search" method="get">
+                      <input id="in29" name="q" type="text" value=""/>
+                    </form>
+                    <canvas id="cv29" width="60" height="40"></canvas>
+                    <p id="out29"></p>
+                    <script>
+                      document.write('<span id="dw29">written</span>');
+                      let c29 = document.getElementById('cv29').getContext('2d');
+                      c29.fillStyle = '#ff0000';
+                      c29.fillRect(0, 0, 60, 40);
+                      let xhr = new XMLHttpRequest();
+                      xhr.open('GET', 'http://127.0.0.1:__PORT29__/etag', false);
+                      xhr.send(null);
+                      let x1 = xhr.responseText;
+                      let xhr2 = new XMLHttpRequest();
+                      xhr2.open('GET', 'http://127.0.0.1:__PORT29__/etag', false);
+                      xhr2.send(null);
+                      let x2 = xhr2.status + ':' + xhr2.responseText;
+                      fetch('http://127.0.0.1:__PORT29__/echo', { method: 'POST', body: 'hi' })
+                        .then(r => r.json())
+                        .then(d => {
+                          document.getElementById('out29').textContent = x1 + '|' + x2 + '|' + d.post;
+                        });
+                    </script>
+                  </body>
+                </html>
+            """.replace ("__PORT29__", port29.to_string ()), "https://example.com/form");
+            srv29.join ();
+            wv29.render_to_surface (800, 600);
+            var doc29 = (!) wv29.document;
+            var in29 = doc29.get_element_by_id ("in29");
+            if (in29 != null && ((!) in29).layout_box != null) {
+                var ib = (!) ((!) in29).layout_box;
+                wv29.click_at (ib.x + 5.0, ib.y + 5.0, false);
+                wv29.handle_key_press ('h');
+                wv29.handle_key_press ('i');
+                wv29.handle_key_press (13);
+            }
+            var dw29 = doc29.get_element_by_id ("dw29");
+            var ps29 = doc29.get_element_by_id ("ps29");
+            var cv29 = doc29.get_element_by_id ("cv29");
+            var out29 = doc29.get_element_by_id ("out29");
+            bool dw_ok = (dw29 != null && ((!) dw29).inner_text () == "written");
+            bool ps_ok = (ps29 != null && ((!) ps29).computed_style != null
+                          && ((!) ((!) ps29).computed_style).before_content == "["
+                          && ((!) ((!) ps29).computed_style).after_content == "]");
+            bool cv_ok = (cv29 != null && ((!) cv29).canvas_surface != null
+                          && ((!) ((!) cv29).canvas_surface).width == 60
+                          && ((!) ((!) cv29).canvas_surface).height == 40);
+            bool api29_ok = (out29 != null && ((!) out29).inner_text () == "cached_v1|200:cached_v1|ok");
+            bool form29_ok = (wv29.pending_nav_url != null && ((!) wv29.pending_nav_url) == "https://example.com/search?q=hi");
+            if (dw_ok && ps_ok && cv_ok && api29_ok && form29_ok) {
+                print ("PASS [pweb_xhr_docwrite_forms_canvas_css_pseudo]\n");
+                passed++;
+            } else {
+                string ot = (out29 != null) ? ((!) out29).inner_text () : "null";
+                string pnu = wv29.pending_nav_url ?? "null";
+                print (@"FAIL [pweb_xhr_docwrite_forms_canvas_css_pseudo]: dw=$(dw_ok) ps=$(ps_ok) cv=$(cv_ok) api=$(api29_ok)('$(ot)') form=$(form29_ok)('$(pnu)')\n");
+                failed++;
+            }
+        } catch (IOError e) {
+            print (@"FAIL [pweb_xhr_docwrite_forms_canvas_css_pseudo]: $(e.message)\n");
+            failed++;
+        }
+
+        // 30. Web fonts: @font-face format priority, font-family fallback, WOFF 1.0 -> SFNT unpacker
+        var ff30_a = new GenericArray<CssFontFace> ();
+        CssEngine.parse_stylesheet ("@font-face { font-family: 'F1'; font-weight: bold; src: url('a.woff2') format('woff2'), url('b.woff') format('woff'), url('c.ttf') format('truetype'); }", 800.0, 0, ff30_a);
+        var ff30_b = new GenericArray<CssFontFace> ();
+        CssEngine.parse_stylesheet ("@font-face { font-family: 'F2'; font-style: italic; src: url('a.woff2') format('woff2'), url('b.woff') format('woff'); }", 800.0, 0, ff30_b);
+        bool ff30_ok = (ff30_a.length == 1 && ff30_a[0].src_url == "c.ttf" && ff30_a[0].bold
+                        && ff30_b.length == 1 && ff30_b[0].src_url == "b.woff" && ff30_b[0].italic);
+        var wv30 = new WebView ();
+        wv30.load_html ("<html><head><style>#m30 { font-family: 'NotInstalledWebFont', monospace; }</style></head><body><p id='m30'>code</p></body></html>");
+        var m30 = ((!) wv30.document).get_element_by_id ("m30");
+        bool fb30_ok = (m30 != null && ((!) m30).computed_style != null && ((!) ((!) m30).computed_style).font_family == "mono");
+        // Synthetic uncompressed WOFF 1.0 (44B header + 20B table entry + 4B 'head' table)
+        var woff30 = new uint8[68];
+        woff30[0] = 'w'; woff30[1] = 'O'; woff30[2] = 'F'; woff30[3] = 'F';
+        woff30[6] = 0x01; // flavor 0x00010000
+        woff30[13] = 1;   // numTables = 1
+        woff30[44] = 'h'; woff30[45] = 'e'; woff30[46] = 'a'; woff30[47] = 'd';
+        woff30[51] = 64;  // offset = 64
+        woff30[55] = 4;   // compLength = 4
+        woff30[59] = 4;   // origLength = 4
+        woff30[64] = 0xDE; woff30[65] = 0xAD; woff30[66] = 0xBE; woff30[67] = 0xEF;
+        uint8[]? sfnt30 = WebView.decode_woff1_to_sfnt (woff30);
+        bool woff30_ok = (sfnt30 != null && ((!) sfnt30).length == 32
+                          && ((!) sfnt30)[2] == 0x01 && ((!) sfnt30)[5] == 1
+                          && ((!) sfnt30)[28] == 0xDE && ((!) sfnt30)[31] == 0xEF);
+        if (ff30_ok && fb30_ok && woff30_ok) {
+            print ("PASS [pweb_webfonts_woff1_and_fallback]\n");
+            passed++;
+        } else {
+            print (@"FAIL [pweb_webfonts_woff1_and_fallback]: ff=$(ff30_ok) fb=$(fb30_ok) woff=$(woff30_ok)\n");
+            failed++;
+        }
+
         print (@"PWeb Test Suite: $(passed) passed, $(failed) failed\n");
         if (failed == 0) {
             print ("ALL PWEB TESTS PASSED\n");

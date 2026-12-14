@@ -2089,8 +2089,8 @@ namespace Planet.Kernel {
                 Hda.stop ();
                 ok ();
                 return 0;
-            case 82: // SYS_PIPE(out_fds_ptr) -> 0 | -1
-                if (!user_ok_w (a0, 8))
+            case 82: // SYS_PIPE(out_fds_ptr) -> 0 | -1 (writes two 64-bit int handles: 16 bytes)
+                if (!user_ok_w (a0, 16))
                     return fail (E_INVAL);
                 int pidx = pipe_alloc ();
                 if (pidx < 0)
@@ -2114,9 +2114,9 @@ namespace Planet.Kernel {
                     fd_release (handle_slot (wfd));
                     return fail (E_IO);
                 }
-                mmio_write32 (sc82, rfd);
-                mmio_write32 (sc82 + 4, wfd);
-                if (copy_guarded (a0, sc82, 8) != 0) {
+                mmio_write64 (sc82, rfd);
+                mmio_write64 (sc82 + 8, wfd);
+                if (copy_guarded (a0, sc82, 16) != 0) {
                     fd_release (handle_slot (rfd));
                     fd_release (handle_slot (wfd));
                     return fail (E_INVAL);

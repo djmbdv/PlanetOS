@@ -399,6 +399,10 @@ namespace Gtk {
         [NoAlloc]
         public bool get_vexpand () { return vexpand }
 
+        public virtual bool compute_expand (Orientation orient) {
+            return (orient == Orientation.VERTICAL) ? vexpand : hexpand
+        }
+
         public void set_halign (Align align) {
             if (halign != align) { halign = align; queue_resize () }
         }

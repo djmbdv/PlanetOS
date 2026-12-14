@@ -618,7 +618,7 @@ namespace PJS {
             }
             job_queue = new GenericArray<JSJobItem> ();
 
-            int64 now = get_real_time ();
+            int64 now = (int64) Sys.ticks () * 10000L;
             while (true) {
                 int best = -1;
                 for (int i = 0; i < timers.length; i++) {
@@ -652,8 +652,20 @@ namespace PJS {
                 }
             }
             if (min_fire < 0) return -1;
-            int64 rem_us = min_fire - get_real_time ();
+            int64 rem_us = min_fire - ((int64) Sys.ticks () * 10000L);
             return (rem_us <= 0) ? 0 : ((rem_us + 999) / 1000);
+        }
+
+        public void drain_microtasks () {
+            var empty = new JSValue[0];
+            while (job_queue.length > 0) {
+                int idx = 0;
+                while (idx < job_queue.length) {
+                    var item = job_queue[idx++];
+                    item.fn (this, JSValue.undefined (), empty);
+                }
+                job_queue = new GenericArray<JSJobItem> ();
+            }
         }
 
         public void drain_jobs () {
@@ -676,7 +688,7 @@ namespace PJS {
                 if (best < 0) break;
                 var t = timers[best];
                 timers.remove_index (best);
-                int64 now = get_real_time ();
+                int64 now = (int64) Sys.ticks () * 10000L;
                 if (t.fire_us > now) {
                     int64 wait_us = t.fire_us - now;
                     if (wait_us > 50000) wait_us = 50000;
@@ -685,7 +697,7 @@ namespace PJS {
                     else Sys.yield_cpu ();
                 }
                 if (t.interval_us > 0 && !t.cancelled) {
-                    t.fire_us = get_real_time () + t.interval_us;
+                    t.fire_us = ((int64) Sys.ticks () * 10000L) + t.interval_us;
                     timers.add (t);
                 }
                 if (timer_runner != null && !t.cancelled) {

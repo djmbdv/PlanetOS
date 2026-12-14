@@ -9,6 +9,28 @@ using PWeb;
 
 namespace PWebApp {
 
+    private class WebCanvas : DrawingArea {
+        public BrowserState? bs = null;
+
+        public override bool on_key_press (int key) {
+            if (bs != null) {
+                var st = (!) bs;
+                if (st.wv.handle_key_press (key)) {
+                    if (st.wv.pending_nav_url != null) {
+                        string nu = (!) st.wv.pending_nav_url;
+                        st.wv.pending_nav_url = null;
+                        st.start_async_navigate (nu);
+                    } else {
+                        st.cache_dirty = true;
+                        queue_draw ();
+                    }
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
     private static string home_html () {
         return """
             <!DOCTYPE html>
@@ -108,6 +130,7 @@ namespace PWebApp {
         private bool bg_fonts_loaded = false;
         private int anim_ticks = 0;
         private uint32 nav_timer_id = 0;
+        private uint32 js_timer_id = 0;
         private int nav_stage = 0;
         private string nav_url = "";
 
@@ -184,7 +207,29 @@ namespace PWebApp {
             retired_threads = new GenericArray<Thread> ();
         }
 
+        public void start_js_timer_pump () {
+            if (js_timer_id != 0) return;
+            if (wv.step_timers () < 0) return;
+            weak BrowserState? self_weak = this;
+            js_timer_id = GLib.timeout_add (50, () => {
+                if (self_weak == null) return false;
+                int64 next = self_weak.wv.step_timers ();
+                self_weak.wv.relayout ();
+                self_weak.cache_dirty = true;
+                self_weak.canvas.queue_draw ();
+                if (next < 0) {
+                    self_weak.js_timer_id = 0;
+                    return false;
+                }
+                return true;
+            });
+        }
+
         public void cancel_pending_nav () {
+            if (js_timer_id != 0) {
+                GLib.source_remove (js_timer_id);
+                js_timer_id = 0;
+            }
             if (nav_cancellable != null) {
                 ((!) nav_cancellable).cancel ();
                 nav_cancellable = null;
@@ -265,8 +310,9 @@ namespace PWebApp {
                 var result = new TextFetchResult ();
                 css_result = result;
                 var cancellable = nav_cancellable;
+                var shared_sess = wv.session;
                 css_thread = new Thread ("pweb_css", () => {
-                    result.values = WebView.fetch_texts_bg (css_urls, cancellable);
+                    result.values = WebView.fetch_texts_bg (css_urls, cancellable, shared_sess);
                     result.done = true;
                 });
                 nav_stage = 2;
@@ -291,14 +337,16 @@ namespace PWebApp {
                     var result = new TextFetchResult ();
                     js_result = result;
                     var cancellable = nav_cancellable;
+                    var shared_sess = wv.session;
                     js_thread = new Thread ("pweb_js", () => {
-                        result.values = WebView.fetch_texts_bg (script_urls, cancellable);
+                        result.values = WebView.fetch_texts_bg (script_urls, cancellable, shared_sess);
                         result.done = true;
                     });
                     nav_stage = 3;
                     return;
                 }
                 wv.run_scripts_with_sources (null);
+                start_js_timer_pump ();
                 if (wv.title.length > 0) win.set_title (@"$(wv.title) - PWeb");
                 cache_dirty = true;
                 canvas.queue_draw ();
@@ -321,12 +369,13 @@ namespace PWebApp {
                 int workers = 1;
                 var threads = new GenericArray<Thread> ();
                 var cancellable = nav_cancellable;
+                var shared_sess = wv.session;
                 bg_assets_done = false;
                 bg_fonts_loaded = false;
                 for (int w = 0; w < workers; w++) {
                     int wid = w;
                     var t = new Thread ("pweb_img", () => {
-                        var wsess = new Soup.Session ();
+                        var wsess = (workers == 1 && wid == 0) ? shared_sess : new Soup.Session ();
                         if (need_fonts && wid == 0) {
                             if (wv.load_pending_fonts_bg (wsess, cancellable)) {
                                 bg_fonts_loaded = true;
@@ -372,7 +421,7 @@ namespace PWebApp {
                 if (fetch_result == null || !((!) fetch_result).done) {
                     string why = worker_failure (fetch_thread, "page");
                     if (why.length == 0) {
-                        if ((anim_ticks % 5) == 0) {
+                        if ((anim_ticks % 12) == 0) {
                             load_phase = (load_phase + 1) % 24;
                             canvas.queue_draw ();
                         }
@@ -417,7 +466,7 @@ namespace PWebApp {
                 if (css_result == null || !((!) css_result).done) {
                     string why = worker_failure (css_thread, "stylesheet");
                     if (why.length == 0) {
-                        if ((anim_ticks % 5) == 0) {
+                        if ((anim_ticks % 12) == 0) {
                             load_phase = (load_phase + 1) % 24;
                             canvas.queue_draw ();
                         }
@@ -461,7 +510,7 @@ namespace PWebApp {
                 if (js_result == null || !((!) js_result).done) {
                     string why = worker_failure (js_thread, "script");
                     if (why.length == 0) {
-                        if ((anim_ticks % 5) == 0) {
+                        if ((anim_ticks % 12) == 0) {
                             load_phase = (load_phase + 1) % 24;
                             canvas.queue_draw ();
                         }
@@ -485,6 +534,7 @@ namespace PWebApp {
                 var result = (!) js_result;
                 js_result = null;
                 wv.run_scripts_with_sources (result.values);
+                start_js_timer_pump ();
                 if (wv.title.length > 0) win.set_title (@"$(wv.title) - PWeb");
                 cache_dirty = true;
                 canvas.queue_draw ();
@@ -545,6 +595,7 @@ namespace PWebApp {
         public void start_async_navigate (string target_url, bool push_hist = true) {
             BrowserState.active = this;
             cancel_pending_nav ();
+            prune_retired_threads ();
             string u = target_url.strip ();
             if (u.length == 0 || u == "about:home") {
                 is_loading = false;
@@ -571,10 +622,11 @@ namespace PWebApp {
             var cancellable = new Cancellable ();
             nav_cancellable = cancellable;
             string req_u = u;
+            var shared_sess = wv.session;
             fetch_thread = new Thread ("pweb_nav", () => {
                 string? error = null;
                 string final_u = req_u;
-                result.html = WebView.fetch_page_bg (req_u, out error, out final_u, null, cancellable);
+                result.html = WebView.fetch_page_bg (req_u, out error, out final_u, shared_sess, cancellable);
                 result.final_url = final_u;
                 result.error = error;
                 result.done = true;
@@ -625,9 +677,10 @@ namespace PWebApp {
         var go_btn = new Button ("Go");
         var home_btn = new Button ("Home");
         var debug_btn = new Button ("Log");
-        var canvas = new DrawingArea ();
+        var canvas = new WebCanvas ();
         canvas.set_content_width (1000);
         canvas.set_content_height (600);
+        canvas.set_can_focus (true);
         var debug_tv = new TextView ();
         debug_tv.set_editable (false);
         debug_tv.set_show_line_numbers (false);
@@ -637,6 +690,7 @@ namespace PWebApp {
         debug_scroll.set_child (debug_tv);
         debug_scroll.set_visible (show_log);
         var bs = new BrowserState (wv, url_entry, win, canvas);
+        canvas.bs = bs;
         bs.debug_visible = show_log;
         bs.debug_tv = debug_tv;
         bs.debug_scroll = debug_scroll;
@@ -746,9 +800,12 @@ namespace PWebApp {
             }
         });
         canvas.pressed.connect ((sender, rx, ry, btn) => {
+            canvas.grab_focus ();
             if (wv.click_at ((double) rx, (double) ry, false)) {
-                if (wv.last_clicked_href != null) {
-                    bs.start_async_navigate ((!) wv.last_clicked_href);
+                string? nav = wv.last_clicked_href ?? wv.pending_nav_url;
+                wv.pending_nav_url = null;
+                if (nav != null) {
+                    bs.start_async_navigate ((!) nav);
                 } else {
                     bs.cache_dirty = true;
                     if (url_entry.get_text () != wv.current_url) {
@@ -770,7 +827,6 @@ namespace PWebApp {
                 if (wv.scroll_y > max_s) wv.scroll_y = max_s;
             }
             if (wv.scroll_y < 0.0) wv.scroll_y = 0.0;
-            bs.cache_dirty = true;
             canvas.queue_draw ();
         });
 

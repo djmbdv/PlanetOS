@@ -43,6 +43,7 @@ namespace Gtk {
         public Widget? child = null
         public Widget? titlebar = null
         public bool resizable = true
+        public int border_width = -1
         public bool decorated = true
         public int min_width = 0
         public int min_height = 0
@@ -136,9 +137,36 @@ namespace Gtk {
             return app_id
         }
 
-        public void set_resizable (bool r) { resizable = r }
+        public void set_resizable (bool r) {
+            resizable = r
+            if (gdk_win != null) {
+                if (resizable)
+                    gdk_win.set_size_limits (min_width, min_height, max_width, max_height)
+                else
+                    gdk_win.set_size_limits (width, height, width, height)
+            }
+        }
         [NoAlloc]
         public bool get_resizable () { return resizable }
+
+        public void resize (int w, int h) {
+            int nw = (w < 64) ? 64 : w
+            int nh = (h < 48) ? 48 : h
+            if (gdk_win != null) {
+                if (!resizable)
+                    gdk_win.set_size_limits (nw, nh, nw, nh)
+                gdk_win.request_resize (nw, nh)
+            } else {
+                width = nw
+                height = nh
+            }
+        }
+
+        [NoAlloc]
+        public void get_size (out int w, out int h) {
+            w = width
+            h = height
+        }
         public void set_decorated (bool d) {
             decorated_set = true
             if (decorated != d) {
@@ -326,9 +354,9 @@ namespace Gtk {
                 if (width > 0 && height > 0)
                     size_allocate (width, height)
             }
-            int pad = ui_px (20)
+            int pad = ui_px ((border_width >= 0) ? border_width : 12)
             int bar_h = ui_px (decorated ? 38 : 0)
-            int top_y = decorated ? (bar_h + ui_px (18)) : ui_px (12)
+            int top_y = decorated ? (bar_h + ui_px ((border_width >= 0) ? border_width : 10)) : pad
             if (titlebar != null)
                 titlebar.allocate (0, 0, width, bar_h)
             if (child != null) {
@@ -409,7 +437,25 @@ namespace Gtk {
                     decorated = !gdk_win.composited ()
                 cr = gdk_win.create_cairo_context ()
                 gdk_win.set_title (title)
-                gdk_win.set_size_limits (min_width, min_height, max_width, max_height)
+                if (!resizable) {
+                    gdk_win.set_size_limits (width, height, width, height)
+                } else {
+                    int eff_min_w = min_width
+                    int eff_min_h = min_height
+                    if (child != null && (eff_min_w == 0 || eff_min_h == 0)) {
+                        int cw_min = 0
+                        int ch_min = 0
+                        child.measure (out cw_min, out ch_min)
+                        int pad = ui_px ((border_width >= 0) ? border_width : 12)
+                        int bar_h = ui_px (decorated ? 38 : 0)
+                        int top_y = decorated ? (bar_h + ui_px ((border_width >= 0) ? border_width : 10)) : pad
+                        if (eff_min_w == 0 && cw_min > 0)
+                            eff_min_w = cw_min + pad * 2
+                        if (eff_min_h == 0 && ch_min > 0)
+                            eff_min_h = ch_min + top_y + pad
+                    }
+                    gdk_win.set_size_limits (eff_min_w, eff_min_h, max_width, max_height)
+                }
                 publish_transiency ()
                 if (app_id.length == 0)
                     app_id = Sys.getenv ("PLANET_APP_ID")

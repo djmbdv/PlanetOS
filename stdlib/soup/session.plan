@@ -5,19 +5,56 @@ using Gio;
 
 namespace Soup {
 
+    private class HttpCacheEntry : Object {
+        public uint status_code;
+        public string reason_phrase;
+        public MessageHeaders headers;
+        public Bytes body;
+        public string etag = "";
+        public string last_modified = "";
+        public int64 expires_tick = 0;
+
+        public HttpCacheEntry (uint sc, string rp, MessageHeaders hdrs, Bytes b, string et, string lm, int64 exp) {
+            this.status_code = sc;
+            this.reason_phrase = rp;
+            this.headers = hdrs;
+            this.body = b;
+            this.etag = et;
+            this.last_modified = lm;
+            this.expires_tick = exp;
+        }
+    }
+
+    private class PooledConn : Object {
+        public IOStream stream;
+        public H2Connection? h2 = null;
+
+        public PooledConn (IOStream stream, H2Connection? h2 = null) {
+            this.stream = stream;
+            this.h2 = h2;
+        }
+    }
+
     public class Session : Object {
         public string user_agent = "PlanetOS-Soup/1.0";
         public string default_accept = "text/html,application/xhtml+xml,application/xml;q=0.9,image/png,image/jpeg,*/*;q=0.8";
         public int max_redirects = 10;
         public int timeout_ms = 12000;
+        public bool enable_http2_alpn = true;
         public TlsCertificateFlags tls_validation_flags = TlsCertificateFlags.VALIDATE_ALL;
         public CookieJar cookie_jar;
-        private HashTable<hstring, IOStream?> conn_pool;
+        private HashTable<hstring, PooledConn?> conn_pool;
+        private HashTable<string, HttpCacheEntry?> http_cache;
         private int state_lock = 0;
 
         public Session () {
             cookie_jar = new CookieJar ();
-            conn_pool = new HashTable<hstring, IOStream?> (hstr_hash, hstr_equal);
+            conn_pool = new HashTable<hstring, PooledConn?> (hstr_hash, hstr_equal);
+            http_cache = new HashTable<string, HttpCacheEntry?> (str_hash, str_equal);
+        }
+
+        ~Session () {
+            drop_pooled ();
         }
 
         private void lock_state () {
@@ -31,14 +68,14 @@ namespace Soup {
 
         private void evict_one_pooled_locked () {
             string? first_k = null;
-            conn_pool.foreach ((k, s) => {
+            conn_pool.foreach ((k, pc) => {
                 if (first_k == null) first_k = k;
             });
             if (first_k != null) {
                 string fk = (!) first_k;
-                IOStream? s = conn_pool.lookup (fk);
-                if (s != null) {
-                    try { ((!) s).close (); } catch (IOError e) {}
+                PooledConn? pc = conn_pool.lookup (fk);
+                if (pc != null) {
+                    try { ((!) pc).stream.close (); } catch (IOError e) {}
                 }
                 conn_pool.remove (fk);
             }
@@ -47,19 +84,19 @@ namespace Soup {
         private void drop_pooled (string? key = null) {
             if (key != null) {
                 string k = (!) key;
-                IOStream? s = conn_pool.lookup (k);
-                if (s != null) {
-                    try { ((!) s).close (); } catch (IOError e) {}
+                PooledConn? pc = conn_pool.lookup (k);
+                if (pc != null) {
+                    try { ((!) pc).stream.close (); } catch (IOError e) {}
                     conn_pool.remove (k);
                 }
                 return;
             }
-            conn_pool.foreach ((k, s) => {
-                if (s != null) {
-                    try { ((!) s).close (); } catch (IOError e) {}
+            conn_pool.foreach ((k, pc) => {
+                if (pc != null) {
+                    try { ((!) pc).stream.close (); } catch (IOError e) {}
                 }
             });
-            conn_pool = new HashTable<hstring, IOStream?> (hstr_hash, hstr_equal);
+            conn_pool = new HashTable<hstring, PooledConn?> (hstr_hash, hstr_equal);
         }
 
         public static string url_encode (string s) {
@@ -148,6 +185,22 @@ namespace Soup {
             return @"$(sch)://$(auth)$(dir)$(loc)";
         }
 
+        private static int64 parse_cache_max_age (string? cc) {
+            if (cc == null) return 0;
+            string s = CookieJar.ascii_lower ((!) cc);
+            if (s.index_of ("no-store") >= 0) return -1;
+            if (s.index_of ("no-cache") >= 0) return 0;
+            int idx = s.index_of ("max-age=");
+            if (idx < 0) return 0;
+            int p = idx + 8;
+            int sec = 0;
+            while (p < s.length && s[p] >= '0' && s[p] <= '9') {
+                sec = sec * 10 + (int) (s[p] - '0');
+                p++;
+            }
+            return (int64) sec * 100;
+        }
+
         public Bytes send_and_read (Message msg, Cancellable? cancellable = null) throws IOError {
             string cur_url = msg.uri;
             string cur_method = msg.method;
@@ -195,6 +248,33 @@ namespace Soup {
                 }
                 step_msg.request_body = msg.request_body;
 
+                bool is_get = (CookieJar.ascii_lower (cur_method) == "get");
+                HttpCacheEntry? cached_entry = null;
+                if (is_get) {
+                    string? req_cc = msg.request_headers.get_one ("cache-control");
+                    bool no_store = (req_cc != null && CookieJar.ascii_lower ((!) req_cc).index_of ("no-store") >= 0);
+                    if (!no_store) {
+                        lock_state ();
+                        cached_entry = http_cache.lookup (cur_url);
+                        unlock_state ();
+                        if (cached_entry != null) {
+                            var ce_item = (!) cached_entry;
+                            if (ce_item.expires_tick > (int64) Sys.ticks ()) {
+                                msg.uri = cur_url;
+                                msg.status_code = ce_item.status_code;
+                                msg.reason_phrase = ce_item.reason_phrase;
+                                msg.response_headers = ce_item.headers;
+                                msg.response_body = ce_item.body;
+                                return ce_item.body;
+                            }
+                            if (ce_item.etag.length > 0 && step_msg.request_headers.get_one ("if-none-match") == null)
+                                step_msg.request_headers.replace ("If-None-Match", ce_item.etag);
+                            if (ce_item.last_modified.length > 0 && step_msg.request_headers.get_one ("if-modified-since") == null)
+                                step_msg.request_headers.replace ("If-Modified-Since", ce_item.last_modified);
+                        }
+                    }
+                }
+
                 HttpProtocol proto = (msg.http_version == HttpVersion.HTTP_2_0)
                     ? (HttpProtocol) new H2Connection ()
                     : (HttpProtocol) new Http1Connection ();
@@ -203,23 +283,36 @@ namespace Soup {
                 for (int attempt = 0; attempt < 2; attempt++) {
                     bool reused = false;
                     IOStream? stream = null;
-                    if (attempt == 0 && msg.http_version == HttpVersion.HTTP_1_1) {
+                    H2Connection? pooled_h2 = null;
+                    if (attempt == 0) {
                         lock_state ();
-                        IOStream? cached = conn_pool.lookup (conn_key);
+                        PooledConn? cached = conn_pool.lookup (conn_key);
                         if (cached != null) {
-                            stream = cached;
-                            conn_pool.remove (conn_key);
-                            reused = true;
+                            var cpc = (!) cached;
+                            if (msg.http_version != HttpVersion.HTTP_2_0 || cpc.h2 != null) {
+                                stream = cpc.stream;
+                                pooled_h2 = cpc.h2;
+                                conn_pool.remove (conn_key);
+                                reused = true;
+                            }
                         }
                         unlock_state ();
                     }
+                    string? negotiated_alpn = null;
                     if (!reused) {
                         var client = new SocketClient ();
                         client.protocol = SocketProtocol.TCP;
                         client.tls = is_https;
                         client.tls_validation_flags = tls_validation_flags;
                         if (is_https) {
-                            stream = client.connect_to_host_tls (@"$(host):$(port)", (uint16) port, cancellable);
+                            if (msg.http_version == HttpVersion.HTTP_2_0) {
+                                client.tls_alpn_protocols = { "h2" };
+                            } else if (enable_http2_alpn) {
+                                client.tls_alpn_protocols = { "h2", "http/1.1" };
+                            }
+                            var tconn = client.connect_to_host_tls (@"$(host):$(port)", (uint16) port, cancellable);
+                            negotiated_alpn = tconn.negotiated_protocol;
+                            stream = tconn;
                         } else {
                             stream = client.connect_to_host (host, (uint16) port, cancellable);
                         }
@@ -227,9 +320,15 @@ namespace Soup {
                     if (stream == null) throw new IOError.FAILED (@"Failed to connect to $(host):$(port)");
                     var st_conn = (!) stream;
 
-                    proto = (msg.http_version == HttpVersion.HTTP_2_0)
-                        ? (HttpProtocol) new H2Connection ()
-                        : (HttpProtocol) new Http1Connection ();
+                    bool use_h2 = (pooled_h2 != null) || (msg.http_version == HttpVersion.HTTP_2_0)
+                        || (negotiated_alpn != null && (!) negotiated_alpn == "h2");
+                    H2Connection? h2_inst = null;
+                    if (use_h2) {
+                        h2_inst = (pooled_h2 != null) ? pooled_h2 : new H2Connection ();
+                        proto = (HttpProtocol) ((!) h2_inst);
+                    } else {
+                        proto = (HttpProtocol) new Http1Connection ();
+                    }
                     bool got_any = false;
                     try {
                         proto.send_request (step_msg, host_hdr, path_query);
@@ -274,16 +373,20 @@ namespace Soup {
                         bool is_chunked_resp = (te_hdr != null && CookieJar.ascii_lower ((!) te_hdr).index_of ("chunked") >= 0);
                         string? conn_hdr = proto.get_response_headers ().get_one ("connection");
                         bool peer_close = (conn_hdr != null && CookieJar.ascii_lower ((!) conn_hdr).index_of ("close") >= 0);
-                        keep_alive_ok = (msg.http_version == HttpVersion.HTTP_1_1)
-                            && proto.is_response_complete ()
-                            && (explicit_len || is_chunked_resp)
-                            && !peer_close;
+                        if (use_h2) {
+                            keep_alive_ok = (h2_inst != null && ((!) h2_inst).is_reusable ());
+                        } else {
+                            keep_alive_ok = (msg.http_version == HttpVersion.HTTP_1_1)
+                                && proto.is_response_complete ()
+                                && (explicit_len || is_chunked_resp)
+                                && !peer_close;
+                        }
                         bool pooled = false;
                         if (keep_alive_ok) {
                             lock_state ();
                             if (conn_pool.lookup (conn_key) == null) {
                                 if (conn_pool.size () >= 4) evict_one_pooled_locked ();
-                                conn_pool.insert (conn_key, st_conn);
+                                conn_pool.insert (conn_key, new PooledConn (st_conn, h2_inst));
                                 pooled = true;
                             }
                             unlock_state ();
@@ -328,6 +431,19 @@ namespace Soup {
                     }
                 }
 
+                if (msg.status_code == 304 && cached_entry != null) {
+                    var ce_item = (!) cached_entry;
+                    int64 max_age_ticks = parse_cache_max_age (msg.response_headers.get_one ("cache-control"));
+                    if (max_age_ticks > 0)
+                        ce_item.expires_tick = (int64) Sys.ticks () + max_age_ticks;
+                    msg.uri = cur_url;
+                    msg.status_code = ce_item.status_code;
+                    msg.reason_phrase = ce_item.reason_phrase;
+                    msg.response_headers = ce_item.headers;
+                    msg.response_body = ce_item.body;
+                    return ce_item.body;
+                }
+
                 var raw_body = proto.get_response_body ();
                 if (raw_body.get_size () > 0) {
                     string? ce = msg.response_headers.get_one ("content-encoding");
@@ -342,6 +458,34 @@ namespace Soup {
                                 raw_body.get_data (), ZlibCompressorFormat.ZLIB, MAX_RESPONSE_BODY_BYTES);
                             raw_body = new Bytes.take (dec);
                         }
+                    }
+                }
+                if (is_get && msg.status_code == 200 && raw_body.get_size () <= 524288) {
+                    int64 max_age_ticks = parse_cache_max_age (msg.response_headers.get_one ("cache-control"));
+                    string et = msg.response_headers.get_one ("etag") ?? "";
+                    string lm = msg.response_headers.get_one ("last-modified") ?? "";
+                    if (max_age_ticks >= 0 && (max_age_ticks > 0 || et.length > 0 || lm.length > 0)) {
+                        int64 exp = (max_age_ticks > 0) ? ((int64) Sys.ticks () + max_age_ticks) : 0;
+                        lock_state ();
+                        if (http_cache.size () >= 64) {
+                            int64 now_t = (int64) Sys.ticks ();
+                            var expired_keys = new GenericArray<string> ();
+                            string? first_ck = null;
+                            http_cache.foreach ((ck, cev) => {
+                                if (first_ck == null) first_ck = ck;
+                                if (cev != null && ((!) cev).expires_tick > 0 && ((!) cev).expires_tick <= now_t) {
+                                    expired_keys.add (ck);
+                                }
+                            });
+                            for (int ei = 0; ei < expired_keys.length; ei++) {
+                                http_cache.remove (expired_keys[ei]);
+                            }
+                            if (http_cache.size () >= 64 && first_ck != null) {
+                                http_cache.remove ((!) first_ck);
+                            }
+                        }
+                        http_cache.insert (cur_url, new HttpCacheEntry (msg.status_code, msg.reason_phrase, msg.response_headers, raw_body, et, lm, exp));
+                        unlock_state ();
                     }
                 }
                 msg.uri = cur_url;

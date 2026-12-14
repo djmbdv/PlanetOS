@@ -1021,6 +1021,32 @@ namespace PJS {
             fc.bc.emit_u16 ((uint16) cidx);
         }
 
+        private JSObject compile_field_init_to_const (string name) {
+            var saved_fc = fc;
+            fc = new FuncCompiler (name, saved_fc);
+            parse_assign ();
+            fc.bc.emit_op (OpCode.RETURN);
+            var compiled_bc = fc.bc;
+            fc = saved_fc;
+            return JSObject.new_js_func (compiled_bc, null, ctx.function_proto);
+        }
+
+        private int compile_static_block_to_const (string name) {
+            var saved_fc = fc;
+            fc = new FuncCompiler (name, saved_fc);
+            expect (TokKind.LBRACE, "Expected '{'");
+            hoist_decls (true);
+            while (cur.kind != TokKind.RBRACE && cur.kind != TokKind.EOF && !has_error) {
+                parse_statement (false);
+            }
+            expect (TokKind.RBRACE, "Expected '}'");
+            fc.bc.emit_op (OpCode.RETURN_UNDEF);
+            var compiled_bc = fc.bc;
+            fc = saved_fc;
+            var wrapper = JSObject.new_js_func (compiled_bc, null, ctx.function_proto);
+            return fc.bc.add_const (JSValue.from_object (wrapper));
+        }
+
         private void parse_class (bool is_decl) {
             advance (); // 'class'
             string cls_name = "";
@@ -1056,13 +1082,21 @@ namespace PJS {
             var m_atoms = new GenericArray<int> ();
             var m_cidxs = new GenericArray<int> ();
             var m_statics = new GenericArray<bool> ();
+            var f_atoms = new GenericArray<int> ();
+            var f_wrappers = new GenericArray<JSObject?> ();
+            var f_statics = new GenericArray<bool> ();
+            var static_blocks = new GenericArray<int> ();
 
             while (cur.kind != TokKind.RBRACE && cur.kind != TokKind.EOF && !has_error) {
                 if (match (TokKind.SEMI)) continue;
                 bool is_static = false;
-                if (cur.kind == TokKind.IDENT && cur.text == "static" && next_tok.kind != TokKind.LPAREN) {
+                if (cur.kind == TokKind.IDENT && cur.text == "static" && next_tok.kind != TokKind.LPAREN && next_tok.kind != TokKind.ASSIGN && next_tok.kind != TokKind.SEMI) {
                     is_static = true;
                     advance ();
+                }
+                if (is_static && cur.kind == TokKind.LBRACE) {
+                    static_blocks.add (compile_static_block_to_const ("<static>"));
+                    continue;
                 }
                 if (!is_prop_name ()) {
                     fail ("Expected method name in class");
@@ -1071,16 +1105,60 @@ namespace PJS {
                 string mname = cur.text;
                 int matom = ctx.atoms.intern (mname);
                 advance ();
-                int mcidx = compile_func_to_const ((mname == "constructor" && !is_static) ? cls_name : mname, false, true);
-                if (mname == "constructor" && !is_static) {
-                    ctor_cidx = mcidx;
+                if (cur.kind == TokKind.LPAREN) {
+                    int mcidx = compile_func_to_const ((mname == "constructor" && !is_static) ? cls_name : mname, false, true);
+                    if (mname == "constructor" && !is_static) {
+                        ctor_cidx = mcidx;
+                    } else {
+                        m_atoms.add (matom);
+                        m_cidxs.add (mcidx);
+                        m_statics.add (is_static);
+                    }
                 } else {
-                    m_atoms.add (matom);
-                    m_cidxs.add (mcidx);
-                    m_statics.add (is_static);
+                    JSObject? fwrap = null;
+                    if (match (TokKind.ASSIGN)) {
+                        fwrap = compile_field_init_to_const (mname);
+                    }
+                    consume_semi ();
+                    f_atoms.add (matom);
+                    f_wrappers.add (fwrap);
+                    f_statics.add (is_static);
                 }
             }
             expect (TokKind.RBRACE, "Expected '}'");
+
+            // Compile instance field initializer if any non-static fields exist
+            int inst_init_cidx = -1;
+            bool has_inst_fields = false;
+            for (int i = 0; i < f_atoms.length; i++) {
+                if (!f_statics[i]) { has_inst_fields = true; break; }
+            }
+            if (has_inst_fields) {
+                var saved_fc2 = fc;
+                fc = new FuncCompiler ("__init_fields", saved_fc2);
+                for (int i = 0; i < f_atoms.length; i++) {
+                    if (f_statics[i]) continue;
+                    fc.bc.emit_op (OpCode.PUSH_THIS);
+                    if (f_wrappers[i] != null) {
+                        int local_cidx = fc.bc.add_const (JSValue.from_object ((!) f_wrappers[i]));
+                        fc.bc.emit_op (OpCode.PUSH_THIS);
+                        fc.bc.emit_op (OpCode.CLOSURE);
+                        fc.bc.emit_u16 ((uint16) local_cidx);
+                        fc.bc.emit_op (OpCode.CALL_METHOD);
+                        fc.bc.emit_u16 (0);
+                    } else {
+                        fc.bc.emit_op (OpCode.PUSH_UNDEF);
+                    }
+                    fc.bc.emit_op (OpCode.SET_PROP);
+                    fc.bc.emit_i32 ((int32) f_atoms[i]);
+                    fc.bc.emit_op (OpCode.POP);
+                }
+                fc.bc.emit_op (OpCode.RETURN_UNDEF);
+                var init_bc = fc.bc;
+                fc = saved_fc2;
+                var init_wrapper = JSObject.new_js_func (init_bc, null, ctx.function_proto);
+                inst_init_cidx = fc.bc.add_const (JSValue.from_object (init_wrapper));
+            }
 
             if (ctor_cidx < 0) {
                 var def_bc = new JSFunctionBytecode (cls_name);
@@ -1109,6 +1187,42 @@ namespace PJS {
                 fc.bc.emit_u16 ((uint16) m_cidxs[i]);
                 fc.bc.emit_op (OpCode.SET_PROP);
                 fc.bc.emit_i32 ((int32) m_atoms[i]);
+                fc.bc.emit_op (OpCode.POP);
+            }
+
+            if (inst_init_cidx >= 0) {
+                fc.bc.emit_op (OpCode.DUP);
+                fc.bc.emit_op (OpCode.CLOSURE);
+                fc.bc.emit_u16 ((uint16) inst_init_cidx);
+                fc.bc.emit_op (OpCode.SET_PROP);
+                fc.bc.emit_i32 ((int32) ctx.atoms.intern ("__init_fields"));
+                fc.bc.emit_op (OpCode.POP);
+            }
+
+            for (int i = 0; i < f_atoms.length; i++) {
+                if (!f_statics[i]) continue;
+                fc.bc.emit_op (OpCode.DUP);
+                if (f_wrappers[i] != null) {
+                    int scidx = fc.bc.add_const (JSValue.from_object ((!) f_wrappers[i]));
+                    fc.bc.emit_op (OpCode.DUP);
+                    fc.bc.emit_op (OpCode.CLOSURE);
+                    fc.bc.emit_u16 ((uint16) scidx);
+                    fc.bc.emit_op (OpCode.CALL_METHOD);
+                    fc.bc.emit_u16 (0);
+                } else {
+                    fc.bc.emit_op (OpCode.PUSH_UNDEF);
+                }
+                fc.bc.emit_op (OpCode.SET_PROP);
+                fc.bc.emit_i32 ((int32) f_atoms[i]);
+                fc.bc.emit_op (OpCode.POP);
+            }
+
+            for (int i = 0; i < static_blocks.length; i++) {
+                fc.bc.emit_op (OpCode.DUP);
+                fc.bc.emit_op (OpCode.CLOSURE);
+                fc.bc.emit_u16 ((uint16) static_blocks[i]);
+                fc.bc.emit_op (OpCode.CALL_METHOD);
+                fc.bc.emit_u16 (0);
                 fc.bc.emit_op (OpCode.POP);
             }
 
@@ -1204,7 +1318,7 @@ namespace PJS {
             expect (TokKind.LPAREN, "Expected '('");
             parse_expression ();
             expect (TokKind.RPAREN, "Expected ')'");
-            consume_semi ();
+            match (TokKind.SEMI);
             int j_back = emit_jump (OpCode.JUMP_IF_TRUE);
             patch_jump (j_back, start_pc);
             int end_pc = fc.bc.code_len;
@@ -1319,6 +1433,67 @@ namespace PJS {
                 }
                 lex.pos = s_pos; lex.line = s_line; lex.col = s_col;
                 cur = s_cur; next_tok = s_next;
+            } else if (cur.kind == TokKind.IDENT && (next_tok.kind == TokKind.KW_IN || (next_tok.kind == TokKind.IDENT && next_tok.text == "of"))) {
+                int vatom = ctx.atoms.intern (cur.text);
+                advance (); // ident
+                bool is_in = (cur.kind == TokKind.KW_IN);
+                advance (); // 'in' or 'of'
+                parse_expression ();
+                expect (TokKind.RPAREN, "Expected ')'");
+                fc.bc.emit_op (is_in ? OpCode.ITER_KEYS : OpCode.ITER_VALUES);
+                int arr_slot = fc.declare_var (ctx.atoms.intern (@"__ia_$(fc.bc.code_len)"), false, false);
+                fc.bc.emit_op (OpCode.SET_LOCAL);
+                fc.bc.emit_u16 ((uint16) arr_slot);
+                fc.bc.emit_op (OpCode.POP);
+
+                int idx_slot = fc.declare_var (ctx.atoms.intern (@"__ii_$(fc.bc.code_len)"), false, false);
+                fc.bc.emit_op (OpCode.PUSH_INT);
+                fc.bc.emit_i32 (0);
+                fc.bc.emit_op (OpCode.SET_LOCAL);
+                fc.bc.emit_u16 ((uint16) idx_slot);
+                fc.bc.emit_op (OpCode.POP);
+
+                var saved_loop = fc.current_loop;
+                var lc = push_loop_ctx ();
+
+                int cond_pc = fc.bc.code_len;
+                fc.bc.emit_op (OpCode.GET_LOCAL);
+                fc.bc.emit_u16 ((uint16) idx_slot);
+                fc.bc.emit_op (OpCode.GET_LOCAL);
+                fc.bc.emit_u16 ((uint16) arr_slot);
+                fc.bc.emit_op (OpCode.GET_PROP);
+                fc.bc.emit_i32 ((int32) ctx.atoms.atom_length);
+                fc.bc.emit_op (OpCode.LT);
+                int j_exit = emit_jump (OpCode.JUMP_IF_FALSE);
+
+                fc.bc.emit_op (OpCode.GET_LOCAL);
+                fc.bc.emit_u16 ((uint16) arr_slot);
+                fc.bc.emit_op (OpCode.GET_LOCAL);
+                fc.bc.emit_u16 ((uint16) idx_slot);
+                fc.bc.emit_op (OpCode.GET_ELEM);
+                emit_set_var (fc.resolve (vatom));
+                fc.bc.emit_op (OpCode.POP);
+
+                parse_statement (false);
+
+                int step_pc = fc.bc.code_len;
+                fc.bc.emit_op (OpCode.GET_LOCAL);
+                fc.bc.emit_u16 ((uint16) idx_slot);
+                fc.bc.emit_op (OpCode.PUSH_INT);
+                fc.bc.emit_i32 (1);
+                fc.bc.emit_op (OpCode.ADD);
+                fc.bc.emit_op (OpCode.SET_LOCAL);
+                fc.bc.emit_u16 ((uint16) idx_slot);
+                fc.bc.emit_op (OpCode.POP);
+
+                int j_back = emit_jump (OpCode.JUMP);
+                patch_jump (j_back, cond_pc);
+                int end_pc = fc.bc.code_len;
+                patch_jump (j_exit, end_pc);
+                patch_loop (lc, step_pc, end_pc);
+                fc.current_loop = saved_loop;
+                fc.pop_scope ();
+                return;
             }
 
             // Init
@@ -1708,12 +1883,30 @@ namespace PJS {
                 advance (); // assign op
                 if (op == TokKind.ASSIGN) {
                     parse_assign ();
+                    emit_set_var (rv);
+                } else if (op == TokKind.AND_AND_EQ || op == TokKind.OR_OR_EQ || op == TokKind.QQ_EQ) {
+                    emit_get_var (rv);
+                    int j_end;
+                    if (op == TokKind.AND_AND_EQ) {
+                        fc.bc.emit_op (OpCode.DUP);
+                        j_end = emit_jump (OpCode.JUMP_IF_FALSE);
+                    } else if (op == TokKind.OR_OR_EQ) {
+                        fc.bc.emit_op (OpCode.DUP);
+                        j_end = emit_jump (OpCode.JUMP_IF_TRUE);
+                    } else {
+                        fc.bc.emit_op (OpCode.IS_NULLISH);
+                        j_end = emit_jump (OpCode.JUMP_IF_FALSE);
+                    }
+                    fc.bc.emit_op (OpCode.POP);
+                    parse_assign ();
+                    emit_set_var (rv);
+                    patch_jump (j_end);
                 } else {
                     emit_get_var (rv);
                     parse_assign ();
                     emit_compound_op (op);
+                    emit_set_var (rv);
                 }
-                emit_set_var (rv);
                 return;
             }
 
@@ -1724,7 +1917,8 @@ namespace PJS {
             return k == TokKind.ASSIGN || k == TokKind.PLUS_EQ || k == TokKind.MINUS_EQ
                 || k == TokKind.STAR_EQ || k == TokKind.STARSTAR_EQ || k == TokKind.SLASH_EQ
                 || k == TokKind.PERCENT_EQ || k == TokKind.AMP_EQ || k == TokKind.PIPE_EQ
-                || k == TokKind.CARET_EQ || k == TokKind.SHL_EQ || k == TokKind.SHR_EQ || k == TokKind.USHR_EQ;
+                || k == TokKind.CARET_EQ || k == TokKind.SHL_EQ || k == TokKind.SHR_EQ || k == TokKind.USHR_EQ
+                || k == TokKind.AND_AND_EQ || k == TokKind.OR_OR_EQ || k == TokKind.QQ_EQ;
         }
 
         private void emit_compound_op (TokKind k) {
@@ -2049,15 +2243,41 @@ namespace PJS {
                         advance ();
                         if (op == TokKind.ASSIGN) {
                             parse_assign ();
+                            fc.bc.emit_op (OpCode.SET_PROP);
+                            fc.bc.emit_i32 ((int32) atom);
+                        } else if (op == TokKind.AND_AND_EQ || op == TokKind.OR_OR_EQ || op == TokKind.QQ_EQ) {
+                            fc.bc.emit_op (OpCode.DUP);
+                            fc.bc.emit_op (OpCode.GET_PROP);
+                            fc.bc.emit_i32 ((int32) atom);
+                            int j_skip;
+                            if (op == TokKind.AND_AND_EQ) {
+                                fc.bc.emit_op (OpCode.DUP);
+                                j_skip = emit_jump (OpCode.JUMP_IF_FALSE);
+                            } else if (op == TokKind.OR_OR_EQ) {
+                                fc.bc.emit_op (OpCode.DUP);
+                                j_skip = emit_jump (OpCode.JUMP_IF_TRUE);
+                            } else {
+                                fc.bc.emit_op (OpCode.IS_NULLISH);
+                                j_skip = emit_jump (OpCode.JUMP_IF_FALSE);
+                            }
+                            fc.bc.emit_op (OpCode.POP);
+                            parse_assign ();
+                            fc.bc.emit_op (OpCode.SET_PROP);
+                            fc.bc.emit_i32 ((int32) atom);
+                            int j_end = emit_jump (OpCode.JUMP);
+                            patch_jump (j_skip);
+                            fc.bc.emit_op (OpCode.SWAP);
+                            fc.bc.emit_op (OpCode.POP);
+                            patch_jump (j_end);
                         } else {
                             fc.bc.emit_op (OpCode.DUP);
                             fc.bc.emit_op (OpCode.GET_PROP);
                             fc.bc.emit_i32 ((int32) atom);
                             parse_assign ();
                             emit_compound_op (op);
+                            fc.bc.emit_op (OpCode.SET_PROP);
+                            fc.bc.emit_i32 ((int32) atom);
                         }
-                        fc.bc.emit_op (OpCode.SET_PROP);
-                        fc.bc.emit_i32 ((int32) atom);
                         return;
                     } else if (match (TokKind.LPAREN)) {
                         // Method call: obj.method(args) -> keep receiver on stack
@@ -2095,12 +2315,37 @@ namespace PJS {
                         fc.bc.emit_op (OpCode.GET_LOCAL);
                         fc.bc.emit_u16 ((uint16) tmp_idx);
                         fc.bc.emit_op (OpCode.GET_ELEM);
-                        parse_assign ();
-                        emit_compound_op (op);
-                        fc.bc.emit_op (OpCode.GET_LOCAL);
-                        fc.bc.emit_u16 ((uint16) tmp_idx);
-                        fc.bc.emit_op (OpCode.SWAP);
-                        fc.bc.emit_op (OpCode.SET_ELEM);
+                        if (op == TokKind.AND_AND_EQ || op == TokKind.OR_OR_EQ || op == TokKind.QQ_EQ) {
+                            int j_skip;
+                            if (op == TokKind.AND_AND_EQ) {
+                                fc.bc.emit_op (OpCode.DUP);
+                                j_skip = emit_jump (OpCode.JUMP_IF_FALSE);
+                            } else if (op == TokKind.OR_OR_EQ) {
+                                fc.bc.emit_op (OpCode.DUP);
+                                j_skip = emit_jump (OpCode.JUMP_IF_TRUE);
+                            } else {
+                                fc.bc.emit_op (OpCode.IS_NULLISH);
+                                j_skip = emit_jump (OpCode.JUMP_IF_FALSE);
+                            }
+                            fc.bc.emit_op (OpCode.POP);
+                            parse_assign ();
+                            fc.bc.emit_op (OpCode.GET_LOCAL);
+                            fc.bc.emit_u16 ((uint16) tmp_idx);
+                            fc.bc.emit_op (OpCode.SWAP);
+                            fc.bc.emit_op (OpCode.SET_ELEM);
+                            int j_end = emit_jump (OpCode.JUMP);
+                            patch_jump (j_skip);
+                            fc.bc.emit_op (OpCode.SWAP);
+                            fc.bc.emit_op (OpCode.POP);
+                            patch_jump (j_end);
+                        } else {
+                            parse_assign ();
+                            emit_compound_op (op);
+                            fc.bc.emit_op (OpCode.GET_LOCAL);
+                            fc.bc.emit_u16 ((uint16) tmp_idx);
+                            fc.bc.emit_op (OpCode.SWAP);
+                            fc.bc.emit_op (OpCode.SET_ELEM);
+                        }
                         return;
                     } else {
                         fc.bc.emit_op (OpCode.GET_ELEM);

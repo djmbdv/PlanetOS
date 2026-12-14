@@ -119,6 +119,21 @@ namespace PJS {
             }
             var instance = new JSObject (JSClassId.OBJECT, proto);
             var this_val = JSValue.from_object (instance);
+            int init_atom = ctx.atoms.intern ("__init_fields");
+            var ctors = new GenericArray<JSObject> ();
+            JSObject? cur_c = fn_obj;
+            while (cur_c != null && ((!) cur_c).class_id == JSClassId.FUNCTION) {
+                ctors.add ((!) cur_c);
+                cur_c = ((!) cur_c).proto;
+            }
+            var empty_args = new JSValue[0];
+            for (int ci = ctors.length - 1; ci >= 0; ci--) {
+                var init_slot = ctors[ci].get_own_slot (init_atom);
+                if (init_slot != null && ((!) init_slot).val.is_object ()) {
+                    var ires = call_value (ctx, ((!) init_slot).val, this_val, empty_args);
+                    if (ires.is_exception ()) return ires;
+                }
+            }
             var res = call_value (ctx, callee, this_val, args);
             if (res.is_exception ()) return res;
             if (res.is_object ()) return res;

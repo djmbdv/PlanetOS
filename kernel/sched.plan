@@ -650,11 +650,21 @@ namespace Planet.Kernel {
             int ucr3 = mmio_read64 (tcb + 88);
             int survivor = -1;
             if (ucr3 != 0) {
+                for (int ot = 1; ot < MAX_TASKS; ot++) {
+                    if (ot == cur)
+                        continue;
+                    int otcb = KernelLayout.TCB_TABLE + ot * TCB_SIZE;
+                    int ost = mmio_read64 (otcb);
+                    if (ost != TASK_FREE && mmio_read64 (otcb + 88) == ucr3 && mmio_read64 (otcb + 32) == cur) {
+                        kill_tid (ot);
+                    }
+                }
                 for (int ot = 0; ot < MAX_TASKS; ot++) {
                     if (ot == cur)
                         continue;
                     int otcb = KernelLayout.TCB_TABLE + ot * TCB_SIZE;
-                    if (mmio_read64 (otcb) != TASK_FREE && mmio_read64 (otcb + 88) == ucr3) {
+                    int ost = mmio_read64 (otcb);
+                    if (ost != TASK_FREE && ost != TASK_ZOMBIE && mmio_read64 (otcb + 88) == ucr3) {
                         survivor = ot;
                         break;
                     }
@@ -801,7 +811,8 @@ namespace Planet.Kernel {
                     if (ot == tid)
                         continue;
                     int otcb = KernelLayout.TCB_TABLE + ot * TCB_SIZE;
-                    if (mmio_read64 (otcb) != TASK_FREE && mmio_read64 (otcb + 88) == ucr3) {
+                    int ost = mmio_read64 (otcb);
+                    if (ost != TASK_FREE && ost != TASK_ZOMBIE && mmio_read64 (otcb + 88) == ucr3) {
                         survivor = ot;
                         break;
                     }

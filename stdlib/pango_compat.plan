@@ -243,6 +243,34 @@ namespace Pango {
             return pango_sans_slot
         }
 
+        public static bool has_custom_family (string family) {
+            if (pango_custom_slots == null) return false
+            string key = norm_family (family)
+            return ((!) pango_custom_slots).contains (key)
+        }
+
+        public static FontSlot? slot_for_style (string family, Weight weight, Style style) {
+            string key = norm_family (family)
+            if (pango_custom_slots != null) {
+                var tbl = (!) pango_custom_slots
+                bool is_b = (weight == Weight.BOLD)
+                bool is_i = (style == Style.ITALIC)
+                if (is_b && is_i && tbl.contains (key + "|bold|italic")) {
+                    var cs = tbl.lookup (key + "|bold|italic")
+                    if (cs != null) return cs
+                }
+                if (is_b && tbl.contains (key + "|bold")) {
+                    var cs = tbl.lookup (key + "|bold")
+                    if (cs != null) return cs
+                }
+                if (is_i && tbl.contains (key + "|italic")) {
+                    var cs = tbl.lookup (key + "|italic")
+                    if (cs != null) return cs
+                }
+            }
+            return slot_for_family (family)
+        }
+
         public static bool has_ttf (string family) {
             var s = slot_for_family (family)
             return s != null && s.font != null
@@ -630,7 +658,7 @@ namespace Pango {
         public int char_width () { return 6 * scale (); }
 
         public int line_height () {
-            var slot = FontRegistry.slot_for_family (desc.family)
+            var slot = FontRegistry.slot_for_style (desc.family, desc.weight, desc.style)
             if (slot != null && slot.font != null)
                 return FontRegistry.slot_line_height (slot, desc.size)
             return 7 * scale ()
@@ -806,7 +834,7 @@ namespace Pango {
                 return;
             }
 
-            var slot = FontRegistry.slot_for_family (desc.family)
+            var slot = FontRegistry.slot_for_style (desc.family, desc.weight, desc.style)
             int ellip_px = (ellipsize == EllipsizeMode.END)
                 ? FontRegistry.measure_string_px (slot, "..", 0, 2, desc.size)
                 : 0

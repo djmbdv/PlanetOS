@@ -5,6 +5,15 @@ using Planet;
 
 namespace Gio {
 
+    internal class TcpOooSeg : Object {
+        public uint32 seq;
+        public uint8[] data;
+        public TcpOooSeg (uint32 seq, uint8[] data) {
+            this.seq = seq;
+            this.data = data;
+        }
+    }
+
     internal class VirtioTcpSession : Object {
         private VirtioNetStack stack;
         public uint8[] dst_ip;
@@ -17,6 +26,7 @@ namespace Gio {
         public bool closed = false;
         private ByteArray rx_q = new ByteArray.sized (4096);
         private int rx_q_pos = 0;
+        private GenericArray<TcpOooSeg> ooo_segs = new GenericArray<TcpOooSeg> ();
 
         public VirtioTcpSession (VirtioNetStack stack, uint8[] dst_ip, uint16 dst_port, uint16 src_port) {
             this.stack = stack;
@@ -82,10 +92,32 @@ namespace Gio {
             return sp == dst_port && dp == src_port;
         }
 
+        private void drain_ooo () {
+            bool progress = true;
+            while (progress) {
+                progress = false;
+                for (int i = ooo_segs.length - 1; i >= 0; i--) {
+                    var seg = ooo_segs[i];
+                    int32 diff = (int32) (seg.seq - rcv_nxt);
+                    if (diff <= 0) {
+                        int skip = (diff < 0) ? (int) (rcv_nxt - seg.seq) : 0;
+                        if (skip < seg.data.length) {
+                            rx_q.append_slice (seg.data, skip, seg.data.length - skip);
+                            rcv_nxt += (uint32) (seg.data.length - skip);
+                            progress = true;
+                        }
+                        ooo_segs.remove_index (i);
+                    }
+                }
+            }
+        }
+
         private void process_incoming (uint8[] p) throws IOError {
             if (!matches_tuple (p))
                 return;
             int ihl = (p[14] & 0x0F) * 4;
+            if (ihl < 20 || 14 + ihl + 20 > p.length)
+                return;
             int ip_len = (int) VirtioNetStack.read_be16 (p, 16);
             int toff = 14 + ihl;
             int doff = ((p[toff + 12] >> 4) & 0x0F) * 4;
@@ -96,6 +128,7 @@ namespace Gio {
             int pay_off = 14 + hdr_total;
             if (pay_off + pay_len > p.length)
                 pay_len = p.length - pay_off;
+            const int MAX_RX_QUEUE_BYTES = 16 * 1024 * 1024;
 
             uint32 seq = VirtioNetStack.read_be32 (p, toff + 4);
             uint8 fl = p[toff + 13];
@@ -105,11 +138,34 @@ namespace Gio {
             }
             bool need_ack = false;
             if (pay_len > 0 && seq == rcv_nxt) {
-                for (int i = 0; i < pay_len; i++)
-                    rx_q.append_byte (p[pay_off + i]);
+                if ((rx_q.len - rx_q_pos) + pay_len <= MAX_RX_QUEUE_BYTES) {
+                    rx_q.append_slice (p, pay_off, pay_len);
+                }
                 rcv_nxt += (uint32) pay_len;
+                drain_ooo ();
                 need_ack = true;
             } else if (pay_len > 0 && (int32) (seq - rcv_nxt) < 0) {
+                if ((int32) ((seq + (uint32) pay_len) - rcv_nxt) > 0) {
+                    int skip = (int) (rcv_nxt - seq);
+                    if ((rx_q.len - rx_q_pos) + (pay_len - skip) <= MAX_RX_QUEUE_BYTES) {
+                        rx_q.append_slice (p, pay_off + skip, pay_len - skip);
+                    }
+                    rcv_nxt += (uint32) (pay_len - skip);
+                    drain_ooo ();
+                }
+                need_ack = true;
+            } else if (pay_len > 0 && (int32) (seq - rcv_nxt) > 0) {
+                if (ooo_segs.length < 8) {
+                    bool dup = false;
+                    for (int i = 0; i < ooo_segs.length; i++) {
+                        if (ooo_segs[i].seq == seq) { dup = true; break; }
+                    }
+                    if (!dup) {
+                        var copy = new uint8[pay_len];
+                        Memory.copy (Sys.byte_arr_addr (copy), Sys.byte_arr_addr (p) + pay_off, (size_t) pay_len);
+                        ooo_segs.add (new TcpOooSeg (seq, copy));
+                    }
+                }
                 need_ack = true;
             }
             if ((fl & 0x01) != 0) { // FIN
@@ -125,45 +181,71 @@ namespace Gio {
         public int send (uint8[] buf, Cancellable? cancellable = null) throws IOError {
             if (closed || !connected)
                 throw new IOError.CLOSED ("TCP session closed");
-            int off = 0;
-            while (off < buf.length) {
+            if (buf.length == 0)
+                return 0;
+            int total = buf.length;
+            uint32 base_seq = snd_nxt;
+            int acked_off = 0;
+            int sent_off = 0;
+            const int MAX_WIN = 5600; // up to 4 x 1400B segments in flight
+            int retries = 0;
+
+            while (acked_off < total) {
                 if (cancellable != null && ((!) cancellable).is_cancelled ())
                     throw new IOError.CANCELLED ("TCP send cancelled");
-                int chunk = buf.length - off;
-                if (chunk > 1400)
-                    chunk = 1400;
-                var seg = new uint8[chunk];
-                Memory.copy (Sys.byte_arr_addr (seg), Sys.byte_arr_addr (buf) + off, (size_t) chunk);
-                stack.send_tcp_segment (dst_ip, src_port, dst_port, snd_nxt, rcv_nxt, 0x18, new uint8[0], seg);
-                uint32 exp_ack = snd_nxt + (uint32) chunk;
-                snd_nxt = exp_ack;
 
-                // Wait for ACK (retransmitting once on timeout) and buffer any piggybacked data
-                bool acked = false;
-                for (int attempt = 0; attempt < 2 && !acked; attempt++) {
-                    if (attempt > 0)
-                        stack.send_tcp_segment (dst_ip, src_port, dst_port, exp_ack - (uint32) chunk, rcv_nxt, 0x18, new uint8[0], seg);
-                    for (int w = 0; w < 25; w++) {
-                        if (cancellable != null && ((!) cancellable).is_cancelled ())
-                            throw new IOError.CANCELLED ("TCP send cancelled");
-                        uint8[]? pkt = stack.poll_ipv4 (6, 10, cancellable);
-                        if (pkt == null)
-                            continue;
-                        var p = (!) pkt;
-                        if (!matches_tuple (p))
-                            continue;
-                        process_incoming (p);
-                        int ihl = (p[14] & 0x0F) * 4;
-                        uint32 ack = VirtioNetStack.read_be32 (p, 14 + ihl + 8);
-                        if ((p[14 + ihl + 13] & 0x10) != 0 && (int32) (ack - exp_ack) >= 0) {
-                            acked = true;
+                // Send up to MAX_WIN bytes ahead of acked_off
+                while (sent_off < total && (sent_off - acked_off) < MAX_WIN) {
+                    int chunk = total - sent_off;
+                    if (chunk > 1400) chunk = 1400;
+                    var seg = new uint8[chunk];
+                    Memory.copy (Sys.byte_arr_addr (seg), Sys.byte_arr_addr (buf) + sent_off, (size_t) chunk);
+                    uint32 seg_seq = base_seq + (uint32) sent_off;
+                    stack.send_tcp_segment (dst_ip, src_port, dst_port, seg_seq, rcv_nxt, 0x18, new uint8[0], seg);
+                    sent_off += chunk;
+                    if (base_seq + (uint32) sent_off > snd_nxt)
+                        snd_nxt = base_seq + (uint32) sent_off;
+                }
+
+                // Wait for ACK advancing acked_off
+                bool got_ack = false;
+                for (int w = 0; w < 25; w++) {
+                    if (cancellable != null && ((!) cancellable).is_cancelled ())
+                        throw new IOError.CANCELLED ("TCP send cancelled");
+                    uint8[]? pkt = stack.poll_ipv4 (6, 10, cancellable);
+                    if (pkt == null)
+                        continue;
+                    var p = (!) pkt;
+                    if (!matches_tuple (p))
+                        continue;
+                    process_incoming (p);
+                    int ihl = (p[14] & 0x0F) * 4;
+                    uint32 ack = VirtioNetStack.read_be32 (p, 14 + ihl + 8);
+                    if ((p[14 + ihl + 13] & 0x10) != 0) {
+                        int32 adv = (int32) (ack - (base_seq + (uint32) acked_off));
+                        if (adv > 0) {
+                            acked_off += (int) adv;
+                            if (acked_off > sent_off) acked_off = sent_off;
+                            retries = 0;
+                            got_ack = true;
                             break;
                         }
                     }
                 }
-                off += chunk;
+                if (!got_ack) {
+                    if (++retries > 3)
+                        throw new IOError.TIMED_OUT ("TCP send ACK timeout");
+                    // Retransmit first unacked segment
+                    int rchunk = sent_off - acked_off;
+                    if (rchunk > 1400) rchunk = 1400;
+                    if (rchunk > 0) {
+                        var rseg = new uint8[rchunk];
+                        Memory.copy (Sys.byte_arr_addr (rseg), Sys.byte_arr_addr (buf) + acked_off, (size_t) rchunk);
+                        stack.send_tcp_segment (dst_ip, src_port, dst_port, base_seq + (uint32) acked_off, rcv_nxt, 0x18, new uint8[0], rseg);
+                    }
+                }
             }
-            return buf.length;
+            return total;
         }
 
         public int receive (uint8[] buf, Cancellable? cancellable = null) throws IOError {
@@ -174,13 +256,19 @@ namespace Gio {
             if (rx_q_pos >= rx_q.len) {
                 if (peer_fin)
                     return 0;
-                for (int w = 0; w < 100 && rx_q_pos >= rx_q.len && !peer_fin; w++) {
+                for (int w = 0; w < 25 && rx_q_pos >= rx_q.len && !peer_fin; w++) {
                     if (cancellable != null && ((!) cancellable).is_cancelled ())
                         throw new IOError.CANCELLED ("TCP receive cancelled");
-                    uint8[]? pkt = stack.poll_ipv4 (6, 20, cancellable);
+                    uint8[]? pkt = stack.poll_ipv4 (6, 10, cancellable);
                     if (pkt != null)
                         process_incoming ((!) pkt);
                 }
+            }
+            // Non-blocking drain of any additional burst packets already queued in VirtIO-Net RX
+            for (int d = 0; d < 16 && !peer_fin; d++) {
+                uint8[]? extra = stack.poll_ipv4 (6, 0, cancellable);
+                if (extra == null) break;
+                process_incoming ((!) extra);
             }
             int avail = rx_q.len - rx_q_pos;
             if (avail <= 0)
@@ -407,7 +495,7 @@ namespace Gio {
             g.put_be16 (toff + 10, (int) (ack & 0xFFFF));
             g.put_u8 (toff + 12, ((hdr_len / 4) << 4) & 0xF0);
             g.put_u8 (toff + 13, flags);
-            g.put_be16 (toff + 14, 32768); // window
+            g.put_be16 (toff + 14, 16384); // window
             g.put_be16 (toff + 16, 0);
             g.put_be16 (toff + 18, 0);
             for (int i = 0; i < opts.length; i++)

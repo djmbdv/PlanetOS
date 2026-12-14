@@ -1734,4 +1734,108 @@ namespace Gtk {
             return true
         }
     }
+
+    public class SpinButton : Widget {
+        public double value = 0.0
+        public double lower = 0.0
+        public double upper = 100.0
+        public double step = 1.0
+        public int digits = 0
+
+        public signal void value_changed ();
+
+        public SpinButton (double min_val = 0.0, double max_val = 100.0, double step_inc = 1.0) {
+            lower = min_val
+            upper = max_val
+            step = step_inc
+            value = min_val
+            can_focus = true
+        }
+
+        [NoAlloc]
+        public double get_value () { return value }
+
+        [NoAlloc]
+        public int get_value_as_int () { return (int) value }
+
+        public void set_value (double v) {
+            double nv = v
+            if (nv < lower) nv = lower
+            if (nv > upper) nv = upper
+            if (nv != value) {
+                value = nv
+                damage_self ()
+                value_changed ()
+            }
+        }
+
+        public void set_range (double min_val, double max_val) {
+            lower = min_val
+            upper = max_val
+            set_value (value)
+        }
+
+        public override void measure (out int min_w, out int min_h) {
+            min_w = ui_px (120)
+            min_h = ui_px (30)
+        }
+
+        public override void draw (Context cr) {
+            if (!visible || width <= 0 || height <= 0) return
+            int bw = ui_px (26)
+            int btn_x = x + width - bw * 2
+            Theme.use (cr, Slot.BASE)
+            cr.rectangle ((double) x, (double) y, (double) width, (double) height)
+            cr.fill ()
+            Theme.use (cr, focused ? Slot.ACCENT : Slot.LINE)
+            cr.set_line_width (1.0)
+            cr.rectangle ((double) x + 0.5, (double) y + 0.5, (double) width - 1.0, (double) height - 1.0)
+            cr.stroke ()
+
+            // Value text
+            Theme.use (cr, Slot.TEXT)
+            string txt = (digits == 0) ? @"$((int) value)" : @"$value"
+            TextHelper.draw_text (cr, txt, x + ui_px (8), y + (height - ui_px (14)) / 2, 13.0)
+
+            // '-' and '+' stepper buttons
+            Theme.use (cr, Slot.PANEL)
+            cr.rectangle ((double) btn_x, (double) (y + 1), (double) (bw * 2 - 1), (double) (height - 2))
+            cr.fill ()
+            Theme.use (cr, Slot.LINE)
+            cr.rectangle ((double) btn_x, (double) y, 1.0, (double) height)
+            cr.fill ()
+            cr.rectangle ((double) (btn_x + bw), (double) y, 1.0, (double) height)
+            cr.fill ()
+            Theme.use (cr, Slot.TEXT)
+            TextHelper.draw_text (cr, "-", btn_x + ui_px (9), y + (height - ui_px (14)) / 2, 14.0)
+            TextHelper.draw_text (cr, "+", btn_x + bw + ui_px (7), y + (height - ui_px (14)) / 2, 14.0)
+        }
+
+        public override bool on_pointer_press (int mx, int my, int button) {
+            if (!visible || !sensitive || !contains (mx, my) || button != 1) return false
+            grab_focus ()
+            int bw = ui_px (26)
+            int btn_x = x + width - bw * 2
+            if (mx >= btn_x + bw)
+                set_value (value + step)
+            else if (mx >= btn_x)
+                set_value (value - step)
+            damage_self ()
+            return true
+        }
+
+        public override bool on_scroll (int mx, int my, int dx, int dy) {
+            if (!visible || !sensitive || !contains (mx, my)) return false
+            if (dy < 0) set_value (value + step)
+            else if (dy > 0) set_value (value - step)
+            return true
+        }
+
+        public override bool on_key_press (int key) {
+            if (!visible || !sensitive || !focused) return false
+            if (key == 0x81) { set_value (value + step); return true }
+            if (key == 0x82) { set_value (value - step); return true }
+            return false
+        }
+    }
 }

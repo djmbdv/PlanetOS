@@ -121,47 +121,130 @@ namespace PWeb {
                     double min_dim = (box.width < box.height) ? box.width : box.height;
                     double rad = (st.border_radius_pct >= 0.0) ? (min_dim * (st.border_radius_pct / 100.0)) : st.border_radius;
                     if (rad > min_dim * 0.5) rad = min_dim * 0.5;
-                    if (st.has_bg && box.width > 0.0 && box.height > 0.0) {
+                    if (st.has_shadow && box.width > 0.0 && box.height > 0.0) {
+                        double sx = px + st.shadow_x;
+                        double sy = py + st.shadow_y;
+                        if (st.shadow_blur > 0.0) {
+                            int layers = 3;
+                            for (int li = layers; li >= 1; li--) {
+                                double exp = (st.shadow_blur * (double) li) / (double) (layers + 1);
+                                double a_scale = 0.35 / (double) li;
+                                cr.set_source_rgba (st.shadow_color.red, st.shadow_color.green,
+                                                    st.shadow_color.blue, st.shadow_color.alpha * op * a_scale);
+                                if (rad > 0.0) cr.rounded_rectangle (sx - exp * 0.5, sy - exp * 0.5, box.width + exp, box.height + exp, rad + exp * 0.5);
+                                else cr.rectangle (sx - exp * 0.5, sy - exp * 0.5, box.width + exp, box.height + exp);
+                                cr.fill ();
+                            }
+                        } else {
+                            cr.set_source_rgba (st.shadow_color.red, st.shadow_color.green,
+                                                st.shadow_color.blue, st.shadow_color.alpha * op);
+                            if (rad > 0.0) cr.rounded_rectangle (sx, sy, box.width, box.height, rad);
+                            else cr.rectangle (sx, sy, box.width, box.height);
+                            cr.fill ();
+                        }
+                    }
+                    if (st.has_gradient && box.width > 0.0 && box.height > 0.0) {
+                        int steps = 16;
+                        for (int gi = 0; gi < steps; gi++) {
+                            double t = (double) gi / (double) (steps - 1);
+                            double r = st.grad_c1.red + (st.grad_c2.red - st.grad_c1.red) * t;
+                            double g = st.grad_c1.green + (st.grad_c2.green - st.grad_c1.green) * t;
+                            double b = st.grad_c1.blue + (st.grad_c2.blue - st.grad_c1.blue) * t;
+                            double a = (st.grad_c1.alpha + (st.grad_c2.alpha - st.grad_c1.alpha) * t) * op;
+                            cr.set_source_rgba (r, g, b, a);
+                            if (st.grad_horizontal) {
+                                double sw = box.width / (double) steps;
+                                cr.rectangle (px + (double) gi * sw, py, sw + 1.0, box.height);
+                            } else {
+                                double sh = box.height / (double) steps;
+                                cr.rectangle (px, py + (double) gi * sh, box.width, sh + 1.0);
+                            }
+                            cr.fill ();
+                        }
+                    } else if (st.has_bg && box.width > 0.0 && box.height > 0.0) {
                         cr.set_source_rgba (st.background_color.red, st.background_color.green,
                                             st.background_color.blue, st.background_color.alpha * op);
                         if (rad > 0.0) cr.rounded_rectangle (px, py, box.width, box.height, rad);
                         else cr.rectangle (px, py, box.width, box.height);
                         cr.fill ();
                     }
-                    bool same_b = (st.border_top_width == st.border_right_width
-                                   && st.border_top_width == st.border_bottom_width
-                                   && st.border_top_width == st.border_left_width);
-                    if (same_b && st.border_top_width > 0.0 && box.width > 0.0 && box.height > 0.0) {
-                        cr.set_source_rgba (st.border_top_color.red, st.border_top_color.green,
-                                            st.border_top_color.blue, st.border_top_color.alpha * op);
-                        cr.set_line_width (st.border_top_width);
-                        if (rad > 0.0) cr.rounded_rectangle (px, py, box.width, box.height, rad);
-                        else cr.rectangle (px, py, box.width, box.height);
+                    if (st.bg_image_url.length > 0 && box.node != null && ((!) box.node).img_surface != null
+                        && ((!) ((!) box.node).img_surface).is_valid ()
+                        && box.width > 0.0 && box.height > 0.0) {
+                        var bgs = (!) ((!) box.node).img_surface;
+                        cr.blit_surface (bgs, (int) px, (int) py, (int) box.width, (int) box.height);
+                    }
+                    if (box.node != null && ((!) box.node).is_focused && box.width > 0.0 && box.height > 0.0) {
+                        cr.set_source_rgba (0.145, 0.388, 0.922, 0.9);
+                        cr.set_line_width (2.0);
+                        cr.rectangle (px, py, box.width, box.height);
                         cr.stroke ();
-                    } else if (box.width > 0.0 && box.height > 0.0) {
-                        if (st.border_top_width > 0.0) {
+                    }
+                    if (box.node != null && ((!) box.node).tag_name == "input"
+                        && DomNode.ascii_lower (((!) box.node).get_attr_exact ("type") ?? "") == "checkbox"
+                        && ((!) box.node).get_attribute ("checked") != null
+                        && box.width > 4.0 && box.height > 4.0) {
+                        cr.set_source_rgba (0.035, 0.412, 0.855, op);
+                        cr.rectangle (px + 3.0, py + 3.0, box.width - 6.0, box.height - 6.0);
+                        cr.fill ();
+                    }
+                    if (st.border_style != "none" && box.width > 0.0 && box.height > 0.0) {
+                        bool same_b = (st.border_top_width == st.border_right_width
+                                       && st.border_top_width == st.border_bottom_width
+                                       && st.border_top_width == st.border_left_width);
+                        if ((st.border_style == "dashed" || st.border_style == "dotted") && same_b && st.border_top_width > 0.0) {
+                            double bw = st.border_top_width;
+                            double seg = (st.border_style == "dotted") ? bw : (bw * 3.0);
+                            if (seg < 2.0) seg = 2.0;
+                            double step = seg * 2.0;
                             cr.set_source_rgba (st.border_top_color.red, st.border_top_color.green,
                                                 st.border_top_color.blue, st.border_top_color.alpha * op);
-                            cr.rectangle (px, py, box.width, st.border_top_width);
-                            cr.fill ();
-                        }
-                        if (st.border_bottom_width > 0.0) {
-                            cr.set_source_rgba (st.border_bottom_color.red, st.border_bottom_color.green,
-                                                st.border_bottom_color.blue, st.border_bottom_color.alpha * op);
-                            cr.rectangle (px, py + box.height - st.border_bottom_width, box.width, st.border_bottom_width);
-                            cr.fill ();
-                        }
-                        if (st.border_left_width > 0.0) {
-                            cr.set_source_rgba (st.border_left_color.red, st.border_left_color.green,
-                                                st.border_left_color.blue, st.border_left_color.alpha * op);
-                            cr.rectangle (px, py, st.border_left_width, box.height);
-                            cr.fill ();
-                        }
-                        if (st.border_right_width > 0.0) {
-                            cr.set_source_rgba (st.border_right_color.red, st.border_right_color.green,
-                                                st.border_right_color.blue, st.border_right_color.alpha * op);
-                            cr.rectangle (px + box.width - st.border_right_width, py, st.border_right_width, box.height);
-                            cr.fill ();
+                            for (double dx = 0.0; dx < box.width; dx += step) {
+                                double dw = (dx + seg <= box.width) ? seg : (box.width - dx);
+                                cr.rectangle (px + dx, py, dw, bw);
+                                cr.fill ();
+                                cr.rectangle (px + dx, py + box.height - bw, dw, bw);
+                                cr.fill ();
+                            }
+                            for (double dy = 0.0; dy < box.height; dy += step) {
+                                double dh = (dy + seg <= box.height) ? seg : (box.height - dy);
+                                cr.rectangle (px, py + dy, bw, dh);
+                                cr.fill ();
+                                cr.rectangle (px + box.width - bw, py + dy, bw, dh);
+                                cr.fill ();
+                            }
+                        } else if (same_b && st.border_top_width > 0.0) {
+                            cr.set_source_rgba (st.border_top_color.red, st.border_top_color.green,
+                                                st.border_top_color.blue, st.border_top_color.alpha * op);
+                            cr.set_line_width (st.border_top_width);
+                            if (rad > 0.0) cr.rounded_rectangle (px, py, box.width, box.height, rad);
+                            else cr.rectangle (px, py, box.width, box.height);
+                            cr.stroke ();
+                        } else {
+                            if (st.border_top_width > 0.0) {
+                                cr.set_source_rgba (st.border_top_color.red, st.border_top_color.green,
+                                                    st.border_top_color.blue, st.border_top_color.alpha * op);
+                                cr.rectangle (px, py, box.width, st.border_top_width);
+                                cr.fill ();
+                            }
+                            if (st.border_bottom_width > 0.0) {
+                                cr.set_source_rgba (st.border_bottom_color.red, st.border_bottom_color.green,
+                                                    st.border_bottom_color.blue, st.border_bottom_color.alpha * op);
+                                cr.rectangle (px, py + box.height - st.border_bottom_width, box.width, st.border_bottom_width);
+                                cr.fill ();
+                            }
+                            if (st.border_left_width > 0.0) {
+                                cr.set_source_rgba (st.border_left_color.red, st.border_left_color.green,
+                                                    st.border_left_color.blue, st.border_left_color.alpha * op);
+                                cr.rectangle (px, py, st.border_left_width, box.height);
+                                cr.fill ();
+                            }
+                            if (st.border_right_width > 0.0) {
+                                cr.set_source_rgba (st.border_right_color.red, st.border_right_color.green,
+                                                    st.border_right_color.blue, st.border_right_color.alpha * op);
+                                cr.rectangle (px + box.width - st.border_right_width, py, st.border_right_width, box.height);
+                                cr.fill ();
+                            }
                         }
                     }
                 } else if (box.text.length > 0) {
@@ -181,6 +264,38 @@ namespace PWeb {
                     if (st.text_transform == "uppercase") draw_txt = Str.ascii_up (draw_txt);
                     else if (st.text_transform == "lowercase") draw_txt = Str.ascii_down (draw_txt);
                     else if (st.text_transform == "capitalize") draw_txt = capitalize_words (draw_txt);
+                    if (st.text_overflow == "ellipsis" && st.overflow == "hidden" && box.node != null
+                        && ((!) box.node).parent != null && ((!) ((!) box.node).parent).layout_box != null) {
+                        double max_w = ((!) ((!) ((!) box.node).parent).layout_box).width;
+                        if (max_w > 12.0 && box.width > max_w) {
+                            lay.set_text (draw_txt);
+                            int pw = 0; int ph = 0;
+                            lay.get_pixel_size (out pw, out ph);
+                            if (pw > (int) max_w && draw_txt.length > 0) {
+                                int lo = 0;
+                                int hi = draw_txt.length;
+                                while (lo < hi) {
+                                    int mid = (lo + hi + 1) / 2;
+                                    while (mid > 0 && mid < draw_txt.length && ((uint8) draw_txt[mid] & 0xC0) == 0x80) {
+                                        mid--;
+                                    }
+                                    if (mid <= lo) {
+                                        mid = lo + 1;
+                                        while (mid < draw_txt.length && ((uint8) draw_txt[mid] & 0xC0) == 0x80) mid++;
+                                        if (mid > hi) break;
+                                    }
+                                    lay.set_text (draw_txt.substring (0, mid) + "...");
+                                    lay.get_pixel_size (out pw, out ph);
+                                    if (pw <= (int) max_w) lo = mid;
+                                    else hi = mid - 1;
+                                }
+                                while (lo > 0 && lo < draw_txt.length && ((uint8) draw_txt[lo] & 0xC0) == 0x80) {
+                                    lo--;
+                                }
+                                draw_txt = draw_txt.substring (0, lo) + "...";
+                            }
+                        }
+                    }
                     lay.set_text (draw_txt);
                     Pango.show_layout_at (cr, lay, (int) px, (int) py);
                     if (st.text_underline && box.width > 0.0) {

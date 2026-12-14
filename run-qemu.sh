@@ -265,6 +265,7 @@ run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe --import-
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gee --import-lib=gio --import-lib=spirv --import-lib=venus --import-lib=cairo --import-lib=gdk --import-lib=gsk --import-lib=pango --import-lib=gtk "$ROOT/user/pcm4.plan" -o "$OUT/pcm4.elf"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gst "$ROOT/user/mp3play.plan" -o "$OUT/mp3play.elf"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe --import-lib=gee --import-lib=gio --import-lib=spirv --import-lib=venus --import-lib=cairo --import-lib=gdk --import-lib=gsk --import-lib=pango --import-lib=gtk "$ROOT/user/saturn.plan" -o "$OUT/saturn.elf"
+run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe --import-lib=gee --import-lib=gio --import-lib=spirv --import-lib=venus --import-lib=cairo --import-lib=gdk --import-lib=gsk --import-lib=pango --import-lib=gtk "$ROOT/user/gtk_demo.vala" -o "$OUT/gtk_demo.elf"
 wait_wave
 
 # Wave 7: pweb (depends on soup + pjs)
@@ -331,6 +332,7 @@ python3 "$ROOT/tools/mkdisk.py" "$OUT/disk.img" \
     --add "quad_tex.spv=$OUT/quad_tex.spv" \
     --add "top.elf=$OUT/top.elf" \
     --add "colors.elf=$OUT/colors.elf" \
+    --add "gtk_demo.elf=$OUT/gtk_demo.elf" \
     --add "mp3play.elf=$OUT/mp3play.elf" \
     ${MK_ADD+"${MK_ADD[@]}"}
 else

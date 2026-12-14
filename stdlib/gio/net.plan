@@ -932,6 +932,7 @@ namespace Gio {
         public SocketProtocol protocol { get; set; default = SocketProtocol.DEFAULT; }
         public bool tls { get; set; default = false; }
         public TlsCertificateFlags tls_validation_flags { get; set; default = TlsCertificateFlags.VALIDATE_ALL; }
+        public string[]? tls_alpn_protocols { get; set; default = null; }
 
         public SocketConnection connect (SocketAddress address, Cancellable? cancellable = null) throws IOError {
             var sock = new Socket (address.get_family (), socket_type, protocol);
@@ -946,7 +947,7 @@ namespace Gio {
 
         public SocketConnection connect_to_host (string host_and_port, uint16 default_port, Cancellable? cancellable = null) throws IOError {
             var na = NetworkAddress.parse (host_and_port, default_port);
-            var addrs = Resolver.get_default ().lookup_by_name (na.get_hostname (), cancellable);
+            var addrs = Resolver.get_default ().lookup_by_name_with_flags (na.get_hostname (), ResolverNameLookupFlags.IPV4_ONLY, cancellable);
             if (addrs.length == 0)
                 throw new IOError.HOST_NOT_FOUND (@"Cannot resolve $(na.get_hostname ())");
             var isa = new InetSocketAddress (addrs[0], na.get_port ());
@@ -955,7 +956,7 @@ namespace Gio {
 
         public TlsClientConnection connect_to_host_tls (string host_and_port, uint16 default_port, Cancellable? cancellable = null) throws IOError {
             var na = NetworkAddress.parse (host_and_port, default_port);
-            var addrs = Resolver.get_default ().lookup_by_name (na.get_hostname (), cancellable);
+            var addrs = Resolver.get_default ().lookup_by_name_with_flags (na.get_hostname (), ResolverNameLookupFlags.IPV4_ONLY, cancellable);
             if (addrs.length == 0)
                 throw new IOError.HOST_NOT_FOUND (@"Cannot resolve $(na.get_hostname ())");
             var isa = new InetSocketAddress (addrs[0], na.get_port ());
@@ -963,6 +964,8 @@ namespace Gio {
             try {
                 var tconn = TlsClientConnection.create (conn, na);
                 tconn.set_validation_flags (tls_validation_flags);
+                if (tls_alpn_protocols != null)
+                    tconn.advertised_protocols = tls_alpn_protocols;
                 tconn.handshake (cancellable);
                 return tconn;
             } catch (Error e) {

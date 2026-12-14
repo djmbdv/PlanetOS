@@ -152,8 +152,17 @@ namespace Gtk {
         private bool child_expands (int i) {
             if (expands[i])
                 return true
-            var c = children[i]
-            return (orientation == Orientation.VERTICAL) ? c.vexpand : c.hexpand
+            return children[i].compute_expand (orientation)
+        }
+
+        public override bool compute_expand (Orientation orient) {
+            if (base.compute_expand (orient))
+                return true
+            for (int i = 0; i < children.length; i++) {
+                if ((orient == orientation && expands[i]) || children[i].compute_expand (orient))
+                    return true
+            }
+            return false
         }
 
         public override SizeRequestMode get_request_mode () {
@@ -470,6 +479,12 @@ namespace Gtk {
         [NoAlloc]
         public Widget? get_child () {
             return child
+        }
+
+        public override bool compute_expand (Orientation orient) {
+            if (base.compute_expand (orient))
+                return true
+            return (child != null) && child.compute_expand (orient)
         }
 
         public void set_label (string? title) {
