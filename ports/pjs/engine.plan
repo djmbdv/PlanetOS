@@ -89,6 +89,8 @@ namespace PJS {
             // Free the handles the previous page boxed, then start a new page band.
             JSValuePool.release_object_owner (page_id);
             JSValuePool.release_string_owner (page_id);
+            JSValuePool.release_rope_owner (page_id);
+            JSValuePool.release_bigint_owner (page_id);
             page_id = JSValuePool.next_owner_id++;
             ctx.reset_globals ();
             ctx.reset_page ();
@@ -214,8 +216,12 @@ namespace PJS {
             if (arena) {
                 JSValuePool.release_object_owner (realm_id);
                 JSValuePool.release_string_owner (realm_id);
+                JSValuePool.release_rope_owner (realm_id);
+                JSValuePool.release_bigint_owner (realm_id);
                 JSValuePool.release_object_owner (page_id);
                 JSValuePool.release_string_owner (page_id);
+                JSValuePool.release_rope_owner (page_id);
+                JSValuePool.release_bigint_owner (page_id);
             }
         }
     }

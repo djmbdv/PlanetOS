@@ -601,11 +601,17 @@ namespace Wm {
             return hw_cursor;
         }
 
+        ~Compositor () {
+            shutdown ();
+        }
+
         public void shutdown () {
             for (int i = 0; i < wins.length; i++) {
                 var w = wins[i];
                 if (w.kind == Kind.TERMINAL && w.term != null)
                     w.term.cancel_proc ();
+                if (w.kind == Kind.FILES && w.pcm4_state != null)
+                    w.pcm4_state.cancel_cli ();
                 if (w.kind == Kind.EXT && w.ext_tid > 0) {
                     Sys.kill (w.ext_tid);
                     w.ext_tid = -1;
@@ -613,13 +619,26 @@ namespace Wm {
                 release_shared (w);
             }
             release_all_retired ();
+            if (sel_grant > 0) {
+                Sys.close (sel_grant);
+                sel_grant = 0;
+            }
+            if (sel_addr > 0) {
+                Gdk.Clipboard.reset ();
+                for (int p = 0; p < SharedSelection.PAGES; p++)
+                    Sys.free_page (sel_addr + p * 4096);
+                sel_addr = 0;
+            }
+            shutdown_gpu ();
             if (display_dir.length > 0) {
                 Sys.unlink ("/tmp/.planet_display");
                 display_dir = "";
             }
             frame_cr = null;
-            if (attached)
+            if (attached) {
                 screen.close ();
+                attached = false;
+            }
         }
 
         public bool frame () {
@@ -1173,6 +1192,8 @@ namespace Wm {
         private void begin_close_win (Win w) {
             if (w.kind == Kind.TERMINAL && w.term != null)
                 w.term.cancel_proc ();
+            if (w.kind == Kind.FILES && w.pcm4_state != null)
+                w.pcm4_state.cancel_cli ();
             if (w.kind == Kind.EXT && !w.closing) {
                 // Ask the client first so it can run its own close path (flush
                 // files, fire close_request). The reaper kills it if it is still

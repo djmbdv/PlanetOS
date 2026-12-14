@@ -87,13 +87,22 @@ namespace Soup {
     }
 
     public class CookieJar : Object {
+        private const int MAX_COOKIES = 256;
         private GenericArray<Cookie> cookies;
 
         public CookieJar () {
             cookies = new GenericArray<Cookie> ();
         }
 
+        private void prune_expired () {
+            for (int i = cookies.length - 1; i >= 0; i--) {
+                if (cookies[i].is_expired ())
+                    cookies.remove_index (i);
+            }
+        }
+
         public void add_cookie (Cookie c) {
+            prune_expired ();
             for (int i = 0; i < cookies.length; i++) {
                 var ex = cookies[i];
                 if (ex.name == c.name && ex.domain == c.domain && ex.path == c.path) {
@@ -101,6 +110,8 @@ namespace Soup {
                     return;
                 }
             }
+            if (cookies.length >= MAX_COOKIES)
+                cookies.remove_index (0);
             cookies.add (c);
         }
 
@@ -196,6 +207,7 @@ namespace Soup {
         }
 
         public string get_cookies_header (string host, string req_path, bool is_https) {
+            prune_expired ();
             var sb = new StringBuilder ();
             for (int i = 0; i < cookies.length; i++) {
                 var c = cookies[i];

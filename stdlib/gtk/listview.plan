@@ -488,16 +488,24 @@ namespace Gtk {
         [NoAlloc]
         public bool get_single_click_activate () { return single_click_activate }
 
+        private int model_hid = -1
+
         public void set_model (Gio.ListStore<string>? model) {
+            if (bound_model != null && model_hid >= 0) {
+                bound_model.items_changed.disconnect (model_hid)
+                model_hid = -1
+            }
             bound_model = model
             sync_from_model ()
             if (model != null) {
                 weak ListView? self_weak = this
-                model.items_changed.connect ((sender, pos, rem, add) => {
-                    if (self_weak == null || self_weak.bound_model != model)
+                model_hid = model.items_changed.connect ((sender, pos, rem, add) => {
+                    if (self_weak == null) return
+                    var bm = self_weak.bound_model
+                    if (bm == null)
                         return
                     if (rem == 0 && add == 1 && pos == self_weak.labels.length) {
-                        self_weak.labels.add (model.get_item (pos))
+                        self_weak.labels.add (bm.get_item (pos))
                         self_weak.queue_resize ()
                     } else {
                         self_weak.sync_from_model ()

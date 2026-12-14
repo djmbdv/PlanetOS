@@ -1508,16 +1508,24 @@ namespace Gtk {
             return na
         }
 
+        private int adj_hid = -1
+
         public void set_adjustment (Adjustment a) {
+            if (adj != null && adj_hid >= 0) {
+                adj.value_changed.disconnect (adj_hid)
+                adj_hid = -1
+            }
             adj = a
             min_val = a.lower
             max_val = a.upper
             step = a.step_increment
             set_value (a.value)
             weak Scale? self_weak = this
-            a.value_changed.connect ((sender) => {
-                if (self_weak != null && self_weak.adj == a)
-                    self_weak.set_value (a.value)
+            adj_hid = a.value_changed.connect ((sender) => {
+                if (self_weak == null) return
+                var cur = self_weak.adj
+                if (cur != null && cur == sender)
+                    self_weak.set_value (cur.value)
             })
         }
 

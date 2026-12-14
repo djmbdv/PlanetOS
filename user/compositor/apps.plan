@@ -462,8 +462,14 @@ namespace Wm {
             Sys.set_stdio (-1, -1);
             if (child_tid < 0) {
                 Sys.close (out_fd);
-                Sys.unlink (out_file);
-                out_file = "";
+                if (child_pipe_rfd >= 0) {
+                    Sys.close (child_pipe_rfd);
+                    child_pipe_rfd = -1;
+                }
+                if (out_file.length > 0) {
+                    Sys.unlink (out_file);
+                    out_file = "";
+                }
                 push_line (@"vte: failed to spawn shell for '$cmd'");
             } else {
                 child_out_fd = out_fd;
@@ -740,6 +746,26 @@ namespace Wm {
         public weak Label? status = null;
         public weak Label? preview = null;
         public weak Notebook? nb = null;
+
+        ~Pcm4CompState () {
+            cancel_cli ();
+        }
+
+        public void cancel_cli () {
+            if (cli_tid > 0) {
+                Sys.kill (cli_tid);
+                cli_tid = -1;
+            }
+            if (cli_out_fd >= 0) {
+                Sys.close (cli_out_fd);
+                cli_out_fd = -1;
+            }
+            if (cli_out_file.length > 0) {
+                Sys.unlink (cli_out_file);
+                cli_out_file = "";
+            }
+            cli_label = "";
+        }
 
         public string child_path (string nm) {
             if (cwd == "/" || cwd.length == 0)

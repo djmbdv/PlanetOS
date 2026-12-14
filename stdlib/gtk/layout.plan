@@ -494,12 +494,20 @@ namespace Gtk {
         public StackSwitcher () : base (Orientation.HORIZONTAL, 4) {
         }
 
+        private int stack_hid = -1;
+
         public void set_stack (Stack? s) {
+            if (stack != null && stack_hid >= 0) {
+                stack.changed.disconnect (stack_hid);
+                stack_hid = -1;
+            }
             stack = s;
             if (s != null) {
                 weak StackSwitcher? self_weak = this;
-                s.changed.connect ((sender) => {
-                    if (self_weak != null && self_weak.stack == s)
+                stack_hid = s.changed.connect ((sender) => {
+                    if (self_weak == null) return;
+                    var cur = self_weak.stack;
+                    if (cur != null && cur == sender)
                         self_weak.rebuild ();
                 });
             }

@@ -137,6 +137,7 @@ namespace PJS {
                 shape_transitions = new HashTable<int, HashTable<int, int>?> (int_hash, int_equal);
             }
             var tbl = (!) shape_transitions;
+            if (tbl.size () > 4096) tbl.remove_all ();
             var sub = tbl.lookup (cur_shape);
             if (sub == null) {
                 sub = new HashTable<int, int> (int_hash, int_equal);

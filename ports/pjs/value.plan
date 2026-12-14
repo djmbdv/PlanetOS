@@ -91,9 +91,17 @@ namespace PJS {
 
         public static JSRope[]? ropes;
         public static int n_ropes;
+        public static int[]? rope_owner;
+        public static int[]? rope_free;
+        public static int n_rope_free = 0;
+        private static JSRope? rope_tomb;
 
         public static BigInt[]? bigints;
         public static int n_bigints;
+        public static int[]? bigint_owner;
+        public static int[]? bigint_free;
+        public static int n_bigint_free = 0;
+        private static BigInt? bigint_tomb;
 
         public static string[]? sym_descs;
         public static int n_syms;
@@ -249,38 +257,124 @@ namespace PJS {
             free[n_str_free++] = id;
         }
 
+        private static JSRope get_rope_tomb () {
+            if (rope_tomb == null) rope_tomb = new JSRope ();
+            return (!) rope_tomb;
+        }
+
         public static int alloc_rope (JSRope r) {
             if (ropes == null) {
-                ropes = new JSRope?[128];
+                ropes = new JSRope[128];
+                rope_owner = new int[128];
+                rope_free = new int[128];
                 n_ropes = 0;
+                n_rope_free = 0;
             }
-            var arr = (!) ropes;
-            if (n_ropes >= arr.length) {
-                var na = new JSRope[arr.length * 2];
-                for (int i = 0; i < n_ropes; i++) na[i] = arr[i];
-                ropes = na;
-                arr = na;
+            int id;
+            if (n_rope_free > 0) {
+                id = ((!) rope_free)[--n_rope_free];
+            } else {
+                var arr = (!) ropes;
+                if (n_ropes >= arr.length) {
+                    int nc = arr.length * 2;
+                    var na = new JSRope[nc];
+                    for (int i = 0; i < n_ropes; i++) na[i] = arr[i];
+                    ropes = na;
+                    var no = new int[nc];
+                    var ow = (!) rope_owner;
+                    for (int i = 0; i < n_ropes; i++) no[i] = ow[i];
+                    rope_owner = no;
+                    var nf = new int[nc];
+                    var fo = (!) rope_free;
+                    for (int i = 0; i < n_rope_free; i++) nf[i] = fo[i];
+                    rope_free = nf;
+                }
+                id = n_ropes++;
             }
-            int id = n_ropes++;
-            arr[id] = r;
+            ((!) ropes)[id] = r;
+            ((!) rope_owner)[id] = current_owner;
             return id;
+        }
+
+        public static void release_rope_owner (int owner) {
+            if (ropes == null) return;
+            var arr = (!) ropes;
+            var own = (!) rope_owner;
+            var t = get_rope_tomb ();
+            for (int i = 0; i < n_ropes; i++) {
+                if (arr[i] != t && arr[i] != null && own[i] == owner) {
+                    arr[i] = t;
+                    own[i] = 0;
+                    var free = (!) rope_free;
+                    if (n_rope_free >= free.length) {
+                        var nf = new int[free.length * 2];
+                        for (int k = 0; k < n_rope_free; k++) nf[k] = free[k];
+                        rope_free = nf;
+                        free = nf;
+                    }
+                    free[n_rope_free++] = i;
+                }
+            }
+        }
+
+        private static BigInt get_bigint_tomb () {
+            if (bigint_tomb == null) bigint_tomb = BigInt.zero ();
+            return (!) bigint_tomb;
         }
 
         public static int alloc_bigint (BigInt b) {
             if (bigints == null) {
-                bigints = new BigInt?[64];
+                bigints = new BigInt[64];
+                bigint_owner = new int[64];
+                bigint_free = new int[64];
                 n_bigints = 0;
+                n_bigint_free = 0;
             }
-            var arr = (!) bigints;
-            if (n_bigints >= arr.length) {
-                var na = new BigInt[arr.length * 2];
-                for (int i = 0; i < n_bigints; i++) na[i] = arr[i];
-                bigints = na;
-                arr = na;
+            int id;
+            if (n_bigint_free > 0) {
+                id = ((!) bigint_free)[--n_bigint_free];
+            } else {
+                var arr = (!) bigints;
+                if (n_bigints >= arr.length) {
+                    int nc = arr.length * 2;
+                    var na = new BigInt[nc];
+                    for (int i = 0; i < n_bigints; i++) na[i] = arr[i];
+                    bigints = na;
+                    var no = new int[nc];
+                    var ow = (!) bigint_owner;
+                    for (int i = 0; i < n_bigints; i++) no[i] = ow[i];
+                    bigint_owner = no;
+                    var nf = new int[nc];
+                    var fo = (!) bigint_free;
+                    for (int i = 0; i < n_bigint_free; i++) nf[i] = fo[i];
+                    bigint_free = nf;
+                }
+                id = n_bigints++;
             }
-            int id = n_bigints++;
-            arr[id] = b;
+            ((!) bigints)[id] = b;
+            ((!) bigint_owner)[id] = current_owner;
             return id;
+        }
+
+        public static void release_bigint_owner (int owner) {
+            if (bigints == null) return;
+            var arr = (!) bigints;
+            var own = (!) bigint_owner;
+            var t = get_bigint_tomb ();
+            for (int i = 0; i < n_bigints; i++) {
+                if (arr[i] != t && arr[i] != null && own[i] == owner) {
+                    arr[i] = t;
+                    own[i] = 0;
+                    var free = (!) bigint_free;
+                    if (n_bigint_free >= free.length) {
+                        var nf = new int[free.length * 2];
+                        for (int k = 0; k < n_bigint_free; k++) nf[k] = free[k];
+                        bigint_free = nf;
+                        free = nf;
+                    }
+                    free[n_bigint_free++] = i;
+                }
+            }
         }
 
         public static void set_sym_desc (int sym_id, string desc) {
@@ -318,8 +412,14 @@ namespace PJS {
             n_str_free = 0;
             ropes = null;
             n_ropes = 0;
+            rope_owner = null;
+            rope_free = null;
+            n_rope_free = 0;
             bigints = null;
             n_bigints = 0;
+            bigint_owner = null;
+            bigint_free = null;
+            n_bigint_free = 0;
             sym_descs = null;
             n_syms = 0;
         }

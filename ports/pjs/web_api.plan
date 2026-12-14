@@ -453,9 +453,12 @@ namespace PJS {
             sig.set_own_property (ctx.atoms.intern ("aborted"), JSValue.from_bool (false));
             sig.set_own_property (ctx.atoms.intern ("reason"), JSValue.undefined ());
             sig.set_own_property (ctx.atoms.intern ("onabort"), JSValue.null_val ());
+            weak JSObject? sig_weak = sig;
             Builtins.def_fn (ctx, sig, "throwIfAborted", (c, tv, a) => {
-                if (sig.get_property (c.atoms, c.atoms.intern ("aborted")).to_boolean ()) {
-                    c.current_exception = sig.get_property (c.atoms, c.atoms.intern ("reason"));
+                if (sig_weak == null) return JSValue.undefined ();
+                var sw = (!) sig_weak;
+                if (sw.get_property (c.atoms, c.atoms.intern ("aborted")).to_boolean ()) {
+                    c.current_exception = sw.get_property (c.atoms, c.atoms.intern ("reason"));
                     c.has_exception = true;
                     return JSValue.exception ();
                 }
@@ -2236,9 +2239,16 @@ namespace PJS {
                 WebApi.init_event_target (c, bco);
                 bco.set_own_property (c.atoms.intern ("name"), JSValue.from_string (cname));
                 var entry = new BroadcastChanEntry (cname, bco);
+                if (bc_registry.length >= 256) bc_registry.remove_index (0);
                 bc_registry.add (entry);
                 Builtins.def_fn (c, bco, "close", (c2, tv2, a2) => {
                     entry.closed = true;
+                    for (int ri = bc_registry.length - 1; ri >= 0; ri--) {
+                        if (bc_registry[ri] == entry) {
+                            bc_registry.remove_index (ri);
+                            break;
+                        }
+                    }
                     return JSValue.undefined ();
                 });
                 Builtins.def_fn (c, bco, "postMessage", (c2, tv2, a2) => {

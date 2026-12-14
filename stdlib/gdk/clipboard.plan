@@ -90,15 +90,32 @@ namespace Gdk {
             return shared
         }
 
+        ~Clipboard () {
+            close ()
+        }
+
+        public void close () {
+            if (addr > 0) {
+                Sys.unmap_shared (addr, SharedSelection.PAGES * 4096)
+                addr = 0
+            }
+        }
+
         // Drops the cached mapping, so a test can re-probe after the
         // compositor published a new block.
         public static void reset () {
-            shared = null
+            if (shared != null) {
+                shared.close ()
+                shared = null
+            }
             shared_probed = false
         }
 
         public static void publish (int block) {
-            shared = null
+            if (shared != null) {
+                shared.close ()
+                shared = null
+            }
             shared_probed = false
             if (block > 0)
                 Sys.setenv ("PLANET_SEL_SHM", @"$block")

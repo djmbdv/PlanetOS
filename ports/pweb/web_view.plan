@@ -334,7 +334,8 @@ namespace PWeb {
             Builtins.def_fn (ctx, obj, "setItem", (c, tv, a) => {
                 string k = Builtins.arg_at (a, 0).to_js_string ();
                 string v = Builtins.arg_at (a, 1).to_js_string ();
-                store.insert (k, v);
+                if (store.size () < 256 || store.lookup (k) != null)
+                    store.insert (k, v);
                 return JSValue.undefined ();
             });
             Builtins.def_fn (ctx, obj, "removeItem", (c, tv, a) => {
@@ -1061,6 +1062,7 @@ namespace PWeb {
 
         private void ensure_element_protos () {
             if (elem_proto != null) return;
+            weak WebView? wv_weak = this;
             js.begin_persist ();
             defer js.end_persist ();
             var ctx = js.ctx;
@@ -1098,7 +1100,7 @@ namespace PWeb {
                 if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
                 dn.set_inner_html (Builtins.arg_at (a, 0).to_js_string ());
-                this.prune_event_listeners ();
+                if (wv_weak != null) ((!) wv_weak).prune_event_listeners ();
                 return JSValue.undefined ();
             }, ctx.function_proto);
             obj.define_accessor (ctx.atoms.intern ("innerHTML"), ih_get, ih_set);
@@ -1154,63 +1156,65 @@ namespace PWeb {
 
             var ch_get = JSObject.new_native_func ("get children", (c, tv, a) => {
                 var arr = JSObject.new_array (ctx.array_proto);
-                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_object (arr);
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_object (arr);
+                var wv = (!) wv_weak;
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
                 int idx = 0;
                 for (int i = 0; i < dn.children.length; i++) {
                     if (dn.children[i].node_type == NodeType.ELEMENT)
-                        arr.set_element (idx++, JSValue.from_object (this.wrap_element (dn.children[i])));
+                        arr.set_element (idx++, JSValue.from_object (wv.wrap_element (dn.children[i])));
                 }
                 return JSValue.from_object (arr);
             }, ctx.function_proto);
             obj.define_accessor (ctx.atoms.intern ("children"), ch_get, null);
 
             var pn_get = JSObject.new_native_func ("get parentNode", (c, tv, a) => {
-                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
-                return (dn.parent != null) ? JSValue.from_object (this.wrap_element ((!) dn.parent)) : JSValue.null_val ();
+                return (dn.parent != null) ? JSValue.from_object (((!) wv_weak).wrap_element ((!) dn.parent)) : JSValue.null_val ();
             }, ctx.function_proto);
             obj.define_accessor (ctx.atoms.intern ("parentNode"), pn_get, null);
             obj.define_accessor (ctx.atoms.intern ("parentElement"), pn_get, null);
 
             var ns_get = JSObject.new_native_func ("get nextElementSibling", (c, tv, a) => {
-                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
                 var sib = dn.next_element_sibling ();
-                return (sib != null) ? JSValue.from_object (this.wrap_element ((!) sib)) : JSValue.null_val ();
+                return (sib != null) ? JSValue.from_object (((!) wv_weak).wrap_element ((!) sib)) : JSValue.null_val ();
             }, ctx.function_proto);
             obj.define_accessor (ctx.atoms.intern ("nextElementSibling"), ns_get, null);
 
             var ps_get = JSObject.new_native_func ("get previousElementSibling", (c, tv, a) => {
-                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
                 var sib = dn.previous_element_sibling ();
-                return (sib != null) ? JSValue.from_object (this.wrap_element ((!) sib)) : JSValue.null_val ();
+                return (sib != null) ? JSValue.from_object (((!) wv_weak).wrap_element ((!) sib)) : JSValue.null_val ();
             }, ctx.function_proto);
             obj.define_accessor (ctx.atoms.intern ("previousElementSibling"), ps_get, null);
 
             var fec_get = JSObject.new_native_func ("get firstElementChild", (c, tv, a) => {
-                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
                 var ch = dn.first_element_child ();
-                return (ch != null) ? JSValue.from_object (this.wrap_element ((!) ch)) : JSValue.null_val ();
+                return (ch != null) ? JSValue.from_object (((!) wv_weak).wrap_element ((!) ch)) : JSValue.null_val ();
             }, ctx.function_proto);
             obj.define_accessor (ctx.atoms.intern ("firstElementChild"), fec_get, null);
 
             var lec_get = JSObject.new_native_func ("get lastElementChild", (c, tv, a) => {
-                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
                 var ch = dn.last_element_child ();
-                return (ch != null) ? JSValue.from_object (this.wrap_element ((!) ch)) : JSValue.null_val ();
+                return (ch != null) ? JSValue.from_object (((!) wv_weak).wrap_element ((!) ch)) : JSValue.null_val ();
             }, ctx.function_proto);
             obj.define_accessor (ctx.atoms.intern ("lastElementChild"), lec_get, null);
 
             var cn_all_get = JSObject.new_native_func ("get childNodes", (c, tv, a) => {
                 var arr = JSObject.new_array (ctx.array_proto);
-                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_object (arr);
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_object (arr);
+                var wv = (!) wv_weak;
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
                 for (int i = 0; i < dn.children.length; i++) {
-                    arr.set_element (i, JSValue.from_object (this.wrap_element (dn.children[i])));
+                    arr.set_element (i, JSValue.from_object (wv.wrap_element (dn.children[i])));
                 }
                 return JSValue.from_object (arr);
             }, ctx.function_proto);
@@ -1270,26 +1274,27 @@ namespace PWeb {
             obj.define_accessor (ctx.atoms.intern ("dataset"), ds_get, null);
 
             var oc_get = JSObject.new_native_func ("get onclick", (c, tv, a) => {
-                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                var wv = (!) wv_weak;
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
-                for (int i = 0; i < this.event_listeners.length; i++) {
-                    var b = this.event_listeners[i];
+                for (int i = 0; i < wv.event_listeners.length; i++) {
+                    var b = wv.event_listeners[i];
                     if (b.node == dn && b.event_type == "click") return b.handler;
                 }
                 return JSValue.null_val ();
             }, ctx.function_proto);
             var oc_set = JSObject.new_native_func ("set onclick", (c, tv, a) => {
-                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
                 var fn = Builtins.arg_at (a, 0);
-                if (fn.is_object ()) this.add_event_binding (dn, "click", fn);
+                if (fn.is_object ()) ((!) wv_weak).add_event_binding (dn, "click", fn);
                 return JSValue.undefined ();
             }, ctx.function_proto);
             obj.define_accessor (ctx.atoms.intern ("onclick"), oc_get, oc_set);
 
             var cl_get = JSObject.new_native_func ("get classList", (c, tv, a) => {
-                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
-                var cl_o = new JSObject (JSClassId.OBJECT, this.classlist_proto);
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                var cl_o = new JSObject (JSClassId.OBJECT, ((!) wv_weak).classlist_proto);
                 cl_o.native_data = ((!) tv.obj_val).native_data;
                 return JSValue.from_object (cl_o);
             }, ctx.function_proto);
@@ -1319,8 +1324,8 @@ namespace PWeb {
             });
 
             var st_get = JSObject.new_native_func ("get style", (c, tv, a) => {
-                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
-                var st_o = new JSObject (JSClassId.OBJECT, this.style_proto);
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                var st_o = new JSObject (JSClassId.OBJECT, ((!) wv_weak).style_proto);
                 st_o.native_data = ((!) tv.obj_val).native_data;
                 return JSValue.from_object (st_o);
             }, ctx.function_proto);
@@ -1430,7 +1435,7 @@ namespace PWeb {
                 if (!ch_v.is_object () || ((!) ch_v.obj_val).native_data == null) return ch_v;
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
                 var ch = (DomNode) ((!) ((!) ch_v.obj_val).native_data);
-                if (dn.remove_child (ch)) this.prune_event_listeners ();
+                if (dn.remove_child (ch) && wv_weak != null) ((!) wv_weak).prune_event_listeners ();
                 return ch_v;
             });
             Builtins.def_fn (ctx, obj, "insertBefore", (c, tv, a) => {
@@ -1456,20 +1461,20 @@ namespace PWeb {
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
                 var nc = (DomNode) ((!) ((!) new_v.obj_val).native_data);
                 var oc = (DomNode) ((!) ((!) old_v.obj_val).native_data);
-                if (dn.replace_child (nc, oc)) this.prune_event_listeners ();
+                if (dn.replace_child (nc, oc) && wv_weak != null) ((!) wv_weak).prune_event_listeners ();
                 return old_v;
             });
             Builtins.def_fn (ctx, obj, "cloneNode", (c, tv, a) => {
-                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
                 bool deep = (a.length > 0) && a[0].to_boolean ();
-                return JSValue.from_object (this.wrap_element (dn.clone_node (deep)));
+                return JSValue.from_object (((!) wv_weak).wrap_element (dn.clone_node (deep)));
             });
             Builtins.def_fn (ctx, obj, "remove", (c, tv, a) => {
                 if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
-                if (dn.parent != null && ((!) dn.parent).remove_child (dn)) {
-                    this.prune_event_listeners ();
+                if (dn.parent != null && ((!) dn.parent).remove_child (dn) && wv_weak != null) {
+                    ((!) wv_weak).prune_event_listeners ();
                 }
                 return JSValue.undefined ();
             });
@@ -1479,10 +1484,10 @@ namespace PWeb {
                 return JSValue.from_bool (dn.matches (Builtins.arg_at (a, 0).to_js_string ()));
             });
             Builtins.def_fn (ctx, obj, "closest", (c, tv, a) => {
-                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
                 var found = dn.closest (Builtins.arg_at (a, 0).to_js_string ());
-                return (found != null) ? JSValue.from_object (this.wrap_element ((!) found)) : JSValue.null_val ();
+                return (found != null) ? JSValue.from_object (((!) wv_weak).wrap_element ((!) found)) : JSValue.null_val ();
             });
             Builtins.def_fn (ctx, obj, "getBoundingClientRect", (c, tv, a) => {
                 var rect = new JSObject (JSClassId.OBJECT, ctx.object_proto);
@@ -1491,7 +1496,8 @@ namespace PWeb {
                     var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
                     if (dn.layout_box != null) {
                         var lb = (!) dn.layout_box;
-                        rx = lb.x; ry = lb.y - this.scroll_y; rw = lb.width; rh = lb.height;
+                        double sy = (wv_weak != null) ? ((!) wv_weak).scroll_y : 0.0;
+                        rx = lb.x; ry = lb.y - sy; rw = lb.width; rh = lb.height;
                     }
                 }
                 rect.set_own_property (ctx.atoms.intern ("x"), JSValue.from_double (rx));
@@ -1505,42 +1511,43 @@ namespace PWeb {
                 return JSValue.from_object (rect);
             });
             Builtins.def_fn (ctx, obj, "querySelector", (c, tv, a) => {
-                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
                 var found = dn.query_selector (Builtins.arg_at (a, 0).to_js_string ());
-                return (found != null) ? JSValue.from_object (this.wrap_element ((!) found)) : JSValue.null_val ();
+                return (found != null) ? JSValue.from_object (((!) wv_weak).wrap_element ((!) found)) : JSValue.null_val ();
             });
             Builtins.def_fn (ctx, obj, "querySelectorAll", (c, tv, a) => {
                 var arr = JSObject.new_array (ctx.array_proto);
-                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_object (arr);
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_object (arr);
+                var wv = (!) wv_weak;
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
                 var list = dn.query_selector_all (Builtins.arg_at (a, 0).to_js_string ());
                 for (int i = 0; i < list.length; i++) {
-                    arr.set_element (i, JSValue.from_object (this.wrap_element (list[i])));
+                    arr.set_element (i, JSValue.from_object (wv.wrap_element (list[i])));
                 }
                 return JSValue.from_object (arr);
             });
             Builtins.def_fn (ctx, obj, "addEventListener", (c, tv, a) => {
-                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
                 string ev = Builtins.arg_at (a, 0).to_js_string ();
                 var fn = Builtins.arg_at (a, 1);
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
-                this.add_event_binding (dn, ev, fn);
+                ((!) wv_weak).add_event_binding (dn, ev, fn);
                 return JSValue.undefined ();
             });
             Builtins.def_fn (ctx, obj, "removeEventListener", (c, tv, a) => {
-                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
                 string ev = Builtins.arg_at (a, 0).to_js_string ();
                 var fn = Builtins.arg_at (a, 1);
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
-                this.remove_event_binding (dn, ev, fn);
+                ((!) wv_weak).remove_event_binding (dn, ev, fn);
                 return JSValue.undefined ();
             });
             Builtins.def_fn (ctx, obj, "click", (c, tv, a) => {
-                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
                 bool h_dummy = false;
-                this.dispatch_dom_event (dn, "click", true, true, out h_dummy);
+                ((!) wv_weak).dispatch_dom_event (dn, "click", true, true, out h_dummy);
                 return JSValue.undefined ();
             });
             Builtins.def_fn (ctx, obj, "getContext", (c, tv, a) => {
@@ -1568,9 +1575,10 @@ namespace PWeb {
                         dn.canvas_surface = null;
                     }
                     var nsurf = new ImageSurface (Cairo.Format.ARGB32, cw, ch);
-                    if (this.retain_image_surface (nsurf)) {
+                    if (wv_weak != null && ((!) wv_weak).retain_image_surface (nsurf)) {
                         dn.canvas_surface = nsurf;
                     } else {
+                        nsurf.destroy ();
                         return JSValue.null_val ();
                     }
                 }
@@ -1744,6 +1752,11 @@ namespace PWeb {
         public void dispose () {
             reset_for_load ();
             text_cache.clear ();
+            local_storage.remove_all ();
+            session_storage.remove_all ();
+            elem_proto = null;
+            classlist_proto = null;
+            style_proto = null;
             if (js_ready) {
                 js.dispose ();
                 js_ready = false;
