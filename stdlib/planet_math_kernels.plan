@@ -1,7 +1,7 @@
 // Trusted SIMD/scalar math kernels for the planetos mathlib.dlib demo.
 //
 // [AsmBody] is only allowed in stdlib/, kernel/ and planetrt/, so the machine
-// code lives here and user/mathlib.vala just forwards to these checked entry
+// code lives here and user/mathlib.plan just forwards to these checked entry
 // points. Each wrapper is a plain Vala function: the dlib keeps exporting the
 // same dlib_* symbols it always did.
 namespace Planet {
@@ -73,12 +73,56 @@ namespace Planet {
         ")]
         private extern double __vec4_dot (int a, int b);
 
+        private const int KERNEL_MIN_ADDR = 0x10000;
+        private const int KERNEL_MAX_ADDR = 0x7FFFFFFFFFFF;
+
+        [NoAlloc]
+        [AlwaysInline]
+        private bool vec4_ptr_ok (int addr) {
+            return addr >= KERNEL_MIN_ADDR && addr <= KERNEL_MAX_ADDR - 32;
+        }
+
+        [NoAlloc]
+        [AlwaysInline]
         public double math_sqrt (double x) { return __sqrt (x); }
+
+        [NoAlloc]
+        [AlwaysInline]
         public double math_floor (double x) { return __floor (x); }
+
+        [NoAlloc]
+        [AlwaysInline]
         public double math_ceil (double x) { return __ceil (x); }
+
+        [NoAlloc]
+        [AlwaysInline]
         public double math_fma (double a, double b, double c) { return __fma (a, b, c); }
-        public void math_vec4_add (int dst, int a, int b) { __vec4_add (dst, a, b); }
-        public void math_vec4_sub (int dst, int a, int b) { __vec4_sub (dst, a, b); }
-        public void math_vec4_mul (int dst, int a, int b) { __vec4_mul (dst, a, b); }
-        public double math_vec4_dot (int a, int b) { return __vec4_dot (a, b); }
+
+        [NoAlloc]
+        public void math_vec4_add (int dst, int a, int b) {
+            if (!vec4_ptr_ok (dst) || !vec4_ptr_ok (a) || !vec4_ptr_ok (b))
+                return;
+            __vec4_add (dst, a, b);
+        }
+
+        [NoAlloc]
+        public void math_vec4_sub (int dst, int a, int b) {
+            if (!vec4_ptr_ok (dst) || !vec4_ptr_ok (a) || !vec4_ptr_ok (b))
+                return;
+            __vec4_sub (dst, a, b);
+        }
+
+        [NoAlloc]
+        public void math_vec4_mul (int dst, int a, int b) {
+            if (!vec4_ptr_ok (dst) || !vec4_ptr_ok (a) || !vec4_ptr_ok (b))
+                return;
+            __vec4_mul (dst, a, b);
+        }
+
+        [NoAlloc]
+        public double math_vec4_dot (int a, int b) {
+            if (!vec4_ptr_ok (a) || !vec4_ptr_ok (b))
+                return 0.0;
+            return __vec4_dot (a, b);
+        }
 }

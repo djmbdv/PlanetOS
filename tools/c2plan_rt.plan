@@ -1023,7 +1023,7 @@ public int64 c_time (int64[] tloc) {
 
 #if PLANC
 // The thread shims are written against the PlanetOS GLib.Thread/Mutex/Cond
-// (stdlib/glib/thread.vala). valac's glib-2.0 spells those types differently
+// (stdlib/glib/thread.plan). valac's glib-2.0 spells those types differently
 // (generic Thread<T>, Cond.wait takes Mutex), so the host build omits them.
 public int c_pthread_create (out Thread? tid, PthreadFunc fn, uint8[] arg) {
     tid = new Thread.with_arg (null, fn, arg);

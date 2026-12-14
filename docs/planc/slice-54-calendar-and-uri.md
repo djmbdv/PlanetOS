@@ -12,10 +12,10 @@ calendar window and a places window.
 | `TimeZone`, `Date`, `DateMonth`, `DateWeekday`, `DateDMY` | `stdlib/glib/time.vala` | fixed-offset zones plus a table of common IANA identifiers, EU/US-style DST, `new_local ()` from `TZ`/`PLANET_TZ` |
 | `DateTime` extensions | same | `now_local`, `to_timezone`, `to_local`, `get_timezone`, `get_weekday`, `format` |
 | `Uri`, `UriFlags`, `UriError` | `stdlib/glib/uri.vala` | RFC 3986 parse/build/resolve, dot-segment removal, percent escaping |
-| `BookmarkFile`, `BookmarkFileError` | `stdlib/glib/bookmark.vala` | `[Bookmark N]` groups over `KeyFile`, every URI validated by `Uri.parse` |
-| `MarkupParser`, `MarkupParseContext`, `MarkupParseFlags` | `stdlib/glib/utils.vala` | elements, attributes, text, CDATA, comments, processing instructions |
-| `OptionGroup` | `stdlib/glib/test_option.vala` | `OptionContext.add_group`; `get_help ()` prints a heading per group |
-| `Hmac`, `Checksum.get_digest` | `stdlib/glib/codec.vala` | RFC 2104 over the existing SHA-256 |
+| `BookmarkFile`, `BookmarkFileError` | `stdlib/glib/bookmark.plan` | `[Bookmark N]` groups over `KeyFile`, every URI validated by `Uri.parse` |
+| `MarkupParser`, `MarkupParseContext`, `MarkupParseFlags` | `stdlib/glib/utils.plan` | elements, attributes, text, CDATA, comments, processing instructions |
+| `OptionGroup` | `stdlib/glib/test_option.plan` | `OptionContext.add_group`; `get_help ()` prints a heading per group |
+| `Hmac`, `Checksum.get_digest` | `stdlib/glib/codec.plan` | RFC 2104 over the existing SHA-256 |
 | `Datalist` | `stdlib/glib/core.vala` | `g_object_set_data`-shaped key/value store |
 
 ## 2. Two dialect limits found while wiring them

@@ -53,10 +53,12 @@ namespace GLib {
             return tstr.substring (0);
         }
 
+        [NoAlloc]
         public string peek_string () {
             return tstr;
         }
 
+        [NoAlloc]
         public bool is_definite () {
             for (int i = 0; i < tstr.length; i++) {
                 uint8 c = (uint8) tstr[i];
@@ -66,6 +68,7 @@ namespace GLib {
             return true;
         }
 
+        [NoAlloc]
         public bool is_basic () {
             if (tstr.length != 1)
                 return false;
@@ -75,6 +78,7 @@ namespace GLib {
                 || c == 's' || c == 'o' || c == 'g';
         }
 
+        [NoAlloc]
         public bool is_container () {
             if (tstr.length == 0)
                 return false;
@@ -82,14 +86,17 @@ namespace GLib {
             return c == 'a' || c == 'm' || c == '(' || c == '{' || c == 'v' || c == 'r';
         }
 
+        [NoAlloc]
         public bool is_array () {
             return tstr.length > 1 && tstr[0] == 'a';
         }
 
+        [NoAlloc]
         public bool is_dict_entry () {
             return tstr.length > 2 && tstr[0] == '{';
         }
 
+        [NoAlloc]
         public bool is_tuple () {
             return tstr == "r" || (tstr.length >= 2 && tstr[0] == '(');
         }
@@ -98,7 +105,9 @@ namespace GLib {
             return tstr == other.tstr;
         }
 
-        public bool is_subtype_of (VariantType supertype) {
+        private bool is_subtype_depth (VariantType supertype, int depth) {
+            if (depth > 64)
+                return false;
             string sup = supertype.tstr;
             if (sup == "*" || tstr == sup)
                 return true;
@@ -109,9 +118,13 @@ namespace GLib {
             if (sup.has_prefix ("a") && is_array ()) {
                 var e_sub = element ();
                 var e_sup = supertype.element ();
-                return e_sub.is_subtype_of (e_sup);
+                return e_sub.is_subtype_depth (e_sup, depth + 1);
             }
             return false;
+        }
+
+        public bool is_subtype_of (VariantType supertype) {
+            return is_subtype_depth (supertype, 0);
         }
 
         public VariantType element () {
@@ -258,10 +271,12 @@ namespace GLib {
             return v;
         }
 
+        [NoAlloc]
         public VariantType get_type () {
             return vtype;
         }
 
+        [NoAlloc]
         public string get_type_string () {
             return vtype.peek_string ();
         }
@@ -270,50 +285,62 @@ namespace GLib {
             return vtype.is_subtype_of (type);
         }
 
+        [NoAlloc]
         public bool is_container () {
             return vtype.is_container ();
         }
 
+        [NoAlloc]
         public VariantClass classify () {
             return vclass;
         }
 
+        [NoAlloc]
         public bool get_boolean () {
             return bool_val;
         }
 
+        [NoAlloc]
         public uint8 get_byte () {
             return (uint8) int_val;
         }
 
+        [NoAlloc]
         public int16 get_int16 () {
             return (int16) int_val;
         }
 
+        [NoAlloc]
         public uint16 get_uint16 () {
             return (uint16) int_val;
         }
 
+        [NoAlloc]
         public int32 get_int32 () {
             return (int32) int_val;
         }
 
+        [NoAlloc]
         public uint32 get_uint32 () {
             return (uint32) int_val;
         }
 
+        [NoAlloc]
         public int64 get_int64 () {
             return int_val;
         }
 
+        [NoAlloc]
         public uint64 get_uint64 () {
             return (uint64) int_val;
         }
 
+        [NoAlloc]
         public double get_double () {
             return dbl_val;
         }
 
+        [NoAlloc]
         public string get_string () {
             return str_val;
         }
@@ -372,7 +399,9 @@ namespace GLib {
             return null;
         }
 
-        public bool equal (Variant other) {
+        private bool equal_depth (Variant other, int depth) {
+            if (depth > MAX_PRINT_DEPTH)
+                return false;
             if (vclass != other.vclass || !vtype.equal (other.vtype))
                 return false;
             switch (vclass) {
@@ -393,7 +422,7 @@ namespace GLib {
                 case VariantClass.VARIANT:
                     if (inner_val == null || other.inner_val == null)
                         return inner_val == null && other.inner_val == null;
-                    return inner_val.equal (other.inner_val);
+                    return ((!) inner_val).equal_depth ((!) other.inner_val, depth + 1);
                 default:
                     int n = n_children ();
                     if (n != other.n_children ())
@@ -401,11 +430,15 @@ namespace GLib {
                     for (int i = 0; i < n; i++) {
                         var c1 = get_child_value (i);
                         var c2 = other.get_child_value (i);
-                        if (c1 == null || c2 == null || !c1.equal (c2))
+                        if (c1 == null || c2 == null || !((!) c1).equal_depth ((!) c2, depth + 1))
                             return false;
                     }
                     return true;
             }
+        }
+
+        public bool equal (Variant other) {
+            return equal_depth (other, 0);
         }
 
         public int compare (Variant other) {

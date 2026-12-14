@@ -39,9 +39,9 @@ namespace GLib {
     public class Checksum : Object {
         private ChecksumType kind;
         private uint32 crc = 0xFFFFFFFFu;
-        private uint32[] sha_h = new uint32[8];
-        private uint8[] sha_blk = new uint8[64];
-        private uint32[] sha_w = new uint32[64];
+        private uint32[]? sha_h = null;
+        private uint8[]? sha_blk = null;
+        private uint32[]? sha_w = null;
         private int sha_len = 0;
         private uint64 sha_bits = 0;
         private bool closed = false;
@@ -53,6 +53,9 @@ namespace GLib {
         private static uint8[]? once_sha;
 
         private static uint32[] ensure_crc_tab () {
+            var cur = crc_tab;
+            if (cur != null)
+                return cur;
             var oc = once_crc;
             uint8[] cell;
             if (oc == null) {
@@ -72,11 +75,14 @@ namespace GLib {
                 crc_tab = t;
                 Once.init_leave (Sys.byte_arr_addr (cell), 2);
             }
-            var cur = crc_tab;
+            cur = crc_tab;
             return (cur != null) ? cur : new uint32[256];
         }
 
         private static uint32[] ensure_sha_k () {
+            var cur = sha_k;
+            if (cur != null)
+                return cur;
             var os = once_sha;
             uint8[] cell;
             if (os == null) {
@@ -107,7 +113,7 @@ namespace GLib {
                 sha_k = k;
                 Once.init_leave (Sys.byte_arr_addr (cell), 2);
             }
-            var cur = sha_k;
+            cur = sha_k;
             return (cur != null) ? cur : new uint32[64];
         }
 
@@ -120,42 +126,50 @@ namespace GLib {
             closed = false;
             cached_hex = "";
             crc = 0xFFFFFFFFu;
+            if (kind != ChecksumType.SHA256)
+                return;
             sha_len = 0;
             sha_bits = 0;
-            Memory.set (Sys.byte_arr_addr (sha_blk), 0, 64);
-            sha_h[0] = 0x6a09e667u; sha_h[1] = 0xbb67ae85u;
-            sha_h[2] = 0x3c6ef372u; sha_h[3] = 0xa54ff53au;
-            sha_h[4] = 0x510e527fu; sha_h[5] = 0x9b05688cu;
-            sha_h[6] = 0x1f83d9abu; sha_h[7] = 0x5be0cd19u;
+            if (sha_h == null)
+                sha_h = new uint32[8];
+            if (sha_blk == null)
+                sha_blk = new uint8[64];
+            else
+                Memory.set (Sys.byte_arr_addr ((!) sha_blk), 0, 64);
+            if (sha_w == null)
+                sha_w = new uint32[64];
+            var h = (!) sha_h;
+            h[0] = 0x6a09e667u; h[1] = 0xbb67ae85u;
+            h[2] = 0x3c6ef372u; h[3] = 0xa54ff53au;
+            h[4] = 0x510e527fu; h[5] = 0x9b05688cu;
+            h[6] = 0x1f83d9abu; h[7] = 0x5be0cd19u;
         }
 
-#if PLANC
         [NoAlloc]
         [AlwaysInline]
         [Wrap]
-#endif
         private static uint32 rotr32 (uint32 v, int n) {
             return (v >> n) | (v << (32 - n));
         }
 
-#if PLANC
         [Wrap]
-#endif
         private void sha_compress () {
             var k = ensure_sha_k ();
-            var w = sha_w;
+            var w = (!) sha_w;
+            var blk = (!) sha_blk;
+            var sh = (!) sha_h;
             for (int i = 0; i < 16; i++) {
                 int j = i * 4;
-                w[i] = ((uint32) sha_blk[j] << 24) | ((uint32) sha_blk[j + 1] << 16)
-                     | ((uint32) sha_blk[j + 2] << 8) | (uint32) sha_blk[j + 3];
+                w[i] = ((uint32) blk[j] << 24) | ((uint32) blk[j + 1] << 16)
+                     | ((uint32) blk[j + 2] << 8) | (uint32) blk[j + 3];
             }
             for (int i = 16; i < 64; i++) {
                 uint32 s0 = rotr32 (w[i - 15], 7) ^ rotr32 (w[i - 15], 18) ^ (w[i - 15] >> 3);
                 uint32 s1 = rotr32 (w[i - 2], 17) ^ rotr32 (w[i - 2], 19) ^ (w[i - 2] >> 10);
                 w[i] = w[i - 16] + s0 + w[i - 7] + s1;
             }
-            uint32 a = sha_h[0]; uint32 b = sha_h[1]; uint32 c = sha_h[2]; uint32 d = sha_h[3];
-            uint32 e = sha_h[4]; uint32 f = sha_h[5]; uint32 g = sha_h[6]; uint32 h = sha_h[7];
+            uint32 a = sh[0]; uint32 b = sh[1]; uint32 c = sh[2]; uint32 d = sh[3];
+            uint32 e = sh[4]; uint32 f = sh[5]; uint32 g = sh[6]; uint32 h = sh[7];
             for (int i = 0; i < 64; i++) {
                 uint32 S1 = rotr32 (e, 6) ^ rotr32 (e, 11) ^ rotr32 (e, 25);
                 uint32 ch = (e & f) ^ ((~e) & g);
@@ -166,8 +180,8 @@ namespace GLib {
                 h = g; g = f; f = e; e = d + t1;
                 d = c; c = b; b = a; a = t1 + t2;
             }
-            sha_h[0] += a; sha_h[1] += b; sha_h[2] += c; sha_h[3] += d;
-            sha_h[4] += e; sha_h[5] += f; sha_h[6] += g; sha_h[7] += h;
+            sh[0] += a; sh[1] += b; sh[2] += c; sh[3] += d;
+            sh[4] += e; sh[5] += f; sh[6] += g; sh[7] += h;
         }
 
         public void update (uint8[] data, ssize_t length = -1) {
@@ -188,8 +202,9 @@ namespace GLib {
                 crc = c;
                 return;
             }
+            var blk = (!) sha_blk;
             for (int i = 0; i < n; i++) {
-                sha_blk[sha_len++] = data[i];
+                blk[sha_len++] = data[i];
                 sha_bits += 8UL;
                 if (sha_len == 64) {
                     sha_compress ();
@@ -206,17 +221,18 @@ namespace GLib {
                 crc = crc ^ 0xFFFFFFFFu;
                 return;
             }
-            sha_blk[sha_len++] = 0x80;
+            var blk = (!) sha_blk;
+            blk[sha_len++] = 0x80;
             if (sha_len > 56) {
                 while (sha_len < 64)
-                    sha_blk[sha_len++] = 0;
+                    blk[sha_len++] = 0;
                 sha_compress ();
                 sha_len = 0;
             }
             while (sha_len < 56)
-                sha_blk[sha_len++] = 0;
+                blk[sha_len++] = 0;
             for (int i = 0; i < 8; i++)
-                sha_blk[56 + i] = (uint8) ((sha_bits >> (56 - i * 8)) & 0xFFUL);
+                blk[56 + i] = (uint8) ((sha_bits >> (56 - i * 8)) & 0xFFUL);
             sha_compress ();
         }
 
@@ -233,9 +249,10 @@ namespace GLib {
                 length = 4;
                 return crc_buf;
             }
+            var sh = (!) sha_h;
             var out_buf = new uint8[32];
             for (int i = 0; i < 8; i++) {
-                uint32 w = sha_h[i];
+                uint32 w = sh[i];
                 out_buf[i * 4 + 0] = (uint8) ((w >> 24) & 0xFFu);
                 out_buf[i * 4 + 1] = (uint8) ((w >> 16) & 0xFFu);
                 out_buf[i * 4 + 2] = (uint8) ((w >> 8) & 0xFFu);
@@ -257,9 +274,10 @@ namespace GLib {
                 cached_hex = __planc_host_bytes_to_str (buf, 8);
                 return cached_hex;
             }
+            var sh = (!) sha_h;
             var out_buf = new uint8[64];
             for (int i = 0; i < 8; i++) {
-                uint32 w = sha_h[i];
+                uint32 w = sh[i];
                 for (int j = 0; j < 8; j++)
                     out_buf[i * 8 + j] = (uint8) hex[(int) ((w >> (28 - j * 4)) & 0xFu)];
             }
@@ -286,9 +304,11 @@ namespace GLib {
         private const int BLOCK = 64;
 
         private ChecksumType kind;
-        private uint8[] opad_key = new uint8[0];
-        private uint8[] ipad_key = new uint8[0];
+        private uint8[] opad_key;
+        private uint8[] ipad_key;
         private Checksum inner;
+        private uint8[]? cached_digest = null;
+        private size_t cached_digest_len = 0;
         private bool finished = false;
 
         public Hmac (ChecksumType digest_type, uint8[] key) {
@@ -327,13 +347,20 @@ namespace GLib {
         }
 
         public uint8[] get_digest_bytes (out size_t length) {
+            if (cached_digest != null) {
+                length = cached_digest_len;
+                return (!) cached_digest;
+            }
             finished = true;
             size_t inner_len = 0;
             var inner_digest = inner.get_digest (out inner_len);
             var outer = new Checksum (kind);
             outer.update (opad_key, BLOCK);
             outer.update (inner_digest, (ssize_t) inner_len);
-            return outer.get_digest (out length);
+            var dig = outer.get_digest (out length);
+            cached_digest = dig;
+            cached_digest_len = length;
+            return dig;
         }
 
         public void get_digest (uint8[] buffer, ref size_t digest_len) {
@@ -368,6 +395,8 @@ namespace GLib {
 
         public static string compute_for_string (ChecksumType checksum_type, uint8[] key, string str, ssize_t length = -1) {
             int n = (length < 0 || length > (ssize_t) str.length) ? str.length : (int) length;
+            if (n <= 0)
+                return compute_for_data (checksum_type, key, new uint8[0]);
             var data_buf = new uint8[n];
             for (int i = 0; i < n; i++)
                 data_buf[i] = (uint8) str[i];
@@ -401,6 +430,8 @@ namespace GLib {
             return __planc_host_bytes_to_str (out_buf, out_len);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         private static int b64_val (uint8 c) {
             if (c >= 'A' && c <= 'Z') return (int) (c - 'A');
             if (c >= 'a' && c <= 'z') return 26 + (int) (c - 'a');
@@ -432,6 +463,8 @@ namespace GLib {
                     tmp[out_len++] = (uint8) ((acc >> bits) & 0xFFu);
                 }
             }
+            if (out_len == tmp.length)
+                return tmp;
             var res = new uint8[out_len];
             if (out_len > 0)
                 Memory.copy (Sys.byte_arr_addr (res), Sys.byte_arr_addr (tmp), (size_t) out_len);
@@ -449,6 +482,7 @@ namespace GLib {
             return res;
         }
 
+        [AlwaysInline]
         private static void append_utf8_cp (StringBuilder sb, uint32 cp) {
             if (cp < 0x80) {
                 sb.append_c ((char) cp);
@@ -467,16 +501,35 @@ namespace GLib {
             }
         }
 
+        private static uint32[]? w1252_tab;
+
+        private static uint32[] get_w1252_tab () {
+            var cur = w1252_tab;
+            if (cur != null)
+                return cur;
+            uint32[] tab = {
+                0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+                0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+                0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+                0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178
+            };
+            w1252_tab = tab;
+            return tab;
+        }
+
         public static string decode (uint8[] data, string encoding = "utf-8") {
-            string enc = encoding.strip ();
-            // Normalize to lowercase ASCII
-            var esb = new StringBuilder ();
-            for (int i = 0; i < enc.length; i++) {
-                uint8 c = enc[i];
-                if (c >= 'A' && c <= 'Z') c = (uint8) (c + 32);
-                esb.append_c ((char) c);
+            string el = "";
+            if (encoding != "utf-8" && encoding != "UTF-8" && encoding != "utf8" && encoding != "") {
+                string enc = encoding.strip ();
+                // Normalize to lowercase ASCII
+                var esb = new StringBuilder.sized ((size_t) enc.length + 1);
+                for (int i = 0; i < enc.length; i++) {
+                    uint8 c = enc[i];
+                    if (c >= 'A' && c <= 'Z') c = (uint8) (c + 32);
+                    esb.append_c ((char) c);
+                }
+                el = esb.str;
             }
-            string el = esb.str;
 
             if (el == "utf-8" || el == "utf8" || el == "") {
                 int start = 0;
@@ -491,7 +544,7 @@ namespace GLib {
             }
 
             if (el == "ascii" || el == "us-ascii") {
-                var sb = new StringBuilder ();
+                var sb = new StringBuilder.sized ((size_t) data.length + 1);
                 for (int i = 0; i < data.length; i++) {
                     uint8 b = data[i];
                     if (b < 0x80) sb.append_c ((char) b);
@@ -501,20 +554,15 @@ namespace GLib {
             }
 
             // ISO-8859-1 / Latin-1 / Windows-1252
-            uint32[] w1252 = {
-                0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
-                0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
-                0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
-                0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178
-            };
             bool is_w1252 = (el == "windows-1252" || el == "cp1252" || el == "latin1" || el == "iso-8859-1");
-            var sb = new StringBuilder ();
+            uint32[]? w1252 = is_w1252 ? get_w1252_tab () : null;
+            var sb = new StringBuilder.sized ((size_t) data.length + 1);
             for (int i = 0; i < data.length; i++) {
                 uint8 b = data[i];
                 if (b < 0x80) {
                     sb.append_c ((char) b);
-                } else if (is_w1252 && b >= 0x80 && b <= 0x9F) {
-                    append_utf8_cp (sb, w1252[b - 0x80]);
+                } else if (w1252 != null && b >= 0x80 && b <= 0x9F) {
+                    append_utf8_cp (sb, ((!) w1252)[b - 0x80]);
                 } else {
                     append_utf8_cp (sb, (uint32) b);
                 }

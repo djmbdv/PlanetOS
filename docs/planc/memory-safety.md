@@ -141,7 +141,7 @@ kernels (`[AsmBody]` privados) viven en la stdlib. La ABI de un array en asm es
 `rdi` = puntero a la cabecera, datos en `+16`. Las funciones validan longitud
 negativa y arrays vacíos antes de ejecutar el kernel.
 
-`stdlib/planet_math_kernels.vala` sigue el mismo patrón para SSE4.1/AVX2/FMA3: los
+`stdlib/planet_math_kernels.plan` sigue el mismo patrón para SSE4.1/AVX2/FMA3: los
 kernels son funciones libres en el namespace `Planet` y `mathlib` solo reenvía.
 
 ## 6. Autohospedaje verificado

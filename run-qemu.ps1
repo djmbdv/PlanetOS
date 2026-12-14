@@ -329,27 +329,27 @@ if (-not $NoBuild) {
     $GlibSrcs = @(
         (Join-Path $StdDir 'glib\core.plan'),
         (Join-Path $StdDir 'glib\filestream.plan'),
-        (Join-Path $StdDir 'glib\utils.vala'),
-        (Join-Path $StdDir 'glib\test_option.vala'),
+        (Join-Path $StdDir 'glib\utils.plan'),
+        (Join-Path $StdDir 'glib\test_option.plan'),
         (Join-Path $StdDir 'glib\math.plan'),
         (Join-Path $StdDir 'glib\process.plan'),
-        (Join-Path $StdDir 'glib\keyfile.vala'),
-        (Join-Path $StdDir 'glib\mainloop.vala'),
-        (Join-Path $StdDir 'glib\regex.vala'),
-        (Join-Path $StdDir 'glib\variant.vala'),
+        (Join-Path $StdDir 'glib\keyfile.plan'),
+        (Join-Path $StdDir 'glib\mainloop.plan'),
+        (Join-Path $StdDir 'glib\regex.plan'),
+        (Join-Path $StdDir 'glib\variant.plan'),
         (Join-Path $StdDir 'glib\time.plan'),
-        (Join-Path $StdDir 'glib\thread.vala'),
+        (Join-Path $StdDir 'glib\thread.plan'),
         (Join-Path $StdDir 'glib\uuid.plan'),
         (Join-Path $StdDir 'glib\bit.plan'),
         (Join-Path $StdDir 'glib\memory.plan'),
         (Join-Path $StdDir 'glib\slice.plan'),
         (Join-Path $StdDir 'glib\atomic.plan'),
         (Join-Path $StdDir 'glib\bytes.plan'),
-        (Join-Path $StdDir 'glib\codec.vala'),
+        (Join-Path $StdDir 'glib\codec.plan'),
         (Join-Path $StdDir 'glib\hashtable.plan'),
         (Join-Path $StdDir 'glib\queue.plan'),
         (Join-Path $StdDir 'glib\uri.plan'),
-        (Join-Path $StdDir 'glib\bookmark.vala'),
+        (Join-Path $StdDir 'glib\bookmark.plan'),
         (Join-Path $StdDir 'glib\arena.plan'),
         (Join-Path $StdDir 'glib\bigint.plan'),
         (Join-Path $StdDir 'glib\simd.plan'),
@@ -458,7 +458,7 @@ if (-not $NoBuild) {
         $kv = $line -split '=', 2
         if ($kv.Count -eq 2) { $DlibBases[$kv[0]] = $kv[1] }
     }
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--format=dlib', "--image-base=$($DlibBases['unsafe'])", (Join-Path $StdDir 'planet_unsafe.vala'), '-o', (Lib-Dlib 'unsafe'))
+    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--format=dlib', "--image-base=$($DlibBases['unsafe'])", (Join-Path $StdDir 'planet_unsafe.plan'), '-o', (Lib-Dlib 'unsafe'))
     Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--format=dlib', "--image-base=$($DlibBases['gee'])") + $GeeSrcs + @('-o', (Lib-Dlib 'gee')))
     Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--format=dlib', "--image-base=$($DlibBases['gio'])") + $GioSrcs + @('-o', (Lib-Dlib 'gio')))
     Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=gio', '--format=dlib', "--image-base=$($DlibBases['soup'])") + $SoupSrcs + @('-o', (Lib-Dlib 'soup')))
@@ -471,7 +471,7 @@ if (-not $NoBuild) {
     Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=gio', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=gsk', '--import-lib=pango', '--import-lib=spirv', '--import-lib=venus', '--format=dlib', "--image-base=$($DlibBases['gtk'])") + $GtkSrcs + @('-o', (Lib-Dlib 'gtk')))
     Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=gio', '--import-lib=soup', '--format=dlib', "--image-base=$($DlibBases['pjs'])") + $PjsSrcs + @('-o', (Lib-Dlib 'pjs')))
     Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=gee', '--import-lib=gio', '--import-lib=soup', '--import-lib=cairo', '--import-lib=pango', '--import-lib=gdk', '--import-lib=pjs', '--format=dlib', "--image-base=$($DlibBases['pweb'])") + $PwebSrcs + @('-o', (Lib-Dlib 'pweb')))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--format=dlib', "--image-base=$($DlibBases['gobject'])", (Join-Path $StdDir 'gobject_compat.vala'), '-o', (Lib-Dlib 'gobject'))
+    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--format=dlib', "--image-base=$($DlibBases['gobject'])", (Join-Path $StdDir 'gobject_compat.plan'), '-o', (Lib-Dlib 'gobject'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--format=dlib', "--image-base=$($DlibBases['gmodule'])", (Join-Path $StdDir 'gmodule_compat.plan'), '-o', (Lib-Dlib 'gmodule'))
     }
     & $BuildLibs
@@ -502,7 +502,7 @@ if (-not $NoBuild) {
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gmodule', (Join-Path $UserDir 'gmodule_demo.vala'), '-o', (Out-Path 'gmodule_demo.elf'))
     # --format=dlib defaults to image base 0x1800000 (glib's); a dlib loaded at
     # runtime must sit above the packed library window instead.
-    Invoke-Planc @('--target=planetos', $Opt, '--nostdlib', '--image-base=0x1C00000', (Join-Path $StdDir 'planet_math_kernels.vala'), (Join-Path $UserDir 'mathlib.plan'), '-o', (Out-Path 'mathlib.dlib'))
+    Invoke-Planc @('--target=planetos', $Opt, '--nostdlib', '--image-base=0x1C00000', (Join-Path $StdDir 'planet_math_kernels.plan'), (Join-Path $UserDir 'mathlib.plan'), '-o', (Out-Path 'mathlib.dlib'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--import-lib=gmodule', (Join-Path $UserDir 'plan_demo.plan'), '-o', (Out-Path 'plan_demo.b'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gio', (Join-Path $UserDir 'mainloop_demo.vala'), '-o', (Out-Path 'mainloop_demo.elf'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=cairo', '--import-lib=gdk', (Join-Path $UserDir 'cairo_demo.vala'), '-o', (Out-Path 'cairo_demo.elf'))

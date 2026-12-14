@@ -26,7 +26,7 @@ ring 0. **Objects do not cross the kernel/user boundary; handles do.**
 |---|---|---|
 | `Gio` streams, converters, subprocess, networking | [stdlib/gio/streams.plan](../stdlib/gio/streams.plan), [converter.vala](../stdlib/gio/converter.vala), [subprocess.vala](../stdlib/gio/subprocess.vala), [net.plan](../stdlib/gio/net.plan) | implemented: `Filter`/`Buffered`/`Data`/`Converter`/`LineDiscipline`, `Subprocess`, `Socket`/`SocketService`/`ThreadedSocketService`, `Resolver`/`NetworkService` |
 | `Gio.Planet` (`gio-planet-1.0`) | [stdlib/gio/planet.vala](../stdlib/gio/planet.vala), [09-gio-planet.md](09-gio-planet.md) | implemented: `PlanetInputStream`/`OutputStream`, `PlanetGrant`, `PlanetRing` (`DEV_ECHO`/`DEV_BLK`/`DEV_NET`), `PlanetIoArena`, `PlanetBlockDevice` |
-| `MainContext` with idle, timeout, fd and custom watch | [stdlib/glib/mainloop.vala](../stdlib/glib/mainloop.vala) | implemented, `KIND_CUSTOM` 0-syscall checks, `SYS_POLL` up to 30 handles (`KIND_DEV`/`KIND_RING*`) |
+| `MainContext` with idle, timeout, fd and custom watch | [stdlib/glib/mainloop.plan](../stdlib/glib/mainloop.plan) | implemented, `KIND_CUSTOM` 0-syscall checks, `SYS_POLL` up to 30 handles (`KIND_DEV`/`KIND_RING*`) |
 | Futex-like wait/wake on a user word | `SYS_WAIT_ADDR` / `SYS_WAKE_ADDR`, [kernel/syscall.vala](../kernel/syscall.vala) | implemented |
 | Zero-copy shared surface, app <-> compositor | [stdlib/gdk/window.vala](../stdlib/gdk/window.vala) | implemented, built on an unsafe map |
 | Device namespace (`/dev`) | [kernel/vfs.vala](../kernel/vfs.vala) | implemented (B1): `/dev/console`, `/dev/serial0`, `/dev/null` resolve to `KIND_DEV` handles that carry no seek right |
@@ -304,7 +304,7 @@ monolithic kernel and the discarded-microkernel decision are preserved.
   ([kernel/syscall.vala](../kernel/syscall.vala)).
 - `MainContext` watches those handles through a `KIND_CUSTOM` source that checks
   readiness with no syscall before parking
-  ([stdlib/glib/mainloop.vala](../stdlib/glib/mainloop.vala)).
+  ([stdlib/glib/mainloop.plan](../stdlib/glib/mainloop.plan)).
 - Timeouts and cancellation use `Cancellable` plus the wake word. No blocking
   read inside the loop.
 
@@ -315,7 +315,7 @@ monolithic kernel and the discarded-microkernel decision are preserved.
 | **A1** | Handle ownership, generation, rights, aliases 0/1/2 | **Done for ownership, generation and rights**: the `system` case proves cross-task denial (`EBADF`), missing-right refusal (`EACCES`) and stale-value refusal (`EBADF`); 22/22 QEMU cases green. A dedicated per-process table remains an optional optimisation |
 | **A2** | `SYS_GRANT`, I/O arena, migrate `SharedSurface` | **Done for grants**: `SYS_GRANT` returns a handle over a block the task owns, `SYS_GRANT_SHARE` puts a task id in its ACL, `SYS_FREE_PAGE` refuses a non-owner and any range a live grant covers, and `SYS_MAP_USER_AT` refuses another task's block. `system` proves it (`memguard=ok`). The compositor grants its surface and shares it with the client before `spawn`, so zero-copy keeps working (`graphics`, `compositor-ext`). A dedicated I/O arena remains optional |
 | **A3** | PML4 validation and recoverable user copies (KR-07) | **Done**: an unmapped pointer to `SYS_READ` and to `SYS_WRITE` returns `EINVAL` and the task keeps running (`guard=ok`). **A3.1 also done**: paths, `readdir` and `stat_ex` stage through the scratch, and `copy_guarded` moves 8 bytes per iteration. 20/20 QEMU cases green |
-| **A4** | Raw escapes out of the public API | **Done**: `poke8`/`poke32`/`peek32`/`call_ptr*` removed from `Planet.Sys` ([stdlib/planet_sys.vala](../stdlib/planet_sys.vala)) and isolated in [stdlib/planet_unsafe.vala](../stdlib/planet_unsafe.vala) (`Planet.Unsafe`), excluded from `glib.dlib` |
+| **A4** | Raw escapes out of the public API | **Done**: `poke8`/`poke32`/`peek32`/`call_ptr*` removed from `Planet.Sys` ([stdlib/planet_sys.vala](../stdlib/planet_sys.vala)) and isolated in [stdlib/planet_unsafe.plan](../stdlib/planet_unsafe.plan) (`Planet.Unsafe`), excluded from `glib.dlib` |
 | **B1** | `devfs` and `Gio.File` for `/dev` | **Done**: `gio_demo` opens `/dev/console` and `/dev/serial0`, checks `PollableInputStream`/`FileDescriptorBased`/`PollableOutputStream`/`is_writable` (`dev=ok`, `dev-serial0`), `SYS_POLL` checks COM1 LSR (`serial_rx_ready`), and shell `cat /dev/null` / `cat /dev/serial0` use readiness-driven `Sys.poll_n` |
 | **B2** | Filter chains and line discipline in userland | **Done**: `Gio.Converter`, `ConverterInputStream`/`OutputStream`, and `LineDisciplineConverter` implemented and tested (`gio-converter`, `dev-serial0` with `ConverterInputStream` on `/dev/serial0`), plus CRLF->LF line discipline in `cat /dev/*` |
 | **C1** | Ring ABI, validation, `SYS_RING_KICK` | **Done**: `SYS_RING_ATTACH` (`DEV_ECHO`/`DEV_BLK`/`DEV_NET`), `SYS_RING_KICK` (bounded to `entries`), `SYS_POLL` for `KIND_RING*`, `PlanetBlockDevice` reading sector 0 via `virtio-blk` (`planet-blk-ring` in `gio_demo`) |

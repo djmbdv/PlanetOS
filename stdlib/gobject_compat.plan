@@ -130,15 +130,18 @@ namespace GObject {
             value_type = gtype;
         }
 
+        [NoAlloc]
         public int get_value_type () {
             return value_type;
         }
 
+        [NoAlloc]
         public void unset () {
             value_type = Type.INVALID;
             sval = null;
         }
 
+        [NoAlloc]
         public bool set_int (int v) {
             if (value_type != Type.INT)
                 return false;
@@ -146,10 +149,12 @@ namespace GObject {
             return true;
         }
 
+        [NoAlloc]
         public int get_int () {
             return (value_type == Type.INT) ? (int) ival : 0;
         }
 
+        [NoAlloc]
         public bool set_uint (uint32 v) {
             if (value_type != Type.UINT)
                 return false;
@@ -157,10 +162,12 @@ namespace GObject {
             return true;
         }
 
+        [NoAlloc]
         public uint32 get_uint () {
             return (value_type == Type.UINT) ? (uint32) ival : 0;
         }
 
+        [NoAlloc]
         public bool set_int64 (int64 v) {
             if (value_type != Type.INT64)
                 return false;
@@ -168,10 +175,12 @@ namespace GObject {
             return true;
         }
 
+        [NoAlloc]
         public int64 get_int64 () {
             return (value_type == Type.INT64) ? ival : 0;
         }
 
+        [NoAlloc]
         public bool set_boolean (bool v) {
             if (value_type != Type.BOOLEAN)
                 return false;
@@ -179,10 +188,12 @@ namespace GObject {
             return true;
         }
 
+        [NoAlloc]
         public bool get_boolean () {
             return (value_type == Type.BOOLEAN) ? bval : false;
         }
 
+        [NoAlloc]
         public bool set_double (double v) {
             if (value_type != Type.DOUBLE)
                 return false;
@@ -190,6 +201,7 @@ namespace GObject {
             return true;
         }
 
+        [NoAlloc]
         public double get_double () {
             return (value_type == Type.DOUBLE) ? dval : 0.0;
         }

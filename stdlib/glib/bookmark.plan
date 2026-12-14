@@ -71,7 +71,7 @@ namespace GLib {
 
         public bool load_from_data (string data, size_t length) throws BookmarkFileError {
             var kf = new KeyFile ();
-            int n = (length == 0 || (int) length > data.length) ? data.length : (int) length;
+            int n = (length == 0 || length >= (size_t) data.length) ? data.length : (int) length;
             try {
                 kf.load_from_data (data, n, KeyFileFlags.NONE);
             } catch (KeyFileError e) {
@@ -178,6 +178,7 @@ namespace GLib {
             return res;
         }
 
+        [NoAlloc]
         public int get_size () {
             return items.length;
         }

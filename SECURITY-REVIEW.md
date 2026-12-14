@@ -5,7 +5,7 @@ Scope: the memory-safety hardening of the `planc` runtime and the
 `planc/src/emitter.vala` (emitted allocator/refcount runtime),
 `planc/src/codegen.vala` (ownership, borrows, arrays, `?.`, asm confinement),
 `stdlib/glib/arena.vala`, `stdlib/glib/simd.vala`,
-`stdlib/planet_math_kernels.vala`, `stdlib/planet_unsafe.vala`.
+`stdlib/planet_math_kernels.plan`, `stdlib/planet_unsafe.plan`.
 
 All three findings are **fixed and verified** in `17da1cf`.
 

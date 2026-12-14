@@ -1,5 +1,5 @@
 // Internal raw-memory and function-pointer escapes (Phase A4).
-// Available only to targets that explicitly link planet_unsafe.vala
+// Available only to targets that explicitly link planet_unsafe.plan
 // (runtime shims, .dlib/.plan loaders, SharedSurface, and low-level tests).
 namespace Planet {
 
@@ -100,28 +100,33 @@ namespace Planet {
     private extern void __sys_mfence ();
 
     public sealed class Unsafe : Object {
+        [NoAlloc]
         public static void poke8 (int addr, int val) {
-            if (addr < Sys.USER_MIN_ADDR)
+            if (addr < Sys.USER_MIN_ADDR || addr > Sys.USER_MAX_ADDR - 1)
                 return;
             __sys_poke8 (addr, val);
         }
 
+        [NoAlloc]
         public static int peek32 (int addr) {
             if (addr < Sys.USER_MIN_ADDR || addr > Sys.USER_MAX_ADDR - 4)
                 return 0;
             return __sys_peek32 (addr);
         }
 
+        [NoAlloc]
         public static int peek64 (int addr) {
             if (addr < Sys.USER_MIN_ADDR || addr > Sys.USER_MAX_ADDR - 8)
                 return 0;
             return __sys_peek64 (addr);
         }
 
+        [NoAlloc]
         public static void mfence () {
             __sys_mfence ();
         }
 
+        [NoAlloc]
         public static void poke32 (int addr, int val) {
             if (addr < Sys.USER_MIN_ADDR || addr > Sys.USER_MAX_ADDR - 4)
                 return;
@@ -135,31 +140,31 @@ namespace Planet {
         }
 
         public static int call_ptr2 (int fn_addr, int a0, int a1) {
-            if (fn_addr < Sys.USER_MIN_ADDR)
+            if (fn_addr < Sys.USER_MIN_ADDR || fn_addr >= Sys.USER_MAX_ADDR)
                 return -1;
             return __call_ptr2 (fn_addr, a0, a1);
         }
 
         public static int call_ptr3 (int fn_addr, int a0, int a1, int a2) {
-            if (fn_addr < Sys.USER_MIN_ADDR)
+            if (fn_addr < Sys.USER_MIN_ADDR || fn_addr >= Sys.USER_MAX_ADDR)
                 return -1;
             return __call_ptr3 (fn_addr, a0, a1, a2);
         }
 
         public static double call_ptr_d1 (int fn_addr, double x) {
-            if (fn_addr < Sys.USER_MIN_ADDR)
+            if (fn_addr < Sys.USER_MIN_ADDR || fn_addr >= Sys.USER_MAX_ADDR)
                 return 0.0;
             return __call_ptr_d1 (fn_addr, x);
         }
 
         public static double call_ptr_d2 (int fn_addr, double a, double b) {
-            if (fn_addr < Sys.USER_MIN_ADDR)
+            if (fn_addr < Sys.USER_MIN_ADDR || fn_addr >= Sys.USER_MAX_ADDR)
                 return 0.0;
             return __call_ptr_d2 (fn_addr, a, b);
         }
 
         public static double call_ptr_i2d (int fn_addr, int a0, int a1) {
-            if (fn_addr < Sys.USER_MIN_ADDR)
+            if (fn_addr < Sys.USER_MIN_ADDR || fn_addr >= Sys.USER_MAX_ADDR)
                 return 0.0;
             return __call_ptr_i2d (fn_addr, a0, a1);
         }

@@ -41,22 +41,27 @@ namespace GLib {
             this.priority = (kind == KIND_IDLE) ? PRIORITY_DEFAULT_IDLE : PRIORITY_DEFAULT;
         }
 
+        [NoAlloc]
         public uint32 get_id () {
             return id;
         }
 
+        [NoAlloc]
         public void set_priority (int value) {
             priority = value;
         }
 
+        [NoAlloc]
         public int get_priority () {
             return priority;
         }
 
+        [NoAlloc]
         public bool is_destroyed () {
             return destroyed;
         }
 
+        [NoAlloc]
         public void set_callback (SourceFunc? callback) {
             func = callback;
         }
@@ -74,11 +79,12 @@ namespace GLib {
         public void destroy () {
             if (destroyed)
                 return;
+            var ctx = context;
+            context = null;
+            if (ctx != null)
+                ((!) ctx).remove (id);
             destroyed = true;
             removed = true;
-            var ctx = context;
-            if (ctx != null)
-                ctx.remove (id);
         }
     }
 
@@ -110,12 +116,14 @@ namespace GLib {
     }
 
     public class MainContext : Object {
+        private const int MAX_POLL_FDS = 30;
         private GenericArray<Source> sources;
         private uint32 next_id = 0;
         private int iter_depth = 0;
         private int dead_count = 0;
         // Reused buffer for SYS_POLL; it grows to the number of watches.
         private int[] pollbuf = new int[8];
+        private int[] poll_idx = new int[8];
 
         public MainContext () {
             sources = new GenericArray<Source> ();
@@ -153,8 +161,10 @@ namespace GLib {
             while (cap < needed)
                 cap = cap * 2;
             pollbuf = new int[cap];
+            poll_idx = new int[cap];
         }
 
+        [NoAlloc]
         public bool has_sources () {
             for (int i = 0; i < sources.length; i++) {
                 if (!sources[i].removed)
@@ -166,12 +176,7 @@ namespace GLib {
         public bool pending () {
             int now = Sys.ticks () * 10;
             for (int i = 0; i < sources.length; i++) {
-                Source s = sources[i];
-                if (s.removed || s.destroyed)
-                    continue;
-                if (s.kind == Source.KIND_IDLE
-                    || (s.kind == Source.KIND_TIMEOUT && now >= s.due)
-                    || (s.kind == Source.KIND_CUSTOM && s.check_func != null && s.check_func ()))
+                if (source_ready (sources[i], now))
                     return true;
             }
             return false;
@@ -235,59 +240,54 @@ namespace GLib {
                 return false;
 
             int next_ms = -1;
-            for (int i = 0; i < sources.length; i++) {
-                Source s = sources[i];
-                if (s.removed || s.destroyed || s.kind != Source.KIND_TIMEOUT)
-                    continue;
-                int d = s.due - now;
-                if (d < 1)
-                    d = 1;
-                if (next_ms < 0 || d < next_ms)
-                    next_ms = d;
-            }
             int nfd = 0;
+            bool any_active = false;
+            ensure_pollbuf (MAX_POLL_FDS);
             for (int i = 0; i < sources.length; i++) {
                 Source s = sources[i];
-                if (s.removed || s.destroyed || s.kind != Source.KIND_WATCH)
+                if (s.removed || s.destroyed)
                     continue;
-                if ((s.condition & 1) == 0)
-                    continue;
-                nfd++;
+                any_active = true;
+                if (s.kind == Source.KIND_TIMEOUT) {
+                    int d = s.due - now;
+                    if (d < 1)
+                        d = 1;
+                    if (next_ms < 0 || d < next_ms)
+                        next_ms = d;
+                } else if (s.kind == Source.KIND_WATCH && (s.condition & 1) != 0 && nfd < MAX_POLL_FDS) {
+                    pollbuf[nfd] = s.fd;
+                    poll_idx[nfd] = i;
+                    nfd++;
+                }
             }
             if (nfd > 0) {
-                ensure_pollbuf (nfd);
-                int w = 0;
-                for (int i = 0; i < sources.length; i++) {
-                    Source s = sources[i];
-                    if (s.removed || s.destroyed || s.kind != Source.KIND_WATCH)
-                        continue;
-                    if ((s.condition & 1) == 0)
-                        continue;
-                    pollbuf[w] = s.fd;
-                    w++;
-                }
                 int tmo = (next_ms < 0) ? 1000 : next_ms;
                 if (tmo > 1000)
                     tmo = 1000;
                 int mask = Sys.poll_n (pollbuf, nfd, tmo);
                 if (mask > 0) {
-                    int seen = 0;
-                    for (int i = 0; i < sources.length; i++) {
-                        Source s = sources[i];
-                        if (s.removed || s.destroyed || s.kind != Source.KIND_WATCH)
+                    int ready_best = -1;
+                    int ready_prio = 0;
+                    for (int k = 0; k < nfd; k++) {
+                        if (((mask >> k) & 1) == 0)
                             continue;
-                        if ((s.condition & 1) == 0)
+                        Source s = sources[poll_idx[k]];
+                        if (s.removed || s.destroyed)
                             continue;
-                        bool ready = ((mask >> seen) & 1) == 1;
-                        seen++;
-                        if (!ready)
-                            continue;
-                        run_source (s, now);
+                        if (ready_best < 0 || s.priority < ready_prio) {
+                            ready_best = poll_idx[k];
+                            ready_prio = s.priority;
+                        }
+                    }
+                    if (ready_best >= 0) {
+                        run_source (sources[ready_best], now);
                         return true;
                     }
                 }
                 return false;
             }
+            if (!any_active)
+                return false;
             Sys.sleep_ms ((next_ms < 0) ? 10 : next_ms);
             return false;
         }
@@ -300,6 +300,8 @@ namespace GLib {
         }
 
         public uint32 attach_source (Source source) {
+            if (source.context != null && source.context != this)
+                ((!) source.context).remove (source.id);
             if (source.id == 0)
                 source.id = next_source_id ();
             var ctx = this;
@@ -335,13 +337,13 @@ namespace GLib {
             for (int i = 0; i < sources.length; i++) {
                 Source s = sources[i];
                 if (s.id == id && !s.removed) {
-                    if (iter_depth == 0) {
+                    s.removed = true;
+                    s.destroyed = true;
+                    s.context = null;
+                    if (iter_depth == 0)
                         sources.remove_index (i);
-                    } else {
-                        s.removed = true;
-                        s.destroyed = true;
+                    else
                         dead_count++;
-                    }
                     return true;
                 }
             }
@@ -373,12 +375,9 @@ namespace GLib {
         }
 
         public static MainContext get_thread_default () {
-            ensure_thread_defaults ();
             var stack = thread_defaults;
-            if (stack != null && ((!) stack).length > 0) {
-                var top = ((!) stack)[((!) stack).length - 1];
-                return top;
-            }
+            if (stack != null && ((!) stack).length > 0)
+                return ((!) stack)[((!) stack).length - 1];
             return default_ ();
         }
 
@@ -432,14 +431,17 @@ namespace GLib {
             context = (ctx != null) ? ctx : MainContext.default_ ();
         }
 
+        [NoAlloc]
         public MainContext get_context () {
             return context;
         }
 
+        [NoAlloc]
         public bool is_running () {
             return running;
         }
 
+        [NoAlloc]
         public void quit () {
             running = false;
         }

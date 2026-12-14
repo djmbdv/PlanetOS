@@ -22,7 +22,7 @@ The 476-line `cairo_gdk_compat.vala` held `namespace Cairo` (lines 1–337) and
 `cairo_demo` and `spv_demo` build with both; anything that only needs one can
 include just that file. `run-qemu.sh`/`run-qemu.ps1` were updated.
 
-### 2. GObject (`stdlib/gobject_compat.vala`)
+### 2. GObject (`stdlib/gobject_compat.plan`)
 
 The language already provides `Object`, static signals, properties and ARC. The
 missing part is the type system:

@@ -1,11 +1,11 @@
-// Pure-Vala GLib.Thread (valadoc.org/glib-2.0/GLib.Thread.html), Mutex, and Cond.
+// Pure-Plan GLib.Thread (valadoc.org/glib-2.0/GLib.Thread.html), Mutex, and Cond.
 using Planet;
 using GLib;
 
 private void _c_glib_thread_trampoline (int slot) {
     _ThreadSlots.trampoline (slot);
 #if PLANC
-    // A kernel task has no return address on its stack: the body ends the task.
+    // A kernel task has no return address on its stack: SYS_EXIT(0) ends the task.
     Sys.sys (11, 0, 0, 0);
 #endif
 }
@@ -40,38 +40,31 @@ namespace GLib {
         public static int alloc (_ThreadBase t) {
             ensure_init ();
             __planc_host_spin_lock (_lock);
-            int chosen = -1;
+            defer __planc_host_spin_unlock (_lock);
             for (int i = 0; i < _used.length; i++) {
                 if (!_used[i]) {
                     _used[i] = true;
                     _slots[i] = t;
-                    chosen = i;
-                    break;
+                    return i;
                 }
             }
-            __planc_host_spin_unlock (_lock);
-            return chosen;
+            return -1;
         }
 
         public static void trampoline (int slot) {
             _ThreadBase? t = null;
-            __planc_host_spin_lock (_lock);
-            if (_used != null && slot >= 0 && slot < _used.length && _used[slot]) {
-                t = _slots[slot];
-                _slots[slot] = null;
-                _used[slot] = false;
+            {
+                __planc_host_spin_lock (_lock);
+                defer __planc_host_spin_unlock (_lock);
+                if (_used != null && slot >= 0 && slot < _used.length && _used[slot]) {
+                    t = _slots[slot];
+                    _slots[slot] = null;
+                    _used[slot] = false;
+                }
             }
-            __planc_host_spin_unlock (_lock);
             if (t != null)
                 ((!) t)._run_slot ();
         }
-    }
-
-    private void _glib_thread_trampoline (int slot) {
-        _ThreadSlots.trampoline (slot);
-#if PLANC
-        Sys.sys (11, 0, 0, 0);
-#endif
     }
 
     public class Thread : _ThreadBase {
@@ -83,6 +76,8 @@ namespace GLib {
         private int64 _handle = 0;
         private bool _joined = false;
         private bool _has_thread = false;
+        private int _exit_code = 0;
+        private int[] _state_lock = new int[1];
 
         public Thread (string? name, ThreadFunc func) {
             _name = name;
@@ -130,14 +125,19 @@ namespace GLib {
         }
 
         public uint8[]? join () {
-            if (_has_thread && !_joined) {
-                __planc_host_thread_join (_handle);
-                _joined = true;
+            bool need_join = false;
+            {
+                __planc_host_spin_lock (_state_lock);
+                defer __planc_host_spin_unlock (_state_lock);
+                if (_has_thread && !_joined) {
+                    _joined = true;
+                    need_join = true;
+                }
             }
+            if (need_join)
+                __planc_host_thread_join (_handle);
             return _result;
         }
-
-        private int _exit_code = 0;
 
         /**
          * True once the thread has ended, without blocking. A task that
@@ -147,6 +147,8 @@ namespace GLib {
          * The poll reaps the task, so a later join () returns at once.
          */
         public bool is_finished () {
+            __planc_host_spin_lock (_state_lock);
+            defer __planc_host_spin_unlock (_state_lock);
             if (!_has_thread || _joined)
                 return true;
             int rc = Sys.wait_nb ((int) _handle);
@@ -158,6 +160,7 @@ namespace GLib {
         }
 
         /** Exit status once finished: 0 for a clean end, 134 after a panic. */
+        [NoAlloc]
         public int get_exit_code () {
             return _exit_code;
         }
@@ -166,10 +169,12 @@ namespace GLib {
             return is_finished () && _exit_code != 0;
         }
 
+        [NoAlloc]
         public string? get_name () {
             return _name;
         }
 
+        [NoAlloc]
         public static bool supported () {
             return true;
         }
@@ -179,18 +184,8 @@ namespace GLib {
         }
     }
 
-    [AsmBody(@"
-        # __thread_trylock(lock_arr in rdi) -> al (bool)
-        xor %eax, %eax
-        mov $1, %edx
-        .byte 0xf0, 0x0f, 0xb1, 0x57, 0x10
-        .byte 0x0f, 0x94, 0xc0
-        movzbl %al, %eax
-        ret
-    ")]
-    private extern bool __thread_trylock (int[] lock_arr);
-
     public class RecMutex : Object {
+        // 0 = unlocked, 1 = locked (no waiters), 2 = locked (waiters present).
         private int[] _lock = new int[1];
         private int[] _owner = new int[1];
         private int depth = 0;
@@ -199,41 +194,68 @@ namespace GLib {
             _owner[0] = -1;
         }
 
+        private void acquire_slow (int lock_addr, int owner_addr, int me) {
+            if (!AtomicPointer.compare_and_exchange (lock_addr, 0, 1)) {
+                int c = AtomicPointer.exchange (lock_addr, 2);
+                while (c != 0) {
+                    Sys.wait_addr (_lock, 2, 0);
+                    c = AtomicPointer.exchange (lock_addr, 2);
+                }
+            }
+            AtomicPointer.set (owner_addr, me);
+        }
+
         public void @lock () {
             int me = Sys.tid ();
-            if (me >= 0 && AtomicPointer.get (Sys.int_arr_addr (_owner)) == me) {
+            int owner_addr = Sys.int_arr_addr (_owner);
+            if (me >= 0 && AtomicPointer.get (owner_addr) == me) {
                 depth++;
                 return;
             }
-            while (!AtomicPointer.compare_and_exchange (Sys.int_arr_addr (_lock), 0, 1))
-                Sys.wait_addr (_lock, 1, 0);
-            AtomicPointer.set (Sys.int_arr_addr (_owner), me);
+            acquire_slow (Sys.int_arr_addr (_lock), owner_addr, me);
             depth = 1;
         }
 
         public bool trylock () {
             int me = Sys.tid ();
-            if (me >= 0 && AtomicPointer.get (Sys.int_arr_addr (_owner)) == me) {
+            int owner_addr = Sys.int_arr_addr (_owner);
+            if (me >= 0 && AtomicPointer.get (owner_addr) == me) {
                 depth++;
                 return true;
             }
             if (!AtomicPointer.compare_and_exchange (Sys.int_arr_addr (_lock), 0, 1))
                 return false;
-            AtomicPointer.set (Sys.int_arr_addr (_owner), me);
+            AtomicPointer.set (owner_addr, me);
             depth = 1;
             return true;
         }
 
         public void unlock () {
             int me = Sys.tid ();
-            if (me >= 0 && AtomicPointer.get (Sys.int_arr_addr (_owner)) != me)
+            int owner_addr = Sys.int_arr_addr (_owner);
+            if (me >= 0 && AtomicPointer.get (owner_addr) != me)
                 return;
             depth--;
             if (depth > 0)
                 return;
+            AtomicPointer.set (owner_addr, -1);
+            if (AtomicPointer.exchange (Sys.int_arr_addr (_lock), 0) == 2)
+                Sys.wake_addr (_lock, 1);
+        }
+
+        internal int release_all () {
+            int saved = depth;
+            depth = 0;
             AtomicPointer.set (Sys.int_arr_addr (_owner), -1);
-            AtomicPointer.set (Sys.int_arr_addr (_lock), 0);
-            Sys.wake_addr (_lock, 1);
+            if (AtomicPointer.exchange (Sys.int_arr_addr (_lock), 0) == 2)
+                Sys.wake_addr (_lock, 1);
+            return saved;
+        }
+
+        internal void reacquire (int saved_depth) {
+            int me = Sys.tid ();
+            acquire_slow (Sys.int_arr_addr (_lock), Sys.int_arr_addr (_owner), me);
+            depth = (saved_depth > 0) ? saved_depth : 1;
         }
     }
 
@@ -246,23 +268,23 @@ namespace GLib {
         // Parks on the sequence word instead of polling: signal/broadcast bump
         // it and wake the waiters through SYS_WAKE_ADDR.
         public void wait (RecMutex mutex) {
-            int seen = _seq[0];
-            mutex.unlock ();
+            int seen = AtomicPointer.get (Sys.int_arr_addr (_seq));
+            int saved = mutex.release_all ();
             Sys.wait_addr (_seq, seen, 0);
-            mutex.@lock ();
+            mutex.reacquire (saved);
         }
 
         public bool wait_until (RecMutex mutex, int64 end_time) {
             int64 now_us = (int64) Sys.ticks () * 10000;
             if (now_us >= end_time)
                 return false;
-            int seen = _seq[0];
+            int seen = AtomicPointer.get (Sys.int_arr_addr (_seq));
             int timeout_ms = (int) ((end_time - now_us) / 1000);
             if (timeout_ms <= 0)
                 timeout_ms = 1;
-            mutex.unlock ();
+            int saved = mutex.release_all ();
             bool changed = (Sys.wait_addr (_seq, seen, timeout_ms) == 0);
-            mutex.@lock ();
+            mutex.reacquire (saved);
             return changed;
         }
 
@@ -278,14 +300,21 @@ namespace GLib {
     }
 
     public class Mutex : Object {
+        // 0 = unlocked, 1 = locked (no waiters), 2 = locked (waiters present).
         private int[] _lock = new int[1];
 
         public Mutex () {
         }
 
         public void @lock () {
-            while (!AtomicPointer.compare_and_exchange (Sys.int_arr_addr (_lock), 0, 1))
-                Sys.wait_addr (_lock, 1, 0);
+            int addr = Sys.int_arr_addr (_lock);
+            if (AtomicPointer.compare_and_exchange (addr, 0, 1))
+                return;
+            int c = AtomicPointer.exchange (addr, 2);
+            while (c != 0) {
+                Sys.wait_addr (_lock, 2, 0);
+                c = AtomicPointer.exchange (addr, 2);
+            }
         }
 
         public bool trylock () {
@@ -293,8 +322,8 @@ namespace GLib {
         }
 
         public void unlock () {
-            AtomicPointer.set (Sys.int_arr_addr (_lock), 0);
-            Sys.wake_addr (_lock, 1);
+            if (AtomicPointer.exchange (Sys.int_arr_addr (_lock), 0) == 2)
+                Sys.wake_addr (_lock, 1);
         }
     }
 
@@ -330,6 +359,7 @@ namespace GLib {
             return old;
         }
 
+        [NoAlloc]
         public void destroy () {}
     }
 
@@ -347,6 +377,7 @@ namespace GLib {
     public class ThreadPool : Object {
         private AsyncQueue<ThreadPoolJob> queue = new AsyncQueue<ThreadPoolJob> ();
         private GenericArray<Thread> workers = new GenericArray<Thread> ();
+        private GenericArray<ThreadPoolJob> free_jobs = new GenericArray<ThreadPoolJob> ();
         private ThreadPoolFunc func;
         private bool stopping = false;
         private int pending = 0;
@@ -373,12 +404,31 @@ namespace GLib {
                 stop ();
         }
 
+        private ThreadPoolJob alloc_job (int value, bool is_quit) {
+            if (free_jobs.length > 0) {
+                int last = free_jobs.length - 1;
+                var job = free_jobs[last];
+                free_jobs.remove_index (last);
+                job.data = value;
+                job.quit = is_quit;
+                return job;
+            }
+            return new ThreadPoolJob (value, is_quit);
+        }
+
         private void worker () {
             while (true) {
                 var job = queue.pop ();
                 if (job.quit)
                     return;
-                func (job.data);
+                int data = job.data;
+                {
+                    __planc_host_spin_lock (_lock);
+                    defer __planc_host_spin_unlock (_lock);
+                    if (free_jobs.length < 64)
+                        free_jobs.add (job);
+                }
+                func (data);
                 __planc_host_spin_lock (_lock);
                 if (pending > 0)
                     pending--;
@@ -387,31 +437,32 @@ namespace GLib {
         }
 
         public void push (int data) {
-            __planc_host_spin_lock (_lock);
-            if (stopping) {
-                __planc_host_spin_unlock (_lock);
-                return;
+            ThreadPoolJob job;
+            {
+                __planc_host_spin_lock (_lock);
+                defer __planc_host_spin_unlock (_lock);
+                if (stopping)
+                    return;
+                pending++;
+                job = alloc_job (data, false);
             }
-            pending++;
-            __planc_host_spin_unlock (_lock);
-            queue.push (new ThreadPoolJob (data));
+            queue.push (job);
         }
 
         public uint unprocessed () {
             __planc_host_spin_lock (_lock);
-            int n = pending;
-            __planc_host_spin_unlock (_lock);
-            return (uint) ((n < 0) ? 0 : n);
+            defer __planc_host_spin_unlock (_lock);
+            return (uint) ((pending < 0) ? 0 : pending);
         }
 
         public void stop () {
-            __planc_host_spin_lock (_lock);
-            if (stopping) {
-                __planc_host_spin_unlock (_lock);
-                return;
+            {
+                __planc_host_spin_lock (_lock);
+                defer __planc_host_spin_unlock (_lock);
+                if (stopping)
+                    return;
+                stopping = true;
             }
-            stopping = true;
-            __planc_host_spin_unlock (_lock);
             for (int i = 0; i < workers.length; i++)
                 queue.push (new ThreadPoolJob (0, true));
             for (int i = 0; i < workers.length; i++)
@@ -422,6 +473,7 @@ namespace GLib {
 
     public class RWLock : Object {
         private int[] _guard = new int[1];
+        private int[] _wait_seq = new int[1];
         private int _readers = 0;
         private int _writers_waiting = 0;
         private bool _writer = false;
@@ -437,33 +489,45 @@ namespace GLib {
                     __planc_host_spin_unlock (_guard);
                     return;
                 }
+                int seq = AtomicPointer.get (Sys.int_arr_addr (_wait_seq));
                 __planc_host_spin_unlock (_guard);
-                Sys.yield_cpu ();
+                Sys.wait_addr (_wait_seq, seq, 0);
             }
         }
 
         public bool reader_trylock () {
             __planc_host_spin_lock (_guard);
+            defer __planc_host_spin_unlock (_guard);
             bool ok = (!_writer && _writers_waiting == 0);
             if (ok)
                 _readers++;
-            __planc_host_spin_unlock (_guard);
             return ok;
         }
 
         public void reader_unlock () {
-            __planc_host_spin_lock (_guard);
-            if (_readers > 0)
-                _readers--;
-            __planc_host_spin_unlock (_guard);
+            bool wake = false;
+            {
+                __planc_host_spin_lock (_guard);
+                defer __planc_host_spin_unlock (_guard);
+                if (_readers > 0) {
+                    _readers--;
+                    if (_readers == 0 && _writers_waiting > 0) {
+                        AtomicPointer.add (Sys.int_arr_addr (_wait_seq), 1);
+                        wake = true;
+                    }
+                }
+            }
+            if (wake)
+                Sys.wake_addr (_wait_seq, int.MAX);
         }
 
         public void writer_lock () {
             __planc_host_spin_lock (_guard);
             _writers_waiting++;
             while (_writer || _readers > 0) {
+                int seq = AtomicPointer.get (Sys.int_arr_addr (_wait_seq));
                 __planc_host_spin_unlock (_guard);
-                Sys.yield_cpu ();
+                Sys.wait_addr (_wait_seq, seq, 0);
                 __planc_host_spin_lock (_guard);
             }
             _writers_waiting--;
@@ -473,17 +537,26 @@ namespace GLib {
 
         public bool writer_trylock () {
             __planc_host_spin_lock (_guard);
+            defer __planc_host_spin_unlock (_guard);
             bool ok = (!_writer && _readers == 0);
             if (ok)
                 _writer = true;
-            __planc_host_spin_unlock (_guard);
             return ok;
         }
 
         public void writer_unlock () {
-            __planc_host_spin_lock (_guard);
-            _writer = false;
-            __planc_host_spin_unlock (_guard);
+            bool wake = false;
+            {
+                __planc_host_spin_lock (_guard);
+                defer __planc_host_spin_unlock (_guard);
+                if (_writer) {
+                    _writer = false;
+                    AtomicPointer.add (Sys.int_arr_addr (_wait_seq), 1);
+                    wake = true;
+                }
+            }
+            if (wake)
+                Sys.wake_addr (_wait_seq, int.MAX);
         }
     }
 }

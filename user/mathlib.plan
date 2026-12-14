@@ -1,6 +1,6 @@
 // PlanetOS mathlib.dlib: scalar math (translated from C via c2vala) + native x86-64-v3 (SSE4.1/AVX2/FMA3) SIMD.
 //
-// The SIMD kernels live in stdlib/planet_math_kernels.vala, the only place
+// The SIMD kernels live in stdlib/planet_math_kernels.plan, the only place
 // allowed to carry [AsmBody]; this dlib forwards to them so the exported
 // dlib_* symbols stay unchanged.
 

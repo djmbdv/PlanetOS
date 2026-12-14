@@ -101,7 +101,7 @@ wait_wave() {
     wave_pids=()
 }
 
-GLIB_SRCS=("$ROOT/stdlib/glib/core.plan" "$ROOT/stdlib/glib/filestream.plan" "$ROOT/stdlib/glib/utils.vala" "$ROOT/stdlib/glib/test_option.vala" "$ROOT/stdlib/glib/math.plan" "$ROOT/stdlib/glib/process.plan" "$ROOT/stdlib/glib/keyfile.vala" "$ROOT/stdlib/glib/mainloop.vala" "$ROOT/stdlib/glib/regex.vala" "$ROOT/stdlib/glib/variant.vala" "$ROOT/stdlib/glib/time.plan" "$ROOT/stdlib/glib/thread.vala" "$ROOT/stdlib/glib/uuid.plan" "$ROOT/stdlib/glib/bit.plan" "$ROOT/stdlib/glib/memory.plan" "$ROOT/stdlib/glib/slice.plan" "$ROOT/stdlib/glib/atomic.plan" "$ROOT/stdlib/glib/bytes.plan" "$ROOT/stdlib/glib/codec.vala" "$ROOT/stdlib/glib/hashtable.plan" "$ROOT/stdlib/glib/queue.plan" "$ROOT/stdlib/glib/uri.plan" "$ROOT/stdlib/glib/bookmark.vala" "$ROOT/stdlib/glib/arena.plan" "$ROOT/stdlib/glib/simd.plan" "$ROOT/stdlib/glib/str_rt.plan" "$ROOT/stdlib/glib/float_rt.plan" "$ROOT/stdlib/glib/bigint.plan")
+GLIB_SRCS=("$ROOT/stdlib/glib/core.plan" "$ROOT/stdlib/glib/filestream.plan" "$ROOT/stdlib/glib/utils.plan" "$ROOT/stdlib/glib/test_option.plan" "$ROOT/stdlib/glib/math.plan" "$ROOT/stdlib/glib/process.plan" "$ROOT/stdlib/glib/keyfile.plan" "$ROOT/stdlib/glib/mainloop.plan" "$ROOT/stdlib/glib/regex.plan" "$ROOT/stdlib/glib/variant.plan" "$ROOT/stdlib/glib/time.plan" "$ROOT/stdlib/glib/thread.plan" "$ROOT/stdlib/glib/uuid.plan" "$ROOT/stdlib/glib/bit.plan" "$ROOT/stdlib/glib/memory.plan" "$ROOT/stdlib/glib/slice.plan" "$ROOT/stdlib/glib/atomic.plan" "$ROOT/stdlib/glib/bytes.plan" "$ROOT/stdlib/glib/codec.plan" "$ROOT/stdlib/glib/hashtable.plan" "$ROOT/stdlib/glib/queue.plan" "$ROOT/stdlib/glib/uri.plan" "$ROOT/stdlib/glib/bookmark.plan" "$ROOT/stdlib/glib/arena.plan" "$ROOT/stdlib/glib/simd.plan" "$ROOT/stdlib/glib/str_rt.plan" "$ROOT/stdlib/glib/float_rt.plan" "$ROOT/stdlib/glib/bigint.plan")
 GEE_SRCS=("$ROOT/stdlib/gee/base.plan" "$ROOT/stdlib/gee/lists.plan" "$ROOT/stdlib/gee/maps.plan" "$ROOT/stdlib/gee/queues.plan" "$ROOT/stdlib/gee/trees.plan")
 GIO_SRCS=("$ROOT/stdlib/gio/types.plan" "$ROOT/stdlib/gio/streams.plan" "$ROOT/stdlib/gio/converter.plan" "$ROOT/stdlib/gio/file.plan" "$ROOT/stdlib/gio/models.plan" "$ROOT/stdlib/gio/planet.plan" "$ROOT/stdlib/gio/stack.plan" "$ROOT/stdlib/gio/net.plan" "$ROOT/stdlib/gio/tls.plan" "$ROOT/stdlib/gio/dns.plan" "$ROOT/stdlib/gio/subprocess.plan")
 CAIRO_SRCS=("$ROOT/stdlib/cairo/surface.plan" "$ROOT/stdlib/cairo/context.plan")
@@ -125,12 +125,12 @@ build_dlib_waves() {
 eval "$(python3 "$ROOT/tools/dlib_layout.py" plan "$LIBDIR" --shell)"
 
 # Wave 2: base libs + freestanding/glib-only binaries
-run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --format=dlib --image-base="$BASE_unsafe" "$ROOT/stdlib/planet_unsafe.vala" -o "$LIBDIR/unsafe/unsafe.dlib"
+run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --format=dlib --image-base="$BASE_unsafe" "$ROOT/stdlib/planet_unsafe.plan" -o "$LIBDIR/unsafe/unsafe.dlib"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --format=dlib --image-base="$BASE_gee" "${GEE_SRCS[@]}" -o "$LIBDIR/gee/gee.dlib"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --format=dlib --image-base="$BASE_cairo" "${CAIRO_SRCS[@]}" -o "$LIBDIR/cairo/cairo.dlib"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --format=dlib --image-base="$BASE_spirv" "$ROOT/stdlib/spirv_compat.plan" -o "$LIBDIR/spirv/spirv.dlib"
 run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --format=dlib --image-base="$BASE_venus" "$ROOT/stdlib/venus_compat.plan" -o "$LIBDIR/venus/venus.dlib"
-run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --format=dlib --image-base="$BASE_gobject" "$ROOT/stdlib/gobject_compat.vala" -o "$LIBDIR/gobject/gobject.dlib"
+run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS --format=dlib --image-base="$BASE_gobject" "$ROOT/stdlib/gobject_compat.plan" -o "$LIBDIR/gobject/gobject.dlib"
 # In-guest compiles need the GLib declarations (c2plan_sdk.plan),
 # packed into one file because the guest shell line buffer is only 480 bytes.
 run_job python3 "$ROOT/tools/make_sdk.py" "$OUT/c2plan_sdk.plan"
@@ -140,7 +140,7 @@ run_job "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/user/banner.vala" -o "
 # `--format=dlib` defaults to image base 0x1800000, which is glib's; a dlib
 # loaded at runtime (GModule.open) must sit above the packed library window
 # instead, or its sections overwrite glib's read-only pages.
-run_job "$PLANC" $OPT --target=planetos --nostdlib --image-base=0x1C00000 "$ROOT/stdlib/planet_math_kernels.vala" "$ROOT/user/mathlib.plan" -o "$OUT/mathlib.dlib"
+run_job "$PLANC" $OPT --target=planetos --nostdlib --image-base=0x1C00000 "$ROOT/stdlib/planet_math_kernels.plan" "$ROOT/user/mathlib.plan" -o "$OUT/mathlib.dlib"
 run_job "$PLANC" --target=spirv "$ROOT/user/frag_planet.vala" -o "$OUT/frag.spv"
 run_job "$PLANC" --target=spirv "$ROOT/user/frag_pattern.vala" -o "$OUT/frag_pattern.spv"
 run_job "$PLANC" --target=spirv "$ROOT/user/quad_tex.vala" -o "$OUT/quad_tex.spv"

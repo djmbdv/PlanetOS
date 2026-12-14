@@ -423,10 +423,12 @@ namespace GLib {
             return res;
         }
 
+        [NoAlloc]
         public int get_current_line_number () {
             return line;
         }
 
+        [NoAlloc]
         public int get_current_char_number () {
             return column;
         }
@@ -500,7 +502,9 @@ namespace GLib {
                     text_start = i;
                     continue;
                 }
-                if (i + 8 < n && text.substring (i, 9) == "<![CDATA[") {
+                if (i + 8 < n && text[i + 1] == '!' && text[i + 2] == '['
+                        && text[i + 3] == 'C' && text[i + 4] == 'D' && text[i + 5] == 'A'
+                        && text[i + 6] == 'T' && text[i + 7] == 'A' && text[i + 8] == '[') {
                     int close = text.index_of ("]]>", i + 9);
                     if (close < 0 || close + 3 > n)
                         throw new MarkupError.PARSE ("Unterminated CDATA section");

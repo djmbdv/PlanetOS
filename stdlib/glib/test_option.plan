@@ -203,14 +203,17 @@ namespace GLib {
             this.help_text = help;
         }
 
+        [NoAlloc]
         public string get_name () {
             return name;
         }
 
+        [NoAlloc]
         public string? get_description () {
             return description;
         }
 
+        [NoAlloc]
         public string? get_help () {
             return help_text;
         }
@@ -259,13 +262,21 @@ namespace GLib {
                 entries.add (list[i]);
         }
 
+        [NoAlloc]
         public void set_summary (string? s) { summary = s; }
+        [NoAlloc]
         public string? get_summary () { return summary; }
+        [NoAlloc]
         public void set_description (string? d) { description = d; }
+        [NoAlloc]
         public string? get_description () { return description; }
+        [NoAlloc]
         public void set_help_enabled (bool enabled) { help_enabled = enabled; }
+        [NoAlloc]
         public bool get_help_enabled () { return help_enabled; }
+        [NoAlloc]
         public void set_ignore_unknown_options (bool ignore) { ignore_unknown = ignore; }
+        [NoAlloc]
         public bool get_ignore_unknown_options () { return ignore_unknown; }
 
         public void add_entry (OptionEntry entry) {

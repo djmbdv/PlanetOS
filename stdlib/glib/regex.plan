@@ -186,6 +186,7 @@ namespace GLib {
         private int capture_count = 0;
 
         private const int MAX_MEMO_CELLS = 262144;
+        private const int MAX_MATCH_DEPTH = 256;
 
         private static uint8 to_lower_ascii (uint8 c) {
             if (c >= 'A' && c <= 'Z')
@@ -429,7 +430,9 @@ namespace GLib {
 
         private bool match_pattern (int pat_idx, string text, int tlen, int t_idx,
                                     RegexMatchFlags mf, uint8[]? fail_memo, int stride,
-                                    int[]? cap_starts, int[]? cap_ends, int stop_pi, ref int matchlen) {
+                                    int[]? cap_starts, int[]? cap_ends, int stop_pi, ref int matchlen, int depth = 0) {
+            if (depth > MAX_MATCH_DEPTH)
+                return false;
             int pre = matchlen;
             int pi = pat_idx;
             int ti = t_idx;
@@ -478,12 +481,12 @@ namespace GLib {
                         int saved_ml = matchlen;
                         if (match_group_once (p0, text, tlen, ti, mf, fail_memo, stride, cap_starts, cap_ends, end_idx, ref matchlen)) {
                             int new_ti = ti + (matchlen - saved_ml);
-                            if (match_pattern (end_idx + 2, text, tlen, new_ti, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen)) {
+                            if (match_pattern (end_idx + 2, text, tlen, new_ti, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, depth + 1)) {
                                 return true;
                             }
                         }
                         matchlen = saved_ml;
-                        if (match_pattern (end_idx + 2, text, tlen, ti, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen)) {
+                        if (match_pattern (end_idx + 2, text, tlen, ti, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, depth + 1)) {
                             return true;
                         }
                         matchlen = pre;
@@ -501,7 +504,7 @@ namespace GLib {
                         var br = (!) branches;
                         for (int b = 0; b < br.length; b++) {
                             int saved_ml = matchlen;
-                            if (match_pattern (br[b], text, tlen, ti, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen)) {
+                            if (match_pattern (br[b], text, tlen, ti, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, depth + 1)) {
                                 return true;
                             }
                             matchlen = saved_ml;

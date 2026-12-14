@@ -101,6 +101,7 @@ namespace GLib {
 
         public bool load_from_data (string data, int length = -1, KeyFileFlags flags = KeyFileFlags.NONE) throws KeyFileError {
             groups = new GenericArray<KfGroup> ();
+            group_index = new GLib.HashTable<hstring, int> (GLib.hstr_hash, GLib.hstr_equal);
             int total = (length >= 0 && length < data.length) ? length : data.length;
             string cur_group = "";
             int pos = 0;
@@ -141,16 +142,29 @@ namespace GLib {
             return load_from_data (content, content.length, flags);
         }
 
+        private static void append_sanitized (StringBuilder sb, string s) {
+            for (int i = 0; i < s.length; i++) {
+                uint8 c = s[i];
+                if (c != '\n' && c != '\r')
+                    sb.append_c ((char) c);
+            }
+        }
+
         public string to_data (out int length) {
             var sb = new StringBuilder ();
             for (int i = 0; i < groups.length; i++) {
                 var g = groups[i];
                 if (i > 0)
-                    sb.append ("\n");
-                sb.append (@"[$(g.name)]\n");
+                    sb.append_c ('\n');
+                sb.append_c ('[');
+                append_sanitized (sb, g.name);
+                sb.append ("]\n");
                 for (int j = 0; j < g.entries.length; j++) {
                     var e = g.entries[j];
-                    sb.append (@"$(e.key)=$(e.val)\n");
+                    append_sanitized (sb, e.key);
+                    sb.append_c ('=');
+                    append_sanitized (sb, e.val);
+                    sb.append_c ('\n');
                 }
             }
             string res = sb.str;
