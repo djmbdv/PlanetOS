@@ -8930,8 +8930,24 @@ namespace Planc {
                 var mc = (MethodCallExpr) e;
                 sb_check_expr (mc.target);
                 for (int i = 0; i < mc.args.length; i++) sb_check_expr (mc.args[i]);
-                if (mc.method_name == "resize" && mc.target is VarRef)
-                    sb_invalidate (((VarRef) mc.target).name);
+                if (mc.method_name == "resize" && mc.target is VarRef) {
+                    string aname = ((VarRef) mc.target).name;
+                    sb_invalidate (aname);
+                    for (int vi = 0; vi < sb_vars.length; vi++) {
+                        if (sb_vars[vi].lt_arr == aname) sb_vars[vi].lt_arr = "";
+                        if (sb_vars[vi].le_arr == aname) sb_vars[vi].le_arr = "";
+                    }
+                    if (mc.args.length >= 1) {
+                        bool rmin = false; int64 rv0 = 0; bool rmax = false; int64 rv1 = 0;
+                        string rlt = ""; string rle = "";
+                        sb_eval_range (mc.args[0], out rmin, out rv0, out rmax, out rv1, out rlt, out rle);
+                        int ai = sb_lookup (aname);
+                        if (ai >= 0 && sb_vars[ai].is_arr) {
+                            if (rmin && rv0 >= 0) { sb_vars[ai].has_min = true; sb_vars[ai].min_v = rv0; }
+                            if (rmax && rv1 >= 0) { sb_vars[ai].has_max = true; sb_vars[ai].max_v = rv1; }
+                        }
+                    }
+                }
                 return;
             }
             if (e is ClassNewExpr) {
@@ -9049,15 +9065,20 @@ namespace Planc {
                 sb_vars = sb_clone_vars (saved_vars);
                 sb_apply_cond (ifs.condition, false);
                 sb_check_stmt (ifs.then_body);
+                var then_vars = sb_vars;
                 if (ifs.else_body != null) {
                     sb_vars = sb_clone_vars (saved_vars);
                     sb_apply_cond (ifs.condition, true);
                     sb_check_stmt (ifs.else_body);
                 }
-                sb_vars = saved_vars;
                 sb_cond_depth--;
-                if (ifs.else_body == null && stmt_always_exits (ifs.then_body))
-                    sb_apply_cond (ifs.condition, true);
+                if (ifs.else_body != null && stmt_always_exits (ifs.else_body) && !stmt_always_exits (ifs.then_body)) {
+                    sb_vars = then_vars;
+                } else {
+                    sb_vars = saved_vars;
+                    if (ifs.else_body == null && stmt_always_exits (ifs.then_body))
+                        sb_apply_cond (ifs.condition, true);
+                }
                 return;
             }
             if (s is WhileStatement) {
@@ -9192,6 +9213,9 @@ namespace Planc {
                                                    abi_stable_classes, weak_used_classes,
                                                    null_panic_label,
                                                    warn_unused,
+                                                   global_names, global_types,
+                                                   global_type_names, global_offsets,
+                                                   global_spaces,
                                                    out p_ws, out p_wi, out p_bp, out p_np)) {
                     if (p_ws) need_write_str = true;
                     if (p_wi) need_write_int = true;
@@ -9819,12 +9843,6 @@ namespace Planc {
             } else if (tname == "int32") {
                 emitter.sign_extend_rax (32);
             }
-        }
-
-        private static bool is_byte_array_type (string arr_tname, out bool is_signed) {
-            var b = strip_null (arr_tname);
-            is_signed = (b == "int8");
-            return b == "uint8" || b == "int8";
         }
 
         // Packed array elements: 0 keeps the 8-byte slot layout, the rest are
@@ -14559,11 +14577,6 @@ namespace Planc {
             }
         }
 
-        private void emit_byte_elem_store (bool is_signed, string op, Expr val)
-                throws SemanticError {
-            emit_packed_elem_store (is_signed ? ElemLayout.I8 : ElemLayout.U8, op, val);
-        }
-
         // `swap (a, b)`: both operands must have exactly the same type. The
         // assignments it lowers to would accept a widening on one side and
         // silently truncate on the other, so the check is made explicitly.
@@ -17214,7 +17227,7 @@ namespace Planc {
             int64 div_imm = 0;
             if (opt_level >= 1 && !is_str_cmp && lt != ValaType.POINTER && rt != ValaType.POINTER
                 && (b.op == "/" || b.op == "%") && try_const_int_operand (b.right, out div_imm)) {
-                var rec = DivReciprocal.get (div_imm);
+                var rec = DivReciprocal.lookup (div_imm);
                 if (rec != null) {
                     emit_reciprocal_divmod (b.op == "%", lt_name, rt_name,
                                             rec.multiplier, rec.shift,

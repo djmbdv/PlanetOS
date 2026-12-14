@@ -3395,7 +3395,7 @@ namespace Planc {
         public uint64 multiplier { get; set; }
         public int shift { get; set; }
 
-        public static DivReciprocal? get (int64 divisor) {
+        public static DivReciprocal? lookup (int64 divisor) {
             if (divisor < 2)
                 return null;
             uint64 d = (uint64) divisor;
