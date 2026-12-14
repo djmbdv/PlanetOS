@@ -1,4 +1,7 @@
+int oob_idx () { return 2; }
+
 int main() {
     int[] a = { 10, 20 };
-    return a[2];
+    int i = oob_idx ();
+    return a[i];
 }

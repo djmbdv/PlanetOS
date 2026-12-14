@@ -192,13 +192,14 @@ AST, que implementa el empaquetado completo.
 | `&local` es error duro ("use `ref` or a class/array slot") | una dirección de pila muere con el frame y el frame se reutiliza: sería corrupción silenciosa | `ref`/`out`, campo de clase, elemento de array, o dejar ese struct como objeto de heap |
 | `[Packed]` exige POD estricto (sin `string`, clase, array, delegate ni `Error`) y rechaza `ref`/`out` sobre campos `< 8` B | evita ARC roto con offsets no alineados y punteros a campos estrechos | struct normal para campos con dueño; paso por valor o campo de 8 B para `ref`/`out` |
 | `[AsmBody]` solo en `stdlib/`, `kernel/`, `planetrt/` y `.hlib` | el asm no se puede auditar en código de usuario | helpers en la stdlib (`Planet.Unsafe`, `Simd`, kernels de `mathlib`) |
-| `--strict-ownership`: `unowned` no puede nacer de un temporal ni rebindearse a uno; los `ref`/`out` no pueden recibir valores prestados; un préstamo muerto es error | elimina UAF y dobles `free` evadibles desde código normal | copia con ownership propio |
+| `--strict-ownership` / `--no-strict-ownership` (**activo por defecto**) | `unowned` no puede nacer de un temporal ni rebindearse a uno; los `ref`/`out` hacia parámetros owned no pueden recibir valores prestados; no se permite asignar `this`/borrows a campos fuertes (salvo `weak`) ni escapar un borrow local (`--no-strict-ownership` lo desactiva) | elimina UAF y dobles `free` evadibles desde código normal | copia con ownership propio o parámetro `out unowned` |
 | `--debug-memory`: bloques que nunca se reciclan, relleno `0xDD` y `__planc_check_ref` en cada desreferencia | convierte UAF silencioso en panic localizado | — |
 | `[Compact]` no tiene destructor | no hay vtable donde engancharlo | no metas campos con dueño dentro de un `[Compact]`; usa una `class` |
 | `resize`/`move` no admiten `[Compact]` ni structs | reciclar el bloque de elementos dejaría referencias colgando o copias a medias | arrays de tipos escalares/referencia, o reasignar |
 | Sin `.vapi`, `--pkg`, `[CCode]`, `typeof` | decisión de diseño: el dialecto es el lenguaje, no los bindings | `--import-lib`/`--library-dir` con `.dlib`/`.hlib` propias |
 | `Object` es la base implícita de toda clase | permite `Object o = cualquierCosa` sin declarar la base | ninguno: es una comodidad, no rompe semántica (`is`/`as`/`==` idénticos) |
-| Visibilidad `private`/`protected`/`internal` se acepta y se ignora salvo `--strict-visibility`/`--enforce-visibility` | activarla puede romper fuentes existentes | compilar con `--strict-visibility` |
+| Visibilidad `private`/`protected`/`internal` (**aplica por defecto**) | `--enforce-visibility` está activo por defecto (`--no-enforce-visibility` la desactiva y `--strict-visibility` la reduce a aviso) | impone encapsulación real desde la compilación | usar `public`/`internal` (módulo) o `--no-enforce-visibility` |
+| Verificación estática de rangos y `--strict-bounds` | por defecto rechaza en compilación índices negativos constantes, accesos `>= len` probables y errores *off-by-one* (`i <= arr.length`); `--strict-bounds` exige prueba estática de todo acceso indexado fuera de `!` o `try` | detecta desbordamientos evidentes antes de ejecutar; dentro de `!` los fallos en runtime devuelven error ligero (`err_prop_slot = 1`) en lugar de *panic* | guardas `if`, `requires (...)`, bucle `for` canónico o bloque `try` / función `!` |
 | `new string[n]` rellena cada hueco con `""`, no con `null` | un array de `string` no admitidos como nulos evita el `NullPointerError` a mitad de un literal o de un `.length` | declarar el array como `string?[]` si de verdad hacen falta huecos nulos; el idioma C de tabla terminada en `NULL` no se traduce solo |
 | `#pragma`/`#line`, `typeof`, `[NoReturn]`, `[SimpleType]`, `[PointerType]` | aceptados e inertes o no implementados | — |
 
@@ -214,7 +215,7 @@ identificadores Unicode, `foreach` sobre `string`) están en
 |---|---|---|
 | Ownership | `unowned`, `weak`, `ref`, `out`, ARC por refcount, `--check-leaks` | `unowned_ownership`, `weak_refs`, `out_ref_params`, `check_leaks_*` |
 | Punteros | `void*`, `uintptr`, `C2VPtr`, `poke`/`peek` acotados a la stdlib (`Planet.Unsafe`) | `safe_pointers`, `uintptr_ptr` |
-| Arenas seguras | `ArenaHandle` (offset + longitud + generación) en [stdlib/glib/arena.vala](../../stdlib/glib/arena.vala) | `safe_ext/arena`, `arena_stale`, `goose_arena_escape` |
+| Arenas seguras | `ArenaHandle` (offset + longitud + generación) en [stdlib/glib/arena.plan](../../stdlib/glib/arena.plan) | `safe_ext/arena`, `arena_stale`, `goose_arena_escape` |
 | SIMD | `popcount`, `sum_u8`, `avg_u8` y kernels SSE4.1/AVX2/FMA3 privados | `safe_ext/simd`, `math_int_fp_intrinsics` |
 | `async`/`yield` | `Async.run ()`, `Async.run_parallel (n)`, máquinas de estado en heap | `async_goroutines` |
 | Canales y cerrojos | `Channel<T>`, `Mutex`, `lock`, hilos `GLib.Thread` → `SYS_THREAD_SPAWN` en PlanetOS | `channels_and_mutex`, `lock_stmt` |
@@ -262,31 +263,33 @@ planc <fuentes.vala>… -o <salida> [flags]
 | `--check-leaks`, `--check-overflow` | instrumentación de fugas y de desbordamiento aritmético |
 | `--debug-memory` | UAF: sin reciclado, relleno `0xDD`, `__planc_check_ref` |
 | `--trace-alloc[=N]` | escribe `planc: alloc 0x<16 hex>` en stderr por cada reserva de N bytes o más (por defecto 1): localiza fugas y *churn* por tamaños |
-| `--strict-ownership` | reglas de préstamos de la sección 6 |
+| `--strict-ownership` / `--no-strict-ownership` | activa/desactiva las reglas de préstamos de la sección 6 (**activo por defecto**) |
+| `--strict-bounds` | exige prueba estática `[0, arr.length)` en accesos indexados fuera de funciones `!` o `try` |
 | `--strict-null`, `--strict-unused`, `--no-warn-unused` | rigor de nulos y de variables sin usar (las variables locales que empiezan por `_` y el descarte `_` quedan exentos) |
-| `--strict-visibility`, `--enforce-visibility` | aplican `private`/`internal`/`protected` |
+| `--strict-visibility`, `--enforce-visibility` / `--no-enforce-visibility` | aplican `private`/`internal`/`protected` (`--enforce-visibility` **activo por defecto**; `--strict-visibility` los emite como avisos) |
 | `--allow-asm-anywhere`, `--no-asm` | excepción de asm / rechazo total de asm |
 | `--dump-text` | volcado del texto generado |
 | `--error-limit=N`, `--no-error-recovery` | control de la recuperación de errores |
 | `--threads=N` | número de hilos para el preprocesado, el optimizador y el codegen; por defecto **4** (limitado por los núcleos). El paralelismo necesita el allocador por hilo, así que `--target=windows`, `.dlib`, `--freestanding` y PlanetOS van siempre monohilo, igual que un programa con funciones genéricas o tuplas. `--threads=1` es el más barato en CPU y el camino determinista (ver [slice 57](slice-57-threading.md)) |
 
-Los niveles `-O0`, `-O1` y `-O2` comparten semántica. `-O1` optimiza el AST y
-la eliminación de *bounds checks* de bucles `for`/`while` canónicos (`for (int i
+Los niveles `-O0`, `-O1` y `-O2` comparten semántica. `-O1` optimiza el AST
+(propagación de constantes, DCE, LICM recursivo con casts enteros, inlining de
+AST con propagación de permisos de visibilidad y `[AlwaysInline]`, SRA) y la
+eliminación de *bounds checks* de bucles `for`/`while` canónicos (`for (int i
 = 0; i < a.length; i++)` y la forma con asignación en el `init`, siempre que el
 cuerpo no modifique el array, ni con una llamada a un método sobre él); `-O2`
-añade el asignador de registros (`puzzle_ra.vala`). Cuando el asignador no
-soporta una función (métodos, `ref`/`out`, `throws`, `async`, funciones que
-**devuelven un array**, locales de array que aliasan otro array, asignación entre
-arrays, `resize`/`move` sobre un array local, `a[i] += v` sobre un elemento
-empaquetado, o un layout de elementos que no sabe deducir) esa función se compila
-con el backend de AST, que es el que implementa el empaquetado completo y la
-transferencia de propiedad al `return`. Las dos suites comprueban el mismo `.out`
-en los tres niveles (`array_return_o1/o2`, `array_alias_local_o1/o2`,
-`packed_arrays_o1/o2`, `bce_loops_o1/o2`, `resize_in_loop_o1/o2`).
+añade el asignador de registros ([puzzle_ra.vala](../../planc/src/puzzle_ra.vala)),
+que ahora soporta además clases y objetos sin fugas (campos escalares,
+métodos, constructores, chequeos de nulo y dispatch virtual), devirtualización
+por CHA y especulativa (`VPTR_CMP_JMP_FALSE`), inlining en IR, *loop unswitching*,
+promoción de campos escalares en bucles (`optimize_loop_fields`), `++`/`--`
+escalar, cortocircuito de `||`/`&&`/`!`, fusión `!(a < b)`, rotación de
+`while`/`loop`, aritmética nativa `uint32` con inmediatos `imm32`, escalares estrechos (`uint8`/`int8`/`uint16`/`int16`), `unowned`/`in`, `+=`/`-=` sobre arrays empaquetados, `switch`, `foreach`/`inverse_foreach` sobre arrays, rotación de bits `rol32`/`rol64`, shifts BMI2 (`shlx`/`sarx`/`shrx`), `SIMD_ARR_COPY`/`SIMD_ARR_FILL` (32 bytes AVX2), `SIMD_ARR_BINOP` (`uint8[]`/`int16[]`/`int32[]`), `SIMD_ARR_REDUCE` AVX2 (`uint8[]`/`int16[]`/`int32[]`/`int64[]`) y `SIMD_ARR_AXPY` AVX2.
+Cuando una función usa características aún no soportadas en `PuzzleRA` (`float`/`double`, `throws`, `async`, `ref`/`out`, retorno de array o clase, o `resize`/`move` sobre un array local) cae automáticamente al backend de AST, que mantiene la semántica idéntica.
 
 Lo que no puede diferir entre backends vive en dos módulos compartidos:
-[elem_layout.vala](../../planc/src/elem_layout.vala) (tipo de elemento →
-ancho, signo y empaquetado) y [effects.vala](../../planc/src/effects.vala)
+[elem_layout.plan](../../planc/src/elem_layout.plan) (tipo de elemento →
+ancho, signo y empaquetado) y [effects.plan](../../planc/src/effects.plan)
 (qué variables escribe un árbol, con la política de `ref`/`out` como parámetro).
 Los backends y el optimizador aportan sólo la emisión y las reglas de admisión:
 antes cada uno tenía su copia del mismo análisis y un hueco corregido en una
@@ -333,20 +336,19 @@ y evitar el crecimiento lineal.
 planc/tests/run.sh          # suite completa (work dir temporal; KEEP=1 lo conserva)
 ```
 
-Estado actual: **323 casos, 322 pasan**. El único fallo es
-`valid/struct_union_delegate_arrays` (arrays de delegates dentro de `union`).
-Secciones:
+Estado actual en host (`--target=windows`): **361 casos, 361 pasan, 0 fallan**.
+Secciones (conteo de ficheros fuente):
 
-| Sección | Qué prueba | Casos |
+| Sección | Qué prueba | Ficheros |
 |---|---|---|
-| `valid/` | compila, ejecuta y compara stdout/exit | 125 |
-| `invalid/` | rechazo con diagnóstico posicionado | 80 |
-| `bounds/` | panics de rango, tamaños negativos y overflow de `n*stride` | 15 |
+| `valid/` | compila, ejecuta y compara stdout/exit | 152 |
+| `invalid/` | rechazo con diagnóstico posicionado | 97 |
+| `bounds/` | panics de rango, tamaños negativos y overflow de `n*stride` | 16 |
 | `visibility/` | `--strict-visibility` / `--enforce-visibility` | 5 |
 | `safe_ext/` | arena y kernels SIMD | 3 |
 | `ownership/` | asm confinado, escapes, `unowned`/`ref`/`out` | 11 |
 | `debugmem/` | UAF de lectura y escritura, doble `free`, objeto *dying* | 5 |
-| `check_leaks/`, `null_and_cast/`, `compact/`, `multifile/`, `dwarf/`, `-O1`, `-O2` | instrumentación e interoperabilidad | resto |
+| `check_leaks/`, `null_and_cast/`, `compact/`, `multifile/`, `dwarf/`, `-O1`, `-O2` | instrumentación e interoperabilidad | ejecutados en `run.sh` |
 
 Convenciones: un caso `valid/` puede llevar un `.out` con la salida esperada; los
 `invalid/` deben fallar en compilación; los `bounds/` y `debugmem/` deben abortar

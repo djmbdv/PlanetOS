@@ -368,9 +368,9 @@ SSA with basic blocks and `phi` nodes.
 | Control | `br`, `br.cond`, `switch`, `ret`, `unreachable` |
 | Runtime | `ref`, `unref`, `alloc`, `free`, `error.set`, `error.check`, `signal.emit` |
 
-No alias analysis in the first version: `load`/`store` are optimization barriers. It is documented as a conscious limitation, not as pending work.
-
-Optimizations included: constant folding, copy propagation, dead code elimination, CFG simplification, inlining of small functions marked `[Inline]`. Nothing else. Correctness weighs more than performance.
+Optimizations included:
+- **`-O1` (`opt.vala`)**: constant folding, copy propagation, dead code elimination, algebraic simplifications, CFG simplification, loop-invariant code motion (LICM, including through integer casts), AST inlining of small functions (including `[AlwaysInline]`), scalar replacement of aggregates (SRA), and canonical loop bounds-check elimination (BCE).
+- **`-O2` (`puzzle_ra.vala`)**: adds the Pereira & Palsberg puzzle-solving register allocator over a 3-address IR with stack-array promotion, class/object support, CHA and speculative devirtualization, IR inlining, loop unswitching, loop-invariant scalar field promotion (`optimize_loop_fields`), rotation/divmod/shift-immediate lowering, and AVX2 vector array loops ([§19](#19-default-safety-enforcement-static-bounds-checking-and--o2-puzzlera-optimizations)).
 
 ## 10. Backend
 
@@ -395,7 +395,7 @@ Table-driven mapping from IR operations to x86_64 sequences. Cases that require 
 
 ### 10.2 Register allocation
 
-*Linear scan* over live intervals, with separate GPR and SSE classes, and *spilling* to stack slots. Constraints: registers fixed by the ABI, `rax`/`rdx` reserved around `div`, `rcx` for variable shifts.
+*Linear scan* / puzzle-solving allocation: `-O0` and `-O1` use stack/linear allocation in `codegen.vala`, while `-O2` routes eligible functions through `PuzzleRA` ([puzzle_ra.vala](../planc/src/puzzle_ra.vala)), Pereira & Palsberg's (PLDI 2008) puzzle-solving register allocator with GPR and SSE classes and *spilling* to stack slots. Constraints: registers fixed by the ABI, `rax`/`rdx` reserved around `div`/`MULHI`, `rcx` for variable shifts.
 
 Division and modulo by a power-of-two constant are lowered before allocation (see [slice 56](planc/slice-56-operators.md)), so the `rax`/`rdx` constraint only appears for a variable or non-power-of-two divisor. Other constant divisors use a reciprocal (`MULHI` + shift) whose exactness is proved by the Granlund–Montgomery bound, which keeps the `rax`/`rdx` clobber local to one instruction.
 
@@ -599,5 +599,23 @@ Consequences that must be respected:
   - Signed integer types (`int`, `int64`, `int32`, `int16`, `int8`, `short`, `long`, `ssize_t`, etc.) support `abs ()` both as instance (`x.abs ()`) and static-style (`int.abs (x)`) calls via branchless `cqo; xor rax, rdx; sub rax, rdx` (unsigned types are a no-op).
   - `int.parse ()` (`__planc_str_to_int`) skips all C `isspace` ASCII whitespace (`' '` and `'\t'`..`'\r'`, codes `9..13`) and stops at trailing non-digits, matching C `atoi` / `c_atoi` semantics, and `expr_type_full ()` preserves the exact integer `tname` for `<inttype>.parse ()` and `<inttype>.abs ()` (e.g., `uint64.parse ()` stays unsigned).
   - `string.ascii_casecmp (s2)` and `string.ascii_ncasecmp (s2, n)` (`__planc_str_ascii_casecmp` / `__planc_str_ascii_ncasecmp`) run as zero-allocation, null-safe, unsigned-byte x86-64 intrinsics with unsigned `size_t` bounds checks (covered by [math_int_fp_intrinsics.vala](../planc/tests/valid/math_int_fp_intrinsics.vala)).
+
+## 19. Default Safety Enforcement, Static Bounds Checking, and `-O2` `PuzzleRA` Optimizations
+
+- **Default visibility enforcement (`--enforce-visibility` on by default)**:
+  - Access modifiers (`private`, `protected`, `internal`, `public`) are enforced by default in `planc` (`enforce_visibility = true`), with `--no-enforce-visibility` available as opt-out and `--strict-visibility` to downgrade rejections to warnings when explicitly requested.
+  - Synthesized lambda closures and free delegate thunks inherit `Function.access_class` from their enclosing/owning class so private members remain accessible within lambdas, and cross-class AST inlining (`opt.vala`) marks inlined expressions (`skip_visibility_check`) after validating visibility at the original call site.
+- **Default strict ownership (`--strict-ownership` on by default)**:
+  - `strict_ownership` defaults to `true` (`--no-strict-ownership` to disable), rejecting dangling `unowned` borrows initialized from or rebound to temporaries, `&local` escapes, `weak` escapes, and passing unowned/borrowed slots to owned `ref`/`out` parameters.
+  - Refined rules allow forwarding `ref`/`out` parameters (`local_by_ref`) to compatible `ref`/`out` arguments, passing borrows to `out unowned` / `ref unowned` parameters, returning borrowed values when the function returns owned (where `ReturnStatement` retains a reference via `__planc_ref`), assigning `this`/borrows into `weak` fields, and recursing `is_borrowing_temporary` through `MemberAccessExpr`/`IndexExpr`/`DerefExpr` targets so field reads on non-temporary receivers (such as `program.classes[ci]` or `cd.ctor`) remain valid `unowned` borrows.
+- **Compile-time static bounds checking & `--strict-bounds` (`codegen.vala`)**:
+  - `check_static_bounds_func()` performs intraprocedural interval/relational range tracking (`SBBound`) using array literals/`new T[n]`, `if` guards, `&&`/`||` branch conditions, `requires (...)` contracts, and canonical `for` headers (`for (int i = 0; i < arr.length; i++)`) to reject statically guaranteed negative indices, out-of-bounds constants, and off-by-one `<= arr.length` loop bounds at compile time (unless `--no-bounds-check` is passed).
+  - Under `--strict-bounds`, any array index whose `[0, arr.length)` safety cannot be statically proven outside `!` error functions or `try` blocks is rejected at compile time.
+  - Inside lightweight `!` error functions (`emit_bounds_branch_at()`), runtime out-of-bounds checks raise a lightweight error (`err_prop_slot = 1`, jump to error exit, running `errdefer`/`defer`) instead of aborting the process with a panic.
+- **`-O2` `PuzzleRA` backend ([puzzle_ra.vala](../planc/src/puzzle_ra.vala))**:
+  - **Leak-free class & object lowering**: Supports scalar class fields (`FLD_LOAD`, `FLD_STORE`), `null` checks (`NULL_CHECK`), and class methods/constructors/vtable calls without heap reference leaks, tracking `ref_locals` and destructor/ARC invariants.
+  - **Devirtualization & IR inlining**: Class Hierarchy Analysis (`find_cha_monomorphic_target`) devirtualizes calls when only one instantiated concrete class implements a `vtable_slot`; polymorphic virtual calls use speculative vtable pointer guards (`find_speculative_target` / `VPTR_CMP_JMP_FALSE`) paired with IR inlining (`inline_function_body`, bounded by `inline_depth`).
+  - **Loop optimizations**: Loop unswitching (`try_lower_unswitched_loop`) hoists speculative vtable dispatch out of loops (`bb_fast` / `bb_slow`); `optimize_loop_fields ()` promotes loop-invariant/loop-local scalar class fields into registers across the loop; `while (true)` and `loop` rotate their condition/back-edge jump to the bottom of the loop.
+  - **Control & expression lowering**: Scalar `IncDecExpr` (`++`/`--`), short-circuit `||` / `&&` / `!` lowering, `!(a < b)` condition inversion before `cmp` emission, `rol32`/`rol64` rotate idiom detection, BMI2 non-destructive variable shifts (`shlx`/`sarx`/`shrx` without clobbering `RCX`), native 32-bit `uint32` arithmetic with 32-bit `imm32` (`uint32.MAX`) immediates, narrow scalar integers (`uint8`/`int8`/`uint16`/`int16` with `zext8`/`sext8`/`zext16`/`sext16`), `unowned`/`in` borrows, packed `+=`/`-=` element updates, `switch` and `foreach`/`inverse_foreach` over arrays, 32-byte AVX2 `SIMD_ARR_COPY` & `SIMD_ARR_FILL`, AVX2 `SIMD_ARR_AXPY`, AVX2 `SIMD_ARR_BINOP` (`uint8[]`/`int16[]`/`int32[]` elementwise `+`/`-`/`*`/`&`/`|`/`^`), and AVX2 `SIMD_ARR_REDUCE` (`uint8[]` via `vpsadbw`, `int16[]` via `vpmovsxwd`, `int32[]`/`uint32[]`, and `int64[]`).
 
 

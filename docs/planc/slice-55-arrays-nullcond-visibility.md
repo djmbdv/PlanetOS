@@ -122,16 +122,16 @@ rechazan con un diagnóstico posicionado.
 - Pruebas: `valid/null_cond_operator`, `invalid/null_cond_struct_receiver`,
   `invalid/null_cond_resize`.
 
-### 3. Visibilidad — implementado en modo opt-in
+### 3. Visibilidad — implementada y activa por defecto (`--enforce-visibility`)
 - Se almacenan `private`/`protected`/`internal`/`public` en funciones y campos
   de clase/struct; `private` solo dentro del tipo, `protected` también en
-  subclases; `internal` se trata como público por ahora.
-- `--strict-visibility` emite warnings y `--enforce-visibility` rechaza con
-  diagnóstico posicionado; el modo por defecto sigue siendo permisivo hasta
-  auditar `stdlib/` y `user/`.
+  subclases; `internal` se trata dentro del mismo ámbito de compilación/unidad.
+- `--enforce-visibility` ahora está **activo por defecto** (con
+  `--no-enforce-visibility` para desactivar y `--strict-visibility` para emitir
+  warnings en lugar de errores). Los closures sintéticos propagan `access_class`
+  y el inlining en `opt.vala` conserva la comprobación original mediante
+  `skip_visibility_check`.
 - Cobertura: lecturas/escrituras de campos, llamadas a métodos y constructores.
-  **Pendiente**: propiedades, señales y accesos estáticos (`Tipo.miembro`), y
-  activar el rechazo por defecto.
 - Pruebas: `planc/tests/visibility/` (integrado en `run.sh`).
 
 ### Revisión de seguridad aplicada

@@ -426,6 +426,7 @@ if (-not $NoBuild) {
         (Join-Path $Root 'ports\pjs\vm.plan'),
         (Join-Path $Root 'ports\pjs\compiler.plan'),
         (Join-Path $Root 'ports\pjs\builtins.plan'),
+        (Join-Path $Root 'ports\pjs\web_api.plan'),
         (Join-Path $Root 'ports\pjs\node_ext.plan'),
         (Join-Path $Root 'ports\pjs\engine.plan')
     )
@@ -437,6 +438,7 @@ if (-not $NoBuild) {
         (Join-Path $Root 'ports\pweb\web_view.plan')
     )
     $CompositorSrcs = @(
+        (Join-Path $StdDir 'ecma48.plan'),
         (Join-Path $UserDir 'compositor\apps.plan'),
         (Join-Path $UserDir 'compositor\win.plan'),
         (Join-Path $UserDir 'compositor\wm.plan'),
@@ -497,7 +499,7 @@ if (-not $NoBuild) {
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, (Join-Path $UserDir 'banner.vala'), '-o', (Out-Path 'banner.elf'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gee', (Join-Path $UserDir 'wc.plan'), '-o', (Out-Path 'wc.elf'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gio', (Join-Path $UserDir 'gio_demo.vala'), '-o', (Out-Path 'gio_demo.elf'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gee', '--import-lib=gio', (Join-Path $UserDir 'curl.vala'), '-o', (Out-Path 'curl.elf'))
+    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gee', '--import-lib=gio', '--import-lib=soup', (Join-Path $UserDir 'curl.plan'), '-o', (Out-Path 'curl.elf'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gobject', (Join-Path $UserDir 'gobject_demo.vala'), '-o', (Out-Path 'gobject_demo.elf'))
     Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gmodule', (Join-Path $UserDir 'gmodule_demo.vala'), '-o', (Out-Path 'gmodule_demo.elf'))
     # --format=dlib defaults to image base 0x1800000 (glib's); a dlib loaded at

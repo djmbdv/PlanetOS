@@ -9181,7 +9181,7 @@ namespace Planc {
             }
             check_unreachable_stmts (f.file, f.body);
             check_static_bounds_func (f);
-            if (opt_level >= 2) {
+            if (opt_level >= 2 && !strict_unused) {
                 bool p_ws = false;
                 bool p_wi = false;
                 bool p_bp = false;
@@ -9191,6 +9191,7 @@ namespace Planc {
                                                    program_uses_heap, bounds_panic_label,
                                                    abi_stable_classes, weak_used_classes,
                                                    null_panic_label,
+                                                   warn_unused,
                                                    out p_ws, out p_wi, out p_bp, out p_np)) {
                     if (p_ws) need_write_str = true;
                     if (p_wi) need_write_int = true;

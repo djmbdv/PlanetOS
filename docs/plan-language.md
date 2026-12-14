@@ -93,6 +93,17 @@ uint32 hash_step (uint32 x) {
 }
 ```
 
+### Default Visibility & Strict Ownership Enforcement
+`planc` enables both `--enforce-visibility` and `--strict-ownership` by default (opt-out flags: `--no-enforce-visibility`, `--no-strict-ownership`, plus `--strict-visibility` for warnings):
+- **Visibility (`private` / `protected` / `internal` / `public`)**: enforced across fields, methods, constructors, lambdas (`access_class`), and AST-inlined bodies.
+- **Strict ownership**: rejects `unowned` locals initialized from or rebound to temporaries, `&local`/`weak` escapes, and passing borrowed slots to owned `ref`/`out` parameters, while permitting `weak` field assignments, `out unowned`/`ref unowned` forwarding, `ref`/`out` forwarding, and return retention in owned-returning functions.
+
+### Static Bounds Checking, `--strict-bounds`, and Light `!` Bounds Errors
+When bounds checking is enabled, `planc` runs an intraprocedural interval/relational check (`check_static_bounds_func`) over array lengths, `if` guards, `&&`/`||` conditions, `requires (...)` contracts, and canonical `for` loops:
+- Constant negative indices, provably out-of-bounds constants, and off-by-one `i <= arr.length` conditions are rejected at compile time.
+- **`--strict-bounds`**: requires every indexed array access outside `try` blocks and `!` error functions to be statically proven within `[0, arr.length)`.
+- **Lightweight `!` bounds errors**: inside functions marked with `!`, runtime bounds failures set light error code `1` (`err_prop_slot = 1`) and jump to the error cleanup path (`errdefer`/`defer`) instead of panicking.
+
 ---
 
 ## 3. Contracts & Zero-Copy Performance Features

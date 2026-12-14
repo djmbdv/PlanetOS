@@ -7,21 +7,25 @@
   <img src="https://img.shields.io/badge/language-100%25%20Plan-6366f1?style=flat-square" alt="100% Plan">
   <img src="https://img.shields.io/badge/toolchain-self--hosted%20planc-8b5cf6?style=flat-square" alt="Self-hosted planc">
   <img src="https://img.shields.io/badge/C%20%2F%20libc-none-10b981?style=flat-square" alt="Zero C / Zero libc">
-  <img src="https://img.shields.io/badge/planc%20tests-226%2F228%20passing-22c55e?style=flat-square" alt="226/228 passing">
+  <img src="https://img.shields.io/badge/planc%20tests-361%2F361%20passing-22c55e?style=flat-square" alt="361/361 passing">
 </p>
 
 # PlanetOS
 
 **An operating system and its toolchain, written in [Plan](docs/plan-language.md) (our systems-oriented evolution of Vala, `.plan` / `.vala`), compiled straight to native x86-64 machine code and SPIR-V — with zero C, zero libc, and no external assembler or linker.**
 
-Status: **working self-hosted compiler (`planc`, slices 0–45) + freestanding
-x86-64 Long Mode kernel + pure-Vala userland & desktop running in QEMU (0 build warnings).**
-`planc` compiles Vala directly to static ELF64 binaries (`--target=host`,
-`--target=planetos`, `--freestanding`) and Vulkan SPIR-V shader modules
-(`--target=spirv`), with `-O1`/`-O2` optimizations, constant propagation,
-unused-variable/overflow checks, DWARF v4 debug info, atomic ARC (`--check-leaks`),
-Option B null safety (`--strict-null`), generics, `async`/`yield` M:N coroutines,
-`Channel<T>`/`Mutex`, and `[AsmBody]`. The kernel boots in QEMU with Ring 3
+Status: **working self-hosted compiler (`planc`, slices 0–57+) + freestanding
+x86-64 Long Mode kernel + pure-Plan/Vala userland & desktop running in QEMU (0 build warnings).**
+`planc` compiles `.plan` and `.vala` directly to static ELF64/PE32+ binaries (`--target=host`,
+`--target=planetos`, `--target=windows`, `--freestanding`) and Vulkan SPIR-V shader modules
+(`--target=spirv`), with `-O1` (LICM, SRA, AST inlining, BCE) and `-O2` (`PuzzleRA` register
+allocator with class/object support, CHA & speculative devirtualization, IR inlining, loop
+unswitching, scalar field promotion, native `uint32`/`rol32`/`rol64`, and AVX2 SIMD array
+loops), default `--enforce-visibility` and `--strict-ownership` enforcement, compile-time
+static bounds checking (`--strict-bounds` + light bounds errors in `!` functions),
+DWARF v4 debug info, atomic ARC (`--check-leaks`, `--debug-memory`), Option B null safety
+(`--strict-null`), monomorphized generics, `hstring` with hardware CRC32C, `async`/`yield`
+M:N coroutines, `Channel<T>`/`Mutex`, and confined `[AsmBody]`. The kernel boots in QEMU with Ring 3
 per-process `CR3` isolation, per-process framebuffer ownership (`fb_owner_cr3`)
 and per-TCB stdio, preemptive `IRQ0` scheduling with non-blocking `wait_nb`/`kill`,
 ATA LBA48 + XFS + RAMFS, PS/2 input, double-buffered BGA + VirtIO-GPU PCI, a
@@ -166,10 +170,11 @@ problems** and **creates six**:
 | [docs/planc/slice-55-arrays-nullcond-visibility.md](docs/planc/slice-55-arrays-nullcond-visibility.md) | **Implemented slice 55**: `in` operator, `resize()`/`move()`, safe 2-dimensional arrays, null-conditional `?.`, and opt-in compile-time visibility |
 | [docs/planc/slice-56-operators.md](docs/planc/slice-56-operators.md) | **Implemented slice 56**: bounded expression recursion (no more compiler stack overflow at ~64 chained operators; recursive frames 32 KB -> 200 B), `idiv`-free `/` and `%` (power-of-two shifts, and Granlund-Montgomery reciprocals for other constants), `lea` for `*2/*3/*5/*9` and `reg+reg`, character-based operator dispatch, and `double`/`float` locals kept in xmm0 instead of round-tripping through rax (16% on FP-local code) |
 | [docs/planc/slice-57-threading.md](docs/planc/slice-57-threading.md) | **Implemented slice 57**: the allocator state is per thread (free lists and arena reached through `fs:0x800`, installed with `arch_prctl`), so the codegen workers stop serialising on one lock; acquire loops yield instead of spinning. Self-compile: 50.6 s before → **4.8 s** at the default 4 workers, faster than the GLib build's 5.7 s; `--threads=1` (7.8 s) stays the cheapest in CPU. Workers could also mutate `Program` (generic instantiation, tuple structs) and corrupted the heap once in 15 runs, now gated. The optimizer no longer ignores `--threads` and no longer names its temps from a program-wide counter, which is what made two builds of the same source differ: a full PlanetOS build is now **58/58 artifacts byte-identical** between the `valac`-built and the self-hosted compiler, and self-hosted is 7.5 % faster on wall / 9.5 % on CPU |
-| [docs/planc/memory-safety.md](docs/planc/memory-safety.md) | **Memory safety layer**: refcount ABI with poison/`dying` states, `--debug-memory` UAF detection, `--strict-ownership` borrow rules (`unowned`, escapes, `ref`/`out`), `[AsmBody]` confined to trusted code, and the `Arena`/SIMD extensions |
-| [docs/planc/dialect.md](docs/planc/dialect.md) | **Dialect reference**: the slot-based ABI, everything the dialect accepts (with the test that proves it), the deliberate divergences from Vala (`&local` rejected, asm confinement, `Object` as universal root), the CLI flags, the runtime panics and the known gaps |
+| [docs/planc/memory-safety.md](docs/planc/memory-safety.md) | **Memory safety layer**: refcount ABI with poison/`dying` states, `--debug-memory` UAF detection, default `--strict-ownership` borrow rules (`--no-strict-ownership` opt-out), default `--enforce-visibility`, static bounds checking (`--strict-bounds` + light `!` bounds errors), `[AsmBody]` confined to trusted code, and the `Arena`/SIMD extensions |
+| [docs/planc/dialect.md](docs/planc/dialect.md) | **Dialect reference**: the slot-based ABI, everything the dialect accepts (with the test that proves it), the deliberate divergences from Vala (`&local` rejected, asm confinement, `Object` as universal root), the CLI flags, `-O2` `PuzzleRA` passes, the runtime panics and test inventory |
 | — | **Recent enhancements**: x86-64-v3 SIMD (`AVX2`/`FMA3`/`SSE4.1`) in `mathlib.dlib`, `Cairo`, `Fb`, and `Gsk.Path`; modular `stdlib/gdk/` and `stdlib/gsk/`; PS/2 IntelliMouse scroll wheel (`kernel/mouse.vala` → `Gdk.EventType.SCROLL` → `Gtk`/`Compositor`); draggable `ScrolledWindow`, `Switch`, `Scale`, and `Frame` widgets; dedicated `vte_sh.elf` (`0xB00000`) for compositor VTE; native editors `pluto.elf` (nano-style TUI) and `saturn.elf` (Geany-style GTK IDE) |
 | — | **Stdlib & Compiler hardening**: generic delegates (`CompareDataFunc<G>`, `MapFunc<R, G>`, etc.) and transitive generic inheritance/monomorphization with anti-DoS cap (`MAX_GENERIC_INSTANTIATIONS`) in `planc`; modular `stdlib/glib/` (`Math`, `Process`, memoized ReDoS-safe `Regex`), `stdlib/gee/` (`gee-0.8` `Iterator`/`Iterable`/`Collection`/`List`/`Set`/`Queue`/`Deque`, Robin Hood hashing + backward-shift deletion, Introsort), and `stdlib/gio/` (`OutputStream.write_string`, bitmask flags, `File.replace` backup, `ListStore.splice`); safe `GLib.Process` argument quoting/splitting integrated into `saturn.elf`, `pcm4.elf`, and `Gio.AppInfo` |
+| — | **Recent compiler hardening & `-O2` `PuzzleRA`**: leak-free class/object lowering, IR inlining, Class Hierarchy Analysis (CHA), speculative devirtualization, loop unswitching, loop-invariant scalar field promotion (`optimize_loop_fields`), `while`/`loop` rotation, `!(cmp)` inversion, scalar `++`/`--`, native 32-bit `uint32` & `imm32`, `rol32`/`rol64`, AVX2 `SIMD_ARR_AXPY`/`SIMD_ARR_FILL`, compile-time static bounds checking (`--strict-bounds` + light `!` bounds errors), and `--enforce-visibility` / `--strict-ownership` enabled by default (`docs/02-compiler.md §19`, `docs/planc/memory-safety.md`) |
 
 ## 5. Ports
 
@@ -212,7 +217,7 @@ the system.
 printf 'int fact(int n) {\n    if (n <= 1) { return 1; }\n    return n * fact(n - 1);\n}\nint main() {\n    var r = fact(5);\n    print(@"fact(5)=$r\n");\n    return r;\n}\n' > /tmp/fact.vala
 ./planc/build/planc /tmp/fact.vala -o /tmp/fact
 /tmp/fact; echo $?     # prints fact(5)=120 and exits 120 under the project ABI
-./planc/tests/run.sh   # full compiler & runtime test suite (226/228 cases passing)
+./planc/tests/run.sh   # full compiler & runtime test suite (361/361 cases passing)
 ./planc/bootstrap.sh   # self-hosted fixed point: sha256(planc2) == sha256(planc3)
 ./planc/selfbuild.sh planc/build/planc-self   # just the self-hosted compiler
 ```
