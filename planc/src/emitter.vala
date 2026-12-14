@@ -7051,19 +7051,28 @@ namespace Planc {
         }
 
         // Channel<T> and Mutex runtime (Slice 15):
-        // Channel layout (__planc_alloc(48, 0)):
+        // Channel layout (__planc_alloc(80, 0)):
         //   +16 chan_lock, +24 val_head, +32 val_tail,
-        //   +40 wait_head, +48 wait_tail, +56 closed
+        //   +40 wait_head, +48 wait_tail, +56 closed,
+        //   +64 capacity, +72 count, +80 send_wait_head, +88 send_wait_tail
         // ChanVal layout (__planc_alloc(16, 0)):
         //   +16 next, +24 value
         // Mutex layout (__planc_alloc(16, 0)):
         //   +16 lock_word
         public void emit_rt_sync (GenericArray<Symbol> symbols) {
-            // 1. void* __planc_chan_new()
+            // 1. void* __planc_chan_new(int64 rdi /* capacity */)
             int fn_start = here ();
-            mov_rdi_imm (48);
+            push_reg (Reg.RBX);
+            code.u8 (0x48); code.u8 (0x89); code.u8 (0xFB); // mov rbx, rdi
+            mov_rdi_imm (80);
             code.u8 (0x31); code.u8 (0xF6); // xor esi, esi
             call_rel32 ("__planc_alloc");
+            code.u8 (0x48); code.u8 (0x85); code.u8 (0xDB); // test rbx, rbx
+            var l_cn_done = new_label ();
+            branch (BranchKind.JLE, l_cn_done);
+            code.u8 (0x48); code.u8 (0x89); code.u8 (0x58); code.u8 (0x40); // [rax + 64] = rbx
+            bind (l_cn_done);
+            pop_reg (Reg.RBX);
             ret ();
             symbols.add (new Symbol ("__planc_chan_new", fn_start, here () - fn_start));
 
@@ -7113,6 +7122,8 @@ namespace Planc {
             code.u8 (0x4C); code.u8 (0x89); code.u8 (0x6B); code.u8 (0x18); // val_head = r13
             code.u8 (0x4C); code.u8 (0x89); code.u8 (0x6B); code.u8 (0x20); // val_tail = r13
             bind (l_cs_wcheck);
+            // count++ ([rbx + 72])
+            code.u8 (0x48); code.u8 (0xFF); code.u8 (0x43); code.u8 (0x48);
             // pop waiter from wait_head [rbx + 40]
             code.u8 (0x4C); code.u8 (0x8B); code.u8 (0x6B); code.u8 (0x28); // r13 = wait_head
             code.u8 (0x4D); code.u8 (0x85); code.u8 (0xED);
@@ -7148,6 +7159,121 @@ namespace Planc {
             ret ();
             symbols.add (new Symbol ("__planc_chan_send", fn_start, here () - fn_start));
 
+            // 2b. int64 __planc_chan_try_send(void* rdi /* ch */, int64 rsi /* val */, void* rdx /* waiter */)
+            // returns 0 if sent (or closed), 1 if full (waiter enqueued on send_wait_head/tail).
+            fn_start = here ();
+            var l_ts_lock = new_label ();
+            var l_ts_locked = new_label ();
+            var l_ts_closed = new_label ();
+            var l_ts_has_space = new_label ();
+            var l_ts_sw_empty = new_label ();
+            var l_ts_vempty = new_label ();
+            var l_ts_wcheck = new_label ();
+            var l_ts_wake = new_label ();
+            var l_ts_wh_nz = new_label ();
+            var l_ts_ret = new_label ();
+            push_rbp ();
+            mov_rsp_to_rbp ();
+            push_reg (Reg.RBX);
+            code.u8 (0x41); code.u8 (0x54); // push r12
+            code.u8 (0x41); code.u8 (0x55); // push r13
+            code.u8 (0x41); code.u8 (0x56); // push r14
+            code.u8 (0x48); code.u8 (0x89); code.u8 (0xFB); // rbx = ch
+            code.u8 (0x49); code.u8 (0x89); code.u8 (0xF4); // r12 = val
+            code.u8 (0x49); code.u8 (0x89); code.u8 (0xD6); // r14 = waiter
+            mov_rdi_imm (16);
+            code.u8 (0x31); code.u8 (0xF6);
+            call_rel32 ("__planc_alloc");
+            code.u8 (0x49); code.u8 (0x89); code.u8 (0xC5); // r13 = node
+            code.u8 (0x4D); code.u8 (0x89); code.u8 (0x65); code.u8 (0x18); // [r13 + 24] = val
+            bind (l_ts_lock);
+            code.u8 (0xB8); code.u32le (1);
+            code.u8 (0x87); code.u8 (0x43); code.u8 (0x10);
+            code.u8 (0x85); code.u8 (0xC0);
+            branch (BranchKind.JE, l_ts_locked);
+            code.u8 (0xF3); code.u8 (0x90);
+            branch (BranchKind.JMP, l_ts_lock);
+            bind (l_ts_locked);
+            // if closed != 0: unlock, unref node, return 0
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0x7B); code.u8 (0x38); code.u8 (0x00);
+            branch (BranchKind.JNE, l_ts_closed);
+            // check capacity [rbx + 64]
+            code.u8 (0x48); code.u8 (0x8B); code.u8 (0x43); code.u8 (0x40); // rax = capacity
+            test_rax_rax ();
+            branch (BranchKind.JLE, l_ts_has_space);
+            // cmp [rbx + 72], rax (count < capacity?)
+            code.u8 (0x48); code.u8 (0x39); code.u8 (0x43); code.u8 (0x48);
+            branch (BranchKind.JL, l_ts_has_space);
+            // FULL: enqueue r14 (waiter) onto send_wait_tail [rbx + 88]
+            code.u8 (0x49); code.u8 (0xC7); code.u8 (0x46); code.u8 (0x10); code.u32le (0); // r14->next = 0
+            code.u8 (0x48); code.u8 (0x8B); code.u8 (0x4B); code.u8 (0x58); // rcx = send_wait_tail
+            code.u8 (0x48); code.u8 (0x85); code.u8 (0xC9);
+            branch (BranchKind.JE, l_ts_sw_empty);
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0x71); code.u8 (0x10); // send_wait_tail->next = r14
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0x73); code.u8 (0x58); // send_wait_tail = r14
+            code.u8 (0xC7); code.u8 (0x43); code.u8 (0x10); code.u32le (0); // unlock
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0xEF); // rdi = node
+            call_rel32 ("__planc_unref");
+            mov_eax (1);
+            branch (BranchKind.JMP, l_ts_ret);
+            bind (l_ts_sw_empty);
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0x73); code.u8 (0x50); // send_wait_head = r14
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0x73); code.u8 (0x58); // send_wait_tail = r14
+            code.u8 (0xC7); code.u8 (0x43); code.u8 (0x10); code.u32le (0); // unlock
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0xEF); // rdi = node
+            call_rel32 ("__planc_unref");
+            mov_eax (1);
+            branch (BranchKind.JMP, l_ts_ret);
+
+            bind (l_ts_has_space);
+            // append r13 to val_tail [rbx + 32]
+            code.u8 (0x48); code.u8 (0x8B); code.u8 (0x4B); code.u8 (0x20);
+            code.u8 (0x48); code.u8 (0x85); code.u8 (0xC9);
+            branch (BranchKind.JE, l_ts_vempty);
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0x69); code.u8 (0x10);
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0x6B); code.u8 (0x20);
+            branch (BranchKind.JMP, l_ts_wcheck);
+            bind (l_ts_vempty);
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0x6B); code.u8 (0x18);
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0x6B); code.u8 (0x20);
+            bind (l_ts_wcheck);
+            code.u8 (0x48); code.u8 (0xFF); code.u8 (0x43); code.u8 (0x48); // count++
+            // pop recv waiter from wait_head [rbx + 40]
+            code.u8 (0x4C); code.u8 (0x8B); code.u8 (0x6B); code.u8 (0x28);
+            code.u8 (0x4D); code.u8 (0x85); code.u8 (0xED);
+            branch (BranchKind.JNE, l_ts_wake);
+            code.u8 (0xC7); code.u8 (0x43); code.u8 (0x10); code.u32le (0);
+            xor_eax ();
+            branch (BranchKind.JMP, l_ts_ret);
+            bind (l_ts_wake);
+            code.u8 (0x49); code.u8 (0x8B); code.u8 (0x45); code.u8 (0x10);
+            code.u8 (0x48); code.u8 (0x89); code.u8 (0x43); code.u8 (0x28);
+            test_rax_rax ();
+            branch (BranchKind.JNE, l_ts_wh_nz);
+            code.u8 (0x48); code.u8 (0xC7); code.u8 (0x43); code.u8 (0x30); code.u32le (0);
+            bind (l_ts_wh_nz);
+            code.u8 (0x49); code.u8 (0xC7); code.u8 (0x45); code.u8 (0x10); code.u32le (0);
+            code.u8 (0xC7); code.u8 (0x43); code.u8 (0x10); code.u32le (0);
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0xEF);
+            call_rel32 ("__planc_async_enqueue");
+            xor_eax ();
+            branch (BranchKind.JMP, l_ts_ret);
+
+            bind (l_ts_closed);
+            code.u8 (0xC7); code.u8 (0x43); code.u8 (0x10); code.u32le (0);
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0xEF);
+            call_rel32 ("__planc_unref");
+            xor_eax ();
+
+            bind (l_ts_ret);
+            code.u8 (0x41); code.u8 (0x5E); // pop r14
+            code.u8 (0x41); code.u8 (0x5D); // pop r13
+            code.u8 (0x41); code.u8 (0x5C); // pop r12
+            pop_reg (Reg.RBX);
+            leave ();
+            ret ();
+            symbols.add (new Symbol ("__planc_chan_try_send", fn_start, here () - fn_start));
+
             // 3. (rax=status, rdx=val) __planc_chan_try_recv(void* rdi /* ch */, void* rsi /* waiter */)
             // status 0 = got val in rdx (or closed with 0); status 1 = suspended (waiter enqueued).
             fn_start = here ();
@@ -7160,6 +7286,8 @@ namespace Planc {
             mov_rsp_to_rbp ();
             push_reg (Reg.RBX);
             code.u8 (0x41); code.u8 (0x54); // push r12
+            code.u8 (0x41); code.u8 (0x55); // push r13
+            sub_rsp (8);
             code.u8 (0x48); code.u8 (0x89); code.u8 (0xFB); // rbx = ch
             code.u8 (0x49); code.u8 (0x89); code.u8 (0xF4); // r12 = waiter
             bind (l_cr_lock);
@@ -7182,12 +7310,38 @@ namespace Planc {
             branch (BranchKind.JNE, l_cr_vh_nz);
             code.u8 (0x48); code.u8 (0xC7); code.u8 (0x43); code.u8 (0x20); code.u32le (0);
             bind (l_cr_vh_nz);
-            // r12 = [rdi + 24] (val); unlock; __planc_unref(rdi); rax = 0; rdx = r12
+            // count-- ([rbx + 72])
+            code.u8 (0x48); code.u8 (0xFF); code.u8 (0x4B); code.u8 (0x48);
+            // r12 = [rdi + 24] (val)
             code.u8 (0x4C); code.u8 (0x8B); code.u8 (0x67); code.u8 (0x18);
+            // pop send_wait_head [rbx + 80] into r13
+            code.u8 (0x4C); code.u8 (0x8B); code.u8 (0x6B); code.u8 (0x50); // r13 = send_wait_head
+            code.u8 (0x4D); code.u8 (0x85); code.u8 (0xED);
+            var l_cr_no_sw = new_label ();
+            branch (BranchKind.JE, l_cr_no_sw);
+            code.u8 (0x49); code.u8 (0x8B); code.u8 (0x45); code.u8 (0x10); // rax = r13->next
+            code.u8 (0x48); code.u8 (0x89); code.u8 (0x43); code.u8 (0x50); // send_wait_head = rax
+            test_rax_rax ();
+            var l_cr_sw_nz = new_label ();
+            branch (BranchKind.JNE, l_cr_sw_nz);
+            code.u8 (0x48); code.u8 (0xC7); code.u8 (0x43); code.u8 (0x58); code.u32le (0); // send_wait_tail = 0
+            bind (l_cr_sw_nz);
+            code.u8 (0x49); code.u8 (0xC7); code.u8 (0x45); code.u8 (0x10); code.u32le (0); // r13->next = 0
+            bind (l_cr_no_sw);
+            // unlock; __planc_unref(rdi)
             code.u8 (0xC7); code.u8 (0x43); code.u8 (0x10); code.u32le (0);
             call_rel32 ("__planc_unref");
+            // if r13 != 0: __planc_async_enqueue(r13)
+            code.u8 (0x4D); code.u8 (0x85); code.u8 (0xED);
+            var l_cr_skip_enq = new_label ();
+            branch (BranchKind.JE, l_cr_skip_enq);
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0xEF); // rdi = r13
+            call_rel32 ("__planc_async_enqueue");
+            bind (l_cr_skip_enq);
             xor_eax ();
             code.u8 (0x4C); code.u8 (0x89); code.u8 (0xE2); // mov rdx, r12
+            add_rsp (8);
+            code.u8 (0x41); code.u8 (0x5D);
             code.u8 (0x41); code.u8 (0x5C);
             pop_reg (Reg.RBX);
             leave ();
@@ -7206,6 +7360,8 @@ namespace Planc {
             code.u8 (0x4C); code.u8 (0x89); code.u8 (0x63); code.u8 (0x30); // wait_tail = r12
             code.u8 (0xC7); code.u8 (0x43); code.u8 (0x10); code.u32le (0);
             mov_eax (1);
+            add_rsp (8);
+            code.u8 (0x41); code.u8 (0x5D);
             code.u8 (0x41); code.u8 (0x5C);
             pop_reg (Reg.RBX);
             leave ();
@@ -7215,6 +7371,8 @@ namespace Planc {
             code.u8 (0x4C); code.u8 (0x89); code.u8 (0x63); code.u8 (0x30); // wait_tail = r12
             code.u8 (0xC7); code.u8 (0x43); code.u8 (0x10); code.u32le (0);
             mov_eax (1);
+            add_rsp (8);
+            code.u8 (0x41); code.u8 (0x5D);
             code.u8 (0x41); code.u8 (0x5C);
             pop_reg (Reg.RBX);
             leave ();
@@ -7224,6 +7382,8 @@ namespace Planc {
             code.u8 (0xC7); code.u8 (0x43); code.u8 (0x10); code.u32le (0);
             xor_eax ();
             xor_edx ();
+            add_rsp (8);
+            code.u8 (0x41); code.u8 (0x5D);
             code.u8 (0x41); code.u8 (0x5C);
             pop_reg (Reg.RBX);
             leave ();
@@ -7235,11 +7395,14 @@ namespace Planc {
             var l_cc_lock = new_label ();
             var l_cc_locked = new_label ();
             var l_cc_loop = new_label ();
+            var l_cc_sw_loop = new_label ();
             var l_cc_done = new_label ();
             push_rbp ();
             mov_rsp_to_rbp ();
             push_reg (Reg.RBX);
             code.u8 (0x41); code.u8 (0x54); // push r12
+            code.u8 (0x41); code.u8 (0x55); // push r13
+            sub_rsp (8);
             code.u8 (0x48); code.u8 (0x89); code.u8 (0xFB);
             bind (l_cc_lock);
             code.u8 (0xB8); code.u32le (1);
@@ -7251,18 +7414,31 @@ namespace Planc {
             bind (l_cc_locked);
             code.u8 (0x48); code.u8 (0xC7); code.u8 (0x43); code.u8 (0x38); code.u32le (1); // closed = 1
             code.u8 (0x4C); code.u8 (0x8B); code.u8 (0x63); code.u8 (0x28); // r12 = wait_head
+            code.u8 (0x4C); code.u8 (0x8B); code.u8 (0x6B); code.u8 (0x50); // r13 = send_wait_head
             code.u8 (0x48); code.u8 (0xC7); code.u8 (0x43); code.u8 (0x28); code.u32le (0);
             code.u8 (0x48); code.u8 (0xC7); code.u8 (0x43); code.u8 (0x30); code.u32le (0);
+            code.u8 (0x48); code.u8 (0xC7); code.u8 (0x43); code.u8 (0x50); code.u32le (0);
+            code.u8 (0x48); code.u8 (0xC7); code.u8 (0x43); code.u8 (0x58); code.u32le (0);
             code.u8 (0xC7); code.u8 (0x43); code.u8 (0x10); code.u32le (0);
             bind (l_cc_loop);
             code.u8 (0x4D); code.u8 (0x85); code.u8 (0xE4);
-            branch (BranchKind.JE, l_cc_done);
+            branch (BranchKind.JE, l_cc_sw_loop);
             code.u8 (0x4C); code.u8 (0x89); code.u8 (0xE7);
             code.u8 (0x4D); code.u8 (0x8B); code.u8 (0x64); code.u8 (0x24); code.u8 (0x10); // r12 = r12->next
             code.u8 (0x48); code.u8 (0xC7); code.u8 (0x47); code.u8 (0x10); code.u32le (0);
             call_rel32 ("__planc_async_enqueue");
             branch (BranchKind.JMP, l_cc_loop);
+            bind (l_cc_sw_loop);
+            code.u8 (0x4D); code.u8 (0x85); code.u8 (0xED);
+            branch (BranchKind.JE, l_cc_done);
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0xEF);
+            code.u8 (0x4D); code.u8 (0x8B); code.u8 (0x6D); code.u8 (0x10); // r13 = r13->next
+            code.u8 (0x48); code.u8 (0xC7); code.u8 (0x47); code.u8 (0x10); code.u32le (0);
+            call_rel32 ("__planc_async_enqueue");
+            branch (BranchKind.JMP, l_cc_sw_loop);
             bind (l_cc_done);
+            add_rsp (8);
+            code.u8 (0x41); code.u8 (0x5D);
             code.u8 (0x41); code.u8 (0x5C);
             pop_reg (Reg.RBX);
             leave ();

@@ -185,7 +185,7 @@ for src in "$HERE"/valid/*.vala; do
     name=$(basename "$src" .vala)
     if [ "$RUN_MODE" = "windows" ]; then
         case "$name" in
-            async_goroutines|channels_and_mutex)
+            async_goroutines|channels_and_mutex|bounded_channels|sync_no_async)
                 continue
                 ;;
         esac
@@ -484,10 +484,10 @@ if [ -f "$HERE/valid/string_index.vala" ]; then
 fi
 
 echo "== check_leaks =="
-for base_name in array_int array_string string_concat template_value refcount_loop class_basic class_inheritance class_dtor_arc nullable_narrowing foreach_array switch_stmt ternary_coalesce string_slice_literals error_handling properties_and_initializers out_ref_params namespaces_and_forward_types generics_and_array interfaces delegates_and_lambdas named_ctors_defaults_args byte_arrays_and_stdlib float_double asm_body async_goroutines signals channels_and_mutex object_root compact_manual compact_nested do_while nullable_delegate swap_refs; do
+for base_name in array_int array_string string_concat template_value refcount_loop class_basic class_inheritance class_dtor_arc nullable_narrowing foreach_array switch_stmt ternary_coalesce string_slice_literals error_handling properties_and_initializers out_ref_params namespaces_and_forward_types generics_and_array interfaces delegates_and_lambdas named_ctors_defaults_args byte_arrays_and_stdlib float_double asm_body async_goroutines signals channels_and_mutex bounded_channels sync_no_async object_root compact_manual compact_nested do_while nullable_delegate swap_refs; do
     if [ "$RUN_MODE" = "windows" ]; then
         case "$base_name" in
-            async_goroutines|channels_and_mutex|named_ctors_defaults_args)
+            async_goroutines|channels_and_mutex|bounded_channels|sync_no_async|named_ctors_defaults_args)
                 continue
                 ;;
         esac

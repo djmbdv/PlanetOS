@@ -3130,7 +3130,9 @@ namespace Planc {
 
                 emitter.emit_rt_weak (symbols);
             }
-            if (need_async) {
+            if (need_async || need_sync) {
+                if (async_bss_offset < 0)
+                    async_bss_offset = emitter.add_bss_bytes (64);
                 emitter.emit_rt_async (async_bss_offset, symbols);
             }
             if (need_signal) {
@@ -12490,10 +12492,25 @@ namespace Planc {
                     reject_if_view_array_arg (cn.args[i], cn.args[i].line, cn.args[i].column);
                 for (int i = 0; i < cn.init_values.length; i++)
                     reject_if_view_escape (cn.init_values[i], cn.init_values[i].line, cn.init_values[i].column);
-                if (cn.class_name == "Mutex" || cn.class_name.has_prefix ("Channel__")) {
+                if (cn.class_name == "Mutex") {
                     if (cn.args.length != 0 || cn.init_names.length != 0)
                         throw new SemanticError.WRONG_ARG_COUNT (
                             @"'$(cn.class_name)' constructor expects 0 argument(s) at $(cn.line):$(cn.column)");
+                    need_sync = true;
+                    tname = cn.class_name;
+                    return ValaType.CLASS;
+                }
+                if (cn.class_name.has_prefix ("Channel__")) {
+                    if (cn.args.length > 1 || cn.init_names.length != 0)
+                        throw new SemanticError.WRONG_ARG_COUNT (
+                            @"'$(cn.class_name)' constructor expects 0 or 1 argument(s) at $(cn.line):$(cn.column)");
+                    if (cn.args.length == 1) {
+                        string an = "";
+                        var at = expr_type_full (cn.args[0], out an);
+                        if (!is_int_like (at))
+                            throw new SemanticError.TYPE_MISMATCH (
+                                @"Channel capacity expects int, got $(type_label (at, an)) at $(cn.args[0].line):$(cn.args[0].column)");
+                    }
                     need_sync = true;
                     tname = cn.class_name;
                     return ValaType.CLASS;
@@ -13319,6 +13336,15 @@ namespace Planc {
                         @"'yield' is only valid inside an 'async' function at $(ye.line):$(ye.column)");
                 if (ye.value == null)
                     return ValaType.VOID;
+                if (ye.value is MethodCallExpr) {
+                    var mc = (MethodCallExpr) ye.value;
+                    string bi_kind = "";
+                    ValaType bi_ret = ValaType.VOID;
+                    if (is_builtin_method_call (mc, out bi_kind, out bi_ret) && bi_kind == "chan_send") {
+                        check_builtin_method_args (mc, bi_kind);
+                        return ValaType.VOID;
+                    }
+                }
                 string vt_name = "";
                 var vt = expr_type_full (ye.value, out vt_name);
                 ValaType inner_t = ValaType.VOID;
@@ -17490,6 +17516,12 @@ namespace Planc {
                 }
                 if (cn.class_name.has_prefix ("Channel__")) {
                     need_sync = true;
+                    if (cn.args.length == 1) {
+                        gen_expr (cn.args[0]);
+                        emitter.mov_rdi_rax ();
+                    } else {
+                        emitter.mov_rdi_imm (0);
+                    }
                     call_aligned ("__planc_chan_new");
                     if (program_uses_heap && cn.ref_temp_slot >= 0) {
                         emitter.store_local (cn.ref_temp_slot);
@@ -20815,6 +20847,78 @@ namespace Planc {
                 emitter.bind (l_resume);
                 emitter.xor_eax ();
                 return;
+            }
+
+            if (ye.value is MethodCallExpr) {
+                var mc = (MethodCallExpr) ye.value;
+                string bi_kind = "";
+                ValaType bi_ret = ValaType.VOID;
+                if (is_builtin_method_call (mc, out bi_kind, out bi_ret) && bi_kind == "chan_send" && mc.target != null) {
+                    int child_slot = cur_total_slots++;
+                    need_sync = true;
+                    need_async = true;
+                    string tn = "";
+                    expr_type_full (mc.target, out tn);
+                    ValaType et = ValaType.INT;
+                    string etn = "";
+                    find_channel_elem (tn, out et, out etn);
+                    var ch_tgt = mc.target;
+                    gen_expr (ch_tgt);
+                    if (is_owned_expr (ch_tgt)) {
+                        consume_ref_expr (ch_tgt);
+                    } else {
+                        emitter.mov_rdi_rax ();
+                        call_aligned ("__planc_ref");
+                    }
+                    emitter.store_local (child_slot);
+                    cleanup_expr_temps (ch_tgt);
+
+                    int val_slot = cur_total_slots++;
+                    gen_expr (mc.args[0]);
+                    if (is_fp_type (et)) {
+                        string an = "";
+                        var at = expr_type_full (mc.args[0], out an);
+                        emit_fp_coerce (at, et);
+                        emitter.movq_xmm_rax (0);
+                    }
+                    if (program_uses_heap && is_ref_type (et)) {
+                        emitter.mov_rdi_rax ();
+                        call_aligned ("__planc_ref");
+                    }
+                    emitter.store_local (val_slot);
+
+                    var l_try_send = emitter.new_label ();
+                    var l_got_send = emitter.new_label ();
+                    emitter.bind (l_try_send);
+                    emitter.load_local (child_slot);
+                    emitter.mov_rdi_rax ();
+                    emitter.load_local (val_slot);
+                    emitter.mov_rsi_rax ();
+                    emitter.load_rbp_disp (-8);
+                    emitter.mov_rdx_rax ();
+                    call_aligned ("__planc_chan_try_send");
+                    emitter.test_rax_rax ();
+                    emitter.branch (BranchKind.JE, l_got_send);
+
+                    emitter.load_rbp_disp (-8);
+                    emitter.mov_rcx_rax ();
+                    emitter.mov_rax_imm ((int64) next_state);
+                    emitter.store_rcx_disp_rax (24);
+                    emitter.leave ();
+                    emitter.ret ();
+
+                    emitter.bind (l_resume);
+                    emitter.branch (BranchKind.JMP, l_try_send);
+
+                    emitter.bind (l_got_send);
+                    emitter.zero_local (val_slot);
+                    emitter.load_local (child_slot);
+                    emitter.zero_local (child_slot);
+                    emitter.mov_rdi_rax ();
+                    call_aligned ("__planc_unref");
+                    emitter.xor_eax ();
+                    return;
+                }
             }
 
             string vt_name = "";
