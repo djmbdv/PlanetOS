@@ -11,8 +11,8 @@ import sys
 
 WINDOW_START = 0x1800000
 WINDOW_END = 0x2000000
-ALIGN = 0x10000  # 64 KiB alignment between libraries
-HEADROOM = 0x10000  # 64 KiB growth headroom when packing from previous build
+ALIGN = 0x4000  # 16 KiB alignment between libraries
+HEADROOM = 0x4000  # 16 KiB growth headroom when packing from previous build
 
 LIBS = [
     ("glib", 0x180000),
