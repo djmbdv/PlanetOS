@@ -314,12 +314,46 @@ namespace PJS {
             }
         }
 
+        private void skip_template_scan () {
+            advance (); // TEMPLATE_HEAD
+            while (cur.kind != TokKind.EOF) {
+                int td = 0;
+                while (cur.kind != TokKind.EOF) {
+                    if (cur.kind == TokKind.TEMPLATE_HEAD) {
+                        skip_template_scan ();
+                        continue;
+                    }
+                    if (cur.kind == TokKind.LBRACE) td++;
+                    else if (cur.kind == TokKind.RBRACE) {
+                        if (td == 0) break;
+                        td--;
+                    }
+                    advance ();
+                }
+                if (cur.kind != TokKind.RBRACE) break;
+                lex.pos = cur.end_pos;
+                lex.line = cur.end_line;
+                lex.col = cur.end_col;
+                cur = lex.next_template_continuation ();
+                next_tok = lex.next_token ();
+                if (cur.kind == TokKind.TEMPLATE_TAIL || cur.kind == TokKind.ERROR || cur.kind == TokKind.EOF) {
+                    advance ();
+                    break;
+                }
+                advance (); // TEMPLATE_MID
+            }
+        }
+
         private void hoist_decls (bool is_func_body) {
             int s_pos = lex.pos; int s_line = lex.line; int s_col = lex.col;
             var s_cur = cur; var s_next = next_tok;
             int brace_depth = 0;
             int paren_depth = 0;
             while (cur.kind != TokKind.EOF) {
+                if (cur.kind == TokKind.TEMPLATE_HEAD) {
+                    skip_template_scan ();
+                    continue;
+                }
                 if (cur.kind == TokKind.LBRACE) {
                     brace_depth++;
                     advance ();
@@ -337,10 +371,15 @@ namespace PJS {
                     // Skip nested function body completely
                     advance ();
                     while (cur.kind != TokKind.EOF && cur.kind != TokKind.LBRACE) advance ();
-                    if (cur.kind == TokKind.LBRACE) {
+                    if (cur.kind == TokKind.TEMPLATE_HEAD) {
+                    skip_template_scan ();
+                    continue;
+                }
+                if (cur.kind == TokKind.LBRACE) {
                         int fd = 1;
                         advance ();
                         while (cur.kind != TokKind.EOF && fd > 0) {
+                            if (cur.kind == TokKind.TEMPLATE_HEAD) { skip_template_scan (); continue; }
                             if (cur.kind == TokKind.LBRACE) fd++;
                             else if (cur.kind == TokKind.RBRACE) fd--;
                             advance ();
@@ -2210,10 +2249,9 @@ namespace PJS {
                 }
                 fc.bc.emit_op (OpCode.NEW);
                 fc.bc.emit_u16 ((uint16) argc);
-                return;
+            } else {
+                parse_primary ();
             }
-
-            parse_primary ();
 
             var opt_patches = new int[16];
             int opt_count = 0;

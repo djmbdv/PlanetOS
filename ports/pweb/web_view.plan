@@ -233,6 +233,7 @@ namespace PWeb {
         private CssRuleIndex? cached_css_index = null;
         private string cached_css_text = "";
         private double cached_css_vw = -1.0;
+        public bool css_dirty = true;
 
         private const int MAX_EXTERNAL_TEXT_RESOURCES = 256;
         private const int MAX_EXTERNAL_IMAGE_RESOURCES = 512;
@@ -1769,6 +1770,7 @@ namespace PWeb {
             cached_css_index = null;
             cached_css_text = "";
             cached_css_vw = -1.0;
+            css_dirty = true;
             if (js_ready) js.reset_page ();
         }
 
@@ -1853,6 +1855,7 @@ namespace PWeb {
             if (css.length == 0) return;
             string expanded = resolve_css_imports (css, base_href, 0);
             extra_css = (extra_css.length > 0) ? (extra_css + "\n" + expanded) : expanded;
+            css_dirty = true;
             relayout ();
         }
 
@@ -2018,6 +2021,7 @@ namespace PWeb {
             dispatch_lifecycle_event ("load", false);
             js.step_jobs ();
             clear_sticky_js_exception ();
+            css_dirty = true;
             relayout ();
         }
 
@@ -2090,6 +2094,24 @@ namespace PWeb {
                 return;
             }
             int workers = 1;
+            if (workers == 1) {
+                var wsess = (single_sess != null) ? (!) single_sess : new Soup.Session ();
+                int prev_to = wsess.timeout_ms;
+                int prev_tot = wsess.total_timeout_ms;
+                wsess.timeout_ms = 6000;
+                wsess.total_timeout_ms = 10000;
+                for (int idx = 0; idx < tasks.length; idx++) {
+                    if (cancellable != null && ((!) cancellable).is_cancelled ()) break;
+                    try {
+                        var data = WebView.fetch_bytes! (wsess, tasks[idx].url, cancellable);
+                        if (!budget.reserve (data.length)) break;
+                        tasks[idx].text_data = TextCodec.decode (data, "utf-8");
+                    } catch {}
+                }
+                wsess.timeout_ms = prev_to;
+                wsess.total_timeout_ms = prev_tot;
+                return;
+            }
             var threads = new GenericArray<Thread> ();
             for (int w = 0; w < workers; w++) {
                 int wid = w;
@@ -2659,26 +2681,32 @@ namespace PWeb {
             var batch = pending_font_faces;
             pending_font_faces = new GenericArray<CssFontFace> ();
             bool loaded = load_font_faces (batch, true, sess, cancellable);
-            if (loaded) cached_css_text = "";
+            if (loaded) {
+                cached_css_text = "";
+                css_dirty = true;
+            }
             return loaded;
         }
 
         public void relayout () {
             if (document == null) return;
             var doc = (!) document;
-            string full_css = CssEngine.collect_css_text (doc, extra_css);
-            if (cached_css_index == null || full_css != cached_css_text || viewport_width != cached_css_vw) {
-                var ffaces = new GenericArray<CssFontFace> ();
-                var rules = CssEngine.parse_stylesheet (full_css, viewport_width, 0, ffaces);
-                cached_css_index = new CssRuleIndex (rules);
-                cached_css_text = full_css;
-                cached_css_vw = viewport_width;
-                if (ffaces.length > 0 && load_font_faces (ffaces, false)) {
-                    rules = CssEngine.parse_stylesheet (full_css, viewport_width);
+            if (css_dirty || cached_css_index == null || viewport_width != cached_css_vw) {
+                string full_css = CssEngine.collect_css_text (doc, extra_css);
+                if (cached_css_index == null || full_css != cached_css_text || viewport_width != cached_css_vw) {
+                    var ffaces = new GenericArray<CssFontFace> ();
+                    var rules = CssEngine.parse_stylesheet (full_css, viewport_width, 0, ffaces);
                     cached_css_index = new CssRuleIndex (rules);
+                    cached_css_text = full_css;
+                    cached_css_vw = viewport_width;
+                    if (ffaces.length > 0 && load_font_faces (ffaces, false)) {
+                        rules = CssEngine.parse_stylesheet (full_css, viewport_width);
+                        cached_css_index = new CssRuleIndex (rules);
+                    }
                 }
+                CssEngine.apply_with_index (doc, (!) cached_css_index, viewport_width, viewport_height);
+                css_dirty = false;
             }
-            CssEngine.apply_with_index (doc, (!) cached_css_index, viewport_width, viewport_height);
             layout_root = LayoutEngine.layout (doc, viewport_width, viewport_height);
         }
 
@@ -2766,6 +2794,7 @@ namespace PWeb {
             if (!js_ready) return -1;
             int64 next = js.step_jobs ();
             clear_sticky_js_exception ();
+            css_dirty = true;
             return next;
         }
 

@@ -555,35 +555,152 @@ namespace Gio {
         }
     }
 
+    internal sealed class DeflateWriter : Object {
+        public ByteArray ba = new ByteArray ();
+        private uint32 bit_buf = 0;
+        private int bit_cnt = 0;
+
+        public void write_lsb (int val, int n) {
+            bit_buf |= ((uint32) val & ((1U << n) - 1U)) << bit_cnt;
+            bit_cnt += n;
+            while (bit_cnt >= 8) {
+                ba.append_byte ((uint8) (bit_buf & 0xFFU));
+                bit_buf >>= 8;
+                bit_cnt -= 8;
+            }
+        }
+
+        public void write_msb (int val, int n) {
+            for (int i = n - 1; i >= 0; i--) {
+                write_lsb ((val >> i) & 1, 1);
+            }
+        }
+
+        public void write_lit_len (int sym) {
+            if (sym <= 143) write_msb (0x30 + sym, 8);
+            else if (sym <= 255) write_msb (0x190 + (sym - 144), 9);
+            else if (sym <= 279) write_msb (sym - 256, 7);
+            else write_msb (0xC0 + (sym - 280), 8);
+        }
+
+        public void flush () {
+            if (bit_cnt > 0) {
+                ba.append_byte ((uint8) (bit_buf & 0xFFU));
+                bit_buf = 0;
+                bit_cnt = 0;
+            }
+        }
+    }
+
     public class ZlibCompressor : Object {
+
+        private static void deflate_fixed_lz77 (DeflateWriter dw, in uint8[] data) {
+            int[] len_base = {
+                3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+                35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258
+            };
+            int[] len_ext = {
+                0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+                3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0
+            };
+            int[] dist_base = {
+                1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+                257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577
+            };
+            int[] dist_ext = {
+                0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+                7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
+            };
+
+            // BFINAL=1, BTYPE=01 (Fixed Huffman)
+            dw.write_lsb (1, 1);
+            dw.write_lsb (1, 2);
+
+            int n = data.length;
+            if (n > 0) {
+                const int HASH_SZ = 32768;
+                const int WIN_MASK = 32767;
+                var head = new int[HASH_SZ];
+                var prev = new int[HASH_SZ];
+                for (int i = 0; i < HASH_SZ; i++) { head[i] = -1; prev[i] = -1; }
+
+                int pos = 0;
+                while (pos < n) {
+                    int best_len = 0;
+                    int best_dist = 0;
+                    if (pos + 2 < n) {
+                        int h = (((int) data[pos] << 10) ^ ((int) data[pos + 1] << 5) ^ (int) data[pos + 2]) & WIN_MASK;
+                        int cand = head[h];
+                        int steps = 0;
+                        while (cand >= 0 && pos - cand <= 32768 && steps < 16) {
+                            if (data[cand] == data[pos] && data[cand + 1] == data[pos + 1] && data[cand + 2] == data[pos + 2]) {
+                                int mlen = 3;
+                                int max_l = n - pos;
+                                if (max_l > 258) max_l = 258;
+                                while (mlen < max_l && data[cand + mlen] == data[pos + mlen]) mlen++;
+                                if (mlen > best_len) {
+                                    best_len = mlen;
+                                    best_dist = pos - cand;
+                                    if (mlen == 258) break;
+                                }
+                            }
+                            cand = prev[cand & WIN_MASK];
+                            steps++;
+                        }
+                        prev[pos & WIN_MASK] = head[h];
+                        head[h] = pos;
+                    }
+
+                    if (best_len >= 3) {
+                        // Emit length symbol (257..285)
+                        int lidx = 28;
+                        for (int k = 0; k < 28; k++) {
+                            if (best_len < len_base[k + 1]) { lidx = k; break; }
+                        }
+                        dw.write_lit_len (257 + lidx);
+                        if (len_ext[lidx] > 0) dw.write_lsb (best_len - len_base[lidx], len_ext[lidx]);
+
+                        // Emit distance symbol (0..29)
+                        int didx = 29;
+                        for (int k = 0; k < 29; k++) {
+                            if (best_dist < dist_base[k + 1]) { didx = k; break; }
+                        }
+                        dw.write_msb (didx, 5);
+                        if (dist_ext[didx] > 0) dw.write_lsb (best_dist - dist_base[didx], dist_ext[didx]);
+
+                        // Insert skipped positions into hash chain
+                        for (int s = 1; s < best_len; s++) {
+                            int np = pos + s;
+                            if (np + 2 < n) {
+                                int nh = (((int) data[np] << 10) ^ ((int) data[np + 1] << 5) ^ (int) data[np + 2]) & WIN_MASK;
+                                prev[np & WIN_MASK] = head[nh];
+                                head[nh] = np;
+                            }
+                        }
+                        pos += best_len;
+                    } else {
+                        dw.write_lit_len ((int) data[pos]);
+                        pos++;
+                    }
+                }
+            }
+            // End-of-block symbol 256
+            dw.write_lit_len (256);
+            dw.flush ();
+        }
+
         public static uint8[] compress_all (uint8[] data, ZlibCompressorFormat format = ZlibCompressorFormat.ZLIB) {
-            var out_ba = new ByteArray ();
+            var dw = new DeflateWriter ();
             if (format == ZlibCompressorFormat.ZLIB) {
-                out_ba.append_byte (0x78);
-                out_ba.append_byte (0x01);
+                dw.ba.append_byte (0x78);
+                dw.ba.append_byte (0x9c);
             } else if (format == ZlibCompressorFormat.GZIP) {
                 uint8[] ghdr = { 0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff };
-                out_ba.append (ghdr);
+                dw.ba.append (ghdr);
             }
 
-            // RFC 1951 stored DEFLATE blocks (max 65535 bytes per block)
-            int off = 0;
-            do {
-                int chunk = data.length - off;
-                if (chunk > 65535) chunk = 65535;
-                bool is_last = (off + chunk >= data.length);
-                out_ba.append_byte (is_last ? (uint8) 0x01 : (uint8) 0x00);
-                uint16 len16 = (uint16) chunk;
-                uint16 nlen16 = (uint16) (~len16);
-                out_ba.append_byte ((uint8) (len16 & 0xFF));
-                out_ba.append_byte ((uint8) ((len16 >> 8) & 0xFF));
-                out_ba.append_byte ((uint8) (nlen16 & 0xFF));
-                out_ba.append_byte ((uint8) ((nlen16 >> 8) & 0xFF));
-                if (chunk > 0) {
-                    out_ba.append_slice (data, off, chunk);
-                }
-                off += chunk;
-            } while (off < data.length);
+            deflate_fixed_lz77 (dw, data);
+            var out_ba = dw.ba;
 
             if (format == ZlibCompressorFormat.ZLIB) {
                 uint32 s1 = 1;

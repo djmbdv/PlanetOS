@@ -5,6 +5,13 @@ using Planet;
 
 namespace Gio {
 
+    internal class NetPkt : Object {
+        public uint8[] data;
+        public NetPkt (uint8[] data) {
+            this.data = data;
+        }
+    }
+
     internal class TcpOooSeg : Object {
         public uint32 seq;
         public uint8[] data;
@@ -27,6 +34,7 @@ namespace Gio {
         private ByteArray rx_q = new ByteArray.sized (4096);
         private int rx_q_pos = 0;
         private GenericArray<TcpOooSeg> ooo_segs = new GenericArray<TcpOooSeg> ();
+        internal GenericArray<NetPkt> pending_rx = new GenericArray<NetPkt> ();
 
         public VirtioTcpSession (VirtioNetStack stack, uint8[] dst_ip, uint16 dst_port, uint16 src_port) {
             this.stack = stack;
@@ -48,10 +56,13 @@ namespace Gio {
             stack.send_tcp_segment (dst_ip, src_port, dst_port, snd_nxt, 0, 0x02, syn_opts, new uint8[0]);
             snd_nxt++;
 
-            for (int tries = 0; tries < 300; tries++) {
+            for (int tries = 0; tries < 250; tries++) {
                 if (cancellable != null && ((!) cancellable).is_cancelled ())
                     throw new IOError.CANCELLED ("TCP connect cancelled");
-                uint8[]? pkt = stack.poll_ipv4 (6, 10, cancellable);
+                if (tries == 50 || tries == 150) {
+                    stack.send_tcp_segment (dst_ip, src_port, dst_port, snd_nxt - 1, 0, 0x02, syn_opts, new uint8[0]);
+                }
+                uint8[]? pkt = stack.poll_tcp_for (this, 10, cancellable);
                 if (pkt == null)
                     continue;
                 var p = (!) pkt;
@@ -76,7 +87,7 @@ namespace Gio {
             throw new IOError.TIMED_OUT ("TCP connect timeout");
         }
 
-        private bool matches_tuple (uint8[] p) {
+        internal bool matches_tuple (uint8[] p) {
             if (p.length < 54)
                 return false;
             int ihl = (p[14] & 0x0F) * 4;
@@ -155,7 +166,7 @@ namespace Gio {
                 }
                 need_ack = true;
             } else if (pay_len > 0 && (int32) (seq - rcv_nxt) > 0) {
-                if (ooo_segs.length < 8) {
+                if (ooo_segs.length < 64) {
                     bool dup = false;
                     for (int i = 0; i < ooo_segs.length; i++) {
                         if (ooo_segs[i].seq == seq) { dup = true; break; }
@@ -212,7 +223,7 @@ namespace Gio {
                 for (int w = 0; w < 25; w++) {
                     if (cancellable != null && ((!) cancellable).is_cancelled ())
                         throw new IOError.CANCELLED ("TCP send cancelled");
-                    uint8[]? pkt = stack.poll_ipv4 (6, 10, cancellable);
+                    uint8[]? pkt = stack.poll_tcp_for (this, 10, cancellable);
                     if (pkt == null)
                         continue;
                     var p = (!) pkt;
@@ -256,17 +267,17 @@ namespace Gio {
             if (rx_q_pos >= rx_q.len) {
                 if (peer_fin)
                     return 0;
-                for (int w = 0; w < 25 && rx_q_pos >= rx_q.len && !peer_fin; w++) {
+                for (int w = 0; w < 2 && rx_q_pos >= rx_q.len && !peer_fin; w++) {
                     if (cancellable != null && ((!) cancellable).is_cancelled ())
                         throw new IOError.CANCELLED ("TCP receive cancelled");
-                    uint8[]? pkt = stack.poll_ipv4 (6, 10, cancellable);
+                    uint8[]? pkt = stack.poll_tcp_for (this, 5, cancellable);
                     if (pkt != null)
                         process_incoming ((!) pkt);
                 }
             }
             // Non-blocking drain of any additional burst packets already queued in VirtIO-Net RX
             for (int d = 0; d < 16 && !peer_fin; d++) {
-                uint8[]? extra = stack.poll_ipv4 (6, 0, cancellable);
+                uint8[]? extra = stack.poll_tcp_for (this, 0, cancellable);
                 if (extra == null) break;
                 process_incoming ((!) extra);
             }
@@ -291,6 +302,7 @@ namespace Gio {
             }
             closed = true;
             connected = false;
+            stack.unregister_tcp (this);
         }
     }
 
@@ -298,7 +310,9 @@ namespace Gio {
         private static int once_state = 0;
         private static VirtioNetStack? default_stack;
 
-        private int[] io_lock = new int[1];
+        private GLib.Mutex io_mutex = new GLib.Mutex ();
+        private GenericArray<VirtioTcpSession> tcp_sessions = new GenericArray<VirtioTcpSession> ();
+        private GenericArray<NetPkt> udp_rx = new GenericArray<NetPkt> ();
         private PlanetRing? ring = null;
         private PlanetIoArena? arena = null;
         private int tx_lease = 0;
@@ -408,67 +422,132 @@ namespace Gio {
         }
 
         public void ensure_gateway_mac (Cancellable? cancellable = null) throws IOError {
+            io_mutex.lock ();
             ensure_init ();
-            if (gw_mac_ok)
+            if (gw_mac_ok) {
+                io_mutex.unlock ();
                 return;
+            }
             var r = (!) ring;
             var g = r.grant;
-            for (int i = 0; i < 6; i++) g.put_u8 (tx_off + i, 0xFF);
-            for (int i = 0; i < 6; i++) g.put_u8 (tx_off + 6 + i, mac[i]);
-            g.put_be16 (tx_off + 12, 0x0806);
-            g.put_be16 (tx_off + 14, 1);
-            g.put_be16 (tx_off + 16, 0x0800);
-            g.put_u8 (tx_off + 18, 6);
-            g.put_u8 (tx_off + 19, 4);
-            g.put_be16 (tx_off + 20, 1);
-            for (int i = 0; i < 6; i++) g.put_u8 (tx_off + 22 + i, mac[i]);
-            for (int i = 0; i < 4; i++) g.put_u8 (tx_off + 28 + i, local_ip[i]);
-            for (int i = 0; i < 6; i++) g.put_u8 (tx_off + 32 + i, 0);
-            for (int i = 0; i < 4; i++) g.put_u8 (tx_off + 38 + i, gw_ip[i]);
-            r.submit_net_tx (tx_buf, 42, tx_lease);
-            r.kick ();
-
             int[] pfd = { r.get_fd () };
+            io_mutex.unlock ();
+
             for (int tries = 0; tries < 50; tries++) {
                 if (cancellable != null && ((!) cancellable).is_cancelled ())
                     throw new IOError.CANCELLED ("Gateway resolution cancelled");
-                Sys.poll_n (pfd, 1, 20);
-                int rslot = r.submit_net_rx (rx_buf, 1514, rx_lease);
-                r.kick ();
-                int rlen = r.slot_result (rslot);
-                if (rlen >= 42 && g.get_be16 (rx_off + 12) == 0x0806 && g.get_be16 (rx_off + 20) == 2) {
-                    if (g.get_u8 (rx_off + 28) == gw_ip[0] && g.get_u8 (rx_off + 29) == gw_ip[1]
-                        && g.get_u8 (rx_off + 30) == gw_ip[2] && g.get_u8 (rx_off + 31) == gw_ip[3]) {
-                        for (int i = 0; i < 6; i++)
-                            gw_mac[i] = (uint8) g.get_u8 (rx_off + 22 + i);
-                        gw_mac_ok = true;
+                if (tries == 0 || tries == 15 || tries == 30) {
+                    io_mutex.lock ();
+                    if (gw_mac_ok) {
+                        io_mutex.unlock ();
                         return;
                     }
+                    try {
+                        for (int i = 0; i < 6; i++) g.put_u8 (tx_off + i, 0xFF);
+                        for (int i = 0; i < 6; i++) g.put_u8 (tx_off + 6 + i, mac[i]);
+                        g.put_be16 (tx_off + 12, 0x0806);
+                        g.put_be16 (tx_off + 14, 1);
+                        g.put_be16 (tx_off + 16, 0x0800);
+                        g.put_u8 (tx_off + 18, 6);
+                        g.put_u8 (tx_off + 19, 4);
+                        g.put_be16 (tx_off + 20, 1);
+                        for (int i = 0; i < 6; i++) g.put_u8 (tx_off + 22 + i, mac[i]);
+                        for (int i = 0; i < 4; i++) g.put_u8 (tx_off + 28 + i, local_ip[i]);
+                        for (int i = 0; i < 6; i++) g.put_u8 (tx_off + 32 + i, 0);
+                        for (int i = 0; i < 4; i++) g.put_u8 (tx_off + 38 + i, gw_ip[i]);
+                        r.submit_net_tx (tx_buf, 42, tx_lease);
+                        r.kick ();
+                    } finally {
+                        io_mutex.unlock ();
+                    }
+                }
+                Sys.poll_n (pfd, 1, 20);
+                io_mutex.lock ();
+                try {
+                    if (gw_mac_ok)
+                        return;
+                    int rslot = r.submit_net_rx (rx_buf, 1514, rx_lease);
+                    r.kick ();
+                    int rlen = r.slot_result (rslot);
+                    if (rlen >= 42 && g.get_be16 (rx_off + 12) == 0x0806 && g.get_be16 (rx_off + 20) == 2) {
+                        if (g.get_u8 (rx_off + 28) == gw_ip[0] && g.get_u8 (rx_off + 29) == gw_ip[1]
+                            && g.get_u8 (rx_off + 30) == gw_ip[2] && g.get_u8 (rx_off + 31) == gw_ip[3]) {
+                            for (int i = 0; i < 6; i++)
+                                gw_mac[i] = (uint8) g.get_u8 (rx_off + 22 + i);
+                            gw_mac_ok = true;
+                            return;
+                        }
+                    }
+                } finally {
+                    io_mutex.unlock ();
                 }
             }
             throw new IOError.FAILED ("ARP timeout for gateway 10.0.2.2");
         }
 
-        public uint8[]? poll_ipv4 (int want_proto, int timeout_ms, Cancellable? cancellable = null) throws IOError {
+        public void register_tcp (VirtioTcpSession sess) {
+            io_mutex.lock ();
+            tcp_sessions.add (sess);
+            io_mutex.unlock ();
+        }
+
+        public void unregister_tcp (VirtioTcpSession sess) {
+            io_mutex.lock ();
+            for (int i = tcp_sessions.length - 1; i >= 0; i--) {
+                if (tcp_sessions[i] == sess) {
+                    tcp_sessions.remove_index (i);
+                }
+            }
+            io_mutex.unlock ();
+        }
+
+        private void drain_rx_locked () throws IOError {
+            if (ring == null) return;
             var r = (!) ring;
             var g = r.grant;
+            for (int d = 0; d < 16; d++) {
+                int rslot = r.submit_net_rx (rx_buf, 1514, rx_lease);
+                r.kick ();
+                int rlen = r.slot_result (rslot);
+                if (rlen <= 0)
+                    break;
+                if (rlen >= 34 && g.get_be16 (rx_off + 12) == 0x0800) {
+                    int proto = (int) g.get_u8 (rx_off + 23);
+                    if (proto == 6 || proto == 17) {
+                        var pkt = new uint8[rlen];
+                        g.read_bytes (rx_off, pkt, rlen);
+                        if (proto == 6) {
+                            for (int i = 0; i < tcp_sessions.length; i++) {
+                                var s = tcp_sessions[i];
+                                if (s.matches_tuple (pkt)) {
+                                    if (s.pending_rx.length < 256)
+                                        s.pending_rx.add (new NetPkt (pkt));
+                                    break;
+                                }
+                            }
+                        } else if (udp_rx.length < 64) {
+                            udp_rx.add (new NetPkt (pkt));
+                        }
+                    }
+                }
+            }
+        }
+
+        public uint8[]? poll_tcp_for (VirtioTcpSession target, int timeout_ms, Cancellable? cancellable = null) throws IOError {
             for (int pass = 0; pass < 2; pass++) {
                 if (cancellable != null && ((!) cancellable).is_cancelled ())
                     throw new IOError.CANCELLED ("Network receive cancelled");
-                // Drain any already-queued RX frames before sleeping
-                for (int d = 0; d < 8; d++) {
-                    if (cancellable != null && ((!) cancellable).is_cancelled ())
-                        throw new IOError.CANCELLED ("Network receive cancelled");
-                    int rslot = r.submit_net_rx (rx_buf, 1514, rx_lease);
-                    r.kick ();
-                    int rlen = r.slot_result (rslot);
-                    if (rlen <= 0)
-                        break;
-                    if (rlen >= 34 && g.get_be16 (rx_off + 12) == 0x0800 && g.get_u8 (rx_off + 23) == want_proto) {
-                        var pkt = new uint8[rlen];
-                        g.read_bytes (rx_off, pkt, rlen);
+                io_mutex.lock ();
+                try {
+                    if (target.pending_rx.length == 0)
+                        drain_rx_locked ();
+                    if (target.pending_rx.length > 0) {
+                        var pkt = target.pending_rx[0].data;
+                        target.pending_rx.remove_index (0);
                         return pkt;
                     }
+                } finally {
+                    io_mutex.unlock ();
                 }
                 if (pass == 0 && timeout_ms > 0)
                     Sys.sleep_ms (timeout_ms);
@@ -476,9 +555,39 @@ namespace Gio {
             return null;
         }
 
+        private uint8[]? poll_udp (int timeout_ms, Cancellable? cancellable = null) throws IOError {
+            for (int pass = 0; pass < 2; pass++) {
+                if (cancellable != null && ((!) cancellable).is_cancelled ())
+                    throw new IOError.CANCELLED ("Network receive cancelled");
+                io_mutex.lock ();
+                try {
+                    if (udp_rx.length == 0)
+                        drain_rx_locked ();
+                    if (udp_rx.length > 0) {
+                        var pkt = udp_rx[0].data;
+                        udp_rx.remove_index (0);
+                        return pkt;
+                    }
+                } finally {
+                    io_mutex.unlock ();
+                }
+                if (pass == 0 && timeout_ms > 0)
+                    Sys.sleep_ms (timeout_ms);
+            }
+            return null;
+        }
+
+        public uint8[]? poll_ipv4 (int want_proto, int timeout_ms, Cancellable? cancellable = null) throws IOError {
+            if (want_proto == 17)
+                return poll_udp (timeout_ms, cancellable);
+            return null;
+        }
+
         public void send_tcp_segment (uint8[] dst_ip, uint16 src_port, uint16 dst_port,
                                       uint32 seq, uint32 ack, uint8 flags,
                                       uint8[] opts, uint8[] payload) throws IOError {
+            io_mutex.lock ();
+            defer io_mutex.unlock ();
             var r = (!) ring;
             var g = r.grant;
             int hdr_len = 20 + opts.length;
@@ -507,16 +616,11 @@ namespace Gio {
             r.kick ();
         }
 
-        public uint8[] udp_query (uint8[] dst_ip, uint16 dst_port, uint8[] payload,
-                                  Cancellable? cancellable = null) throws IOError {
-            __planc_host_spin_lock (io_lock);
-            defer __planc_host_spin_unlock (io_lock);
-            if (cancellable != null && ((!) cancellable).is_cancelled ())
-                throw new IOError.CANCELLED ("UDP query cancelled");
-            ensure_gateway_mac (cancellable);
+        private void send_udp_packet (uint8[] dst_ip, uint16 src_port, uint16 dst_port, uint8[] payload) throws IOError {
+            io_mutex.lock ();
+            defer io_mutex.unlock ();
             var r = (!) ring;
             var g = r.grant;
-            uint16 src_port = (uint16) (49152 + ((int) (next_port++) & 0x3FFF));
             int udp_len = 8 + payload.length;
             write_eth_ipv4 (g, tx_off, dst_ip, 17, udp_len);
             int uoff = tx_off + 34;
@@ -529,11 +633,30 @@ namespace Gio {
             g.put_be16 (uoff + 6, l4_checksum (g, local_ip, dst_ip, 17, uoff, udp_len));
             r.submit_net_tx (tx_buf, 14 + 20 + udp_len, tx_lease);
             r.kick ();
+        }
+
+        private uint16 alloc_ephemeral_port () {
+            io_mutex.lock ();
+            uint16 sp = (uint16) (49152 + ((int) (next_port++) & 0x3FFF));
+            io_mutex.unlock ();
+            return sp;
+        }
+
+        public uint8[] udp_query (uint8[] dst_ip, uint16 dst_port, uint8[] payload,
+                                  Cancellable? cancellable = null) throws IOError {
+            if (cancellable != null && ((!) cancellable).is_cancelled ())
+                throw new IOError.CANCELLED ("UDP query cancelled");
+            ensure_gateway_mac (cancellable);
+            uint16 src_port = alloc_ephemeral_port ();
+            send_udp_packet (dst_ip, src_port, dst_port, payload);
 
             for (int tries = 0; tries < 50; tries++) {
                 if (cancellable != null && ((!) cancellable).is_cancelled ())
                     throw new IOError.CANCELLED ("UDP query cancelled");
-                uint8[]? pkt = poll_ipv4 (17, 20, cancellable);
+                if (tries == 20) {
+                    send_udp_packet (dst_ip, src_port, dst_port, payload);
+                }
+                uint8[]? pkt = poll_udp (20, cancellable);
                 if (pkt == null)
                     continue;
                 var p = (!) pkt;
@@ -556,9 +679,15 @@ namespace Gio {
 
         public VirtioTcpSession open_tcp (uint8[] dst_ip, uint16 dst_port,
                                           Cancellable? cancellable = null) throws IOError {
-            uint16 sp = (uint16) (49152 + ((int) (next_port++) & 0x3FFF));
+            uint16 sp = alloc_ephemeral_port ();
             var sess = new VirtioTcpSession (this, dst_ip, dst_port, sp);
-            sess.connect_handshake (cancellable);
+            register_tcp (sess);
+            try {
+                sess.connect_handshake (cancellable);
+            } catch (IOError e) {
+                unregister_tcp (sess);
+                throw new IOError.FAILED (e.message);
+            }
             return sess;
         }
     }

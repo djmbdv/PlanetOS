@@ -87,8 +87,8 @@ namespace PWebTest {
                     try {
                         Object? o = null;
                         st = lis.accept (out o);
-                    } catch (IOError e) { Sys.sleep_ms (5); continue; }
-                    if (st == null) { Sys.sleep_ms (5); continue; }
+                    } catch (IOError e) { Sys.sleep_ms (10); continue; }
+                    if (st == null) { Sys.sleep_ms (10); continue; }
                     try {
                         var ins = ((!) st).get_input_stream ();
                         var buf = new uint8[512];
@@ -1126,8 +1126,8 @@ line2</pre>
                     try {
                         Object? o = null;
                         st = lis28.accept (out o);
-                    } catch (IOError e) { Sys.sleep_ms (5); continue; }
-                    if (st == null) { Sys.sleep_ms (5); continue; }
+                    } catch (IOError e) { Sys.sleep_ms (10); continue; }
+                    if (st == null) { Sys.sleep_ms (10); continue; }
                     try {
                         var ins = ((!) st).get_input_stream ();
                         var buf = new uint8[512];
@@ -1178,6 +1178,12 @@ line2</pre>
                   </body>
                 </html>
             """.replace ("__PORT28__", port28.to_string ()), "https://example.com/dir/page.html");
+            for (int pt = 0; pt < 100; pt++) {
+                if (wv28.step_timers () < 0) break;
+                var f28_chk = (wv28.document != null) ? ((!) wv28.document).get_element_by_id ("f28") : null;
+                if (f28_chk != null && ((!) f28_chk).inner_text ().length > 0) break;
+                Sys.sleep_ms (10);
+            }
             srv28.join ();
             wv28.render_to_surface (800, 600);
             var doc28 = (!) wv28.document;
@@ -1214,7 +1220,7 @@ line2</pre>
                         Object? src_obj = null;
                         SocketConnection? st = null;
                         try { st = svc29.accept (out src_obj); } catch (IOError e) {}
-                        if (st == null) { Sys.sleep_ms (5); continue; }
+                        if (st == null) { Sys.sleep_ms (10); continue; }
                         try {
                             var ins = ((!) st).get_input_stream ();
                             var buf = new uint8[1024];
@@ -1289,6 +1295,12 @@ line2</pre>
                   </body>
                 </html>
             """.replace ("__PORT29__", port29.to_string ()), "https://example.com/form");
+            for (int pt = 0; pt < 100; pt++) {
+                if (wv29.step_timers () < 0) break;
+                var o29_chk = (wv29.document != null) ? ((!) wv29.document).get_element_by_id ("out29") : null;
+                if (o29_chk != null && ((!) o29_chk).inner_text ().length > 0) break;
+                Sys.sleep_ms (10);
+            }
             srv29.join ();
             wv29.render_to_surface (800, 600);
             var doc29 = (!) wv29.document;
@@ -1357,6 +1369,25 @@ line2</pre>
             passed++;
         } else {
             print (@"FAIL [pweb_webfonts_woff1_and_fallback]: ff=$(ff30_ok) fb=$(fb30_ok) woff=$(woff30_ok)\n");
+            failed++;
+        }
+
+        // 31. Advanced SVG (defs gradients, transforms, arcs, text) & CSS (:not, radial-gradient, transform)
+        var svg31 = SvgRenderer.render_to_surface ("""<svg width="32" height="32" viewBox="0 0 32 32"><defs><linearGradient id="g"><stop stop-color="#ff0000"/><stop stop-color="#0000ff"/></linearGradient></defs><g transform="translate(2,2) rotate(5)"><path d="M2 2 A 8 8 0 0 1 18 18 S 24 24 28 18" fill="url(#g)"/><text x="2" y="28" font-size="10">OK</text></g></svg>""");
+        bool svg31_ok = (svg31 != null && ((!) svg31).get_width () == 32 && ((!) svg31).get_height () == 32);
+        var wv31 = new WebView ();
+        wv31.load_html ("""<html><head><style>div:not(.skip) { background: radial-gradient(circle, #ff0000, #0000ff); transform: translate(10px, 5px); } .skip { background: #00ff00; }</style></head><body><div id="a">A</div><div id="b" class="skip">B</div></body></html>""");
+        var doc31 = wv31.document;
+        var n31a = (doc31 != null) ? ((!) doc31).get_element_by_id ("a") : null;
+        var n31b = (doc31 != null) ? ((!) doc31).get_element_by_id ("b") : null;
+        bool css31_ok = (n31a != null && n31a.computed_style != null && ((!) n31a.computed_style).grad_radial
+                         && ((!) n31a.computed_style).translate_x == 10.0 && ((!) n31a.computed_style).translate_y == 5.0
+                         && n31b != null && n31b.computed_style != null && !((!) n31b.computed_style).grad_radial);
+        if (svg31_ok && css31_ok) {
+            print ("PASS [pweb_svg_advanced_and_css_enhancements]\n");
+            passed++;
+        } else {
+            print (@"FAIL [pweb_svg_advanced_and_css_enhancements]: svg=$(svg31_ok) css=$(css31_ok)\n");
             failed++;
         }
 

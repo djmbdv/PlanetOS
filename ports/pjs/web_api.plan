@@ -84,6 +84,17 @@ namespace PJS {
         public BroadcastChanEntry (string n, JSObject o) { name = n; port_obj = o; }
     }
 
+    internal sealed class FetchTaskState : Object {
+        public int done = 0;
+        public uint8[]? body_bytes = null;
+        public int status_code = 0;
+        public string reason_phrase = "OK";
+        public string final_url = "";
+        public string err_msg = "";
+        public GenericArray<string> hdr_names = new GenericArray<string> ();
+        public GenericArray<string> hdr_vals = new GenericArray<string> ();
+    }
+
     public sealed class WebApi : Object {
 
         private static int ta_elem_bytes (int ta_kind) {
@@ -707,6 +718,25 @@ namespace PJS {
                 return JSValue.from_bool (ok);
             });
             url_ctor.is_constructor = true;
+            var blob_urls = new GenericArray<string> ();
+            var blob_datas = new GenericArray<BlobData> ();
+            Builtins.def_fn (ctx, url_ctor, "createObjectURL", (c, tv, a) => {
+                var bv = Builtins.arg_at (a, 0);
+                if (!bv.is_object () || bv.obj_val == null || !(((!) bv.obj_val).native_data is BlobData)) {
+                    return c.throw_error ("TypeError", "URL.createObjectURL requires a Blob");
+                }
+                string u = @"blob:null/$(Uuid.string_random ())";
+                blob_urls.add (u);
+                blob_datas.add ((BlobData) (!) ((!) bv.obj_val).native_data);
+                return JSValue.from_string (u);
+            });
+            Builtins.def_fn (ctx, url_ctor, "revokeObjectURL", (c, tv, a) => {
+                string u = Builtins.arg_at (a, 0).to_js_string ();
+                for (int i = blob_urls.length - 1; i >= 0; i--) {
+                    if (blob_urls[i] == u) { blob_urls.remove_index (i); blob_datas.remove_index (i); }
+                }
+                return JSValue.undefined ();
+            });
             ctx.global_obj.set_own_property (ctx.atoms.intern ("URL"), JSValue.from_object (url_ctor));
 
             // 6. performance, navigator, globalThis.crypto
@@ -1167,10 +1197,28 @@ namespace PJS {
             ro.set_own_property (ctx.atoms.intern ("bodyUsed"), JSValue.from_bool (false));
             var ho = (hdrs_obj != null) ? (!) hdrs_obj : make_headers_obj (ctx);
             ro.set_own_property (ctx.atoms.intern ("headers"), JSValue.from_object (ho));
-            var rs = make_readable_stream (ctx);
-            var rst = (ReadableStreamState) ((!) rs.native_data);
-            if (body_bytes.length > 0) rst.queue.add (new JSValBox (JSValue.from_object (make_uint8_array (ctx, body_bytes))));
-            rst.closed = true;
+            var src = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            int[] stream_pos = { 0 };
+            Builtins.def_fn (ctx, src, "pull", (c, tv, a) => {
+                var ctrl_v = Builtins.arg_at (a, 0);
+                if (!ctrl_v.is_object () || ctrl_v.obj_val == null) return JSValue.undefined ();
+                var ctrl = (!) ctrl_v.obj_val;
+                if (stream_pos[0] < body_bytes.length) {
+                    int take = body_bytes.length - stream_pos[0];
+                    if (take > 16384) take = 16384;
+                    var chunk = new uint8[take];
+                    Memory.copy (Sys.byte_arr_addr (chunk), Sys.byte_arr_addr (body_bytes) + stream_pos[0], (size_t) take);
+                    stream_pos[0] += take;
+                    var enq = ctrl.get_property (c.atoms, c.atoms.intern ("enqueue"));
+                    if (enq.is_object ()) VM.call_value (c, enq, ctrl_v, JSValue.arr1 (JSValue.from_object (WebApi.make_uint8_array (c, chunk))));
+                }
+                if (stream_pos[0] >= body_bytes.length) {
+                    var cls = ctrl.get_property (c.atoms, c.atoms.intern ("close"));
+                    if (cls.is_object ()) VM.call_value (c, cls, ctrl_v, new JSValue[0]);
+                }
+                return JSValue.undefined ();
+            });
+            var rs = make_readable_stream (ctx, src);
             ro.set_own_property (ctx.atoms.intern ("body"), JSValue.from_object (rs));
 
             Builtins.def_fn (ctx, ro, "text", (c, tv, a) => {
@@ -1612,31 +1660,136 @@ namespace PJS {
                     Builtins.promise_reject (c, p, JSValue.from_object (WebApi.make_dom_exception (c, "fetch() requires a URL", "TypeError")));
                     return JSValue.from_object (p);
                 }
-                try {
-                    var sess = new Soup.Session ();
-                    var msg = new Soup.Message (method, url);
-                    var hd = (HeaderMapData) (!) hdrs_in.native_data;
-                    string ct = "";
-                    for (int i = 0; i < hd.keys.length; i++) {
-                        msg.request_headers.replace (hd.keys[i], hd.vals[i]);
-                        if (hd.keys[i] == "content-type") ct = hd.vals[i];
+                if (url.has_prefix ("data:")) {
+                    int comma = url.index_of_char (',');
+                    if (comma > 5) {
+                        string meta = url.substring (5, comma - 5);
+                        string payload = url.substring (comma + 1);
+                        size_t ill = 0;
+                        string dec_p = Uri.unescape_string (payload, out ill);
+                        uint8[] db = meta.contains (";base64") ? GLib.Base64.decode (payload) : TextCodec.encode_utf8 (dec_p);
+                        var r_hdrs = WebApi.make_headers_obj (c);
+                        var resp = WebApi.make_response_obj (c, db, 200, "OK", url, r_hdrs);
+                        Builtins.promise_resolve (c, p, JSValue.from_object (resp));
+                        return JSValue.from_object (p);
                     }
-                    if (req_body != null && ((!) req_body).length > 0) {
-                        msg.set_request_body_from_bytes (ct.length > 0 ? ct : "text/plain;charset=UTF-8", new Bytes ((!) req_body));
-                    }
-                    var body = sess.send_and_read (msg);
-                    var r_hdrs = WebApi.make_headers_obj (c);
-                    var rhd = (HeaderMapData) (!) r_hdrs.native_data;
-                    for (int i = 0; i < msg.response_headers.count (); i++) {
-                        var e = msg.response_headers.get_entry (i);
-                        rhd.keys.add (WebApi.ascii_lower (e.name));
-                        rhd.vals.add (e.value);
-                    }
-                    var resp = WebApi.make_response_obj (c, body.get_data (), (int) msg.status_code, msg.reason_phrase, msg.uri, r_hdrs);
-                    Builtins.promise_resolve (c, p, JSValue.from_object (resp));
-                } catch (IOError e) {
-                    Builtins.promise_reject (c, p, JSValue.from_object (WebApi.make_dom_exception (c, e.message, "TypeError")));
                 }
+                var cancellable = new Cancellable ();
+                var sig_box = new JSValBox (sig);
+                if (sig.is_object () && sig.obj_val != null) {
+                    var so = (!) sig.obj_val;
+                    var add_fn = so.get_property (c.atoms, c.atoms.intern ("addEventListener"));
+                    if (add_fn.is_object ()) {
+                        var on_ab = JSObject.new_native_func ("fetchAbort", (c2, tv2, a2) => {
+                            cancellable.cancel ();
+                            return JSValue.undefined ();
+                        }, c.function_proto);
+                        var aa = new JSValue[2];
+                        aa[0] = JSValue.from_string ("abort");
+                        aa[1] = JSValue.from_object (on_ab);
+                        VM.call_value (c, add_fn, sig, aa);
+                    }
+                }
+                var hd = (HeaderMapData) (!) hdrs_in.native_data;
+                var req_h_keys = new GenericArray<string> ();
+                var req_h_vals = new GenericArray<string> ();
+                string ct = "";
+                for (int i = 0; i < hd.keys.length; i++) {
+                    req_h_keys.add (hd.keys[i]);
+                    req_h_vals.add (hd.vals[i]);
+                    if (hd.keys[i] == "content-type") ct = hd.vals[i];
+                }
+                var fstate = new FetchTaskState ();
+                var st_fn = c.global_obj.get_property (c.atoms, c.atoms.intern ("setTimeout"));
+                bool is_loopback = url.has_prefix ("http://127.0.0.1:") || url.has_prefix ("http://localhost:")
+                    || url.has_prefix ("http://127.0.0.1/") || url.has_prefix ("http://localhost/");
+                if (!st_fn.is_object () || is_loopback) {
+                    // Fallback synchronous if setTimeout is unavailable
+                    try {
+                        var sess = new Soup.Session ();
+                        var msg = new Soup.Message (method, url);
+                        for (int i = 0; i < req_h_keys.length; i++) msg.request_headers.replace (req_h_keys[i], req_h_vals[i]);
+                        if (req_body != null && ((!) req_body).length > 0) {
+                            msg.set_request_body_from_bytes (ct.length > 0 ? ct : "text/plain;charset=UTF-8", new Bytes ((!) req_body));
+                        }
+                        var body = sess.send_and_read (msg, cancellable);
+                        var r_hdrs = WebApi.make_headers_obj (c);
+                        var rhd = (HeaderMapData) (!) r_hdrs.native_data;
+                        for (int i = 0; i < msg.response_headers.count (); i++) {
+                            var e = msg.response_headers.get_entry (i);
+                            rhd.keys.add (WebApi.ascii_lower (e.name));
+                            rhd.vals.add (e.value);
+                        }
+                        var resp = WebApi.make_response_obj (c, body.get_data (), (int) msg.status_code, msg.reason_phrase, msg.uri, r_hdrs);
+                        Builtins.promise_resolve (c, p, JSValue.from_object (resp));
+                    } catch (IOError e) {
+                        Builtins.promise_reject (c, p, JSValue.from_object (WebApi.make_dom_exception (c, e.message, "TypeError")));
+                    }
+                    return JSValue.from_object (p);
+                }
+
+                // Run HTTP request on background thread and poll non-blockingly
+                new Thread ("pjs-fetch", () => {
+                    try {
+                        var sess = new Soup.Session ();
+                        var msg = new Soup.Message (method, url);
+                        for (int i = 0; i < req_h_keys.length; i++) msg.request_headers.replace (req_h_keys[i], req_h_vals[i]);
+                        if (req_body != null && ((!) req_body).length > 0) {
+                            msg.set_request_body_from_bytes (ct.length > 0 ? ct : "text/plain;charset=UTF-8", new Bytes ((!) req_body));
+                        }
+                        var body = sess.send_and_read (msg, cancellable);
+                        fstate.body_bytes = body.get_data ();
+                        fstate.status_code = (int) msg.status_code;
+                        fstate.reason_phrase = msg.reason_phrase;
+                        fstate.final_url = msg.uri;
+                        for (int i = 0; i < msg.response_headers.count (); i++) {
+                            var e = msg.response_headers.get_entry (i);
+                            fstate.hdr_names.add (WebApi.ascii_lower (e.name));
+                            fstate.hdr_vals.add (e.value);
+                        }
+                    } catch (IOError e) {
+                        fstate.err_msg = e.message;
+                    }
+                    AtomicInt.set (ref fstate.done, 1);
+                });
+
+                var st_box = new JSValBox (st_fn);
+                JSObject? poll_cb = null;
+                poll_cb = JSObject.new_native_func ("fetchPoll", (c2, tv2, a2) => {
+                    if (sig_box.val.is_object () && sig_box.val.obj_val != null) {
+                        var so = (!) sig_box.val.obj_val;
+                        if (so.get_property (c2.atoms, c2.atoms.intern ("aborted")).to_boolean ()) {
+                            cancellable.cancel ();
+                            Builtins.promise_reject (c2, p, so.get_property (c2.atoms, c2.atoms.intern ("reason")));
+                            return JSValue.undefined ();
+                        }
+                    }
+                    if (AtomicInt.get (ref fstate.done) == 0) {
+                        var sa = new JSValue[2];
+                        sa[0] = JSValue.from_object ((!) poll_cb);
+                        sa[1] = JSValue.from_int (10);
+                        VM.call_value (c2, st_box.val, JSValue.undefined (), sa);
+                        return JSValue.undefined ();
+                    }
+                    if (fstate.err_msg.length > 0) {
+                        Builtins.promise_reject (c2, p, JSValue.from_object (WebApi.make_dom_exception (c2, fstate.err_msg, "TypeError")));
+                    } else {
+                        var r_hdrs = WebApi.make_headers_obj (c2);
+                        var rhd = (HeaderMapData) (!) r_hdrs.native_data;
+                        for (int i = 0; i < fstate.hdr_names.length; i++) {
+                            rhd.keys.add (fstate.hdr_names[i]);
+                            rhd.vals.add (fstate.hdr_vals[i]);
+                        }
+                        uint8[] bb = (fstate.body_bytes != null) ? (!) fstate.body_bytes : new uint8[0];
+                        var resp = WebApi.make_response_obj (c2, bb, fstate.status_code, fstate.reason_phrase, fstate.final_url, r_hdrs);
+                        Builtins.promise_resolve (c2, p, JSValue.from_object (resp));
+                    }
+                    return JSValue.undefined ();
+                }, c.function_proto);
+                var sa0 = new JSValue[2];
+                sa0[0] = JSValue.from_object ((!) poll_cb);
+                sa0[1] = JSValue.from_int (5);
+                VM.call_value (c, st_fn, JSValue.undefined (), sa0);
                 return JSValue.from_object (p);
             });
         }
@@ -1814,6 +1967,12 @@ namespace PJS {
                 var d = (!) data;
                 if (alg == "sha-256") {
                     Builtins.promise_resolve (c, p, JSValue.from_object (WebApi.make_array_buffer (c, Gio.TlsCrypto.sha256 (d))));
+                } else if (alg == "sha-1") {
+                    Builtins.promise_resolve (c, p, JSValue.from_object (WebApi.make_array_buffer (c, Gio.TlsCrypto.sha1 (d))));
+                } else if (alg == "sha-384") {
+                    Builtins.promise_resolve (c, p, JSValue.from_object (WebApi.make_array_buffer (c, Gio.TlsCrypto.sha384 (d))));
+                } else if (alg == "sha-512") {
+                    Builtins.promise_resolve (c, p, JSValue.from_object (WebApi.make_array_buffer (c, Gio.TlsCrypto.sha512 (d))));
                 } else {
                     Builtins.promise_reject (c, p, JSValue.from_object (WebApi.make_dom_exception (c, @"Unsupported digest: $(alg)", "NotSupportedError")));
                 }
@@ -1843,6 +2002,9 @@ namespace PJS {
                 kd.extractable = ext;
                 kd.key_bits = kd.raw.length * 8;
                 if (alg == "aes-gcm") kd.alg_name = "AES-GCM";
+                else if (alg == "aes-ctr") kd.alg_name = "AES-CTR";
+                else if (alg == "aes-cbc") kd.alg_name = "AES-CBC";
+                else if (alg == "x25519") { kd.alg_name = "X25519"; kd.ktype = "public"; }
                 else if (alg == "hmac") { kd.alg_name = "HMAC"; kd.hash_name = WebApi.ascii_upper (WebApi.get_alg_hash (c, alg_v)); }
                 else if (alg == "hkdf") kd.alg_name = "HKDF";
                 else if (alg == "pbkdf2") kd.alg_name = "PBKDF2";
@@ -1894,19 +2056,34 @@ namespace PJS {
                 var kd = new CryptoKeyData ();
                 kd.extractable = ext;
                 int bits = 128;
-                if (alg == "aes-gcm") {
+                if (alg == "aes-gcm" || alg == "aes-ctr" || alg == "aes-cbc") {
                     if (alg_v.is_object () && alg_v.obj_val != null) {
                         var lv = ((!) alg_v.obj_val).get_property (c.atoms, c.atoms.intern ("length"));
                         if (lv.is_number ()) bits = lv.to_int32 ();
                     }
-                    kd.alg_name = "AES-GCM";
+                    kd.alg_name = WebApi.ascii_upper (alg);
                     kd.key_bits = bits;
                     kd.raw = WebApi.random_bytes (bits / 8);
                 } else if (alg == "hmac") {
                     kd.alg_name = "HMAC";
-                    kd.hash_name = "SHA-256";
-                    kd.key_bits = 256;
-                    kd.raw = WebApi.random_bytes (32);
+                    kd.hash_name = WebApi.ascii_upper (WebApi.get_alg_hash (c, alg_v));
+                    kd.key_bits = (kd.hash_name == "SHA-512") ? 512 : 256;
+                    kd.raw = WebApi.random_bytes (kd.key_bits / 8);
+                } else if (alg == "x25519") {
+                    var priv_b = WebApi.random_bytes (32);
+                    var pub_b = Gio.TlsCrypto.x25519_public (priv_b);
+                    var pub_kd = new CryptoKeyData ();
+                    pub_kd.ktype = "public"; pub_kd.alg_name = "X25519"; pub_kd.key_bits = 256;
+                    pub_kd.extractable = true; pub_kd.raw = pub_b;
+                    var priv_kd = new CryptoKeyData ();
+                    priv_kd.ktype = "private"; priv_kd.alg_name = "X25519"; priv_kd.key_bits = 256;
+                    priv_kd.extractable = ext; priv_kd.raw = priv_b;
+                    priv_kd.usages.add ("deriveBits"); priv_kd.usages.add ("deriveKey");
+                    var pair = new JSObject (JSClassId.OBJECT, c.object_proto);
+                    pair.set_own_property (c.atoms.intern ("publicKey"), JSValue.from_object (WebApi.make_crypto_key_obj (c, pub_kd)));
+                    pair.set_own_property (c.atoms.intern ("privateKey"), JSValue.from_object (WebApi.make_crypto_key_obj (c, priv_kd)));
+                    Builtins.promise_resolve (c, p, JSValue.from_object (pair));
+                    return JSValue.from_object (p);
                 } else {
                     Builtins.promise_reject (c, p, JSValue.from_object (WebApi.make_dom_exception (c, @"Unsupported algorithm: $(alg)", "NotSupportedError")));
                     return JSValue.from_object (p);
@@ -1929,7 +2106,7 @@ namespace PJS {
                     return JSValue.from_object (p);
                 }
                 var kd = (CryptoKeyData) (!) ((!) kv.obj_val).native_data;
-                var mac = Gio.TlsCrypto.hmac_sha256 (kd.raw, (!) data);
+                var mac = (kd.hash_name == "SHA-512") ? Gio.TlsCrypto.hmac_sha512 (kd.raw, (!) data) : Gio.TlsCrypto.hmac_sha256 (kd.raw, (!) data);
                 Builtins.promise_resolve (c, p, JSValue.from_object (WebApi.make_array_buffer (c, mac)));
                 return JSValue.from_object (p);
             });
@@ -1944,7 +2121,7 @@ namespace PJS {
                     return JSValue.from_object (p);
                 }
                 var kd = (CryptoKeyData) (!) ((!) kv.obj_val).native_data;
-                var mac = Gio.TlsCrypto.hmac_sha256 (kd.raw, (!) data);
+                var mac = (kd.hash_name == "SHA-512") ? Gio.TlsCrypto.hmac_sha512 (kd.raw, (!) data) : Gio.TlsCrypto.hmac_sha256 (kd.raw, (!) data);
                 var sb = (!) sig;
                 bool eq = (mac.length == sb.length);
                 if (eq) {
@@ -1967,6 +2144,25 @@ namespace PJS {
                 }
                 var kd = (CryptoKeyData) (!) ((!) kv.obj_val).native_data;
                 var ao = (!) alg_v.obj_val;
+                string ealg = WebApi.get_alg_name (c, alg_v);
+                if (ealg == "aes-ctr") {
+                    var ctr_b = WebApi.extract_bytes (ao.get_property (c.atoms, c.atoms.intern ("counter")));
+                    if (ctr_b == null || ((!) ctr_b).length != 16 || kd.raw.length != 16) {
+                        Builtins.promise_reject (c, p, JSValue.from_object (WebApi.make_dom_exception (c, "AES-CTR requires 128-bit key and 16-byte counter", "OperationError")));
+                        return JSValue.from_object (p);
+                    }
+                    Builtins.promise_resolve (c, p, JSValue.from_object (WebApi.make_array_buffer (c, Gio.TlsCrypto.aes128_ctr (kd.raw, (!) ctr_b, (!) pt))));
+                    return JSValue.from_object (p);
+                }
+                if (ealg == "aes-cbc") {
+                    var iv_b = WebApi.extract_bytes (ao.get_property (c.atoms, c.atoms.intern ("iv")));
+                    if (iv_b == null || ((!) iv_b).length != 16 || kd.raw.length != 16) {
+                        Builtins.promise_reject (c, p, JSValue.from_object (WebApi.make_dom_exception (c, "AES-CBC requires 128-bit key and 16-byte iv", "OperationError")));
+                        return JSValue.from_object (p);
+                    }
+                    Builtins.promise_resolve (c, p, JSValue.from_object (WebApi.make_array_buffer (c, Gio.TlsCrypto.aes128_cbc_encrypt (kd.raw, (!) iv_b, (!) pt))));
+                    return JSValue.from_object (p);
+                }
                 var iv_b = WebApi.extract_bytes (ao.get_property (c.atoms, c.atoms.intern ("iv")));
                 var aad_b = WebApi.extract_bytes (ao.get_property (c.atoms, c.atoms.intern ("additionalData")));
                 if (iv_b == null || ((!) iv_b).length != 12 || kd.raw.length != 16) {
@@ -1989,6 +2185,27 @@ namespace PJS {
                 }
                 var kd = (CryptoKeyData) (!) ((!) kv.obj_val).native_data;
                 var ao = (!) alg_v.obj_val;
+                string dalg = WebApi.get_alg_name (c, alg_v);
+                if (dalg == "aes-ctr") {
+                    var ctr_b = WebApi.extract_bytes (ao.get_property (c.atoms, c.atoms.intern ("counter")));
+                    if (ctr_b == null || ((!) ctr_b).length != 16 || kd.raw.length != 16) {
+                        Builtins.promise_reject (c, p, JSValue.from_object (WebApi.make_dom_exception (c, "AES-CTR requires 128-bit key and 16-byte counter", "OperationError")));
+                        return JSValue.from_object (p);
+                    }
+                    Builtins.promise_resolve (c, p, JSValue.from_object (WebApi.make_array_buffer (c, Gio.TlsCrypto.aes128_ctr (kd.raw, (!) ctr_b, (!) ct))));
+                    return JSValue.from_object (p);
+                }
+                if (dalg == "aes-cbc") {
+                    var iv_b = WebApi.extract_bytes (ao.get_property (c.atoms, c.atoms.intern ("iv")));
+                    if (iv_b == null || ((!) iv_b).length != 16 || kd.raw.length != 16) {
+                        Builtins.promise_reject (c, p, JSValue.from_object (WebApi.make_dom_exception (c, "AES-CBC requires 128-bit key and 16-byte iv", "OperationError")));
+                        return JSValue.from_object (p);
+                    }
+                    var dec_b = Gio.TlsCrypto.aes128_cbc_decrypt (kd.raw, (!) iv_b, (!) ct);
+                    if (dec_b == null) Builtins.promise_reject (c, p, JSValue.from_object (WebApi.make_dom_exception (c, "AES-CBC decryption failed", "OperationError")));
+                    else Builtins.promise_resolve (c, p, JSValue.from_object (WebApi.make_array_buffer (c, (!) dec_b)));
+                    return JSValue.from_object (p);
+                }
                 var iv_b = WebApi.extract_bytes (ao.get_property (c.atoms, c.atoms.intern ("iv")));
                 var aad_b = WebApi.extract_bytes (ao.get_property (c.atoms, c.atoms.intern ("additionalData")));
                 if (iv_b == null || ((!) iv_b).length != 12 || kd.raw.length != 16) {
@@ -2029,6 +2246,19 @@ namespace PJS {
                     if (iters < 1) iters = 1;
                     var dk = WebApi.pbkdf2_sha256 (kd.raw, salt, iters, bits / 8);
                     Builtins.promise_resolve (c, p, JSValue.from_object (WebApi.make_array_buffer (c, dk)));
+                } else if (alg == "x25519") {
+                    var pub_v = ao.get_property (c.atoms, c.atoms.intern ("public"));
+                    if (!pub_v.is_object () || pub_v.obj_val == null || !(((!) pub_v.obj_val).native_data is CryptoKeyData)) {
+                        Builtins.promise_reject (c, p, JSValue.from_object (WebApi.make_dom_exception (c, "X25519 requires public CryptoKey", "InvalidAccessError")));
+                        return JSValue.from_object (p);
+                    }
+                    var pub_kd = (CryptoKeyData) (!) ((!) pub_v.obj_val).native_data;
+                    var sec = Gio.TlsCrypto.x25519_scalarmult (kd.raw, pub_kd.raw);
+                    int nbytes = bits / 8;
+                    if (nbytes > sec.length) nbytes = sec.length;
+                    var out_sec = new uint8[nbytes];
+                    if (nbytes > 0) Memory.copy (Sys.byte_arr_addr (out_sec), Sys.byte_arr_addr (sec), (size_t) nbytes);
+                    Builtins.promise_resolve (c, p, JSValue.from_object (WebApi.make_array_buffer (c, out_sec)));
                 } else {
                     Builtins.promise_reject (c, p, JSValue.from_object (WebApi.make_dom_exception (c, @"Unsupported KDF: $(alg)", "NotSupportedError")));
                 }

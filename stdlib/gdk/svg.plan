@@ -10,10 +10,17 @@ namespace Gdk {
         public string stroke = "none";
         public double stroke_width = 1.0;
         public double opacity = 1.0;
-        public double tx = 0.0;
-        public double ty = 0.0;
-        public double sx_mul = 1.0;
-        public double sy_mul = 1.0;
+        public double fill_opacity = 1.0;
+        public double stroke_opacity = 1.0;
+        public double font_size = 16.0;
+        public bool hidden = false;
+        // 2D affine matrix: x' = a*x + c*y + e, y' = b*x + d*y + f
+        public double m_a = 1.0;
+        public double m_b = 0.0;
+        public double m_c = 0.0;
+        public double m_d = 1.0;
+        public double m_e = 0.0;
+        public double m_f = 0.0;
 
         public SvgState copy () {
             var s = new SvgState ();
@@ -21,12 +28,31 @@ namespace Gdk {
             s.stroke = stroke;
             s.stroke_width = stroke_width;
             s.opacity = opacity;
-            s.tx = tx;
-            s.ty = ty;
-            s.sx_mul = sx_mul;
-            s.sy_mul = sy_mul;
+            s.fill_opacity = fill_opacity;
+            s.stroke_opacity = stroke_opacity;
+            s.font_size = font_size;
+            s.hidden = hidden;
+            s.m_a = m_a; s.m_b = m_b; s.m_c = m_c;
+            s.m_d = m_d; s.m_e = m_e; s.m_f = m_f;
             return s;
         }
+
+        public void mul_matrix (double a, double b, double c, double d, double e, double f) {
+            double na = m_a * a + m_c * b;
+            double nb = m_b * a + m_d * b;
+            double nc = m_a * c + m_c * d;
+            double nd = m_b * c + m_d * d;
+            double ne = m_a * e + m_c * f + m_e;
+            double nf = m_b * e + m_d * f + m_f;
+            m_a = na; m_b = nb; m_c = nc; m_d = nd; m_e = ne; m_f = nf;
+        }
+    }
+
+    private class SvgGradient : Object {
+        public string id = "";
+        public bool is_radial = false;
+        public GenericArray<string> stop_colors = new GenericArray<string> ();
+        public GenericArray<double> stop_opacities = new GenericArray<double> ();
     }
 
     public class SvgRenderer : Object {
@@ -43,6 +69,12 @@ namespace Gdk {
         private double scale_x = 1.0;
         private double scale_y = 1.0;
         private GenericArray<SvgState> stack;
+        private GenericArray<SvgGradient> gradients = new GenericArray<SvgGradient> ();
+        private SvgGradient? cur_grad = null;
+        private int in_defs = 0;
+        private bool in_text = false;
+        private double text_x = 0.0;
+        private double text_y = 0.0;
         private RGBA tmp_rgba = new RGBA ();
         public Cairo.ImageSurface? surface = null;
 
@@ -61,6 +93,9 @@ namespace Gdk {
             };
             parser.end_element = (ctx, elem) => {
                 r.on_end (elem);
+            };
+            parser.text = (ctx, text, text_len) => {
+                r.on_text (text);
             };
             var mctx = new MarkupParseContext (parser, MarkupParseFlags.NONE);
             try {
@@ -88,13 +123,60 @@ namespace Gdk {
             return double.parse ((!) s);
         }
 
-        private double sx (double x) {
+        private double sx (double x, double y = 0.0) {
             var st = cur_state ();
-            return (x * st.sx_mul + st.tx - vb_x) * scale_x;
+            double tx = st.m_a * x + st.m_c * y + st.m_e;
+            return (tx - vb_x) * scale_x;
         }
-        private double sy (double y) {
+        private double sy (double y, double x = 0.0) {
             var st = cur_state ();
-            return (y * st.sy_mul + st.ty - vb_y) * scale_y;
+            double ty = st.m_b * x + st.m_d * y + st.m_f;
+            return (ty - vb_y) * scale_y;
+        }
+        private double st_scale (SvgState st) {
+            double sx0 = Math.sqrt (st.m_a * st.m_a + st.m_b * st.m_b);
+            return (sx0 > 0.0) ? sx0 : 1.0;
+        }
+
+        private SvgGradient? find_gradient (string col) {
+            if (!col.has_prefix ("url(#")) return null;
+            int end = col.index_of_char (')', 5);
+            string gid = (end > 5) ? col.substring (5, end - 5) : col.substring (5);
+            for (int i = 0; i < gradients.length; i++) {
+                if (gradients[i].id == gid) return gradients[i];
+            }
+            return null;
+        }
+
+        private bool resolve_rgba (string col, out double r, out double g, out double b, out double a) {
+            r = 0.0; g = 0.0; b = 0.0; a = 1.0;
+            var grad = find_gradient (col);
+            if (grad != null && ((!) grad).stop_colors.length > 0) {
+                var gr = (!) grad;
+                double sr = 0.0, sg = 0.0, sb = 0.0, sa = 0.0;
+                int cnt = 0;
+                for (int i = 0; i < gr.stop_colors.length; i++) {
+                    if (tmp_rgba.parse (resolve_paint_color (gr.stop_colors[i]))) {
+                        sr += tmp_rgba.red;
+                        sg += tmp_rgba.green;
+                        sb += tmp_rgba.blue;
+                        sa += tmp_rgba.alpha * gr.stop_opacities[i];
+                        cnt++;
+                    }
+                }
+                if (cnt > 0) {
+                    r = sr / (double) cnt;
+                    g = sg / (double) cnt;
+                    b = sb / (double) cnt;
+                    a = sa / (double) cnt;
+                    return true;
+                }
+            }
+            if (tmp_rgba.parse (resolve_paint_color (col))) {
+                r = tmp_rgba.red; g = tmp_rgba.green; b = tmp_rgba.blue; a = tmp_rgba.alpha;
+                return true;
+            }
+            return false;
         }
 
         private static string resolve_paint_color (string col) {
@@ -103,18 +185,19 @@ namespace Gdk {
         }
 
         private void apply_paint (SvgState st, bool do_fill, bool do_stroke) {
-            if (cr == null) return;
+            if (cr == null || st.hidden) return;
             var c = (!) cr;
+            double r = 0.0, g = 0.0, b = 0.0, a = 1.0;
             if (do_fill && st.fill != "none" && st.fill.length > 0) {
-                if (tmp_rgba.parse (resolve_paint_color (st.fill))) {
-                    c.set_source_rgba (tmp_rgba.red, tmp_rgba.green, tmp_rgba.blue, tmp_rgba.alpha * st.opacity);
+                if (resolve_rgba (st.fill, out r, out g, out b, out a)) {
+                    c.set_source_rgba (r, g, b, a * st.opacity * st.fill_opacity);
                     c.fill ();
                 }
             }
             if (do_stroke && st.stroke != "none" && st.stroke.length > 0) {
-                if (tmp_rgba.parse (resolve_paint_color (st.stroke))) {
-                    c.set_source_rgba (tmp_rgba.red, tmp_rgba.green, tmp_rgba.blue, tmp_rgba.alpha * st.opacity);
-                    c.set_line_width (st.stroke_width * scale_x * st.sx_mul);
+                if (resolve_rgba (st.stroke, out r, out g, out b, out a)) {
+                    c.set_source_rgba (r, g, b, a * st.opacity * st.stroke_opacity);
+                    c.set_line_width (st.stroke_width * scale_x * st_scale (st));
                     c.stroke ();
                 }
             }
@@ -130,11 +213,30 @@ namespace Gdk {
                 string fn = tr.substring (pos, lp - pos).strip ();
                 var nums = parse_num_list (tr.substring (lp + 1, rp - (lp + 1)));
                 if (fn.has_suffix ("translate") && nums.length >= 1) {
-                    st.tx += nums[0] * st.sx_mul;
-                    if (nums.length >= 2) st.ty += nums[1] * st.sy_mul;
+                    double ty = (nums.length >= 2) ? nums[1] : 0.0;
+                    st.mul_matrix (1.0, 0.0, 0.0, 1.0, nums[0], ty);
                 } else if (fn.has_suffix ("scale") && nums.length >= 1) {
-                    st.sx_mul *= nums[0];
-                    st.sy_mul *= (nums.length >= 2) ? nums[1] : nums[0];
+                    double syv = (nums.length >= 2) ? nums[1] : nums[0];
+                    st.mul_matrix (nums[0], 0.0, 0.0, syv, 0.0, 0.0);
+                } else if (fn.has_suffix ("rotate") && nums.length >= 1) {
+                    double rad = nums[0] * 0.017453292519943295;
+                    double cs = Math.cos (rad);
+                    double sn = Math.sin (rad);
+                    if (nums.length >= 3) {
+                        st.mul_matrix (1.0, 0.0, 0.0, 1.0, nums[1], nums[2]);
+                        st.mul_matrix (cs, sn, -sn, cs, 0.0, 0.0);
+                        st.mul_matrix (1.0, 0.0, 0.0, 1.0, -nums[1], -nums[2]);
+                    } else {
+                        st.mul_matrix (cs, sn, -sn, cs, 0.0, 0.0);
+                    }
+                } else if (fn.has_suffix ("skewX") && nums.length >= 1) {
+                    double t = Math.tan (nums[0] * 0.017453292519943295);
+                    st.mul_matrix (1.0, 0.0, t, 1.0, 0.0, 0.0);
+                } else if (fn.has_suffix ("skewY") && nums.length >= 1) {
+                    double t = Math.tan (nums[0] * 0.017453292519943295);
+                    st.mul_matrix (1.0, t, 0.0, 1.0, 0.0, 0.0);
+                } else if (fn.has_suffix ("matrix") && nums.length >= 6) {
+                    st.mul_matrix (nums[0], nums[1], nums[2], nums[3], nums[4], nums[5]);
                 }
                 pos = rp + 1;
             }
@@ -150,9 +252,38 @@ namespace Gdk {
             if (sw != null) st.stroke_width = parse_num (sw, 1.0);
             string? op = find_attr (anames, avals, "opacity");
             if (op != null) st.opacity *= parse_num (op, 1.0);
+            string? fo = find_attr (anames, avals, "fill-opacity");
+            if (fo != null) st.fill_opacity *= parse_num (fo, 1.0);
+            string? so = find_attr (anames, avals, "stroke-opacity");
+            if (so != null) st.stroke_opacity *= parse_num (so, 1.0);
+            string? fs = find_attr (anames, avals, "font-size");
+            if (fs != null) st.font_size = parse_num (fs, 16.0);
+            string? disp = find_attr (anames, avals, "display");
+            if (disp != null && ((!) disp) == "none") st.hidden = true;
+            string? vis = find_attr (anames, avals, "visibility");
+            if (vis != null && ((!) vis) == "hidden") st.hidden = true;
             string? tr = find_attr (anames, avals, "transform");
             if (tr != null) apply_transform_attr (st, (!) tr);
             stack.add (st);
+
+            if (elem == "defs") { in_defs++; return; }
+            if (elem == "linearGradient" || elem == "radialGradient") {
+                var gr = new SvgGradient ();
+                gr.id = find_attr (anames, avals, "id") ?? "";
+                gr.is_radial = (elem == "radialGradient");
+                gradients.add (gr);
+                cur_grad = gr;
+                return;
+            }
+            if (elem == "stop" && cur_grad != null) {
+                var gr = (!) cur_grad;
+                string sc = find_attr (anames, avals, "stop-color") ?? "#000000";
+                double sop = parse_num (find_attr (anames, avals, "stop-opacity"), 1.0);
+                gr.stop_colors.add (sc);
+                gr.stop_opacities.add (sop);
+                return;
+            }
+            if (in_defs > 0 || st.hidden) return;
 
             if (elem == "svg") {
                 double w = parse_num (find_attr (anames, avals, "width"), 0.0);
@@ -202,17 +333,21 @@ namespace Gdk {
                 double rx = parse_num (find_attr (anames, avals, "rx"), 0.0);
                 double ry = parse_num (find_attr (anames, avals, "ry"), 0.0);
                 double rad = (rx > 0.0) ? rx : ry;
-                if (rad > 0.0) {
-                    c.rounded_rectangle (sx (x), sy (y), w * scale_x * st.sx_mul, h * scale_y * st.sy_mul, rad * scale_x * st.sx_mul);
+                if (rad > 0.0 && st.m_b == 0.0 && st.m_c == 0.0) {
+                    c.rounded_rectangle (sx (x, y), sy (y, x), w * scale_x * st.m_a, h * scale_y * st.m_d, rad * scale_x * st_scale (st));
                 } else {
-                    c.rectangle (sx (x), sy (y), w * scale_x * st.sx_mul, h * scale_y * st.sy_mul);
+                    c.move_to (sx (x, y), sy (y, x));
+                    c.line_to (sx (x + w, y), sy (y, x + w));
+                    c.line_to (sx (x + w, y + h), sy (y + h, x + w));
+                    c.line_to (sx (x, y + h), sy (y + h, x));
+                    c.line_to (sx (x, y), sy (y, x));
                 }
                 apply_paint (st, true, true);
             } else if (elem == "circle") {
                 double cx = parse_num (find_attr (anames, avals, "cx"), 0.0);
                 double cy = parse_num (find_attr (anames, avals, "cy"), 0.0);
                 double r = parse_num (find_attr (anames, avals, "r"), 0.0);
-                c.arc (sx (cx), sy (cy), r * scale_x * st.sx_mul, 0.0, 6.283185307179586);
+                c.arc (sx (cx, cy), sy (cy, cx), r * scale_x * st_scale (st), 0.0, 6.283185307179586);
                 apply_paint (st, true, true);
             } else if (elem == "ellipse") {
                 double cx = parse_num (find_attr (anames, avals, "cx"), 0.0);
@@ -223,12 +358,12 @@ namespace Gdk {
                     int segs = 32;
                     for (int si = 0; si < segs; si++) {
                         double ang = (6.283185307179586 * (double) si) / (double) segs;
-                        double px = sx (cx + rx * Math.cos (ang));
-                        double py = sy (cy + ry * Math.sin (ang));
-                        if (si == 0) c.move_to (px, py);
-                        else c.line_to (px, py);
+                        double lx = cx + rx * Math.cos (ang);
+                        double ly = cy + ry * Math.sin (ang);
+                        if (si == 0) c.move_to (sx (lx, ly), sy (ly, lx));
+                        else c.line_to (sx (lx, ly), sy (ly, lx));
                     }
-                    c.line_to (sx (cx + rx), sy (cy));
+                    c.line_to (sx (cx + rx, cy), sy (cy, cx + rx));
                     apply_paint (st, true, true);
                 }
             } else if (elem == "line") {
@@ -236,19 +371,19 @@ namespace Gdk {
                 double y1 = parse_num (find_attr (anames, avals, "y1"), 0.0);
                 double x2 = parse_num (find_attr (anames, avals, "x2"), 0.0);
                 double y2 = parse_num (find_attr (anames, avals, "y2"), 0.0);
-                c.move_to (sx (x1), sy (y1));
-                c.line_to (sx (x2), sy (y2));
+                c.move_to (sx (x1, y1), sy (y1, x1));
+                c.line_to (sx (x2, y2), sy (y2, x2));
                 apply_paint (st, false, true);
             } else if (elem == "polyline" || elem == "polygon") {
                 string? pts = find_attr (anames, avals, "points");
                 if (pts != null) {
                     var nums = parse_num_list ((!) pts);
                     if (nums.length >= 4) {
-                        c.move_to (sx (nums[0]), sy (nums[1]));
+                        c.move_to (sx (nums[0], nums[1]), sy (nums[1], nums[0]));
                         for (int i = 2; i + 1 < nums.length; i += 2) {
-                            c.line_to (sx (nums[i]), sy (nums[i + 1]));
+                            c.line_to (sx (nums[i], nums[i + 1]), sy (nums[i + 1], nums[i]));
                         }
-                        if (elem == "polygon") c.line_to (sx (nums[0]), sy (nums[1]));
+                        if (elem == "polygon") c.line_to (sx (nums[0], nums[1]), sy (nums[1], nums[0]));
                         apply_paint (st, elem == "polygon", true);
                     }
                 }
@@ -258,10 +393,33 @@ namespace Gdk {
                     draw_path (c, (!) d);
                     apply_paint (st, true, true);
                 }
+            } else if (elem == "text") {
+                in_text = true;
+                text_x = parse_num (find_attr (anames, avals, "x"), 0.0);
+                text_y = parse_num (find_attr (anames, avals, "y"), 0.0);
+            }
+        }
+
+        private void on_text (string txt) {
+            if (!in_text || cr == null) return;
+            string s = txt.strip ();
+            if (s.length == 0) return;
+            var st = cur_state ();
+            if (st.hidden) return;
+            var c = (!) cr;
+            double r = 0.0, g = 0.0, b = 0.0, a = 1.0;
+            if (resolve_rgba (st.fill, out r, out g, out b, out a)) {
+                c.set_source_rgba (r, g, b, a * st.opacity * st.fill_opacity);
+                c.set_font_size (st.font_size * scale_y * st_scale (st));
+                c.move_to (sx (text_x, text_y), sy (text_y, text_x));
+                c.show_text (s);
             }
         }
 
         private void on_end (string elem) {
+            if (elem == "defs" && in_defs > 0) in_defs--;
+            if (elem == "linearGradient" || elem == "radialGradient") cur_grad = null;
+            if (elem == "text") in_text = false;
             if (stack.length > 1) stack.remove_index (stack.length - 1);
         }
 
@@ -285,8 +443,10 @@ namespace Gdk {
         private void draw_path (Cairo.Context c, string d) {
             int p = 0;
             uint8 cmd = 0;
+            uint8 prev_cmd = 0;
             double cx = 0.0; double cy = 0.0;
             double sx0 = 0.0; double sy0 = 0.0;
+            double last_cp_x = 0.0; double last_cp_y = 0.0;
             while (p < d.length) {
                 while (p < d.length && (d[p] == ' ' || d[p] == ',' || d[p] == '\t' || d[p] == '\n' || d[p] == '\r')) p++;
                 if (p >= d.length) break;
@@ -295,8 +455,9 @@ namespace Gdk {
                     cmd = ch;
                     p++;
                     if (cmd == 'Z' || cmd == 'z') {
-                        c.line_to (sx (sx0), sy (sy0));
+                        c.line_to (sx (sx0, sy0), sy (sy0, sx0));
                         cx = sx0; cy = sy0;
+                        prev_cmd = cmd;
                         continue;
                     }
                 }
@@ -305,53 +466,122 @@ namespace Gdk {
                     double y = read_path_num (d, ref p);
                     if (cmd == 'm' || cmd == 'l') { x += cx; y += cy; }
                     if (cmd == 'M' || cmd == 'm') {
-                        c.move_to (sx (x), sy (y));
+                        c.move_to (sx (x, y), sy (y, x));
                         sx0 = x; sy0 = y;
                         cmd = (cmd == 'M') ? 'L' : 'l';
                     } else {
-                        c.line_to (sx (x), sy (y));
+                        c.line_to (sx (x, y), sy (y, x));
                     }
                     cx = x; cy = y;
+                    prev_cmd = cmd;
                 } else if (cmd == 'H' || cmd == 'h') {
                     double x = read_path_num (d, ref p);
                     if (cmd == 'h') x += cx;
-                    c.line_to (sx (x), sy (cy));
+                    c.line_to (sx (x, cy), sy (cy, x));
                     cx = x;
+                    prev_cmd = cmd;
                 } else if (cmd == 'V' || cmd == 'v') {
                     double y = read_path_num (d, ref p);
                     if (cmd == 'v') y += cy;
-                    c.line_to (sx (cx), sy (y));
+                    c.line_to (sx (cx, y), sy (y, cx));
                     cy = y;
-                } else if (cmd == 'Q' || cmd == 'q') {
-                    double x1 = read_path_num (d, ref p);
-                    double y1 = read_path_num (d, ref p);
+                    prev_cmd = cmd;
+                } else if (cmd == 'Q' || cmd == 'q' || cmd == 'T' || cmd == 't') {
+                    double x1 = cx; double y1 = cy;
+                    if (cmd == 'T' || cmd == 't') {
+                        if (prev_cmd == 'Q' || prev_cmd == 'q' || prev_cmd == 'T' || prev_cmd == 't') {
+                            x1 = 2.0 * cx - last_cp_x;
+                            y1 = 2.0 * cy - last_cp_y;
+                        }
+                    } else {
+                        x1 = read_path_num (d, ref p);
+                        y1 = read_path_num (d, ref p);
+                        if (cmd == 'q') { x1 += cx; y1 += cy; }
+                    }
                     double x = read_path_num (d, ref p);
                     double y = read_path_num (d, ref p);
-                    if (cmd == 'q') { x1 += cx; y1 += cy; x += cx; y += cy; }
+                    if (cmd == 'q' || cmd == 't') { x += cx; y += cy; }
                     for (int k = 1; k <= 8; k++) {
                         double t = (double) k / 8.0;
                         double mt = 1.0 - t;
                         double px = mt * mt * cx + 2.0 * mt * t * x1 + t * t * x;
                         double py = mt * mt * cy + 2.0 * mt * t * y1 + t * t * y;
-                        c.line_to (sx (px), sy (py));
+                        c.line_to (sx (px, py), sy (py, px));
                     }
+                    last_cp_x = x1; last_cp_y = y1;
                     cx = x; cy = y;
-                } else if (cmd == 'C' || cmd == 'c') {
-                    double x1 = read_path_num (d, ref p);
-                    double y1 = read_path_num (d, ref p);
+                    prev_cmd = cmd;
+                } else if (cmd == 'C' || cmd == 'c' || cmd == 'S' || cmd == 's') {
+                    double x1 = cx; double y1 = cy;
+                    if (cmd == 'S' || cmd == 's') {
+                        if (prev_cmd == 'C' || prev_cmd == 'c' || prev_cmd == 'S' || prev_cmd == 's') {
+                            x1 = 2.0 * cx - last_cp_x;
+                            y1 = 2.0 * cy - last_cp_y;
+                        }
+                    } else {
+                        x1 = read_path_num (d, ref p);
+                        y1 = read_path_num (d, ref p);
+                        if (cmd == 'c') { x1 += cx; y1 += cy; }
+                    }
                     double x2 = read_path_num (d, ref p);
                     double y2 = read_path_num (d, ref p);
                     double x = read_path_num (d, ref p);
                     double y = read_path_num (d, ref p);
-                    if (cmd == 'c') { x1 += cx; y1 += cy; x2 += cx; y2 += cy; x += cx; y += cy; }
+                    if (cmd == 'c' || cmd == 's') { x2 += cx; y2 += cy; x += cx; y += cy; }
                     for (int k = 1; k <= 10; k++) {
                         double t = (double) k / 10.0;
                         double mt = 1.0 - t;
                         double px = mt * mt * mt * cx + 3.0 * mt * mt * t * x1 + 3.0 * mt * t * t * x2 + t * t * t * x;
                         double py = mt * mt * mt * cy + 3.0 * mt * mt * t * y1 + 3.0 * mt * t * t * y2 + t * t * t * y;
-                        c.line_to (sx (px), sy (py));
+                        c.line_to (sx (px, py), sy (py, px));
+                    }
+                    last_cp_x = x2; last_cp_y = y2;
+                    cx = x; cy = y;
+                    prev_cmd = cmd;
+                } else if (cmd == 'A' || cmd == 'a') {
+                    double rx = Math.fabs (read_path_num (d, ref p));
+                    double ry = Math.fabs (read_path_num (d, ref p));
+                    double xrot = read_path_num (d, ref p) * 0.017453292519943295;
+                    double fa = read_path_num (d, ref p);
+                    double fs = read_path_num (d, ref p);
+                    double x = read_path_num (d, ref p);
+                    double y = read_path_num (d, ref p);
+                    if (cmd == 'a') { x += cx; y += cy; }
+                    if (rx < 1e-6 || ry < 1e-6) {
+                        c.line_to (sx (x, y), sy (y, x));
+                    } else {
+                        double dx2 = (cx - x) * 0.5;
+                        double dy2 = (cy - y) * 0.5;
+                        double ca = Math.cos (xrot);
+                        double sa = Math.sin (xrot);
+                        double x1p = ca * dx2 + sa * dy2;
+                        double y1p = -sa * dx2 + ca * dy2;
+                        double lam = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+                        if (lam > 1.0) { double sl = Math.sqrt (lam); rx *= sl; ry *= sl; }
+                        double num = rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p;
+                        double den = rx * rx * y1p * y1p + ry * ry * x1p * x1p;
+                        double fac = (den > 1e-9 && num > 0.0) ? Math.sqrt (num / den) : 0.0;
+                        if ((fa != 0.0) == (fs != 0.0)) fac = -fac;
+                        double cxp = fac * rx * y1p / ry;
+                        double cyp = -fac * ry * x1p / rx;
+                        double acx = ca * cxp - sa * cyp + (cx + x) * 0.5;
+                        double acy = sa * cxp + ca * cyp + (cy + y) * 0.5;
+                        double ang1 = Math.atan2 ((y1p - cyp) / ry, (x1p - cxp) / rx);
+                        double dang = Math.atan2 ((-y1p - cyp) / ry, (-x1p - cxp) / rx) - ang1;
+                        if (fs == 0.0 && dang > 0.0) dang -= 6.283185307179586;
+                        if (fs != 0.0 && dang < 0.0) dang += 6.283185307179586;
+                        int segs = 12;
+                        for (int k = 1; k <= segs; k++) {
+                            double th = ang1 + dang * ((double) k / (double) segs);
+                            double ex = rx * Math.cos (th);
+                            double ey = ry * Math.sin (th);
+                            double px = ca * ex - sa * ey + acx;
+                            double py = sa * ex + ca * ey + acy;
+                            c.line_to (sx (px, py), sy (py, px));
+                        }
                     }
                     cx = x; cy = y;
+                    prev_cmd = cmd;
                 } else {
                     p++;
                 }

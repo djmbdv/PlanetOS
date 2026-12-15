@@ -507,17 +507,29 @@ namespace PWeb {
                             bool is_fix = (cst.position == "fixed");
                             double base_x = is_fix ? 0.0 : content_x;
                             double base_y = is_fix ? 0.0 : box.y;
-                            double ax = base_x + (cst.has_left ? cst.pos_left : 0.0);
-                            double ay = cst.has_top ? (base_y + cst.pos_top) : cur_y;
-                            var cbox = layout_block (lay, fd, ch, cst, ax, ay, content_w, viewport_h);
+                            double cont_w = is_fix ? avail_w : content_w;
+                            double cont_h = is_fix ? viewport_h : ((st.height >= 0.0) ? st.height : ((st.height_pct >= 0.0) ? (viewport_h * st.height_pct / 100.0) : 0.0));
+                            double eff_left = (cst.pos_left_pct >= 0.0) ? (cont_w * cst.pos_left_pct / 100.0) : cst.pos_left;
+                            double eff_right = (cst.pos_right_pct >= 0.0) ? (cont_w * cst.pos_right_pct / 100.0) : cst.pos_right;
+                            double eff_top = (cst.pos_top_pct >= 0.0) ? (cont_h * cst.pos_top_pct / 100.0) : cst.pos_top;
+                            double eff_bottom = (cst.pos_bottom_pct >= 0.0) ? (cont_h * cst.pos_bottom_pct / 100.0) : cst.pos_bottom;
+                            double ax = base_x + (cst.has_left ? eff_left : 0.0);
+                            double ay = cst.has_top ? (base_y + eff_top) : cur_y;
+                            LayoutBox cbox;
+                            if (ch.tag_name == "img" || ch.tag_name == "svg" || ch.tag_name == "canvas") {
+                                cbox = make_img_box (ch, cst, content_w, ax + cst.margin_left, ay + cst.margin_top);
+                            } else {
+                                cbox = layout_block (lay, fd, ch, cst, ax, ay, content_w, viewport_h);
+                            }
                             if (!cst.has_left && cst.has_right) {
                                 double cont_r = is_fix ? avail_w : (content_x + content_w);
-                                double tx = cont_r - cst.pos_right - cbox.width;
+                                double tx = cont_r - eff_right - cbox.width;
                                 double dx = tx - cbox.x;
                                 if (dx != 0.0) shift_subtree_x (cbox, dx);
                             }
-                            if (!cst.has_top && cst.has_bottom && is_fix) {
-                                double ty = viewport_h - cst.pos_bottom - cbox.height;
+                            if (!cst.has_top && cst.has_bottom && (is_fix || cont_h > 0.0)) {
+                                double cont_b = is_fix ? viewport_h : (base_y + cont_h);
+                                double ty = cont_b - eff_bottom - cbox.height;
                                 double dy = ty - cbox.y;
                                 if (dy != 0.0) shift_subtree_y (cbox, dy);
                             }
@@ -1124,6 +1136,24 @@ namespace PWeb {
             return (iw, ih);
         }
 
+        private static LayoutBox make_img_box (DomNode img, CssStyle cst, double content_w, double x, double y) {
+            var (iw, ih) = measure_img_size (img, cst, content_w);
+            var ibox = new LayoutBox (img, cst);
+            ibox.is_image = true;
+            var surf = (img.tag_name == "canvas") ? img.canvas_surface : img.img_surface;
+            ibox.img_surface = surf;
+            if (surf == null && img.tag_name != "canvas") {
+                string? alt = img.get_attr_exact ("alt");
+                if (alt != null && ((!) alt).length > 0) ibox.text = (!) alt;
+            }
+            ibox.x = x;
+            ibox.y = y;
+            ibox.width = iw;
+            ibox.height = ih;
+            img.layout_box = ibox;
+            return ibox;
+        }
+
         private static void layout_img_box (DomNode img, CssStyle cst, LayoutBox parent_box,
                                             double content_x, double content_w,
                                             ref double inline_x, ref double cur_y, ref double line_h) {
@@ -1133,19 +1163,7 @@ namespace PWeb {
                 inline_x = content_x;
                 line_h = 0.0;
             }
-            var ibox = new LayoutBox (img, cst);
-            ibox.is_image = true;
-            var surf = (img.tag_name == "canvas") ? img.canvas_surface : img.img_surface;
-            ibox.img_surface = surf;
-            if (surf == null && img.tag_name != "canvas") {
-                string? alt = img.get_attr_exact ("alt");
-                if (alt != null && ((!) alt).length > 0) ibox.text = (!) alt;
-            }
-            ibox.x = inline_x + cst.margin_left;
-            ibox.y = cur_y + cst.margin_top;
-            ibox.width = iw;
-            ibox.height = ih;
-            img.layout_box = ibox;
+            var ibox = make_img_box (img, cst, content_w, inline_x + cst.margin_left, cur_y + cst.margin_top);
             parent_box.children.add (ibox);
             inline_x += iw + cst.margin_left + cst.margin_right + 4.0;
             double tot_h = ih + cst.margin_top + cst.margin_bottom;

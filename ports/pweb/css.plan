@@ -79,17 +79,24 @@ namespace PWeb {
         public RGBA grad_c1;
         public RGBA grad_c2;
         public bool grad_horizontal = false;
+        public bool grad_radial = false;
+        public double translate_x = 0.0;
+        public double translate_y = 0.0;
         public string bg_image_url = "";
         public string before_content = "";
         public string after_content = "";
         public hstring position = "static";
         public double pos_top = 0.0;
+        public double pos_top_pct = -1.0;
         public bool has_top = false;
         public double pos_left = 0.0;
+        public double pos_left_pct = -1.0;
         public bool has_left = false;
         public double pos_right = 0.0;
+        public double pos_right_pct = -1.0;
         public bool has_right = false;
         public double pos_bottom = 0.0;
+        public double pos_bottom_pct = -1.0;
         public bool has_bottom = false;
         public int z_index = 0;
 
@@ -1670,9 +1677,36 @@ namespace PWeb {
                                 string s2 = split_ws_tokens (gargs[ci + 1])[0];
                                 if (parse_css_color (s1, out c1, st.color) && parse_css_color (s2, out c2, st.color)) {
                                     st.has_gradient = true;
+                                    st.grad_radial = false;
                                     st.grad_c1 = c1;
                                     st.grad_c2 = c2;
                                     st.grad_horizontal = horiz;
+                                    st.has_bg = true;
+                                    st.background_color = c1;
+                                }
+                            }
+                        }
+                    } else if (vl.index_of ("radial-gradient(") >= 0) {
+                        int rg = vl.index_of ("radial-gradient(");
+                        int rp = find_matching (v, rg + 15, '(', ')');
+                        if (rp > rg + 16) {
+                            string inner = v.substring (rg + 16, rp - (rg + 16));
+                            var gargs = split_top_level (inner, ',');
+                            int ci = 0;
+                            if (gargs.length >= 3) {
+                                string d0 = DomNode.ascii_lower (gargs[0].strip ());
+                                if (d0.has_prefix ("circle") || d0.has_prefix ("ellipse") || d0.contains ("at ")) ci = 1;
+                            }
+                            if (ci + 1 < gargs.length) {
+                                var c1 = new RGBA ();
+                                var c2 = new RGBA ();
+                                string s1 = split_ws_tokens (gargs[ci])[0];
+                                string s2 = split_ws_tokens (gargs[ci + 1])[0];
+                                if (parse_css_color (s1, out c1, st.color) && parse_css_color (s2, out c2, st.color)) {
+                                    st.has_gradient = true;
+                                    st.grad_radial = true;
+                                    st.grad_c1 = c1;
+                                    st.grad_c2 = c2;
                                     st.has_bg = true;
                                     st.background_color = c1;
                                 }
@@ -1960,23 +1994,51 @@ namespace PWeb {
                     st.position = vl;
                 }
             } else if (p == "top") {
-                if (DomNode.ascii_lower (v.strip ()) != "auto") {
-                    st.pos_top = parse_px (v, 0.0, st.font_size, -1.0, vw, vh);
+                string vs = DomNode.ascii_lower (v.strip ());
+                if (vs != "auto") {
+                    if (vs.has_suffix ("%")) {
+                        st.pos_top_pct = safe_double (vs.substring (0, vs.length - 1).strip (), 0.0);
+                        st.pos_top = 0.0;
+                    } else {
+                        st.pos_top = parse_px (v, 0.0, st.font_size, -1.0, vw, vh);
+                        st.pos_top_pct = -1.0;
+                    }
                     st.has_top = true;
                 }
             } else if (p == "left") {
-                if (DomNode.ascii_lower (v.strip ()) != "auto") {
-                    st.pos_left = parse_px (v, 0.0, st.font_size, -1.0, vw, vh);
+                string vs = DomNode.ascii_lower (v.strip ());
+                if (vs != "auto") {
+                    if (vs.has_suffix ("%")) {
+                        st.pos_left_pct = safe_double (vs.substring (0, vs.length - 1).strip (), 0.0);
+                        st.pos_left = 0.0;
+                    } else {
+                        st.pos_left = parse_px (v, 0.0, st.font_size, -1.0, vw, vh);
+                        st.pos_left_pct = -1.0;
+                    }
                     st.has_left = true;
                 }
             } else if (p == "right") {
-                if (DomNode.ascii_lower (v.strip ()) != "auto") {
-                    st.pos_right = parse_px (v, 0.0, st.font_size, -1.0, vw, vh);
+                string vs = DomNode.ascii_lower (v.strip ());
+                if (vs != "auto") {
+                    if (vs.has_suffix ("%")) {
+                        st.pos_right_pct = safe_double (vs.substring (0, vs.length - 1).strip (), 0.0);
+                        st.pos_right = 0.0;
+                    } else {
+                        st.pos_right = parse_px (v, 0.0, st.font_size, -1.0, vw, vh);
+                        st.pos_right_pct = -1.0;
+                    }
                     st.has_right = true;
                 }
             } else if (p == "bottom") {
-                if (DomNode.ascii_lower (v.strip ()) != "auto") {
-                    st.pos_bottom = parse_px (v, 0.0, st.font_size, -1.0, vw, vh);
+                string vs = DomNode.ascii_lower (v.strip ());
+                if (vs != "auto") {
+                    if (vs.has_suffix ("%")) {
+                        st.pos_bottom_pct = safe_double (vs.substring (0, vs.length - 1).strip (), 0.0);
+                        st.pos_bottom = 0.0;
+                    } else {
+                        st.pos_bottom = parse_px (v, 0.0, st.font_size, -1.0, vw, vh);
+                        st.pos_bottom_pct = -1.0;
+                    }
                     st.has_bottom = true;
                 }
             } else if (p == "z-index") {
@@ -2091,6 +2153,29 @@ namespace PWeb {
             } else if (p == "clear") {
                 string vl = DomNode.ascii_lower (v.strip ());
                 if (vl == "left" || vl == "right" || vl == "both" || vl == "none") st.clear_mode = vl;
+            } else if (p == "transform") {
+                string vl = DomNode.ascii_lower (v.strip ());
+                if (vl == "none") { st.translate_x = 0.0; st.translate_y = 0.0; }
+                else {
+                    int tp = 0;
+                    while (tp < vl.length) {
+                        int lp = vl.index_of_char ('(', tp);
+                        if (lp < 0) break;
+                        int rp = vl.index_of_char (')', lp + 1);
+                        if (rp < 0) break;
+                        string fn = vl.substring (tp, lp - tp).strip ();
+                        var args = split_top_level (vl.substring (lp + 1, rp - (lp + 1)), ',');
+                        if (fn.has_suffix ("translatex") && args.length >= 1) {
+                            st.translate_x = parse_px (args[0], 0.0, st.font_size, 0.0, vw, vh);
+                        } else if (fn.has_suffix ("translatey") && args.length >= 1) {
+                            st.translate_y = parse_px (args[0], 0.0, st.font_size, 0.0, vw, vh);
+                        } else if (fn.has_suffix ("translate") && args.length >= 1) {
+                            st.translate_x = parse_px (args[0], 0.0, st.font_size, 0.0, vw, vh);
+                            if (args.length >= 2) st.translate_y = parse_px (args[1], 0.0, st.font_size, 0.0, vw, vh);
+                        }
+                        tp = rp + 1;
+                    }
+                }
             }
         }
 

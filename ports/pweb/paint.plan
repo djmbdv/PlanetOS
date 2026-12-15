@@ -90,6 +90,8 @@ namespace PWeb {
             }
             if (box.style != null) {
                 var st = (!) box.style;
+                px += st.translate_x;
+                py += st.translate_y;
                 double op = st.opacity;
                 if (op <= 0.0) return;
                 if (st.visibility_hidden) {
@@ -145,21 +147,40 @@ namespace PWeb {
                     }
                     if (st.has_gradient && box.width > 0.0 && box.height > 0.0) {
                         int steps = 16;
-                        for (int gi = 0; gi < steps; gi++) {
-                            double t = (double) gi / (double) (steps - 1);
-                            double r = st.grad_c1.red + (st.grad_c2.red - st.grad_c1.red) * t;
-                            double g = st.grad_c1.green + (st.grad_c2.green - st.grad_c1.green) * t;
-                            double b = st.grad_c1.blue + (st.grad_c2.blue - st.grad_c1.blue) * t;
-                            double a = (st.grad_c1.alpha + (st.grad_c2.alpha - st.grad_c1.alpha) * t) * op;
-                            cr.set_source_rgba (r, g, b, a);
-                            if (st.grad_horizontal) {
-                                double sw = box.width / (double) steps;
-                                cr.rectangle (px + (double) gi * sw, py, sw + 1.0, box.height);
-                            } else {
-                                double sh = box.height / (double) steps;
-                                cr.rectangle (px, py + (double) gi * sh, box.width, sh + 1.0);
+                        if (st.grad_radial) {
+                            for (int gi = steps - 1; gi >= 0; gi--) {
+                                double t = (double) gi / (double) (steps - 1);
+                                double r = st.grad_c1.red + (st.grad_c2.red - st.grad_c1.red) * t;
+                                double g = st.grad_c1.green + (st.grad_c2.green - st.grad_c1.green) * t;
+                                double b = st.grad_c1.blue + (st.grad_c2.blue - st.grad_c1.blue) * t;
+                                double a = (st.grad_c1.alpha + (st.grad_c2.alpha - st.grad_c1.alpha) * t) * op;
+                                cr.set_source_rgba (r, g, b, a);
+                                double scale = (double) (gi + 1) / (double) steps;
+                                double rw = box.width * scale;
+                                double rh = box.height * scale;
+                                double rx0 = px + (box.width - rw) * 0.5;
+                                double ry0 = py + (box.height - rh) * 0.5;
+                                if (rad > 0.0) cr.rounded_rectangle (rx0, ry0, rw, rh, rad * scale);
+                                else cr.rectangle (rx0, ry0, rw, rh);
+                                cr.fill ();
                             }
-                            cr.fill ();
+                        } else {
+                            for (int gi = 0; gi < steps; gi++) {
+                                double t = (double) gi / (double) (steps - 1);
+                                double r = st.grad_c1.red + (st.grad_c2.red - st.grad_c1.red) * t;
+                                double g = st.grad_c1.green + (st.grad_c2.green - st.grad_c1.green) * t;
+                                double b = st.grad_c1.blue + (st.grad_c2.blue - st.grad_c1.blue) * t;
+                                double a = (st.grad_c1.alpha + (st.grad_c2.alpha - st.grad_c1.alpha) * t) * op;
+                                cr.set_source_rgba (r, g, b, a);
+                                if (st.grad_horizontal) {
+                                    double sw = box.width / (double) steps;
+                                    cr.rectangle (px + (double) gi * sw, py, sw + 1.0, box.height);
+                                } else {
+                                    double sh = box.height / (double) steps;
+                                    cr.rectangle (px, py + (double) gi * sh, box.width, sh + 1.0);
+                                }
+                                cr.fill ();
+                            }
                         }
                     } else if (st.has_bg && box.width > 0.0 && box.height > 0.0) {
                         cr.set_source_rgba (st.background_color.red, st.background_color.green,

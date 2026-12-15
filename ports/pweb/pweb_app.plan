@@ -193,6 +193,12 @@ namespace PWebApp {
                 retired_threads.add ((!) t);
         }
 
+        private void reap_or_retire_thread (Thread? t) {
+            if (t == null) return;
+            if (!((!) t).is_finished ())
+                retired_threads.add ((!) t);
+        }
+
         private void prune_retired_threads () {
             for (int i = retired_threads.length - 1; i >= 0; i--) {
                 if (retired_threads[i].is_finished ())
@@ -436,10 +442,8 @@ namespace PWebApp {
                     retire_thread (fetch_thread);
                     fetch_thread = null;
                 }
-                if (fetch_thread != null) {
-                    ((!) fetch_thread).join ();
-                    fetch_thread = null;
-                }
+                reap_or_retire_thread (fetch_thread);
+                fetch_thread = null;
                 var result = (!) fetch_result;
                 fetch_result = null;
                 wv.scroll_y = 0.0;
@@ -482,10 +486,8 @@ namespace PWebApp {
                     begin_phase_js ();
                     return (nav_stage != 0);
                 }
-                if (css_thread != null) {
-                    ((!) css_thread).join ();
-                    css_thread = null;
-                }
+                reap_or_retire_thread (css_thread);
+                css_thread = null;
                 var result = (!) css_result;
                 css_result = null;
                 if (result.values != null) {
@@ -530,10 +532,8 @@ namespace PWebApp {
                     begin_phase_images ();
                     return (nav_stage != 0);
                 }
-                if (js_thread != null) {
-                    ((!) js_thread).join ();
-                    js_thread = null;
-                }
+                reap_or_retire_thread (js_thread);
+                js_thread = null;
                 var result = (!) js_result;
                 js_result = null;
                 log_step ("[js] executing scripts");
@@ -551,7 +551,9 @@ namespace PWebApp {
                 bool changed = wv.apply_ready_images (batch);
                 sync_debug_console ();
                 if (changed) {
-                    wv.relayout ();
+                    if ((stage_ticks % 5) == 0) {
+                        wv.relayout ();
+                    }
                     cache_dirty = true;
                     canvas.queue_draw ();
                 } else if (!batch.is_finished () && (anim_ticks % 5) == 0) {
@@ -582,8 +584,7 @@ namespace PWebApp {
                 if (img_threads != null) {
                     var arr = (!) img_threads;
                     for (int i = 0; i < arr.length; i++) {
-                        if (complete) arr[i].join ();
-                        else retire_thread (arr[i]);
+                        reap_or_retire_thread (arr[i]);
                     }
                     img_threads = null;
                 }

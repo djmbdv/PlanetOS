@@ -606,8 +606,10 @@ namespace Gio {
             if (ia != null) {
                 uint16 p = address.get_port ();
                 if (p == 0) {
+                    lock_registry ();
                     p = next_ephemeral_port;
                     next_ephemeral_port++;
+                    unlock_registry ();
                     local_addr = new InetSocketAddress ((!) ia, p);
                 } else {
                     local_addr = address;
@@ -618,7 +620,9 @@ namespace Gio {
             if (socket_type == SocketType.DATAGRAM) {
                 if (rx_pipe == null)
                     rx_pipe = new SocketPipe ();
+                lock_registry ();
                 get_dgram_sockets ().add (this);
+                unlock_registry ();
             }
             return true;
         }
@@ -628,15 +632,20 @@ namespace Gio {
                 throw new IOError.CLOSED ("Socket is closed");
             if (local_addr == null)
                 throw new IOError.INVALID_ARGUMENT ("Socket must be bound before listen()");
+            lock_registry ();
             listening = true;
             if (accept_queue == null)
                 accept_queue = new GenericArray<Socket> ();
             get_listeners ().add (this);
+            unlock_registry ();
             return true;
         }
 
         public bool has_pending_accept () {
-            return accept_queue != null && ((!) accept_queue).length > 0;
+            lock_registry ();
+            bool pending = (accept_queue != null && ((!) accept_queue).length > 0);
+            unlock_registry ();
+            return pending;
         }
 
         public Socket accept (Cancellable? cancellable = null) throws IOError {
@@ -646,14 +655,18 @@ namespace Gio {
                 throw new IOError.CLOSED ("Socket is closed");
             if (!listening || accept_queue == null)
                 throw new IOError.INVALID_ARGUMENT ("Socket is not listening");
+            lock_registry ();
             var q = (!) accept_queue;
-            if (q.length == 0)
+            if (q.length == 0) {
+                unlock_registry ();
                 throw new IOError.WOULD_BLOCK ("No pending connection");
+            }
             var client = q[0];
             var rest = new GenericArray<Socket> ();
             for (int i = 1; i < q.length; i++)
                 rest.add (q[i]);
             accept_queue = rest;
+            unlock_registry ();
             return client;
         }
 
@@ -824,6 +837,7 @@ namespace Gio {
                 Sys.close (handle);
                 handle = -1;
             }
+            lock_registry ();
             if (datagram_sockets != null) {
                 var dgs = (!) datagram_sockets;
                 for (int i = dgs.length - 1; i >= 0; i--) {
@@ -838,6 +852,7 @@ namespace Gio {
                         lbs.remove_index (i);
                 }
             }
+            unlock_registry ();
             return true;
         }
 
