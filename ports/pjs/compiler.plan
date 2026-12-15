@@ -662,6 +662,8 @@ namespace PJS {
         }
 
         private void parse_block () {
+            LoopCtx? blk_lc = null;
+            if (pending_label.length > 0) blk_lc = push_loop_ctx ();
             expect (TokKind.LBRACE, "Expected '{'");
             fc.scope_depth++;
             hoist_decls (false);
@@ -685,6 +687,10 @@ namespace PJS {
                 }
             }
             fc.pop_scope ();
+            if (blk_lc != null) {
+                patch_loop ((!) blk_lc, fc.bc.code_len, fc.bc.code_len);
+                fc.current_loop = ((!) blk_lc).parent;
+            }
         }
 
         // Assigns value already in local `rhs_slot` into an identifier or [a, b] / { x, y } pattern
@@ -1061,6 +1067,31 @@ namespace PJS {
                         fc.bc.named_param_count = named_cnt;
                         advance ();
                         break;
+                    }
+                    if (cur.kind == TokKind.LBRACKET || cur.kind == TokKind.LBRACE) {
+                        int pat_arg = fc.declare_var (ctx.atoms.intern (@"__pjs_pat_$(named_cnt)"), true, false);
+                        named_cnt++;
+                        int tmp_slot = fc.declare_var (ctx.atoms.intern (@"__pjs_ptmp_$(named_cnt)"), false, false);
+                        fc.bc.emit_op (OpCode.GET_ARG);
+                        fc.bc.emit_u16 ((uint16) pat_arg);
+                        fc.bc.emit_op (OpCode.SET_LOCAL);
+                        fc.bc.emit_u16 ((uint16) tmp_slot);
+                        fc.bc.emit_op (OpCode.POP);
+                        parse_pattern_bind (false, tmp_slot);
+                        if (match (TokKind.ASSIGN)) {
+                            fc.bc.emit_op (OpCode.GET_ARG);
+                            fc.bc.emit_u16 ((uint16) pat_arg);
+                            fc.bc.emit_op (OpCode.PUSH_UNDEF);
+                            fc.bc.emit_op (OpCode.STRICT_EQ);
+                            int j_skip = emit_jump (OpCode.JUMP_IF_FALSE);
+                            parse_assign ();
+                            fc.bc.emit_op (OpCode.SET_ARG);
+                            fc.bc.emit_u16 ((uint16) pat_arg);
+                            fc.bc.emit_op (OpCode.POP);
+                            patch_jump (j_skip);
+                        }
+                        if (!match (TokKind.COMMA)) break;
+                        continue;
                     }
                     if (cur.kind != TokKind.IDENT) {
                         fail ("Expected parameter name");
@@ -1731,8 +1762,20 @@ namespace PJS {
                         advance ();
                         break;
                     }
-                    if (cur.kind != TokKind.IDENT) { ok = false; break; }
-                    advance ();
+                    if (cur.kind == TokKind.LBRACKET || cur.kind == TokKind.LBRACE) {
+                        int pd = 0;
+                        while (cur.kind != TokKind.EOF) {
+                            if (cur.kind == TokKind.LBRACKET || cur.kind == TokKind.LBRACE) pd++;
+                            else if (cur.kind == TokKind.RBRACKET || cur.kind == TokKind.RBRACE) {
+                                pd--;
+                                if (pd == 0) { advance (); break; }
+                            }
+                            advance ();
+                        }
+                    } else {
+                        if (cur.kind != TokKind.IDENT) { ok = false; break; }
+                        advance ();
+                    }
                     if (cur.kind == TokKind.ASSIGN) {
                         advance ();
                         int d = 0;
