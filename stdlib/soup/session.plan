@@ -40,6 +40,7 @@ namespace Soup {
         public string default_accept = "text/html,application/xhtml+xml,application/xml;q=0.9,image/png,image/jpeg,*/*;q=0.8";
         public int max_redirects = 10;
         public int timeout_ms = 12000;
+        public int total_timeout_ms = 20000;
         public bool enable_http2_alpn = true;
         public TlsCertificateFlags tls_validation_flags = TlsCertificateFlags.VALIDATE_ALL;
         public CookieJar cookie_jar;
@@ -342,9 +343,13 @@ namespace Soup {
                         var ins = st_conn.get_input_stream ();
                         int idle_tries = 0;
                         int max_idle = (timeout_ms > 0) ? (timeout_ms / 5) : 2400;
+                        int64 req_start_ticks = (int64) Sys.ticks ();
+                        int64 max_total_ticks = (total_timeout_ms > 0) ? ((int64) total_timeout_ms / 10L) : 0L;
                         while (!proto.is_response_complete ()) {
                             if (cancellable != null && ((!) cancellable).is_cancelled ())
                                 throw new IOError.CANCELLED ("HTTP request was cancelled");
+                            if (max_total_ticks > 0 && ((int64) Sys.ticks () - req_start_ticks) > max_total_ticks)
+                                throw new IOError.TIMED_OUT ("HTTP total request timeout");
                             int nr = ins.read (rbuf, cancellable);
                             if (nr < 0) {
                                 proto.handle_eof ();

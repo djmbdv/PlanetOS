@@ -104,6 +104,7 @@ namespace PJS {
         }
 
         public int64 step_jobs () {
+            ctx.exec_start_tick = (int64) Sys.ticks ();
             var prev_rec = JSObject.rec;
             var prev_persist = JSObject.rec_persist;
             var prev_owner = JSValuePool.current_owner;
@@ -127,6 +128,10 @@ namespace PJS {
             ctx.max_steps = limit;
         }
 
+        public void set_max_exec_ms (int64 ms) {
+            ctx.max_exec_ms = ms;
+        }
+
         public void register_module (string name, JSObject exports) {
             if (node_enabled) {
                 NodeExt.register_builtin (ctx, name, exports);
@@ -141,6 +146,7 @@ namespace PJS {
 
         public JSValue eval_script (string source, string filename = "<eval>", bool drain_timers = true) {
             ctx.steps_executed = 0;
+            ctx.exec_start_tick = (int64) Sys.ticks ();
             var prev_rec = JSObject.rec;
             var prev_persist = JSObject.rec_persist;
             var prev_owner = JSValuePool.current_owner;

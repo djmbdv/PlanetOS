@@ -63,6 +63,16 @@ namespace PWeb {
             if (child.parent != null) {
                 ((!) child.parent).remove_child (child);
             }
+            if (child.tag_name == "#fragment") {
+                for (int fi = 0; fi < child.children.length; fi++) {
+                    var fc = child.children[fi];
+                    fc.parent = this;
+                    children.add (fc);
+                }
+                child.children = new GenericArray<DomNode> ();
+                invalidate_root_id_index ();
+                return;
+            }
             child.parent = this;
             children.add (child);
             invalidate_root_id_index ();
@@ -81,6 +91,14 @@ namespace PWeb {
         public void insert_before (DomNode new_child, DomNode? ref_child) {
             if (is_self_or_ancestor (new_child)) return;
             if (ref_child == new_child) return;
+            if (new_child.tag_name == "#fragment") {
+                var fcs = new_child.children;
+                new_child.children = new GenericArray<DomNode> ();
+                for (int fi = 0; fi < fcs.length; fi++) {
+                    insert_before (fcs[fi], ref_child);
+                }
+                return;
+            }
             if (new_child.parent != null) {
                 ((!) new_child.parent).remove_child (new_child);
             }

@@ -148,7 +148,7 @@ namespace PWebApp {
 
         // A navigation stage that makes no progress for this many 20 ms ticks
         // (60 s) is abandoned instead of leaving the page loading forever.
-        private const int STAGE_TIMEOUT_TICKS = 3000;
+        private const int STAGE_TIMEOUT_TICKS = 1000;
         private int stage_ticks = 0;
 
         public BrowserState (WebView wv, Entry url_entry, GtkWindow win, DrawingArea canvas) {
@@ -498,9 +498,12 @@ namespace PWebApp {
                         }
                     }
                     if (css_sb.str.length > 0) {
+                        log_step (@"[css] applying $(css_sb.str.length) chars");
                         wv.apply_external_css (css_sb.str);
                         cache_dirty = true;
                         canvas.queue_draw ();
+                    } else {
+                        log_step ("[css] 0 bytes fetched");
                     }
                 }
                 begin_phase_js ();
@@ -533,7 +536,9 @@ namespace PWebApp {
                 }
                 var result = (!) js_result;
                 js_result = null;
+                log_step ("[js] executing scripts");
                 wv.run_scripts_with_sources (result.values);
+                log_step ("[js] done");
                 start_js_timer_pump ();
                 if (wv.title.length > 0) win.set_title (@"$(wv.title) - PWeb");
                 cache_dirty = true;

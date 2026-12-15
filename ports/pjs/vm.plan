@@ -1808,9 +1808,7 @@ namespace PJS {
 
                     case OpCode.JGE_IMM:
                         {
-                            if (ctx.max_steps > 0 && ++ctx.steps_executed > ctx.max_steps) {
-                                return ctx.throw_error ("RangeError", "Script execution limit exceeded");
-                            }
+                            if (!ctx.check_exec_budget ()) return JSValue.exception ();
                             int32 imm = (int32) ((uint32) code[pc] | ((uint32) code[pc + 1] << 8) | ((uint32) code[pc + 2] << 16) | ((uint32) code[pc + 3] << 24));
                             int32 off = (int32) ((uint32) code[pc + 4] | ((uint32) code[pc + 5] << 8) | ((uint32) code[pc + 6] << 16) | ((uint32) code[pc + 7] << 24));
                             pc += 8;
@@ -1824,18 +1822,14 @@ namespace PJS {
                         break;
                     case OpCode.JUMP:
                         {
-                            if (ctx.max_steps > 0 && ++ctx.steps_executed > ctx.max_steps) {
-                                return ctx.throw_error ("RangeError", "Script execution limit exceeded");
-                            }
+                            if (!ctx.check_exec_budget ()) return JSValue.exception ();
                             int32 off = (int32) ((uint32) code[pc] | ((uint32) code[pc + 1] << 8) | ((uint32) code[pc + 2] << 16) | ((uint32) code[pc + 3] << 24));
                             pc += 4 + (int) off;
                         }
                         break;
                     case OpCode.JUMP_IF_FALSE:
                         {
-                            if (ctx.max_steps > 0 && ++ctx.steps_executed > ctx.max_steps) {
-                                return ctx.throw_error ("RangeError", "Script execution limit exceeded");
-                            }
+                            if (!ctx.check_exec_budget ()) return JSValue.exception ();
                             int32 off = (int32) ((uint32) code[pc] | ((uint32) code[pc + 1] << 8) | ((uint32) code[pc + 2] << 16) | ((uint32) code[pc + 3] << 24));
                             pc += 4;
                             if (!stack[--sp].to_boolean ()) {
@@ -1845,9 +1839,7 @@ namespace PJS {
                         break;
                     case OpCode.JUMP_IF_TRUE:
                         {
-                            if (ctx.max_steps > 0 && ++ctx.steps_executed > ctx.max_steps) {
-                                return ctx.throw_error ("RangeError", "Script execution limit exceeded");
-                            }
+                            if (!ctx.check_exec_budget ()) return JSValue.exception ();
                             int32 off = (int32) ((uint32) code[pc] | ((uint32) code[pc + 1] << 8) | ((uint32) code[pc + 2] << 16) | ((uint32) code[pc + 3] << 24));
                             pc += 4;
                             if (stack[--sp].to_boolean ()) {
@@ -1858,9 +1850,7 @@ namespace PJS {
 
                     case OpCode.CALL:
                         {
-                            if (ctx.max_steps > 0 && ++ctx.steps_executed > ctx.max_steps) {
-                                return ctx.throw_error ("RangeError", "Script execution limit exceeded");
-                            }
+                            if (!ctx.check_exec_budget ()) return JSValue.exception ();
                             uint16 argc = ((uint16) code[pc] | ((uint16) code[pc + 1] << 8));
                             pc += 2;
                             int abase = sp - (int) argc;
@@ -1918,9 +1908,7 @@ namespace PJS {
                         break;
                     case OpCode.CALL_METHOD:
                         {
-                            if (ctx.max_steps > 0 && ++ctx.steps_executed > ctx.max_steps) {
-                                return ctx.throw_error ("RangeError", "Script execution limit exceeded");
-                            }
+                            if (!ctx.check_exec_budget ()) return JSValue.exception ();
                             uint16 argc = ((uint16) code[pc] | ((uint16) code[pc + 1] << 8));
                             pc += 2;
                             int abase = sp - (int) argc;

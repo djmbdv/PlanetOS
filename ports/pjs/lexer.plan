@@ -552,7 +552,13 @@ namespace PJS {
                     else if (esc == '\\') sb.append_c ('\\');
                     else if (esc == '`') sb.append_c ('`');
                     else if (esc == '$') sb.append_c ('$');
-                    else sb.append_c ((char) esc);
+                    else if (esc == 'x') {
+                        int h1 = hex_val (advance ());
+                        int h2 = hex_val (advance ());
+                        if (h1 >= 0 && h2 >= 0) sb.append_c ((char) ((h1 << 4) | h2));
+                    } else if (esc == 'u') {
+                        scan_unicode_escape (sb);
+                    } else sb.append_c ((char) esc);
                 } else {
                     advance ();
                     sb.append_c ((char) c);
@@ -560,6 +566,30 @@ namespace PJS {
             }
             error_msg = @"Unterminated template literal at $(tok_line):$(tok_col)";
             return new Token (TokKind.ERROR, tok_line, tok_col, nl);
+        }
+
+        private void scan_unicode_escape (StringBuilder sb) {
+            if (pos < len && peek () == '{') {
+                advance ();
+                uint32 cp = 0;
+                int digits = 0;
+                while (pos < len && peek () != '}') {
+                    int hv = hex_val (advance ());
+                    if (hv < 0) break;
+                    cp = (cp << 4) | (uint32) hv;
+                    digits++;
+                }
+                if (pos < len && peek () == '}') advance ();
+                if (digits > 0 && cp <= 0x10FFFFU) sb.append_unichar ((unichar) cp);
+                return;
+            }
+            uint32 cp = 0;
+            for (int i = 0; i < 4; i++) {
+                int hv = hex_val (advance ());
+                if (hv < 0) return;
+                cp = (cp << 4) | (uint32) hv;
+            }
+            sb.append_unichar ((unichar) cp);
         }
 
         private Token scan_number (int tok_line, int tok_col, bool nl) {
@@ -683,6 +713,9 @@ namespace PJS {
                                     sb.append_c ((char) ((h1 << 4) | h2));
                                 }
                             }
+                            break;
+                        case 'u':
+                            scan_unicode_escape (sb);
                             break;
                         default:
                             sb.append_c ((char) esc);

@@ -367,7 +367,7 @@ namespace PJS {
             return uo;
         }
 
-        private static JSObject make_event_obj (JSContext ctx, string ev_type, JSObject? init = null) {
+        public static JSObject make_event_obj (JSContext ctx, string ev_type, JSObject? init = null) {
             var ev = new JSObject (JSClassId.OBJECT, ctx.object_proto);
             bool bubbles = false;
             bool cancelable = false;

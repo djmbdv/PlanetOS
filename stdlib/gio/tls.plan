@@ -1310,7 +1310,7 @@ namespace Gio {
                 if (n == 0) {
                     if (cancellable != null && ((!) cancellable).is_cancelled ())
                         throws ERR_CANCELLED;
-                    if (++tries > 120)
+                    if (++tries > 1000)
                         throws ERR_TIMEOUT;
                     Sys.sleep_ms (5);
                     continue;
@@ -1349,7 +1349,7 @@ namespace Gio {
                 if (n == 0) {
                     if (cancellable != null && ((!) cancellable).is_cancelled ())
                         throws ERR_CANCELLED;
-                    if (++tries > 120)
+                    if (++tries > 1000)
                         throws ERR_TIMEOUT;
                     Sys.sleep_ms (5);
                     continue;
@@ -1663,7 +1663,7 @@ namespace Gio {
                 if (n < 0)
                     throws HS_ERR_EOF;
                 if (n == 0) {
-                    if (++tries > 40)
+                    if (++tries > 400)
                         throws HS_ERR_TIMEOUT;
                     Sys.sleep_ms (5);
                     continue;

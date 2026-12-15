@@ -195,6 +195,8 @@ namespace PJS {
         private FuncCompiler fc;
         private JSObject? module_exports = null;
         private string pending_label = "";
+        private int parse_depth = 0;
+        private const int MAX_PARSE_DEPTH = 256;
         public string error_msg = "";
         public bool has_error = false;
 
@@ -460,6 +462,18 @@ namespace PJS {
         }
 
         private bool parse_statement (bool keep_expr_val = false) {
+            if (has_error) return false;
+            if (parse_depth >= MAX_PARSE_DEPTH) {
+                fail ("SyntaxError: statement nesting too deep");
+                return false;
+            }
+            parse_depth++;
+            bool r = parse_statement_inner (keep_expr_val);
+            parse_depth--;
+            return r;
+        }
+
+        private bool parse_statement_inner (bool keep_expr_val = false) {
             if (has_error) return false;
             if (cur.kind == TokKind.IDENT && next_tok.kind == TokKind.COLON) {
                 pending_label = cur.text;
@@ -1742,11 +1756,18 @@ namespace PJS {
 
         // Expressions (ES7 §12)
         private void parse_expression () {
+            if (has_error) return;
+            if (parse_depth >= MAX_PARSE_DEPTH) {
+                fail ("SyntaxError: expression nesting too deep");
+                return;
+            }
+            parse_depth++;
             parse_assign ();
             while (match (TokKind.COMMA)) {
                 fc.bc.emit_op (OpCode.POP);
                 parse_assign ();
             }
+            parse_depth--;
         }
 
         private void parse_assign () {

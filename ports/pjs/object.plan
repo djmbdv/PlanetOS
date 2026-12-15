@@ -152,8 +152,9 @@ namespace PJS {
             return ns;
         }
 
-        // Fast dense array storage (for JSClassId.ARRAY)
+        // Fast dense array storage (for JSClassId.ARRAY) + sparse fallback
         public JSValue[]? elements = null;
+        public HashTable<int, JSBox?>? sparse_elems = null;
         public int elem_count = 0;
         public int elem_cap = 0;
 
@@ -385,19 +386,34 @@ namespace PJS {
             if (idx < 0) {
                 return;
             }
+            if (idx > 65536 && (elements == null || idx > elem_cap * 4)) {
+                if (sparse_elems == null) {
+                    sparse_elems = new HashTable<int, JSBox?> (int_hash, int_equal);
+                }
+                ((!) sparse_elems).insert (idx, new JSBox (val));
+                if (idx >= elem_count) {
+                    elem_count = idx + 1;
+                }
+                return;
+            }
             if (elements == null) {
                 elem_cap = 8;
                 elements = new JSValue[elem_cap];
             }
             if (idx >= elem_cap) {
                 int new_cap = elem_cap;
-                while (new_cap <= idx) {
+                while (new_cap > 0 && new_cap <= idx) {
                     new_cap *= 2;
                 }
+                if (new_cap <= 0) new_cap = idx + 1;
                 var next = new JSValue[new_cap];
                 var old = (!) elements;
-                for (int i = 0; i < elem_count; i++) {
+                int copy_n = (elem_count < old.length) ? elem_count : old.length;
+                for (int i = 0; i < copy_n; i++) {
                     next[i] = old[i];
+                }
+                for (int i = copy_n; i < new_cap; i++) {
+                    next[i] = JSValue.undefined ();
                 }
                 elements = next;
                 elem_cap = new_cap;
@@ -413,11 +429,18 @@ namespace PJS {
         }
 
         public JSValue get_element (int idx) {
-            if (elements == null || idx < 0 || idx >= elem_count) {
+            if (idx < 0 || idx >= elem_count) {
                 return JSValue.undefined ();
             }
-            var arr = (!) elements;
-            return arr[idx];
+            if (elements != null && idx < elem_cap) {
+                var arr = (!) elements;
+                return arr[idx];
+            }
+            if (sparse_elems != null) {
+                var box = ((!) sparse_elems).lookup (idx);
+                if (box != null) return ((!) box).val;
+            }
+            return JSValue.undefined ();
         }
 
         public int[] own_enumerable_atoms () {
@@ -537,7 +560,24 @@ namespace PJS {
         public string[] argv;
         public int64 max_steps = 0;
         public int64 steps_executed = 0;
+        public int64 max_exec_ms = 0;
+        public int64 exec_start_tick = 0;
         public int max_call_depth = 256;
+
+        public bool check_exec_budget () {
+            int64 st = ++steps_executed;
+            if (max_steps > 0 && st > max_steps) {
+                throw_error ("RangeError", "Script execution limit exceeded");
+                return false;
+            }
+            if (max_exec_ms > 0 && (st & 255) == 0) {
+                if (((int64) Sys.ticks () - exec_start_tick) * 10L >= max_exec_ms) {
+                    throw_error ("RangeError", "Script execution timed out");
+                    return false;
+                }
+            }
+            return true;
+        }
         public JSNativeFunc? module_loader = null;
         public int next_sym_id = 1;
         public HashTable<string, int> sym_registry;

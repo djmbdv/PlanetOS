@@ -296,7 +296,8 @@ namespace PWeb {
             // bindings and runs the page script in the per-page arena, so we avoid
             // rebuilding ~250 builtin objects on every load.
             js = new PJS.Engine (false, true);
-            js.set_max_steps (10000000);
+            js.set_max_steps (1000000);
+            js.set_max_exec_ms (1500);
             js_ready = true;
         }
 
@@ -658,6 +659,23 @@ namespace PWeb {
                 return JSValue.undefined ();
             });
 
+            Builtins.def_fn (ctx, doc_obj, "createDocumentFragment", (c, tv, a) => {
+                return JSValue.from_object (this.wrap_element (new DomNode (NodeType.ELEMENT, "#fragment")));
+            });
+            doc_obj.set_own_property (ctx.atoms.intern ("readyState"), JSValue.from_string ("complete"));
+            doc_obj.set_own_property (ctx.atoms.intern ("defaultView"), JSValue.from_object (ctx.global_obj));
+            doc_obj.set_own_property (ctx.atoms.intern ("URL"), JSValue.from_string (current_url));
+            var ae_get = JSObject.new_native_func ("get activeElement", (c, tv, a) => {
+                if (this.focused_node != null)
+                    return JSValue.from_object (this.wrap_element ((!) this.focused_node));
+                if (this.document != null) {
+                    var b = ((!) this.document).find_first_tag ("body");
+                    if (b != null) return JSValue.from_object (this.wrap_element ((!) b));
+                }
+                return JSValue.null_val ();
+            }, ctx.function_proto);
+            doc_obj.define_accessor (ctx.atoms.intern ("activeElement"), ae_get, null);
+
             ctx.global_obj.set_own_property (ctx.atoms.intern ("document"), JSValue.from_object (doc_obj));
 
             var win_obj = ctx.global_obj;
@@ -782,13 +800,15 @@ namespace PWeb {
             nav_obj.set_own_property (ctx.atoms.intern ("hardwareConcurrency"), JSValue.from_int (1));
             win_obj.set_own_property (ctx.atoms.intern ("navigator"), JSValue.from_object (nav_obj));
 
-            var perf_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            var perf_v = win_obj.get_property (ctx.atoms, ctx.atoms.intern ("performance"));
+            var perf_obj = perf_v.is_object () ? (!) perf_v.obj_val : new JSObject (JSClassId.OBJECT, ctx.object_proto);
             Builtins.def_fn (ctx, perf_obj, "now", (c, tv, a) => {
                 int64 dt = ((int64) Sys.ticks () * 10000L) - this.page_start_us;
                 if (dt < 0) dt = 0;
                 return JSValue.from_double ((double) dt / 1000.0);
             });
-            win_obj.set_own_property (ctx.atoms.intern ("performance"), JSValue.from_object (perf_obj));
+            if (!perf_v.is_object ())
+                win_obj.set_own_property (ctx.atoms.intern ("performance"), JSValue.from_object (perf_obj));
 
             var hist_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
             hist_obj.set_own_property (ctx.atoms.intern ("length"), JSValue.from_int (1));
@@ -812,105 +832,81 @@ namespace PWeb {
             Builtins.def_fn (ctx, hist_obj, "forward", (c, tv, a) => JSValue.undefined ());
             win_obj.set_own_property (ctx.atoms.intern ("history"), JSValue.from_object (hist_obj));
 
-            var sp_ctor = JSObject.new_native_func ("URLSearchParams", (c, tv, a) => {
-                string init = (a.length > 0 && !a[0].is_undefined ()) ? a[0].to_js_string () : "";
-                return JSValue.from_object (this.make_url_search_params (c, init));
-            }, ctx.function_proto);
-            win_obj.set_own_property (ctx.atoms.intern ("URLSearchParams"), JSValue.from_object (sp_ctor));
+            // Keep WebApi's full URLSearchParams & URL, and wrap fetch only to resolve relative URLs against base_href.
+            var wa_fetch_v = win_obj.get_property (ctx.atoms, ctx.atoms.intern ("fetch"));
+            if (wa_fetch_v.is_object () && ((!) wa_fetch_v.obj_val).class_id == JSClassId.FUNCTION) {
+                JSObject wa_fetch_obj = (!) wa_fetch_v.obj_val;
+                Builtins.def_fn (ctx, win_obj, "fetch", (c, tv, a) => {
+                    var fn_v = JSValue.from_object (wa_fetch_obj);
+                    if (a.length > 0 && a[0].is_string ()) {
+                        string resolved = WebView.resolve_url (this.base_href, a[0].to_js_string ());
+                        var na = new JSValue[a.length];
+                        na[0] = JSValue.from_string (resolved);
+                        for (int i = 1; i < a.length; i++) na[i] = a[i];
+                        return VM.call_value (c, fn_v, tv, na);
+                    }
+                    return VM.call_value (c, fn_v, tv, a);
+                });
+            }
 
-            var url_ctor = JSObject.new_native_func ("URL", (c, tv, a) => {
-                string raw = Builtins.arg_at (a, 0).to_js_string ();
-                string base_u = (a.length > 1 && !a[1].is_undefined ()) ? a[1].to_js_string () : this.base_href;
-                string full = (base_u.length > 0 && !base_u.has_prefix ("about:")) ? WebView.resolve_url (base_u, raw) : raw;
-                string p1; string p2; string p3; string p4; string p5; string p6; string p7;
-                WebView.parse_url_parts (full, out p1, out p2, out p3, out p4, out p5, out p6, out p7);
-                var uo = new JSObject (JSClassId.OBJECT, c.object_proto);
-                uo.set_own_property (c.atoms.intern ("href"), JSValue.from_string (full));
-                uo.set_own_property (c.atoms.intern ("protocol"), JSValue.from_string (p1));
-                uo.set_own_property (c.atoms.intern ("host"), JSValue.from_string (p2));
-                uo.set_own_property (c.atoms.intern ("hostname"), JSValue.from_string (p3));
-                uo.set_own_property (c.atoms.intern ("pathname"), JSValue.from_string (p4));
-                uo.set_own_property (c.atoms.intern ("search"), JSValue.from_string (p5));
-                uo.set_own_property (c.atoms.intern ("hash"), JSValue.from_string (p6));
-                uo.set_own_property (c.atoms.intern ("origin"), JSValue.from_string (p7));
-                uo.set_own_property (c.atoms.intern ("searchParams"), JSValue.from_object (this.make_url_search_params (c, p5)));
-                Builtins.def_fn (c, uo, "toString", (c2, tv2, a2) => JSValue.from_string (full));
-                return JSValue.from_object (uo);
-            }, ctx.function_proto);
-            win_obj.set_own_property (ctx.atoms.intern ("URL"), JSValue.from_object (url_ctor));
+            // Observer & Web API compatibility stubs
+            string[] obs_names = { "IntersectionObserver", "ResizeObserver", "MutationObserver" };
+            for (int oi = 0; oi < obs_names.length; oi++) {
+                var obs_ctor = JSObject.new_native_func (obs_names[oi], (c, tv, a) => {
+                    var oo = new JSObject (JSClassId.OBJECT, c.object_proto);
+                    Builtins.def_fn (c, oo, "observe", (c2, tv2, a2) => JSValue.undefined ());
+                    Builtins.def_fn (c, oo, "unobserve", (c2, tv2, a2) => JSValue.undefined ());
+                    Builtins.def_fn (c, oo, "disconnect", (c2, tv2, a2) => JSValue.undefined ());
+                    Builtins.def_fn (c, oo, "takeRecords", (c2, tv2, a2) => JSValue.from_object (JSObject.new_array (c2.array_proto)));
+                    return JSValue.from_object (oo);
+                }, ctx.function_proto);
+                obs_ctor.is_constructor = true;
+                win_obj.set_own_property (ctx.atoms.intern (obs_names[oi]), JSValue.from_object (obs_ctor));
+            }
 
-            Builtins.def_fn (ctx, win_obj, "fetch", (c, tv, a) => {
-                string raw = Builtins.arg_at (a, 0).to_js_string ();
-                string resolved = WebView.resolve_url (this.base_href, raw);
-                string method = "GET";
-                string req_body = "";
-                string req_ct = "text/plain;charset=UTF-8";
-                var extra_hdrs = new GenericArray<string> ();
-                var extra_vals = new GenericArray<string> ();
+            Builtins.def_fn (ctx, win_obj, "matchMedia", (c, tv, a) => {
+                string q = Builtins.arg_at (a, 0).to_js_string ();
+                var mql = new JSObject (JSClassId.OBJECT, c.object_proto);
+                mql.set_own_property (c.atoms.intern ("matches"), JSValue.from_bool (false));
+                mql.set_own_property (c.atoms.intern ("media"), JSValue.from_string (q));
+                mql.set_own_property (c.atoms.intern ("onchange"), JSValue.null_val ());
+                Builtins.def_fn (c, mql, "addListener", (c2, tv2, a2) => JSValue.undefined ());
+                Builtins.def_fn (c, mql, "removeListener", (c2, tv2, a2) => JSValue.undefined ());
+                Builtins.def_fn (c, mql, "addEventListener", (c2, tv2, a2) => JSValue.undefined ());
+                Builtins.def_fn (c, mql, "removeEventListener", (c2, tv2, a2) => JSValue.undefined ());
+                Builtins.def_fn (c, mql, "dispatchEvent", (c2, tv2, a2) => JSValue.from_bool (true));
+                return JSValue.from_object (mql);
+            });
+
+            var ce_ctor = JSObject.new_native_func ("CustomEvent", (c, tv, a) => {
+                string etype = Builtins.arg_at (a, 0).to_js_string ();
+                var ev = WebApi.make_event_obj (c, etype);
+                JSValue det = JSValue.null_val ();
                 if (a.length > 1 && a[1].is_object ()) {
                     var init_o = (!) a[1].obj_val;
-                    var mv = init_o.get_property (c.atoms, c.atoms.intern ("method"));
-                    if (!mv.is_undefined () && !mv.is_null ()) method = ascii_upper (mv.to_js_string ());
-                    var bv = init_o.get_property (c.atoms, c.atoms.intern ("body"));
-                    if (!bv.is_undefined () && !bv.is_null ()) req_body = bv.to_js_string ();
-                    var hv = init_o.get_property (c.atoms, c.atoms.intern ("headers"));
-                    if (hv.is_object ()) {
-                        var ho = (!) hv.obj_val;
-                        int[] hatoms = ho.own_enumerable_atoms ();
-                        for (int hi = 0; hi < hatoms.length; hi++) {
-                            string hk = c.atoms.get_name (hatoms[hi]);
-                            var hval = ho.get_property (c.atoms, hatoms[hi]);
-                            string hvs = hval.to_js_string ();
-                            extra_hdrs.add (hk);
-                            extra_vals.add (hvs);
-                            if (DomNode.ascii_lower (hk) == "content-type") req_ct = hvs;
-                        }
-                    }
+                    var dv = init_o.get_property (c.atoms, c.atoms.intern ("detail"));
+                    if (!dv.is_undefined ()) det = dv;
                 }
-                var prom_ctor = c.global_obj.get_property (c.atoms, c.atoms.intern ("Promise"));
-                var res_fn = prom_ctor.is_object () ? ((!) prom_ctor.obj_val).get_property (c.atoms, c.atoms.intern ("resolve")) : JSValue.undefined ();
-                var rej_fn = prom_ctor.is_object () ? ((!) prom_ctor.obj_val).get_property (c.atoms, c.atoms.intern ("reject")) : JSValue.undefined ();
-                try {
-                    var msg = new Soup.Message (method, resolved);
-                    for (int hi = 0; hi < extra_hdrs.length; hi++) {
-                        msg.request_headers.replace (extra_hdrs[hi], extra_vals[hi]);
-                    }
-                    if (req_body.length > 0) {
-                        msg.set_request_body_from_bytes (req_ct, new Bytes (req_body.data));
-                    }
-                    var body = this.session.send_and_read (msg);
-                    string enc = msg.get_response_charset ();
-                    if (enc.length == 0) enc = "utf-8";
-                    string txt = TextCodec.decode (body.get_data (), enc);
-                    var resp_o = new JSObject (JSClassId.OBJECT, c.object_proto);
-                    bool is_ok = (msg.status_code >= 200 && msg.status_code < 300);
-                    resp_o.set_own_property (c.atoms.intern ("ok"), JSValue.from_bool (is_ok));
-                    resp_o.set_own_property (c.atoms.intern ("status"), JSValue.from_int ((int32) msg.status_code));
-                    resp_o.set_own_property (c.atoms.intern ("statusText"), JSValue.from_string (msg.reason_phrase));
-                    resp_o.set_own_property (c.atoms.intern ("url"), JSValue.from_string (msg.uri));
-                    Builtins.def_fn (c, resp_o, "text", (c2, tv2, a2) => {
-                        var pc2 = c2.global_obj.get_property (c2.atoms, c2.atoms.intern ("Promise"));
-                        var rf2 = pc2.is_object () ? ((!) pc2.obj_val).get_property (c2.atoms, c2.atoms.intern ("resolve")) : JSValue.undefined ();
-                        return rf2.is_object () ? VM.call_value (c2, rf2, pc2, JSValue.arr1 (JSValue.from_string (txt))) : JSValue.from_string (txt);
-                    });
-                    Builtins.def_fn (c, resp_o, "json", (c2, tv2, a2) => {
-                        var j_obj = c2.global_obj.get_property (c2.atoms, c2.atoms.intern ("JSON"));
-                        var p_fn = j_obj.is_object () ? ((!) j_obj.obj_val).get_property (c2.atoms, c2.atoms.intern ("parse")) : JSValue.undefined ();
-                        var parsed = p_fn.is_object () ? VM.call_value (c2, p_fn, j_obj, JSValue.arr1 (JSValue.from_string (txt))) : JSValue.undefined ();
-                        var pc2 = c2.global_obj.get_property (c2.atoms, c2.atoms.intern ("Promise"));
-                        var rf2 = pc2.is_object () ? ((!) pc2.obj_val).get_property (c2.atoms, c2.atoms.intern ("resolve")) : JSValue.undefined ();
-                        return rf2.is_object () ? VM.call_value (c2, rf2, pc2, JSValue.arr1 (parsed)) : parsed;
-                    });
-                    if (res_fn.is_object ()) return VM.call_value (c, res_fn, prom_ctor, JSValue.arr1 (JSValue.from_object (resp_o)));
-                    return JSValue.from_object (resp_o);
-                } catch (IOError e) {
-                    var err_o = c.throw_error ("Error", e.message);
-                    c.has_exception = false;
-                    var err_val = c.current_exception;
-                    c.current_exception = JSValue.undefined ();
-                    if (rej_fn.is_object ()) return VM.call_value (c, rej_fn, prom_ctor, JSValue.arr1 (err_val));
-                    return err_o;
+                ev.set_own_property (c.atoms.intern ("detail"), det);
+                return JSValue.from_object (ev);
+            }, ctx.function_proto);
+            ce_ctor.is_constructor = true;
+            win_obj.set_own_property (ctx.atoms.intern ("CustomEvent"), JSValue.from_object (ce_ctor));
+
+            Builtins.def_fn (ctx, win_obj, "requestIdleCallback", (c, tv, a) => {
+                var st = c.global_obj.get_property (c.atoms, c.atoms.intern ("setTimeout"));
+                if (st.is_object () && a.length > 0) {
+                    var sa = new JSValue[2]; sa[0] = a[0]; sa[1] = JSValue.from_int (0);
+                    return VM.call_value (c, st, JSValue.undefined (), sa);
                 }
+                return JSValue.from_int (0);
+            });
+            Builtins.def_fn (ctx, win_obj, "cancelIdleCallback", (c, tv, a) => {
+                var ct = c.global_obj.get_property (c.atoms, c.atoms.intern ("clearTimeout"));
+                if (ct.is_object () && a.length > 0) {
+                    return VM.call_value (c, ct, JSValue.undefined (), JSValue.arr1 (a[0]));
+                }
+                return JSValue.undefined ();
             });
 
             var xhr_ctor = JSObject.new_native_func ("XMLHttpRequest", (c, tv, a) => {
@@ -977,7 +973,8 @@ namespace PWeb {
             xhr_ctor.is_constructor = true;
             win_obj.set_own_property (ctx.atoms.intern ("XMLHttpRequest"), JSValue.from_object (xhr_ctor));
 
-            var con_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            var con_v = win_obj.get_property (ctx.atoms, ctx.atoms.intern ("console"));
+            var con_obj = con_v.is_object () ? (!) con_v.obj_val : new JSObject (JSClassId.OBJECT, ctx.object_proto);
             Builtins.def_fn (ctx, con_obj, "log", (c, tv, a) => {
                 var sb = new StringBuilder ();
                 for (int i = 0; i < a.length; i++) {
@@ -1005,7 +1002,8 @@ namespace PWeb {
                 this.append_debug (@"[js:err] $(sb.str)");
                 return JSValue.undefined ();
             });
-            win_obj.set_own_property (ctx.atoms.intern ("console"), JSValue.from_object (con_obj));
+            if (!con_v.is_object ())
+                win_obj.set_own_property (ctx.atoms.intern ("console"), JSValue.from_object (con_obj));
         }
 
         private static string css_prop_from_camel (string js_name) {
@@ -1073,9 +1071,38 @@ namespace PWeb {
             var tn_get = JSObject.new_native_func ("get tagName", (c, tv, a) => {
                 if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_string ("");
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
-                return JSValue.from_string (dn.tag_name);
+                return JSValue.from_string (Str.ascii_up (dn.tag_name));
             }, ctx.function_proto);
             obj.define_accessor (ctx.atoms.intern ("tagName"), tn_get, null);
+
+            var nt_get = JSObject.new_native_func ("get nodeType", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_int (1);
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                if (dn.node_type == NodeType.TEXT) return JSValue.from_int (3);
+                if (dn.node_type == NodeType.COMMENT) return JSValue.from_int (8);
+                if (dn.node_type == NodeType.DOCUMENT) return JSValue.from_int (9);
+                if (dn.tag_name == "#fragment") return JSValue.from_int (11);
+                return JSValue.from_int (1);
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("nodeType"), nt_get, null);
+
+            var od_get = JSObject.new_native_func ("get ownerDocument", (c, tv, a) => {
+                return c.global_obj.get_property (c.atoms, c.atoms.intern ("document"));
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("ownerDocument"), od_get, null);
+
+            Builtins.def_fn (ctx, obj, "contains", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_bool (false);
+                var other = Builtins.arg_at (a, 0);
+                if (!other.is_object () || ((!) other.obj_val).native_data == null) return JSValue.from_bool (false);
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                DomNode? cur = (DomNode) ((!) ((!) other.obj_val).native_data);
+                while (cur != null) {
+                    if (cur == dn) return JSValue.from_bool (true);
+                    cur = ((!) cur).parent;
+                }
+                return JSValue.from_bool (false);
+            });
 
             var tc_get = JSObject.new_native_func ("get textContent", (c, tv, a) => {
                 if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_string ("");
@@ -2068,6 +2095,10 @@ namespace PWeb {
                 int wid = w;
                 var t = new Thread ("pweb_fetch", () => {
                     var wsess = (single_sess != null && workers == 1) ? (!) single_sess : new Soup.Session ();
+                    int prev_to = wsess.timeout_ms;
+                    int prev_tot = wsess.total_timeout_ms;
+                    wsess.timeout_ms = 6000;
+                    wsess.total_timeout_ms = 10000;
                     for (int idx = wid; idx < tasks.length; idx += workers) {
                         if (cancellable != null && ((!) cancellable).is_cancelled ()) break;
                         try {
@@ -2076,6 +2107,8 @@ namespace PWeb {
                             tasks[idx].text_data = TextCodec.decode (data, "utf-8");
                         } catch {}
                     }
+                    wsess.timeout_ms = prev_to;
+                    wsess.total_timeout_ms = prev_tot;
                 });
                 threads.add (t);
             }
