@@ -1,0 +1,712 @@
+// ECMA-402 Internationalization API (Intl) for PJS:
+// Intl.getCanonicalLocales, Collator, NumberFormat, DateTimeFormat, PluralRules,
+// plus String.prototype.localeCompare, Number.prototype.toLocaleString,
+// Date.prototype.toLocaleString / toLocaleDateString / toLocaleTimeString,
+// and Array.prototype.toLocaleString.
+
+using GLib;
+
+namespace PJS {
+
+    public class IntlExt : Object {
+
+        private static string ascii_down (string s) {
+            var sb = new StringBuilder ();
+            for (int i = 0; i < s.length; i++) {
+                char c = s[i];
+                if (c >= 'A' && c <= 'Z') sb.append_c ((char) (c + 32));
+                else sb.append_c (c);
+            }
+            return sb.str;
+        }
+
+        private static string ascii_up (string s) {
+            var sb = new StringBuilder ();
+            for (int i = 0; i < s.length; i++) {
+                char c = s[i];
+                if (c >= 'a' && c <= 'z') sb.append_c ((char) (c - 32));
+                else sb.append_c (c);
+            }
+            return sb.str;
+        }
+
+        private static string? canonicalize_tag (string raw) {
+            string s = raw.strip ();
+            if (s.length == 0) return null;
+            string[] parts = s.replace ("_", "-").split ("-");
+            if (parts.length == 0) return null;
+            var sb = new StringBuilder ();
+            for (int i = 0; i < parts.length; i++) {
+                string p = parts[i];
+                if (p.length == 0 || p.length > 8) return null;
+                for (int j = 0; j < p.length; j++) {
+                    char c = p[j];
+                    bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+                    if (!ok) return null;
+                }
+                if (i == 0) {
+                    if (p.length < 2) return null;
+                    sb.append (ascii_down (p));
+                } else if (p.length == 4 && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z'))) {
+                    sb.append_c ('-');
+                    sb.append_c ((char) ascii_up (p)[0]);
+                    sb.append (ascii_down (p.substring (1)));
+                } else if (p.length == 2 && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z'))) {
+                    sb.append_c ('-');
+                    sb.append (ascii_up (p));
+                } else {
+                    sb.append_c ('-');
+                    sb.append (ascii_down (p));
+                }
+            }
+            return sb.str;
+        }
+
+        private static bool collect_locales (JSContext ctx, JSValue locales_val, out string[] out_list) {
+            var list = new GenericArray<string> ();
+            if (locales_val.is_undefined ()) {
+                out_list = new string[0];
+                return true;
+            }
+            if (locales_val.is_string ()) {
+                string? c = canonicalize_tag (locales_val.to_js_string ());
+                if (c == null) {
+                    ctx.throw_error ("RangeError", "Invalid language tag");
+                    out_list = new string[0];
+                    return false;
+                }
+                list.add ((!) c);
+            } else if (locales_val.is_object ()) {
+                var obj = (!) locales_val.obj_val;
+                if (obj.class_id == JSClassId.ARRAY) {
+                    for (int i = 0; i < obj.elem_count; i++) {
+                        var el = obj.get_element (i);
+                        if (!el.is_string ()) {
+                            ctx.throw_error ("TypeError", "Language tag must be a string");
+                            out_list = new string[0];
+                            return false;
+                        }
+                        string? c = canonicalize_tag (el.to_js_string ());
+                        if (c == null) {
+                            ctx.throw_error ("RangeError", "Invalid language tag");
+                            out_list = new string[0];
+                            return false;
+                        }
+                        bool dup = false;
+                        for (int k = 0; k < list.length; k++) {
+                            if (list[k] == (!) c) { dup = true; break; }
+                        }
+                        if (!dup) list.add ((!) c);
+                    }
+                } else {
+                    string? c = canonicalize_tag (locales_val.to_js_string ());
+                    if (c == null) {
+                        ctx.throw_error ("RangeError", "Invalid language tag");
+                        out_list = new string[0];
+                        return false;
+                    }
+                    list.add ((!) c);
+                }
+            } else {
+                ctx.throw_error ("TypeError", "Invalid locales argument");
+                out_list = new string[0];
+                return false;
+            }
+            out_list = new string[list.length];
+            for (int i = 0; i < list.length; i++) out_list[i] = list[i];
+            return true;
+        }
+
+        private static string resolve_locale (JSContext ctx, JSValue locales_val, out bool ok) {
+            string[] list;
+            ok = collect_locales (ctx, locales_val, out list);
+            if (!ok) return "en-US";
+            if (list.length > 0) return list[0];
+            return "en-US";
+        }
+
+        private static string locale_lang (string loc) {
+            int dash = loc.index_of_char ('-');
+            return (dash > 0) ? loc.substring (0, dash) : loc;
+        }
+
+        private static string opt_str (JSContext ctx, JSValue opts, string key, string def) {
+            if (!opts.is_object ()) return def;
+            var v = ((!) opts.obj_val).get_property (ctx.atoms, ctx.atoms.intern (key));
+            if (v.is_undefined ()) return def;
+            return v.to_js_string ();
+        }
+
+        private static bool opt_bool (JSContext ctx, JSValue opts, string key, bool def) {
+            if (!opts.is_object ()) return def;
+            var v = ((!) opts.obj_val).get_property (ctx.atoms, ctx.atoms.intern (key));
+            if (v.is_undefined ()) return def;
+            return v.to_boolean ();
+        }
+
+        private static int opt_int (JSContext ctx, JSValue opts, string key, int def) {
+            if (!opts.is_object ()) return def;
+            var v = ((!) opts.obj_val).get_property (ctx.atoms, ctx.atoms.intern (key));
+            if (v.is_undefined ()) return def;
+            return v.to_int32 ();
+        }
+
+        private static void set_s (JSContext ctx, JSObject obj, string k, string v) {
+            obj.set_own_property (ctx.atoms.intern (k), JSValue.from_string (v));
+        }
+
+        private static void set_i (JSContext ctx, JSObject obj, string k, int v) {
+            obj.set_own_property (ctx.atoms.intern (k), JSValue.from_int (v));
+        }
+
+        private static void set_b (JSContext ctx, JSObject obj, string k, bool v) {
+            obj.set_own_property (ctx.atoms.intern (k), JSValue.from_bool (v));
+        }
+
+        private static JSValue js_supported_locales_of (JSContext ctx, JSValue this_val, JSValue[] args) {
+            string[] list;
+            if (!collect_locales (ctx, Builtins.arg_at (args, 0), out list)) return JSValue.exception ();
+            var arr = new JSObject (JSClassId.ARRAY, ctx.array_proto);
+            for (int i = 0; i < list.length; i++) {
+                arr.set_element (i, JSValue.from_string (list[i]));
+            }
+            return JSValue.from_object (arr);
+        }
+
+        private static JSValue js_get_canonical_locales (JSContext ctx, JSValue this_val, JSValue[] args) {
+            return js_supported_locales_of (ctx, this_val, args);
+        }
+
+        // ---- Intl.Collator ----
+
+        private static int compare_strings (string a, string b, string sensitivity, bool numeric) {
+            string sa = (sensitivity == "base" || sensitivity == "accent") ? ascii_down (a) : a;
+            string sb = (sensitivity == "base" || sensitivity == "accent") ? ascii_down (b) : b;
+            if (!numeric) {
+                int min_l = (sa.length < sb.length) ? sa.length : sb.length;
+                for (int i = 0; i < min_l; i++) {
+                    if (sa[i] != sb[i]) return ((uint8) sa[i] < (uint8) sb[i]) ? -1 : 1;
+                }
+                if (sa.length != sb.length) return (sa.length < sb.length) ? -1 : 1;
+                return 0;
+            }
+            int ia = 0;
+            int ib = 0;
+            while (ia < sa.length && ib < sb.length) {
+                char ca = sa[ia];
+                char cb = sb[ib];
+                bool da = (ca >= '0' && ca <= '9');
+                bool db = (cb >= '0' && cb <= '9');
+                if (da && db) {
+                    int64 na = 0;
+                    int64 nb = 0;
+                    while (ia < sa.length && sa[ia] >= '0' && sa[ia] <= '9') {
+                        na = na * 10 + (int64) (sa[ia] - '0');
+                        ia++;
+                    }
+                    while (ib < sb.length && sb[ib] >= '0' && sb[ib] <= '9') {
+                        nb = nb * 10 + (int64) (sb[ib] - '0');
+                        ib++;
+                    }
+                    if (na != nb) return (na < nb) ? -1 : 1;
+                } else {
+                    if (ca != cb) return (ca < cb) ? -1 : 1;
+                    ia++;
+                    ib++;
+                }
+            }
+            if (ia < sa.length) return 1;
+            if (ib < sb.length) return -1;
+            return 0;
+        }
+
+        private static JSValue js_collator_ctor (JSContext ctx, JSValue this_val, JSValue[] args) {
+            bool ok = false;
+            string loc = resolve_locale (ctx, Builtins.arg_at (args, 0), out ok);
+            if (!ok) return JSValue.exception ();
+            var opts = Builtins.arg_at (args, 1);
+            string usage = opt_str (ctx, opts, "usage", "sort");
+            string sensitivity = opt_str (ctx, opts, "sensitivity", "variant");
+            bool numeric = opt_bool (ctx, opts, "numeric", false);
+            bool ignore_punct = opt_bool (ctx, opts, "ignorePunctuation", false);
+            string case_first = opt_str (ctx, opts, "caseFirst", "false");
+
+            var obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            set_s (ctx, obj, "_locale", loc);
+            set_s (ctx, obj, "_usage", usage);
+            set_s (ctx, obj, "_sensitivity", sensitivity);
+            set_b (ctx, obj, "_numeric", numeric);
+            set_b (ctx, obj, "_ignorePunctuation", ignore_punct);
+            set_s (ctx, obj, "_caseFirst", case_first);
+
+            var cmp_fn = JSObject.new_native_func ("compare", (c, tv, a) => {
+                string s1 = Builtins.arg_at (a, 0).to_js_string ();
+                string s2 = Builtins.arg_at (a, 1).to_js_string ();
+                return JSValue.from_int (IntlExt.compare_strings (s1, s2, sensitivity, numeric));
+            }, ctx.function_proto);
+            obj.set_own_property (ctx.atoms.intern ("compare"), JSValue.from_object (cmp_fn));
+
+            var ro_fn = JSObject.new_native_func ("resolvedOptions", (c, tv, a) => {
+                var r = new JSObject (JSClassId.OBJECT, c.object_proto);
+                IntlExt.set_s (c, r, "locale", loc);
+                IntlExt.set_s (c, r, "usage", usage);
+                IntlExt.set_s (c, r, "sensitivity", sensitivity);
+                IntlExt.set_b (c, r, "ignorePunctuation", ignore_punct);
+                IntlExt.set_s (c, r, "collation", "default");
+                IntlExt.set_b (c, r, "numeric", numeric);
+                IntlExt.set_s (c, r, "caseFirst", case_first);
+                return JSValue.from_object (r);
+            }, ctx.function_proto);
+            obj.set_own_property (ctx.atoms.intern ("resolvedOptions"), JSValue.from_object (ro_fn));
+            return JSValue.from_object (obj);
+        }
+
+        // ---- Intl.NumberFormat ----
+
+        private static string currency_symbol (string cur) {
+            if (cur == "USD") return "$";
+            if (cur == "EUR") return "€";
+            if (cur == "GBP") return "£";
+            if (cur == "JPY" || cur == "CNY") return "¥";
+            return cur + " ";
+        }
+
+        private static void nf_separators (string loc, out string dec_sep, out string grp_sep) {
+            string lang = locale_lang (loc);
+            if (lang == "fr") {
+                dec_sep = ",";
+                grp_sep = " ";
+            } else if (lang == "es" || lang == "de" || lang == "it" || lang == "pt") {
+                dec_sep = ",";
+                grp_sep = ".";
+            } else {
+                dec_sep = ".";
+                grp_sep = ",";
+            }
+        }
+
+        private static string format_number_str (double val, string loc, string style, string currency,
+                                                 bool use_grouping, int min_int, int min_frac, int max_frac,
+                                                 JSContext? parts_ctx = null, JSObject? parts_arr = null) {
+            if (Math.isnan (val)) {
+                if (parts_ctx != null && parts_arr != null) {
+                    var p = new JSObject (JSClassId.OBJECT, ((!) parts_ctx).object_proto);
+                    set_s ((!) parts_ctx, p, "type", "nan");
+                    set_s ((!) parts_ctx, p, "value", "NaN");
+                    ((!) parts_arr).set_element (0, JSValue.from_object (p));
+                }
+                return "NaN";
+            }
+            if (Math.isinf (val) != 0) {
+                string s = (val < 0.0) ? "-∞" : "∞";
+                if (parts_ctx != null && parts_arr != null) {
+                    int pi = 0;
+                    if (val < 0.0) {
+                        var pm = new JSObject (JSClassId.OBJECT, ((!) parts_ctx).object_proto);
+                        set_s ((!) parts_ctx, pm, "type", "minusSign");
+                        set_s ((!) parts_ctx, pm, "value", "-");
+                        ((!) parts_arr).set_element (pi++, JSValue.from_object (pm));
+                    }
+                    var pinf = new JSObject (JSClassId.OBJECT, ((!) parts_ctx).object_proto);
+                    set_s ((!) parts_ctx, pinf, "type", "infinity");
+                    set_s ((!) parts_ctx, pinf, "value", "∞");
+                    ((!) parts_arr).set_element (pi, JSValue.from_object (pinf));
+                }
+                return s;
+            }
+            bool neg = (val < 0.0);
+            double v = neg ? -val : val;
+            if (style == "percent") v *= 100.0;
+
+            double pow10 = 1.0;
+            for (int i = 0; i < max_frac; i++) pow10 *= 10.0;
+            double rounded = Math.floor (v * pow10 + 0.5) / pow10;
+            int64 int_part = (int64) rounded;
+            double frac_val = rounded - (double) int_part;
+
+            string int_str = @"$(int_part)";
+            while (int_str.length < min_int) int_str = "0" + int_str;
+
+            string dec_sep = ".";
+            string grp_sep = ",";
+            nf_separators (loc, out dec_sep, out grp_sep);
+
+            var grp_sb = new StringBuilder ();
+            if (use_grouping && int_str.length > 3) {
+                int rem = int_str.length % 3;
+                if (rem > 0) grp_sb.append (int_str.substring (0, rem));
+                for (int i = rem; i < int_str.length; i += 3) {
+                    if (grp_sb.len > 0) grp_sb.append (grp_sep);
+                    grp_sb.append (int_str.substring (i, 3));
+                }
+            } else {
+                grp_sb.append (int_str);
+            }
+
+            string frac_str = "";
+            if (max_frac > 0) {
+                int64 f_int = (int64) Math.floor (frac_val * pow10 + 0.5);
+                if (f_int >= (int64) pow10) f_int = (int64) pow10 - 1;
+                var fsb = new StringBuilder (@"$(f_int)");
+                while (fsb.len < max_frac) fsb.prepend_c ('0');
+                string raw_f = fsb.str;
+                int keep = raw_f.length;
+                while (keep > min_frac && raw_f[keep - 1] == '0') keep--;
+                frac_str = raw_f.substring (0, keep);
+            }
+
+            var out_sb = new StringBuilder ();
+            int part_idx = 0;
+            if (neg) {
+                out_sb.append_c ('-');
+                if (parts_ctx != null && parts_arr != null) {
+                    var p = new JSObject (JSClassId.OBJECT, ((!) parts_ctx).object_proto);
+                    set_s ((!) parts_ctx, p, "type", "minusSign");
+                    set_s ((!) parts_ctx, p, "value", "-");
+                    ((!) parts_arr).set_element (part_idx++, JSValue.from_object (p));
+                }
+            }
+            string csym = (style == "currency") ? currency_symbol (currency) : "";
+            if (style == "currency") {
+                out_sb.append (csym);
+                if (parts_ctx != null && parts_arr != null) {
+                    var p = new JSObject (JSClassId.OBJECT, ((!) parts_ctx).object_proto);
+                    set_s ((!) parts_ctx, p, "type", "currency");
+                    set_s ((!) parts_ctx, p, "value", csym.strip ());
+                    ((!) parts_arr).set_element (part_idx++, JSValue.from_object (p));
+                }
+            }
+            out_sb.append (grp_sb.str);
+            if (parts_ctx != null && parts_arr != null) {
+                var p = new JSObject (JSClassId.OBJECT, ((!) parts_ctx).object_proto);
+                set_s ((!) parts_ctx, p, "type", "integer");
+                set_s ((!) parts_ctx, p, "value", grp_sb.str);
+                ((!) parts_arr).set_element (part_idx++, JSValue.from_object (p));
+            }
+            if (frac_str.length > 0) {
+                out_sb.append (dec_sep);
+                out_sb.append (frac_str);
+                if (parts_ctx != null && parts_arr != null) {
+                    var pd = new JSObject (JSClassId.OBJECT, ((!) parts_ctx).object_proto);
+                    set_s ((!) parts_ctx, pd, "type", "decimal");
+                    set_s ((!) parts_ctx, pd, "value", dec_sep);
+                    ((!) parts_arr).set_element (part_idx++, JSValue.from_object (pd));
+                    var pf = new JSObject (JSClassId.OBJECT, ((!) parts_ctx).object_proto);
+                    set_s ((!) parts_ctx, pf, "type", "fraction");
+                    set_s ((!) parts_ctx, pf, "value", frac_str);
+                    ((!) parts_arr).set_element (part_idx++, JSValue.from_object (pf));
+                }
+            }
+            if (style == "percent") {
+                out_sb.append_c ('%');
+                if (parts_ctx != null && parts_arr != null) {
+                    var pp = new JSObject (JSClassId.OBJECT, ((!) parts_ctx).object_proto);
+                    set_s ((!) parts_ctx, pp, "type", "percentSign");
+                    set_s ((!) parts_ctx, pp, "value", "%");
+                    ((!) parts_arr).set_element (part_idx++, JSValue.from_object (pp));
+                }
+            }
+            return out_sb.str;
+        }
+
+        private static JSValue js_number_format_ctor (JSContext ctx, JSValue this_val, JSValue[] args) {
+            bool ok = false;
+            string loc = resolve_locale (ctx, Builtins.arg_at (args, 0), out ok);
+            if (!ok) return JSValue.exception ();
+            var opts = Builtins.arg_at (args, 1);
+            string style = opt_str (ctx, opts, "style", "decimal");
+            string currency = ascii_up (opt_str (ctx, opts, "currency", "USD"));
+            if (style == "currency" && !opts.is_object ()) {
+                return ctx.throw_error ("TypeError", "Currency code is required with currency style");
+            }
+            bool use_grouping = opt_bool (ctx, opts, "useGrouping", true);
+            int min_int = opt_int (ctx, opts, "minimumIntegerDigits", 1);
+            if (min_int < 1) min_int = 1;
+            int def_min_f = (style == "currency") ? 2 : 0;
+            int def_max_f = (style == "currency") ? 2 : ((style == "percent") ? 0 : 3);
+            int min_frac = opt_int (ctx, opts, "minimumFractionDigits", def_min_f);
+            int max_frac = opt_int (ctx, opts, "maximumFractionDigits", (def_max_f < min_frac) ? min_frac : def_max_f);
+            if (min_frac < 0) min_frac = 0;
+            if (max_frac < min_frac) max_frac = min_frac;
+
+            var obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            var fmt_fn = JSObject.new_native_func ("format", (c, tv, a) => {
+                double n = Builtins.arg_at (a, 0).to_number ();
+                return JSValue.from_string (IntlExt.format_number_str (n, loc, style, currency, use_grouping, min_int, min_frac, max_frac));
+            }, ctx.function_proto);
+            obj.set_own_property (ctx.atoms.intern ("format"), JSValue.from_object (fmt_fn));
+
+            var ftp_fn = JSObject.new_native_func ("formatToParts", (c, tv, a) => {
+                double n = Builtins.arg_at (a, 0).to_number ();
+                var arr = new JSObject (JSClassId.ARRAY, c.array_proto);
+                IntlExt.format_number_str (n, loc, style, currency, use_grouping, min_int, min_frac, max_frac, c, arr);
+                return JSValue.from_object (arr);
+            }, ctx.function_proto);
+            obj.set_own_property (ctx.atoms.intern ("formatToParts"), JSValue.from_object (ftp_fn));
+
+            var ro_fn = JSObject.new_native_func ("resolvedOptions", (c, tv, a) => {
+                var r = new JSObject (JSClassId.OBJECT, c.object_proto);
+                IntlExt.set_s (c, r, "locale", loc);
+                IntlExt.set_s (c, r, "numberingSystem", "latn");
+                IntlExt.set_s (c, r, "style", style);
+                if (style == "currency") IntlExt.set_s (c, r, "currency", currency);
+                IntlExt.set_i (c, r, "minimumIntegerDigits", min_int);
+                IntlExt.set_i (c, r, "minimumFractionDigits", min_frac);
+                IntlExt.set_i (c, r, "maximumFractionDigits", max_frac);
+                IntlExt.set_b (c, r, "useGrouping", use_grouping);
+                return JSValue.from_object (r);
+            }, ctx.function_proto);
+            obj.set_own_property (ctx.atoms.intern ("resolvedOptions"), JSValue.from_object (ro_fn));
+            return JSValue.from_object (obj);
+        }
+
+        // ---- Intl.DateTimeFormat ----
+
+        private static string pad2 (int n) {
+            return (n < 10) ? @"0$(n)" : @"$(n)";
+        }
+
+        private static string month_name (int m, string lang, bool long_fmt) {
+            if (lang == "es") {
+                string[] es_l = { "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre" };
+                string[] es_s = { "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic" };
+                int idx = (m >= 1 && m <= 12) ? (m - 1) : 0;
+                return long_fmt ? es_l[idx] : es_s[idx];
+            }
+            string[] en_l = { "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" };
+            string[] en_s = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+            int idx = (m >= 1 && m <= 12) ? (m - 1) : 0;
+            return long_fmt ? en_l[idx] : en_s[idx];
+        }
+
+        private static string format_datetime_str (double ms, string loc, string tz,
+                                                   string y_opt, string m_opt, string d_opt,
+                                                   string h_opt, string min_opt, string s_opt, bool has_time) {
+            int64 sec = (int64) Math.floor (ms / 1000.0);
+            var dt = (ascii_up (tz) == "UTC") ? DateTime.from_unix_utc (sec) : DateTime.from_unix_local (sec);
+            int yr = dt.get_year ();
+            int mo = dt.get_month ();
+            int dy = dt.get_day_of_month ();
+            int hr = dt.get_hour ();
+            int mn = dt.get_minute ();
+            int sc = dt.get_second ();
+            string lang = locale_lang (loc);
+
+            var sb = new StringBuilder ();
+            bool show_date = (y_opt != "" || m_opt != "" || d_opt != "" || !has_time);
+            if (show_date) {
+                if (m_opt == "long" || m_opt == "short") {
+                    string mn_s = month_name (mo, lang, m_opt == "long");
+                    if (lang == "es") {
+                        sb.append (@"$(dy) de $(mn_s) de $(yr)");
+                    } else {
+                        sb.append (@"$(mn_s) $(dy), $(yr)");
+                    }
+                } else if (lang == "en") {
+                    sb.append (@"$(mo)/$(dy)/$(yr)");
+                } else {
+                    sb.append (@"$(pad2 (dy))/$(pad2 (mo))/$(yr)");
+                }
+            }
+            if (has_time) {
+                if (sb.len > 0) sb.append (", ");
+                sb.append (@"$(pad2 (hr)):$(pad2 (mn)):$(pad2 (sc))");
+            }
+            return sb.str;
+        }
+
+        private static JSValue js_datetime_format_ctor (JSContext ctx, JSValue this_val, JSValue[] args) {
+            bool ok = false;
+            string loc = resolve_locale (ctx, Builtins.arg_at (args, 0), out ok);
+            if (!ok) return JSValue.exception ();
+            var opts = Builtins.arg_at (args, 1);
+            string tz = opt_str (ctx, opts, "timeZone", "UTC");
+            string y_opt = opt_str (ctx, opts, "year", "");
+            string m_opt = opt_str (ctx, opts, "month", "");
+            string d_opt = opt_str (ctx, opts, "day", "");
+            string h_opt = opt_str (ctx, opts, "hour", "");
+            string min_opt = opt_str (ctx, opts, "minute", "");
+            string s_opt = opt_str (ctx, opts, "second", "");
+            bool has_time = (h_opt != "" || min_opt != "" || s_opt != "");
+
+            var obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            var fmt_fn = JSObject.new_native_func ("format", (c, tv, a) => {
+                double ms = (double) (GLib.get_real_time () / 1000);
+                var dv = Builtins.arg_at (a, 0);
+                if (!dv.is_undefined ()) {
+                    if (dv.is_object () && ((!) dv.obj_val).class_id == JSClassId.DATE) {
+                        ms = ((!) dv.obj_val).date_ms;
+                    } else {
+                        ms = dv.to_number ();
+                    }
+                }
+                if (Math.isnan (ms)) return c.throw_error ("RangeError", "Invalid time value");
+                return JSValue.from_string (IntlExt.format_datetime_str (ms, loc, tz, y_opt, m_opt, d_opt, h_opt, min_opt, s_opt, has_time));
+            }, ctx.function_proto);
+            obj.set_own_property (ctx.atoms.intern ("format"), JSValue.from_object (fmt_fn));
+
+            var ro_fn = JSObject.new_native_func ("resolvedOptions", (c, tv, a) => {
+                var r = new JSObject (JSClassId.OBJECT, c.object_proto);
+                IntlExt.set_s (c, r, "locale", loc);
+                IntlExt.set_s (c, r, "calendar", "gregory");
+                IntlExt.set_s (c, r, "numberingSystem", "latn");
+                IntlExt.set_s (c, r, "timeZone", tz);
+                return JSValue.from_object (r);
+            }, ctx.function_proto);
+            obj.set_own_property (ctx.atoms.intern ("resolvedOptions"), JSValue.from_object (ro_fn));
+            return JSValue.from_object (obj);
+        }
+
+        // ---- Intl.PluralRules ----
+
+        private static JSValue js_plural_rules_ctor (JSContext ctx, JSValue this_val, JSValue[] args) {
+            bool ok = false;
+            string loc = resolve_locale (ctx, Builtins.arg_at (args, 0), out ok);
+            if (!ok) return JSValue.exception ();
+            var opts = Builtins.arg_at (args, 1);
+            string ptype = opt_str (ctx, opts, "type", "cardinal");
+            string lang = locale_lang (loc);
+
+            var obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            var sel_fn = JSObject.new_native_func ("select", (c, tv, a) => {
+                double n = Builtins.arg_at (a, 0).to_number ();
+                if (Math.isnan (n)) return JSValue.from_string ("other");
+                double abs_n = (n < 0.0) ? -n : n;
+                if (ptype == "ordinal") {
+                    int64 ni = (int64) abs_n;
+                    if ((double) ni == abs_n && lang == "en") {
+                        int m10 = (int) (ni % 10);
+                        int m100 = (int) (ni % 100);
+                        if (m10 == 1 && m100 != 11) return JSValue.from_string ("one");
+                        if (m10 == 2 && m100 != 12) return JSValue.from_string ("two");
+                        if (m10 == 3 && m100 != 13) return JSValue.from_string ("few");
+                    }
+                    return JSValue.from_string ("other");
+                }
+                if (lang == "ja" || lang == "zh" || lang == "ko") return JSValue.from_string ("other");
+                if (lang == "fr") return JSValue.from_string ((abs_n >= 0.0 && abs_n < 2.0) ? "one" : "other");
+                return JSValue.from_string ((abs_n == 1.0) ? "one" : "other");
+            }, ctx.function_proto);
+            obj.set_own_property (ctx.atoms.intern ("select"), JSValue.from_object (sel_fn));
+
+            var ro_fn = JSObject.new_native_func ("resolvedOptions", (c, tv, a) => {
+                var r = new JSObject (JSClassId.OBJECT, c.object_proto);
+                IntlExt.set_s (c, r, "locale", loc);
+                IntlExt.set_s (c, r, "type", ptype);
+                return JSValue.from_object (r);
+            }, ctx.function_proto);
+            obj.set_own_property (ctx.atoms.intern ("resolvedOptions"), JSValue.from_object (ro_fn));
+            return JSValue.from_object (obj);
+        }
+
+        // ---- Prototype Methods ----
+
+        private static JSValue js_str_locale_compare (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (this_val.is_null () || this_val.is_undefined ()) {
+                return ctx.throw_error ("TypeError", "localeCompare called on null or undefined");
+            }
+            string s1 = this_val.to_js_string ();
+            string s2 = Builtins.arg_at (args, 0).to_js_string ();
+            var opts = Builtins.arg_at (args, 2);
+            string sensitivity = opt_str (ctx, opts, "sensitivity", "variant");
+            bool numeric = opt_bool (ctx, opts, "numeric", false);
+            return JSValue.from_int (compare_strings (s1, s2, sensitivity, numeric));
+        }
+
+        private static JSValue js_num_to_locale_string (JSContext ctx, JSValue this_val, JSValue[] args) {
+            double v = this_val.to_number ();
+            bool ok = false;
+            string loc = resolve_locale (ctx, Builtins.arg_at (args, 0), out ok);
+            if (!ok) return JSValue.exception ();
+            var opts = Builtins.arg_at (args, 1);
+            string style = opt_str (ctx, opts, "style", "decimal");
+            string currency = ascii_up (opt_str (ctx, opts, "currency", "USD"));
+            bool use_grouping = opt_bool (ctx, opts, "useGrouping", true);
+            int min_int = opt_int (ctx, opts, "minimumIntegerDigits", 1);
+            int def_min_f = (style == "currency") ? 2 : 0;
+            int def_max_f = (style == "currency") ? 2 : ((style == "percent") ? 0 : 3);
+            int min_frac = opt_int (ctx, opts, "minimumFractionDigits", def_min_f);
+            int max_frac = opt_int (ctx, opts, "maximumFractionDigits", (def_max_f < min_frac) ? min_frac : def_max_f);
+            return JSValue.from_string (format_number_str (v, loc, style, currency, use_grouping, min_int, min_frac, max_frac));
+        }
+
+        private static JSValue js_date_to_locale_string (JSContext ctx, JSValue this_val, JSValue[] args, bool want_date, bool want_time) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.DATE) {
+                return ctx.throw_error ("TypeError", "Not a Date object");
+            }
+            double ms = ((!) this_val.obj_val).date_ms;
+            if (Math.isnan (ms)) return JSValue.from_string ("Invalid Date");
+            bool ok = false;
+            string loc = resolve_locale (ctx, Builtins.arg_at (args, 0), out ok);
+            if (!ok) return JSValue.exception ();
+            var opts = Builtins.arg_at (args, 1);
+            string tz = opt_str (ctx, opts, "timeZone", "UTC");
+            string m_opt = opt_str (ctx, opts, "month", "");
+            return JSValue.from_string (format_datetime_str (ms, loc, tz, want_date ? "numeric" : "", m_opt, want_date ? "numeric" : "", want_time ? "2-digit" : "", want_time ? "2-digit" : "", want_time ? "2-digit" : "", want_time));
+        }
+
+        private static JSValue js_arr_to_locale_string (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object ()) return ctx.throw_error ("TypeError", "Not an object");
+            var arr = (!) this_val.obj_val;
+            var sb = new StringBuilder ();
+            var tls_atom = ctx.atoms.intern ("toLocaleString");
+            for (int i = 0; i < arr.elem_count; i++) {
+                if (i > 0) sb.append_c (',');
+                var el = arr.get_element (i);
+                if (el.is_null () || el.is_undefined ()) continue;
+                if (el.is_number ()) {
+                    sb.append (js_num_to_locale_string (ctx, el, args).to_js_string ());
+                } else if (el.is_object ()) {
+                    var eo = (!) el.obj_val;
+                    var fn = eo.get_property (ctx.atoms, tls_atom);
+                    if (fn.is_object ()) {
+                        var res = VM.call_value (ctx, fn, el, args);
+                        if (res.is_exception ()) return res;
+                        sb.append (res.to_js_string ());
+                    } else {
+                        sb.append (el.to_js_string ());
+                    }
+                } else {
+                    sb.append (el.to_js_string ());
+                }
+            }
+            return JSValue.from_string (sb.str);
+        }
+
+        public static void install (JSContext ctx) {
+            var intl = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            Builtins.def_fn (ctx, intl, "getCanonicalLocales", js_get_canonical_locales);
+
+            var col_ctor = JSObject.new_native_func ("Collator", js_collator_ctor, ctx.function_proto);
+            Builtins.def_fn (ctx, col_ctor, "supportedLocalesOf", js_supported_locales_of);
+            intl.set_own_property (ctx.atoms.intern ("Collator"), JSValue.from_object (col_ctor));
+
+            var nf_ctor = JSObject.new_native_func ("NumberFormat", js_number_format_ctor, ctx.function_proto);
+            Builtins.def_fn (ctx, nf_ctor, "supportedLocalesOf", js_supported_locales_of);
+            intl.set_own_property (ctx.atoms.intern ("NumberFormat"), JSValue.from_object (nf_ctor));
+
+            var dtf_ctor = JSObject.new_native_func ("DateTimeFormat", js_datetime_format_ctor, ctx.function_proto);
+            Builtins.def_fn (ctx, dtf_ctor, "supportedLocalesOf", js_supported_locales_of);
+            intl.set_own_property (ctx.atoms.intern ("DateTimeFormat"), JSValue.from_object (dtf_ctor));
+
+            var pr_ctor = JSObject.new_native_func ("PluralRules", js_plural_rules_ctor, ctx.function_proto);
+            Builtins.def_fn (ctx, pr_ctor, "supportedLocalesOf", js_supported_locales_of);
+            intl.set_own_property (ctx.atoms.intern ("PluralRules"), JSValue.from_object (pr_ctor));
+
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("Intl"), JSValue.from_object (intl));
+
+            Builtins.def_fn (ctx, ctx.string_proto, "localeCompare", js_str_locale_compare);
+            Builtins.def_fn (ctx, ctx.number_proto, "toLocaleString", js_num_to_locale_string);
+            Builtins.def_fn (ctx, ctx.date_proto, "toLocaleString", (c, tv, a) => {
+                return IntlExt.js_date_to_locale_string (c, tv, a, true, true);
+            });
+            Builtins.def_fn (ctx, ctx.date_proto, "toLocaleDateString", (c, tv, a) => {
+                return IntlExt.js_date_to_locale_string (c, tv, a, true, false);
+            });
+            Builtins.def_fn (ctx, ctx.date_proto, "toLocaleTimeString", (c, tv, a) => {
+                return IntlExt.js_date_to_locale_string (c, tv, a, false, true);
+            });
+            Builtins.def_fn (ctx, ctx.array_proto, "toLocaleString", js_arr_to_locale_string);
+        }
+    }
+}

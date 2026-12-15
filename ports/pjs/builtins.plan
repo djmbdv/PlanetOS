@@ -6,7 +6,7 @@ namespace PJS {
 
     public sealed class Builtins : Object {
 
-        private static void def_fn (JSContext ctx, JSObject target, string name, JSNativeFunc fn, int fn_len = 0) {
+        public static void def_fn (JSContext ctx, JSObject target, string name, JSNativeFunc fn, int fn_len = 0) {
             var f = JSObject.new_native_func (name, fn, ctx.function_proto);
             f.is_constructor = false;
             f.set_own_property (ctx.atoms.atom_name, JSValue.from_string (name), (int) JSPropFlags.CONFIGURABLE);
@@ -1490,15 +1490,39 @@ namespace PJS {
                 char c = s[i];
                 if (c == '"') sb.append ("\\\"");
                 else if (c == '\\') sb.append ("\\\\");
+                else if (c == '\b') sb.append ("\\b");
+                else if (c == '\f') sb.append ("\\f");
                 else if (c == '\n') sb.append ("\\n");
                 else if (c == '\r') sb.append ("\\r");
                 else if (c == '\t') sb.append ("\\t");
-                else sb.append_c (c);
+                else if ((uint8) c < 0x20) {
+                    uint8 b = (uint8) c;
+                    string hex = "0123456789abcdef";
+                    sb.append ("\\u00");
+                    sb.append_c (hex[(b >> 4) & 0xF]);
+                    sb.append_c (hex[b & 0xF]);
+                } else sb.append_c (c);
             }
             sb.append_c ('"');
         }
 
-        private static void json_stringify_val (JSContext ctx, StringBuilder sb, JSValue v) {
+        private static bool json_stringify_val (JSContext ctx, StringBuilder sb, JSValue holder, string key, JSValue val,
+                                                JSValue replacer_fn, string[]? prop_list, string indent_unit, int depth) {
+            var v = val;
+            if (v.is_object ()) {
+                var to_json = ((!) v.obj_val).get_property (ctx.atoms, ctx.atoms.intern ("toJSON"));
+                if (to_json.is_object () && ((!) to_json.obj_val).class_id == JSClassId.FUNCTION) {
+                    v = VM.call_value (ctx, to_json, v, JSValue.arr1 (JSValue.from_string (key)));
+                    if (v.is_exception ()) return false;
+                }
+            }
+            if (replacer_fn.is_object () && ((!) replacer_fn.obj_val).class_id == JSClassId.FUNCTION) {
+                v = VM.call_value (ctx, replacer_fn, holder, JSValue.arr2 (JSValue.from_string (key), v));
+                if (v.is_exception ()) return false;
+            }
+            if (v.is_undefined () || v.is_symbol () || (v.is_object () && ((!) v.obj_val).class_id == JSClassId.FUNCTION)) {
+                return false;
+            }
             if (v.is_null ()) {
                 sb.append ("null");
             } else if (v.is_bool ()) {
@@ -1510,49 +1534,132 @@ namespace PJS {
             } else if (v.is_string ()) {
                 json_escape_str (sb, v.str_val);
             } else if (v.is_object ()) {
+                if (depth > MAX_JSON_DEPTH) {
+                    ctx.throw_error ("TypeError", "Converting circular structure to JSON");
+                    return false;
+                }
                 var obj = (!) v.obj_val;
                 if (obj.class_id == JSClassId.ARRAY) {
+                    if (obj.elem_count == 0) {
+                        sb.append ("[]");
+                        return true;
+                    }
                     sb.append_c ('[');
                     for (int i = 0; i < obj.elem_count; i++) {
                         if (i > 0) sb.append_c (',');
+                        if (indent_unit.length > 0) {
+                            sb.append_c ('\n');
+                            for (int d = 0; d < depth + 1; d++) sb.append (indent_unit);
+                        }
                         var el = obj.get_element (i);
-                        if (el.is_undefined () || (el.is_object () && ((!) el.obj_val).class_id == JSClassId.FUNCTION)) {
+                        var el_sb = new StringBuilder ();
+                        if (!json_stringify_val (ctx, el_sb, v, @"$(i)", el, replacer_fn, prop_list, indent_unit, depth + 1)) {
+                            if (ctx.has_exception) return false;
                             sb.append ("null");
                         } else {
-                            json_stringify_val (ctx, sb, el);
+                            sb.append (el_sb.str);
                         }
+                    }
+                    if (indent_unit.length > 0) {
+                        sb.append_c ('\n');
+                        for (int d = 0; d < depth; d++) sb.append (indent_unit);
                     }
                     sb.append_c (']');
                 } else {
-                    sb.append_c ('{');
-                    var atoms = obj.own_enumerable_atoms ();
+                    var key_list = new GenericArray<string> ();
+                    if (prop_list != null) {
+                        var pl = (!) prop_list;
+                        for (int i = 0; i < pl.length; i++) key_list.add (pl[i]);
+                    } else {
+                        var atoms = obj.own_enumerable_atoms ();
+                        for (int i = 0; i < atoms.length; i++) key_list.add (ctx.atoms.get_name (atoms[i]));
+                    }
+                    var body_sb = new StringBuilder ();
                     bool first = true;
-                    for (int i = 0; i < atoms.length; i++) {
-                        var pv = obj.get_property (ctx.atoms, atoms[i]);
-                        if (pv.is_undefined () || (pv.is_object () && ((!) pv.obj_val).class_id == JSClassId.FUNCTION)) {
+                    for (int i = 0; i < key_list.length; i++) {
+                        string k = key_list[i];
+                        var pv = obj.get_property (ctx.atoms, ctx.atoms.intern (k));
+                        var val_sb = new StringBuilder ();
+                        if (!json_stringify_val (ctx, val_sb, v, k, pv, replacer_fn, prop_list, indent_unit, depth + 1)) {
+                            if (ctx.has_exception) return false;
                             continue;
                         }
-                        if (!first) sb.append_c (',');
+                        if (!first) body_sb.append_c (',');
                         first = false;
-                        json_escape_str (sb, ctx.atoms.get_name (atoms[i]));
-                        sb.append_c (':');
-                        json_stringify_val (ctx, sb, pv);
+                        if (indent_unit.length > 0) {
+                            body_sb.append_c ('\n');
+                            for (int d = 0; d < depth + 1; d++) body_sb.append (indent_unit);
+                        }
+                        json_escape_str (body_sb, k);
+                        body_sb.append (indent_unit.length > 0 ? ": " : ":");
+                        body_sb.append (val_sb.str);
                     }
-                    sb.append_c ('}');
+                    if (first) {
+                        sb.append ("{}");
+                    } else {
+                        sb.append_c ('{');
+                        sb.append (body_sb.str);
+                        if (indent_unit.length > 0) {
+                            sb.append_c ('\n');
+                            for (int d = 0; d < depth; d++) sb.append (indent_unit);
+                        }
+                        sb.append_c ('}');
+                    }
                 }
             } else {
                 sb.append ("null");
             }
+            return true;
         }
 
-        // ES7 §24.3.2 JSON.stringify ( value )
+        // ES7 §24.3.2 JSON.stringify ( value, replacer, space )
         private static JSValue js_json_stringify (JSContext ctx, JSValue this_val, JSValue[] args) {
             var v = arg_at (args, 0);
-            if (v.is_undefined () || (v.is_object () && ((!) v.obj_val).class_id == JSClassId.FUNCTION)) {
+            var replacer = arg_at (args, 1);
+            var replacer_fn = JSValue.undefined ();
+            string[]? prop_list = null;
+            if (replacer.is_object ()) {
+                var robj = (!) replacer.obj_val;
+                if (robj.class_id == JSClassId.FUNCTION) {
+                    replacer_fn = replacer;
+                } else if (robj.class_id == JSClassId.ARRAY) {
+                    var plist = new GenericArray<string> ();
+                    for (int i = 0; i < robj.elem_count; i++) {
+                        var el = robj.get_element (i);
+                        if (el.is_string () || el.is_number ()) {
+                            string ks = el.to_js_string ();
+                            bool dup = false;
+                            for (int j = 0; j < plist.length; j++) {
+                                if (plist[j] == ks) { dup = true; break; }
+                            }
+                            if (!dup) plist.add (ks);
+                        }
+                    }
+                    prop_list = new string[plist.length];
+                    for (int i = 0; i < plist.length; i++) ((!) prop_list)[i] = plist[i];
+                }
+            }
+            string indent_unit = "";
+            var space = arg_at (args, 2);
+            if (space.is_number ()) {
+                int sp_n = space.to_int32 ();
+                if (sp_n > 10) sp_n = 10;
+                if (sp_n > 0) {
+                    var sp_sb = new StringBuilder ();
+                    for (int i = 0; i < sp_n; i++) sp_sb.append_c (' ');
+                    indent_unit = sp_sb.str;
+                }
+            } else if (space.is_string ()) {
+                string s = space.str_val;
+                indent_unit = (s.length > 10) ? s.substring (0, 10) : s;
+            }
+            var holder = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            holder.set_own_property (ctx.atoms.intern (""), v);
+            var sb = new StringBuilder ();
+            if (!json_stringify_val (ctx, sb, JSValue.from_object (holder), "", v, replacer_fn, prop_list, indent_unit, 0)) {
+                if (ctx.has_exception) return JSValue.exception ();
                 return JSValue.undefined ();
             }
-            var sb = new StringBuilder ();
-            json_stringify_val (ctx, sb, v);
             return JSValue.from_string (sb.str);
         }
 
@@ -1600,7 +1707,20 @@ namespace PJS {
                     else if (esc == 't') sb.append_c ('\t');
                     else if (esc == 'b') sb.append_c ('\b');
                     else if (esc == 'f') sb.append_c ('\f');
-                    else sb.append_c (esc);
+                    else if (esc == 'u') {
+                        if (pos + 4 > n) return ctx.throw_error ("SyntaxError", "Invalid unicode escape in JSON");
+                        uint32 cp = 0;
+                        for (int hi = 0; hi < 4; hi++) {
+                            char hc = s[pos++];
+                            uint32 d = 0;
+                            if (hc >= '0' && hc <= '9') d = (uint32) (hc - '0');
+                            else if (hc >= 'a' && hc <= 'f') d = (uint32) (hc - 'a' + 10);
+                            else if (hc >= 'A' && hc <= 'F') d = (uint32) (hc - 'A' + 10);
+                            else return ctx.throw_error ("SyntaxError", "Invalid hex digit in JSON unicode escape");
+                            cp = (cp << 4) | d;
+                        }
+                        sb.append_unichar ((unichar) cp);
+                    } else sb.append_c (esc);
                 } else {
                     sb.append_c (c);
                 }
@@ -1740,7 +1860,33 @@ namespace PJS {
             return ctx.throw_error ("SyntaxError", "Unexpected token in JSON");
         }
 
-        // ES7 §24.3.1 JSON.parse ( text )
+        private static JSValue json_internalize (JSContext ctx, JSObject holder, string name, JSValue val, JSValue reviver) {
+            if (val.is_object ()) {
+                var obj = (!) val.obj_val;
+                if (obj.class_id == JSClassId.ARRAY) {
+                    for (int i = 0; i < obj.elem_count; i++) {
+                        var el = obj.get_element (i);
+                        var new_el = json_internalize (ctx, obj, @"$(i)", el, reviver);
+                        if (new_el.is_exception ()) return new_el;
+                        if (new_el.is_undefined ()) obj.set_element (i, JSValue.undefined ());
+                        else obj.set_element (i, new_el);
+                    }
+                } else {
+                    var atoms = obj.own_enumerable_atoms ();
+                    for (int i = 0; i < atoms.length; i++) {
+                        string k = ctx.atoms.get_name (atoms[i]);
+                        var pv = obj.get_property (ctx.atoms, atoms[i]);
+                        var new_p = json_internalize (ctx, obj, k, pv, reviver);
+                        if (new_p.is_exception ()) return new_p;
+                        if (new_p.is_undefined ()) obj.delete_own_property (atoms[i]);
+                        else obj.set_own_property (atoms[i], new_p);
+                    }
+                }
+            }
+            return VM.call_value (ctx, reviver, JSValue.from_object (holder), JSValue.arr2 (JSValue.from_string (name), val));
+        }
+
+        // ES7 §24.3.1 JSON.parse ( text, reviver )
         private static JSValue js_json_parse (JSContext ctx, JSValue this_val, JSValue[] args) {
             string s = arg_at (args, 0).to_js_string ();
             int pos = 0;
@@ -1748,6 +1894,12 @@ namespace PJS {
             if (res.is_exception ()) return res;
             json_skip_ws (s, ref pos);
             if (pos < s.length) return ctx.throw_error ("SyntaxError", "Unexpected trailing characters in JSON");
+            var reviver = arg_at (args, 1);
+            if (reviver.is_object () && ((!) reviver.obj_val).class_id == JSClassId.FUNCTION) {
+                var root = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+                root.set_own_property (ctx.atoms.intern (""), res);
+                return json_internalize (ctx, root, "", res, reviver);
+            }
             return res;
         }
 
@@ -2139,6 +2291,34 @@ namespace PJS {
             install_typed_array (ctx, "Uint32Array", 5, new JSObject (JSClassId.OBJECT, ta_base_proto));
             install_typed_array (ctx, "Float32Array", 6, new JSObject (JSClassId.OBJECT, ta_base_proto));
 
+            // SharedArrayBuffer & Atomics (ES2017 §24.2, §24.4)
+            var sab_proto = new JSObject (JSClassId.OBJECT, ctx.ab_proto);
+            var sab_ctor = JSObject.new_native_func ("SharedArrayBuffer", (c, tv, a) => {
+                int len = (a.length > 0) ? a[0].to_int32 () : 0;
+                if (len < 0 || len > 67108864) return c.throw_error ("RangeError", "Invalid SharedArrayBuffer length");
+                var sab = new JSObject (JSClassId.ARRAY_BUFFER, sab_proto);
+                sab.buf_data = new uint8[len];
+                return JSValue.from_object (sab);
+            }, ctx.function_proto);
+            sab_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (sab_proto), 0);
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("SharedArrayBuffer"), JSValue.from_object (sab_ctor));
+
+            var atomics_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            def_fn (ctx, atomics_obj, "load", js_atomics_load);
+            def_fn (ctx, atomics_obj, "store", js_atomics_store);
+            def_fn (ctx, atomics_obj, "add", js_atomics_add);
+            def_fn (ctx, atomics_obj, "sub", js_atomics_sub);
+            def_fn (ctx, atomics_obj, "and", js_atomics_and);
+            def_fn (ctx, atomics_obj, "or", js_atomics_or);
+            def_fn (ctx, atomics_obj, "xor", js_atomics_xor);
+            def_fn (ctx, atomics_obj, "exchange", js_atomics_exchange);
+            def_fn (ctx, atomics_obj, "compareExchange", js_atomics_cas);
+            def_fn (ctx, atomics_obj, "isLockFree", js_atomics_is_lock_free);
+            def_fn (ctx, atomics_obj, "wait", js_atomics_wait);
+            def_fn (ctx, atomics_obj, "wake", js_atomics_notify);
+            def_fn (ctx, atomics_obj, "notify", js_atomics_notify);
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("Atomics"), JSValue.from_object (atomics_obj));
+
             // Reflect & Proxy (§26)
             var refl_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
             def_fn (ctx, refl_obj, "get", js_reflect_get);
@@ -2182,6 +2362,9 @@ namespace PJS {
             var dv_ctor = JSObject.new_native_func ("DataView", js_dv_ctor, ctx.function_proto);
             dv_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (ctx.dv_proto), 0);
             ctx.global_obj.set_own_property (ctx.atoms.intern ("DataView"), JSValue.from_object (dv_ctor));
+
+            // Intl (ECMA-402)
+            IntlExt.install (ctx);
 
             // Symbol (§19.4)
             var sym_ctor = JSObject.new_native_func ("Symbol", (c, tv, a) => {
@@ -3910,6 +4093,131 @@ namespace PJS {
                 return JSValue.from_bigint (u.sub (mod_pow));
             }
             return JSValue.from_bigint (u);
+        }
+
+        // ---- Atomics (ES2017 §24.4) ----
+
+        private static JSObject? atomics_check_ta (JSContext ctx, JSValue[] args, out int idx) {
+            idx = 0;
+            var ta_v = arg_at (args, 0);
+            if (!ta_v.is_object () || ((!) ta_v.obj_val).class_id != JSClassId.TYPED_ARRAY) {
+                ctx.throw_error ("TypeError", "Atomics requires an integer TypedArray");
+                return null;
+            }
+            var ta = (!) ta_v.obj_val;
+            if (ta.ta_kind == 2 || ta.ta_kind == 6) {
+                ctx.throw_error ("TypeError", "Atomics does not support float TypedArrays");
+                return null;
+            }
+            int i = arg_at (args, 1).to_int32 ();
+            if (i < 0 || i >= ta.ta_length) {
+                ctx.throw_error ("RangeError", "Atomics index out of bounds");
+                return null;
+            }
+            idx = i;
+            return ta;
+        }
+
+        private static JSValue atomics_mask_val (int kind, int64 v) {
+            switch (kind) {
+                case 0: return JSValue.from_int ((int) (v & 0xFF));
+                case 3: {
+                    int b = (int) (v & 0xFF);
+                    return JSValue.from_int ((b >= 128) ? (b - 256) : b);
+                }
+                case 4: return JSValue.from_int ((int) (v & 0xFFFF));
+                case 5: return JSValue.from_double ((double) ((uint32) v));
+                default: return JSValue.from_int ((int32) v);
+            }
+        }
+
+        private static JSValue atomics_rmw (JSContext ctx, JSValue[] args, int op) {
+            int idx = 0;
+            var ta_opt = atomics_check_ta (ctx, args, out idx);
+            if (ta_opt == null) return JSValue.exception ();
+            var ta = (!) ta_opt;
+            var old_v = VM.ta_get_elem (ta, idx);
+            int64 old_i = (ta.ta_kind == 5) ? (int64) ((uint32) old_v.to_number ()) : (int64) old_v.to_int32 ();
+            int64 val = (int64) arg_at (args, 2).to_int32 ();
+            int64 next_i = old_i;
+            switch (op) {
+                case 0: next_i = old_i + val; break;
+                case 1: next_i = old_i - val; break;
+                case 2: next_i = old_i & val; break;
+                case 3: next_i = old_i | val; break;
+                case 4: next_i = old_i ^ val; break;
+                case 5: next_i = val; break;
+            }
+            var next_js = atomics_mask_val (ta.ta_kind, next_i);
+            VM.ta_set_elem (ta, idx, next_js);
+            return atomics_mask_val (ta.ta_kind, old_i);
+        }
+
+        private static JSValue js_atomics_load (JSContext ctx, JSValue this_val, JSValue[] args) {
+            int idx = 0;
+            var ta_opt = atomics_check_ta (ctx, args, out idx);
+            if (ta_opt == null) return JSValue.exception ();
+            return VM.ta_get_elem ((!) ta_opt, idx);
+        }
+
+        private static JSValue js_atomics_store (JSContext ctx, JSValue this_val, JSValue[] args) {
+            int idx = 0;
+            var ta_opt = atomics_check_ta (ctx, args, out idx);
+            if (ta_opt == null) return JSValue.exception ();
+            var ta = (!) ta_opt;
+            int64 val = (int64) arg_at (args, 2).to_int32 ();
+            var masked = atomics_mask_val (ta.ta_kind, val);
+            VM.ta_set_elem (ta, idx, masked);
+            return masked;
+        }
+
+        private static JSValue js_atomics_add (JSContext ctx, JSValue this_val, JSValue[] args) { return atomics_rmw (ctx, args, 0); }
+        private static JSValue js_atomics_sub (JSContext ctx, JSValue this_val, JSValue[] args) { return atomics_rmw (ctx, args, 1); }
+        private static JSValue js_atomics_and (JSContext ctx, JSValue this_val, JSValue[] args) { return atomics_rmw (ctx, args, 2); }
+        private static JSValue js_atomics_or  (JSContext ctx, JSValue this_val, JSValue[] args) { return atomics_rmw (ctx, args, 3); }
+        private static JSValue js_atomics_xor (JSContext ctx, JSValue this_val, JSValue[] args) { return atomics_rmw (ctx, args, 4); }
+        private static JSValue js_atomics_exchange (JSContext ctx, JSValue this_val, JSValue[] args) { return atomics_rmw (ctx, args, 5); }
+
+        private static JSValue js_atomics_cas (JSContext ctx, JSValue this_val, JSValue[] args) {
+            int idx = 0;
+            var ta_opt = atomics_check_ta (ctx, args, out idx);
+            if (ta_opt == null) return JSValue.exception ();
+            var ta = (!) ta_opt;
+            var old_v = VM.ta_get_elem (ta, idx);
+            int64 old_i = (ta.ta_kind == 5) ? (int64) ((uint32) old_v.to_number ()) : (int64) old_v.to_int32 ();
+            int64 expected = (int64) arg_at (args, 2).to_int32 ();
+            int64 replacement = (int64) arg_at (args, 3).to_int32 ();
+            var masked_exp = atomics_mask_val (ta.ta_kind, expected);
+            int64 exp_i = (ta.ta_kind == 5) ? (int64) ((uint32) masked_exp.to_number ()) : (int64) masked_exp.to_int32 ();
+            if (old_i == exp_i) {
+                VM.ta_set_elem (ta, idx, atomics_mask_val (ta.ta_kind, replacement));
+            }
+            return atomics_mask_val (ta.ta_kind, old_i);
+        }
+
+        private static JSValue js_atomics_is_lock_free (JSContext ctx, JSValue this_val, JSValue[] args) {
+            int sz = arg_at (args, 0).to_int32 ();
+            return JSValue.from_bool (sz == 1 || sz == 2 || sz == 4);
+        }
+
+        private static JSValue js_atomics_wait (JSContext ctx, JSValue this_val, JSValue[] args) {
+            int idx = 0;
+            var ta_opt = atomics_check_ta (ctx, args, out idx);
+            if (ta_opt == null) return JSValue.exception ();
+            var ta = (!) ta_opt;
+            if (ta.ta_kind != 1) return ctx.throw_error ("TypeError", "Atomics.wait requires an Int32Array");
+            int cur = VM.ta_get_elem (ta, idx).to_int32 ();
+            int expected = arg_at (args, 2).to_int32 ();
+            if (cur != expected) return JSValue.from_string ("not-equal");
+            return JSValue.from_string ("timed-out");
+        }
+
+        private static JSValue js_atomics_notify (JSContext ctx, JSValue this_val, JSValue[] args) {
+            int idx = 0;
+            var ta_opt = atomics_check_ta (ctx, args, out idx);
+            if (ta_opt == null) return JSValue.exception ();
+            if (((!) ta_opt).ta_kind != 1) return ctx.throw_error ("TypeError", "Atomics.notify requires an Int32Array");
+            return JSValue.from_int (0);
         }
     }
 }
