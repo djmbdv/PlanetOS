@@ -136,10 +136,7 @@ namespace Planc {
             int len = end - start;
             if (len <= 0)
                 return "";
-            var buf = new uint8[len];
-            for (int i = 0; i < len; i++)
-                buf[i] = source[start + i];
-            return Host.bytes_to_string (buf, len);
+            return source.substring (start, len);
         }
 
         private uint8 current () {
@@ -234,6 +231,8 @@ namespace Planc {
                         advance ();
                         digits++;
                     }
+                    if (val > 255)
+                        throw new LexError.UNKNOWN_ESCAPE (@"octal escape out of range at $l:$c");
                     return (uint8) val;
                 }
                 case 'x': {
@@ -243,7 +242,10 @@ namespace Planc {
                 case 'u', 'U': {
                     int digits = (e == 'u') ? 4 : 8;
                     advance ();
-                    return (uint8) scan_hex_digits (l, c, digits, digits, "unicode");
+                    uint32 cp = scan_hex_digits (l, c, digits, digits, "unicode");
+                    if (cp > 0x10FFFF || cp > 0xFF)
+                        throw new LexError.UNKNOWN_ESCAPE (@"unicode escape out of range for byte literal at $l:$c");
+                    return (uint8) cp;
                 }
                 default:
                     throw new LexError.UNKNOWN_ESCAPE (@"unknown escape at $l:$c");
@@ -284,6 +286,8 @@ namespace Planc {
                     var cur = current ();
                     if (cur == '_') { advance (); continue; }
                     if (!is_hex_digit (cur)) break;
+                    if (val > (uint64.MAX >> 4))
+                        throw new LexError.UNEXPECTED_CHARACTER (@"hexadecimal integer literal overflow at $l:$c");
                     val = val * 16 + hex_val (cur);
                     digits++;
                     advance ();
@@ -318,6 +322,8 @@ namespace Planc {
                     var cur = current ();
                     if (cur == '_') { advance (); continue; }
                     if (cur != '0' && cur != '1') break;
+                    if (val > (uint64.MAX >> 1))
+                        throw new LexError.UNEXPECTED_CHARACTER (@"binary integer literal overflow at $l:$c");
                     val = val * 2 + (uint64) (cur - '0');
                     digits++;
                     advance ();
@@ -346,12 +352,17 @@ namespace Planc {
 
             var sb = new StrBuilder ();
             uint64 val = 0;
+            bool dec_overflow = false;
             bool is_float = false;
             while (pos < src_len) {
                 var cur = current ();
                 if (cur == '_') { advance (); continue; }
                 if (!is_digit (cur)) break;
-                val = val * 10 + (uint64) (cur - '0');
+                uint64 d = (uint64) (cur - '0');
+                if (val > (uint64.MAX - d) / 10)
+                    dec_overflow = true;
+                else
+                    val = val * 10 + d;
                 sb.append_c ((char) cur);
                 advance ();
             }
@@ -401,6 +412,8 @@ namespace Planc {
                     line = l, column = c
                 };
             }
+            if (dec_overflow)
+                throw new LexError.UNEXPECTED_CHARACTER (@"decimal integer literal overflow at $l:$c");
             bool is_u = false;
             bool is_l = false;
             while (pos < src_len
@@ -636,17 +649,16 @@ namespace Planc {
                     if (x == '\'') {
                         sb.append_c ('\'');
                         advance ();
-                        if (pos < src_len && current () == '\\') {
-                            sb.append_c ('\\');
+                        while (pos < src_len) {
+                            var ch = current ();
+                            sb.append_c ((char) ch);
                             advance ();
-                        }
-                        if (pos < src_len) {
-                            sb.append_c ((char) current ());
-                            advance ();
-                        }
-                        if (pos < src_len && current () == '\'') {
-                            sb.append_c ('\'');
-                            advance ();
+                            if (ch == '\\' && pos < src_len) {
+                                sb.append_c ((char) current ());
+                                advance ();
+                            } else if (ch == '\'') {
+                                break;
+                            }
                         }
                         continue;
                     }
@@ -690,7 +702,12 @@ namespace Planc {
                         advance ();
                         uint32 cp = scan_hex_digits (l, c, digits, digits, "unicode");
                         if (cp <= 0x7F) {
-                            sb.append_c ((char) (uint8) cp);
+                            if (is_template && cp == '$') {
+                                sb.append_c ('$');
+                                sb.append_c ('$');
+                            } else {
+                                sb.append_c ((char) (uint8) cp);
+                            }
                         } else if (cp <= 0x7FF) {
                             sb.append_c ((char) (uint8) (0xC0 | (cp >> 6)));
                             sb.append_c ((char) (uint8) (0x80 | (cp & 0x3F)));
@@ -708,7 +725,13 @@ namespace Planc {
                         }
                         continue;
                     }
-                    sb.append_c ((char) scan_escape_byte (l, c));
+                    uint8 esc_b = scan_escape_byte (l, c);
+                    if (is_template && esc_b == '$') {
+                        sb.append_c ('$');
+                        sb.append_c ('$');
+                    } else {
+                        sb.append_c ((char) esc_b);
+                    }
                     continue;
                 }
                 sb.append_c ((char) x);

@@ -8002,6 +8002,7 @@ namespace Planc {
             continue_scope_marks = new GenericArray<int> ();
             break_defer_marks = new GenericArray<int> ();
             continue_defer_marks = new GenericArray<int> ();
+            continue_defer_marks = new GenericArray<int> ();
 
             // 1. Emit __async_resume_<f.name>(AsyncTask* rdi)
             var resume_name = @"__async_resume_$(f.name)";
@@ -9260,6 +9261,7 @@ namespace Planc {
             break_scope_marks = new GenericArray<int> ();
             continue_scope_marks = new GenericArray<int> ();
             break_defer_marks = new GenericArray<int> ();
+            continue_defer_marks = new GenericArray<int> ();
             continue_defer_marks = new GenericArray<int> ();
             compute_boxed_captures (f);
 
@@ -13595,7 +13597,7 @@ namespace Planc {
                 emitter.imul_rax_rcx ();
             }
             emitter.mov_rdi_rax ();
-            emitter.code.u8 (0x31); emitter.code.u8 (0xF6); // xor esi, esi
+            emitter.mov_esi_imm (is_ref_type (et) ? 1 : 0);
             need_alloc = true;
             call_aligned ("__planc_alloc");
             emitter.pop_reg (Reg.RCX); // count
@@ -13628,7 +13630,9 @@ namespace Planc {
                 var l_ref_loop = emitter.new_label ();
                 var l_ref_done = emitter.new_label ();
                 emitter.push_rax ();
-                push_depth++;
+                emitter.push_reg (Reg.R12);
+                emitter.push_reg (Reg.R13);
+                push_depth += 3;
                 emitter.code.u8 (0x4C); emitter.code.u8 (0x8B); emitter.code.u8 (0x60); emitter.code.u8 (0x08); // mov r12, [rax + 8]
                 emitter.code.u8 (0x4C); emitter.code.u8 (0x8D); emitter.code.u8 (0x68); emitter.code.u8 (0x10); // lea r13, [rax + 16]
                 emitter.bind (l_ref_loop);
@@ -13644,8 +13648,10 @@ namespace Planc {
                 emitter.code.u8 (0x49); emitter.code.u8 (0xFF); emitter.code.u8 (0xCC); // dec r12
                 emitter.branch (BranchKind.JMP, l_ref_loop);
                 emitter.bind (l_ref_done);
+                emitter.pop_reg (Reg.R13);
+                emitter.pop_reg (Reg.R12);
                 emitter.pop_rax ();
-                push_depth--;
+                push_depth -= 3;
             }
         }
 
@@ -15166,7 +15172,7 @@ namespace Planc {
                                         @"cannot assign $(type_label (vt, vt_name)) to field '$(current_class.name).$(a.name)' ($(type_label (cf.field_type, cf.type_name))) at $(a.line):$(a.column)");
                                 load_this_slot ();
                                 emitter.add_rax_imm (class_field_base (current_class) + 8 * fslot);
-                                emit_field_store (cf.field_type, cf.type_name, "=", a.value);
+                                emit_field_store (cf.field_type, cf.type_name, "=", a.value, cf.is_weak);
                                 cleanup_expr_temps (a.value);
                                 update_non_null_on_assign (a.name, vt, vt_name);
                                 return;
@@ -15622,19 +15628,27 @@ namespace Planc {
                     } else if (et == ValaType.FLOAT) {
                         emitter.push_rax ();
                         push_depth++;
+                        var vt_f = expr_type (ia.value);
                         gen_expr (ia.value);
-                        emitter.movq_rax_xmm (0);
-                        emitter.pop_rcx ();
-                        push_depth--;
-                        emitter.store_rcx_disp_dword_eax (0);
-                    } else if (et == ValaType.DOUBLE) {
-                        emitter.push_rax ();
-                        push_depth++;
-                        gen_expr (ia.value);
-                        emitter.movq_rax_xmm (0);
-                        emitter.pop_rcx ();
-                        push_depth--;
-                        emitter.store_rcx_disp_rax (0);
+                        emit_fp_coerce (vt_f, ValaType.FLOAT);
+                        if (ia.op == "=") {
+                            emitter.movq_rax_xmm (0);
+                            emitter.pop_rcx ();
+                            push_depth--;
+                            emitter.store_rcx_disp_dword_eax (0);
+                        } else {
+                            emitter.movq_rax_xmm (0);
+                            emitter.movq_xmm_rax (1);
+                            emitter.load_rsp (0);
+                            emitter.mov_rdx_rax ();
+                            emitter.code.u8 (0x8B); emitter.code.u8 (0x02); // mov eax, [rdx]
+                            emitter.movq_xmm_rax (0);
+                            emit_fp_alu (ia.op, true);
+                            emitter.movq_rax_xmm (0);
+                            emitter.pop_rcx ();
+                            push_depth--;
+                            emitter.store_rcx_disp_dword_eax (0);
+                        }
                     } else {
                         emit_field_store (et, et_name, ia.op, ia.value);
                     }
@@ -15931,6 +15945,8 @@ namespace Planc {
                 continue_labels.add (l_start);
                 break_scope_marks.add (locals.length);
                 continue_scope_marks.add (locals.length);
+                break_defer_marks.add (defer_bodies.length);
+                continue_defer_marks.add (defer_bodies.length);
                 emitter.bind (l_start);
                 emit_cond_jump_if_false (w.condition, l_end);
                 var before_w = clone_non_null ();
@@ -15955,6 +15971,8 @@ namespace Planc {
                 continue_labels.add (l_cond);
                 break_scope_marks.add (saved);
                 continue_scope_marks.add (saved);
+                break_defer_marks.add (defer_bodies.length);
+                continue_defer_marks.add (defer_bodies.length);
                 var before_dw = clone_non_null ();
                 emitter.bind (l_body);
                 gen_statement (dw.body);
@@ -15990,6 +16008,8 @@ namespace Planc {
                 continue_labels.add (l_step);
                 break_scope_marks.add (saved);
                 continue_scope_marks.add (locals.length);
+                break_defer_marks.add (defer_bodies.length);
+                continue_defer_marks.add (defer_bodies.length);
                 if (fs.condition != null)
                     emitter.branch (BranchKind.JMP, l_cond);
                 emitter.bind (l_body);
@@ -16177,6 +16197,8 @@ namespace Planc {
                 continue_labels.add (l_step);
                 break_scope_marks.add (iter_mark);
                 continue_scope_marks.add (iter_mark);
+                break_defer_marks.add (defer_bodies.length);
+                continue_defer_marks.add (defer_bodies.length);
 
                 var eslot = next_var_slot;
                 bool fe_struct = !is_iter && !is_ga && !is_al && is_struct_elem (et, et_name);
@@ -16301,6 +16323,7 @@ namespace Planc {
 
                 break_labels.add (l_end);
                 break_scope_marks.add (locals.length);
+                break_defer_marks.add (defer_bodies.length);
 
                 for (int ci = 0; ci < sw.cases.length; ci++) {
                     var sc = sw.cases[ci];
@@ -16670,6 +16693,8 @@ namespace Planc {
                     emitter.store_local (finally_mode_slots[fin_idx]);
                     emitter.branch (BranchKind.JMP, finally_labels[fin_idx]);
                 } else {
+                    if (break_defer_marks.length > 0)
+                        emit_defers_down_to (break_defer_marks[break_defer_marks.length - 1], false);
                     unref_locals_from (break_scope_marks[break_scope_marks.length - 1]);
                     emitter.branch (BranchKind.JMP, break_labels[break_labels.length - 1]);
                 }
@@ -16687,6 +16712,8 @@ namespace Planc {
                     emitter.store_local (finally_mode_slots[fin_idx]);
                     emitter.branch (BranchKind.JMP, finally_labels[fin_idx]);
                 } else {
+                    if (continue_defer_marks.length > 0)
+                        emit_defers_down_to (continue_defer_marks[continue_defer_marks.length - 1], false);
                     unref_locals_from (continue_scope_marks[continue_scope_marks.length - 1]);
                     emitter.branch (BranchKind.JMP, continue_labels[continue_labels.length - 1]);
                 }
@@ -16700,6 +16727,8 @@ namespace Planc {
                 break_labels.remove_index (break_labels.length - 1);
             if (break_scope_marks.length > 0)
                 break_scope_marks.remove_index (break_scope_marks.length - 1);
+            if (break_defer_marks.length > 0)
+                break_defer_marks.remove_index (break_defer_marks.length - 1);
         }
 
         private void pop_loop_labels () {
@@ -16708,6 +16737,8 @@ namespace Planc {
                 continue_labels.remove_index (continue_labels.length - 1);
             if (continue_scope_marks.length > 0)
                 continue_scope_marks.remove_index (continue_scope_marks.length - 1);
+            if (continue_defer_marks.length > 0)
+                continue_defer_marks.remove_index (continue_defer_marks.length - 1);
         }
 
         // ------------------------------------------------------------------
@@ -17587,7 +17618,7 @@ namespace Planc {
                     if (fslot >= 0 && cf != null) {
                         emitter.load_local (cn.ref_temp_slot);
                         emitter.add_rax_imm (class_field_base (cd) + 8 * fslot);
-                        emit_field_store (cf.field_type, cf.type_name, "=", ival);
+                        emit_field_store (cf.field_type, cf.type_name, "=", ival, cf.is_weak);
                     } else {
                         unowned var sm = find_prop_setter (ValaType.CLASS, cd.name, iname);
                         if (sm == null)
@@ -18013,7 +18044,6 @@ namespace Planc {
                         emit_int_narrow (an.elem_type_name);
                     }
                     emitter.store_local (an.fill_val_slot);
-                    cleanup_expr_temps (an.fill_expr);
                     int f_kind = (an.elem_type == ValaType.INT) ? packed_kind (an.elem_type_name) : ElemLayout.SLOT;
                     emitter.zero_local (an.fill_idx_slot);
                     var l_f_loop = emitter.new_label ();
@@ -18057,6 +18087,7 @@ namespace Planc {
                     emitter.store_local (an.fill_idx_slot);
                     emitter.branch (BranchKind.JMP, l_f_loop);
                     emitter.bind (l_f_done);
+                    cleanup_expr_temps (an.fill_expr);
                     emitter.load_local (an.fill_arr_slot);
                 }
                 if (e.ref_temp_slot >= 0)
@@ -19727,6 +19758,8 @@ namespace Planc {
             emitter.mov_rdi_rax ();
             if (elem_stride == 8)
                 emitter.shl_rdi_3 ();
+            else if (elem_stride == 4)
+                emitter.shl_rdi_2 ();
             else if (elem_stride == 2)
                 emitter.shl_rdi_1 ();
             emitter.mov_esi_imm (elem_ref ? 1 : 0);
@@ -19842,12 +19875,11 @@ namespace Planc {
             gen_expr (mc.args[0]);
             if (is_fp_type (et)) {
                 emit_fp_coerce (vt, et);
-                emitter.movq_xmm_rax (0);
+                emitter.movq_rax_xmm (0);
             } else if (et == ValaType.INT) {
                 emit_int_narrow (etn);
             }
             emitter.store_local (mc.bi_slot5);
-            cleanup_expr_temps (mc.args[0]);
             emitter.load_local (mc.bi_slot2);
             emitter.store_local (mc.bi_slot4);
             var l_loop = emitter.new_label ();
@@ -19858,6 +19890,13 @@ namespace Planc {
             emitter.cmp_rax_rcx ();
             emitter.branch (BranchKind.JGE, l_done);
             if (elem_ref && program_uses_heap) {
+                emitter.load_local (mc.bi_slot5);
+                emitter.test_rax_rax ();
+                var l_no_ref = emitter.new_label ();
+                emitter.branch (BranchKind.JE, l_no_ref);
+                emitter.mov_rdi_rax ();
+                call_aligned ("__planc_ref");
+                emitter.bind (l_no_ref);
                 emitter.load_local (mc.bi_slot1);
                 emitter.load_local_to_rcx (mc.bi_slot4);
                 emitter.shl_rcx_imm (3);
@@ -19869,13 +19908,6 @@ namespace Planc {
                 emitter.mov_rdi_rax ();
                 call_aligned ("__planc_unref");
                 emitter.bind (l_no_unref);
-                emitter.load_local (mc.bi_slot5);
-                emitter.test_rax_rax ();
-                var l_no_ref = emitter.new_label ();
-                emitter.branch (BranchKind.JE, l_no_ref);
-                emitter.mov_rdi_rax ();
-                call_aligned ("__planc_ref");
-                emitter.bind (l_no_ref);
             }
             emitter.load_local (mc.bi_slot1);
             emitter.load_local_to_rcx (mc.bi_slot4);
@@ -19900,6 +19932,7 @@ namespace Planc {
             emitter.store_local (mc.bi_slot4);
             emitter.branch (BranchKind.JMP, l_loop);
             emitter.bind (l_done);
+            cleanup_expr_temps (mc.args[0]);
         }
 
         private void gen_arr_move (MethodCallExpr mc) throws SemanticError {

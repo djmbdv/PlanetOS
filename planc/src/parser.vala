@@ -599,6 +599,8 @@ namespace Planc {
                                 last_esc = dt.is_escaped;
                                 last_l = dt.line;
                                 last_c = dt.column;
+                                dd_is_generic = false;
+                                dd_tparams.length = 0;
                             }
                         }
                         continue;
@@ -830,6 +832,9 @@ namespace Planc {
                 try {
                     parse_top_level ();
                 } catch (ParseError e) {
+                    pending_gt = 0;
+                    current_type_params.length = 0;
+                    ns_stack.length = 0;
                     if (!recover)
                         throw new ParseError.UNEXPECTED_TOKEN (e.message);
                     Diagnostics.add (Diagnostics.current_file, current.line, current.column,
@@ -840,6 +845,9 @@ namespace Planc {
                         return;
                     at_least_one_error = true;
                 } catch (LexError e) {
+                    pending_gt = 0;
+                    current_type_params.length = 0;
+                    ns_stack.length = 0;
                     if (!recover)
                         throw new LexError.UNEXPECTED_CHARACTER (e.message);
                     Diagnostics.add (Diagnostics.current_file, lexer.cur_line (), lexer.cur_column (),
@@ -1682,6 +1690,8 @@ namespace Planc {
                 throw new ParseError.UNEXPECTED_TOKEN (
                     @"$msg at $(current.line):$(current.column)");
             var raw = current.text;
+            if (current.kind == TokenKind.INTEGER && raw.has_prefix ("-"))
+                raw = ((uint64) int64.parse (raw)).to_string ();
             if (as_f32 && !raw.has_suffix ("f") && !raw.has_suffix ("F"))
                 raw = raw + "f";
             else if (!as_f32 && (raw.has_suffix ("f") || raw.has_suffix ("F")))
@@ -5326,49 +5336,57 @@ namespace Planc {
         }
 
         private Expr parse_unary () throws ParseError, LexError {
-            if (current.kind == TokenKind.PLUS) {
-                advance ();
-                return parse_unary ();
+            if (expr_nest >= MAX_EXPR_DEPTH)
+                throw new ParseError.UNEXPECTED_TOKEN (
+                    @"expression nested too deeply at $(current.line):$(current.column)");
+            expr_nest++;
+            try {
+                if (current.kind == TokenKind.PLUS) {
+                    advance ();
+                    return parse_unary ();
+                }
+                if (current.kind == TokenKind.MINUS || current.kind == TokenKind.NOT
+                    || current.kind == TokenKind.TILDE) {
+                    var l = current.line;
+                    var c = current.column;
+                    var op = current.text;
+                    advance ();
+                    var operand = parse_unary ();
+                    var e = new UnaryExpr () { op = op, operand = operand };
+                    e.line = l;
+                    e.column = c;
+                    return e;
+                }
+                if (current.kind == TokenKind.AMP) {
+                    var l = current.line;
+                    var c = current.column;
+                    advance ();
+                    return new AddrOfExpr () { target = parse_unary (), line = l, column = c };
+                }
+                if (current.kind == TokenKind.STAR) {
+                    var l = current.line;
+                    var c = current.column;
+                    advance ();
+                    return new DerefExpr () { target = parse_unary (), line = l, column = c };
+                }
+                if (current.kind == TokenKind.PLUSPLUS || current.kind == TokenKind.MINUSMINUS) {
+                    var l = current.line;
+                    var c = current.column;
+                    var op = (current.kind == TokenKind.PLUSPLUS) ? "++" : "--";
+                    advance ();
+                    var inc = new IncDecExpr () {
+                        is_prefix = true,
+                        op = op,
+                        target = parse_unary (),
+                        line = l,
+                        column = c
+                    };
+                    return inc;
+                }
+                return parse_postfix (parse_primary ());
+            } finally {
+                expr_nest--;
             }
-            if (current.kind == TokenKind.MINUS || current.kind == TokenKind.NOT
-                || current.kind == TokenKind.TILDE) {
-                var l = current.line;
-                var c = current.column;
-                var op = current.text;
-                advance ();
-                var operand = parse_unary ();
-                var e = new UnaryExpr () { op = op, operand = operand };
-                e.line = l;
-                e.column = c;
-                return e;
-            }
-            if (current.kind == TokenKind.AMP) {
-                var l = current.line;
-                var c = current.column;
-                advance ();
-                return new AddrOfExpr () { target = parse_unary (), line = l, column = c };
-            }
-            if (current.kind == TokenKind.STAR) {
-                var l = current.line;
-                var c = current.column;
-                advance ();
-                return new DerefExpr () { target = parse_unary (), line = l, column = c };
-            }
-            if (current.kind == TokenKind.PLUSPLUS || current.kind == TokenKind.MINUSMINUS) {
-                var l = current.line;
-                var c = current.column;
-                var op = (current.kind == TokenKind.PLUSPLUS) ? "++" : "--";
-                advance ();
-                var inc = new IncDecExpr () {
-                    is_prefix = true,
-                    op = op,
-                    target = parse_unary (),
-                    line = l,
-                    column = c
-                };
-                return inc;
-            }
-            return parse_postfix (parse_primary ());
         }
 
         private Expr parse_postfix (Expr expr) throws ParseError, LexError {
@@ -5571,24 +5589,36 @@ namespace Planc {
         private bool is_lambda_after_lparen () throws ParseError, LexError {
             var saved_lex = lexer.clone_state ();
             var saved_cur = current;
+            int saved_pd = paren_depth;
+            int saved_bd = brace_depth;
+            int saved_ltl = last_token_line;
+            int saved_pgt = pending_gt;
             advance (); // '('
-            int depth = 1;
             bool ok = true;
-            while (depth > 0) {
+            while (current.kind != TokenKind.RPAREN) {
                 if (current.kind == TokenKind.EOF || current.kind == TokenKind.SEMICOLON
-                    || current.kind == TokenKind.LBRACE || current.kind == TokenKind.RBRACE) {
+                    || current.kind == TokenKind.LBRACE || current.kind == TokenKind.RBRACE
+                    || current.kind == TokenKind.LPAREN || current.kind == TokenKind.INTEGER
+                    || current.kind == TokenKind.FLOAT || current.kind == TokenKind.STRING
+                    || current.kind == TokenKind.TEMPLATE_STRING || current.kind == TokenKind.PLUS
+                    || current.kind == TokenKind.MINUS || current.kind == TokenKind.SLASH
+                    || current.kind == TokenKind.PERCENT || current.kind == TokenKind.EQ
+                    || current.kind == TokenKind.NOT || current.kind == TokenKind.TILDE
+                    || current.kind == TokenKind.PLUSPLUS || current.kind == TokenKind.MINUSMINUS) {
                     ok = false;
                     break;
                 }
-                if (current.kind == TokenKind.LPAREN)
-                    depth++;
-                else if (current.kind == TokenKind.RPAREN)
-                    depth--;
                 advance ();
             }
+            if (ok)
+                advance (); // ')'
             bool res = ok && (current.kind == TokenKind.ARROW);
             lexer = saved_lex;
             current = saved_cur;
+            paren_depth = saved_pd;
+            brace_depth = saved_bd;
+            last_token_line = saved_ltl;
+            pending_gt = saved_pgt;
             return res;
         }
 
@@ -5730,31 +5760,28 @@ namespace Planc {
                 if (current.kind == TokenKind.IDENTIFIER || (current.text == "void" && !current.is_escaped)) {
                     var saved_lex = lexer.clone_state ();
                     var saved_cur = current;
+                    int saved_pd = paren_depth;
+                    int saved_bd = brace_depth;
+                    int saved_ltl = last_token_line;
+                    int saved_pgt = pending_gt;
                     var raw_name = current.text;
                     bool raw_esc = current.is_escaped;
                     ValaType ct = ValaType.VOID;
                     string ct_name = "";
                     if (parse_type (raw_name, out ct, out ct_name, raw_esc)) {
-                        advance ();
-                        parse_generic_type_args (ref ct, ref ct_name);
-                        if (!(current.kind == TokenKind.LBRACKET && lexer.clone_state ().next ().kind != TokenKind.RBRACKET))
-                            parse_type_suffix (ref ct, ref ct_name);
-                        bool ct_is_del = (ct == ValaType.STRUCT && types_prog.find_delegate (ct_name) != null);
-                        if (pending_gt == 0 && current.kind == TokenKind.RPAREN
-                            && (ct == ValaType.CLASS || ct == ValaType.INTERFACE || ct == ValaType.ENUM
-                                || ct == ValaType.STRING || ct == ValaType.POINTER || ct_is_del
-                                || ct == ValaType.INT || ct == ValaType.FLOAT || ct == ValaType.DOUBLE)) {
-                            advance (); // ')'
-                            if ((ct == ValaType.INT || ct == ValaType.FLOAT || ct == ValaType.DOUBLE) && ct_name == "")
-                                ct_name = raw_name;
-                            // `(x)` is a cast only when an expression follows.
-                            // A name that also happens to be a delegate or
-                            // class type (a single letter in translated C,
-                            // say) must not swallow the operand, so a failed
-                            // parse backtracks to plain grouping.
-                            var after_lex = lexer.clone_state ();
-                            var after_cur = current;
-                            try {
+                        try {
+                            advance ();
+                            parse_generic_type_args (ref ct, ref ct_name);
+                            if (!(current.kind == TokenKind.LBRACKET && lexer.clone_state ().next ().kind != TokenKind.RBRACKET))
+                                parse_type_suffix (ref ct, ref ct_name);
+                            bool ct_is_del = (ct == ValaType.STRUCT && types_prog.find_delegate (ct_name) != null);
+                            if (pending_gt == 0 && current.kind == TokenKind.RPAREN
+                                && (ct == ValaType.CLASS || ct == ValaType.INTERFACE || ct == ValaType.ENUM
+                                    || ct == ValaType.STRING || ct == ValaType.POINTER || ct_is_del
+                                    || ct == ValaType.INT || ct == ValaType.FLOAT || ct == ValaType.DOUBLE)) {
+                                advance (); // ')'
+                                if ((ct == ValaType.INT || ct == ValaType.FLOAT || ct == ValaType.DOUBLE) && ct_name == "")
+                                    ct_name = raw_name;
                                 var tc = new TypeCheckExpr () {
                                     op = "cast",
                                     operand = parse_unary (),
@@ -5764,14 +5791,15 @@ namespace Planc {
                                 tc.line = l;
                                 tc.column = c;
                                 return tc;
-                            } catch (ParseError e) {
-                                lexer = after_lex;
-                                current = after_cur;
-                                pending_gt = 0;
                             }
+                        } catch (ParseError e) {
+                            // Fall through to full backtrack below.
                         }
                     }
-                    pending_gt = 0;
+                    pending_gt = saved_pgt;
+                    paren_depth = saved_pd;
+                    brace_depth = saved_bd;
+                    last_token_line = saved_ltl;
                     lexer = saved_lex;
                     current = saved_cur;
                 }
@@ -6117,8 +6145,6 @@ namespace Planc {
                         name = cn;
                     }
                 }
-                if (current.kind == TokenKind.NOT)
-                    advance ();
                 if (current.kind == TokenKind.NOT) {
                     var look = lexer.clone_state ();
                     if (look.next ().kind == TokenKind.LPAREN)
@@ -6356,12 +6382,14 @@ namespace Planc {
                                 in_str = true;
                             else if (x == '\'') {
                                 j++;
-                                if (j < n && s[j] == '\\')
+                                while (j < n) {
+                                    var c_ch = s[j];
                                     j++;
-                                if (j < n)
-                                    j++;
-                                if (j < n && s[j] == '\'')
-                                    j++;
+                                    if (c_ch == '\\' && j < n)
+                                        j++;
+                                    else if (c_ch == '\'')
+                                        break;
+                                }
                                 continue;
                             } else if (x == '(')
                                 depth++;
@@ -6380,6 +6408,15 @@ namespace Planc {
                     try {
                         var sub = new Parser.with_program (inner, program);
                         sub.is_plan = this.is_plan;
+                        for (int k = 0; k < current_type_params.length; k++)
+                            sub.current_type_params.add (current_type_params[k]);
+                        for (int k = 0; k < alias_names.length; k++) {
+                            sub.alias_names.add (alias_names[k]);
+                            sub.alias_types.add (alias_types[k]);
+                            sub.alias_tnames.add (alias_tnames[k]);
+                        }
+                        for (int k = 0; k < ns_stack.length; k++)
+                            sub.ns_stack.add (ns_stack[k]);
                         tpl.parts.add (sub.parse_standalone_expr (tok.line, tok.column));
                     } catch (LexError e) {
                         throw new LexError.UNEXPECTED_CHARACTER (

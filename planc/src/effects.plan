@@ -160,6 +160,12 @@ namespace Planc {
             }
             if (s is FieldAssignStatement) {
                 var fa = (FieldAssignStatement) s;
+                if (fa.target is VarRef) {
+                    var tname = ((VarRef) fa.target).name;
+                    add (mod, tname);
+                    if (tname == "this")
+                        add (mod, fa.field_name);
+                }
                 return collect_expr (fa.target, mod, ref_out_writes)
                     && collect_expr (fa.value, mod, ref_out_writes);
             }
@@ -210,7 +216,9 @@ namespace Planc {
                     && collect_stmt (fs.step, mod, ref_out_writes)
                     && collect_stmt (fs.body, mod, ref_out_writes);
             }
-            return true;
+            if (s is BreakStatement || s is ContinueStatement)
+                return true;
+            return false;
         }
 
         // True when `e` may write `vname`. Anything the traversal cannot analyse

@@ -1065,6 +1065,11 @@ namespace Planc {
             code.u8 (0x48); code.u8 (0xC1); code.u8 (0xE7); code.u8 (0x03);
         }
 
+        // shl rdi, 2                         48 C1 E7 02
+        public void shl_rdi_2 () {
+            code.u8 (0x48); code.u8 (0xC1); code.u8 (0xE7); code.u8 (0x02);
+        }
+
         // shl rdi, 1                         48 D1 E7
         public void shl_rdi_1 () {
             code.u8 (0x48); code.u8 (0xD1); code.u8 (0xE7);
@@ -2389,11 +2394,11 @@ namespace Planc {
             // Large allocation (> 4096). Reuse a freed large block when one is
             // big enough: without this list every array above 4 KiB leaked its
             // pages forever, which no real workload (e.g. DOOM) survives.
-            // r11d = pages needed = (r14 + 4095) >> 12
+            // r11 = pages needed = (r14 + 4095) >> 12 (64-bit to avoid 32-bit truncation)
             code.u8 (0x4C); code.u8 (0x89); code.u8 (0xF0);                  // mov rax, r14
             code.u8 (0x48); code.u8 (0x05); code.u32le (4095);                // add rax, 4095
             code.u8 (0x48); code.u8 (0xC1); code.u8 (0xE8); code.u8 (0x0C);   // shr rax, 12
-            code.u8 (0x41); code.u8 (0x89); code.u8 (0xC3);                   // mov r11d, eax
+            code.u8 (0x49); code.u8 (0x89); code.u8 (0xC3);                   // mov r11, rax
             // lea r8, [rbx + 104] (free_large head)
             code.u8 (0x4C); code.u8 (0x8D); code.u8 (0x83); code.u32le (104);
             code.u8 (0x41); code.u8 (0xB9); code.u32le (64);                  // mov r9d, 64 (bounded walk)
@@ -2401,7 +2406,7 @@ namespace Planc {
             code.u8 (0x49); code.u8 (0x8B); code.u8 (0x10);                   // mov rdx, [r8]
             code.u8 (0x48); code.u8 (0x85); code.u8 (0xD2);                   // test rdx, rdx
             branch (BranchKind.JE, l_large_alloc);
-            code.u8 (0x44); code.u8 (0x3B); code.u8 (0x9A); code.u32le (0xFFFFF000u); // cmp r11d, [rdx - 4096]
+            code.u8 (0x4C); code.u8 (0x3B); code.u8 (0x9A); code.u32le (0xFFFFF000u); // cmp r11, [rdx - 4096]
             branch (BranchKind.JBE, l_large_reuse);
             code.u8 (0x48); code.u8 (0x8D); code.u8 (0x42); code.u8 (0x08);   // lea r8, [rdx + 8]
             code.u8 (0x41); code.u8 (0xFF); code.u8 (0xC9);                   // dec r9d
@@ -2484,10 +2489,10 @@ namespace Planc {
             emit_mmap_anon_rw ();
             test_rax_rax ();
             branch (BranchKind.JS, oom_lbl);
-            // mov r8, r14; shr r8, 12; mov [rax], r8d   (page count in the metadata page)
+            // mov r8, r14; shr r8, 12; mov [rax], r8   (64-bit page count in the metadata page)
             code.u8 (0x4D); code.u8 (0x89); code.u8 (0xF0);
             code.u8 (0x49); code.u8 (0xC1); code.u8 (0xE8); code.u8 (0x0C);
-            code.u8 (0x44); code.u8 (0x89); code.u8 (0x00);
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0x00);
             // mov r12, rax                    49 89 C4
             code.u8 (0x49); code.u8 (0x89); code.u8 (0xC4);
             if (!target_windows) {

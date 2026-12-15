@@ -19,7 +19,11 @@ namespace Planc {
         private string cur_file = "";
         private Function? cur_func = null;
         private GenericArray<string> active_locals = new GenericArray<string> ();
-        private GenericArray<string> arr_vnames = new GenericArray<string> ();
+        private GenericArray<ValaType> active_local_types = new GenericArray<ValaType> ();
+        private GenericArray<string> active_local_tnames = new GenericArray<string> ();
+        private bool func_has_escape = false;
+        private static ClassDecl? inline_cur_class;
+        private static GenericArray<string>? inline_locals;
         // These three counters name function-local temporaries, so they are reset
         // per function: a program-wide counter would make the names depend on the
         // order the workers happen to pick functions, and then two builds of the
@@ -290,10 +294,68 @@ namespace Planc {
             if (!expr_only_uses_scope (body_expr, fn, cd))
                 return false;
             for (int i = 0; i < arg_count; i++) {
-                if (!is_pure_arg (args[i]) && count_var_uses (body_expr, fn.params[i + param_offset].name) > 1)
-                    return false;
+                string pname = fn.params[i + param_offset].name;
+                if (!is_pure_arg (args[i])) {
+                    int uses = count_var_uses (body_expr, pname);
+                    if (uses != 1 || param_used_conditionally (body_expr, pname))
+                        return false;
+                }
             }
             return true;
+        }
+
+        private static bool param_used_conditionally (Expr? e, string pname) {
+            if (e == null) return false;
+            if (e is TernaryExpr) {
+                var te = (TernaryExpr) e;
+                if (count_var_uses (te.then_expr, pname) > 0 || count_var_uses (te.else_expr, pname) > 0)
+                    return true;
+                return param_used_conditionally (te.condition, pname);
+            }
+            if (e is BinaryExpr) {
+                var b = (BinaryExpr) e;
+                if ((b.op == "&&" || b.op == "||") && count_var_uses (b.right, pname) > 0)
+                    return true;
+                return param_used_conditionally (b.left, pname) || param_used_conditionally (b.right, pname);
+            }
+            if (e is UnaryExpr) return param_used_conditionally (((UnaryExpr) e).operand, pname);
+            if (e is MemberAccessExpr) return param_used_conditionally (((MemberAccessExpr) e).target, pname);
+            if (e is IndexExpr) {
+                var ix = (IndexExpr) e;
+                return param_used_conditionally (ix.target, pname) || param_used_conditionally (ix.index, pname);
+            }
+            if (e is TypeCheckExpr) return param_used_conditionally (((TypeCheckExpr) e).operand, pname);
+            if (e is CallExpr) {
+                var c = (CallExpr) e;
+                for (int i = 0; i < c.args.length; i++)
+                    if (param_used_conditionally (c.args[i], pname)) return true;
+            }
+            if (e is MethodCallExpr) {
+                var mc = (MethodCallExpr) e;
+                if (param_used_conditionally (mc.target, pname)) return true;
+                for (int i = 0; i < mc.args.length; i++)
+                    if (param_used_conditionally (mc.args[i], pname)) return true;
+            }
+            return false;
+        }
+
+        private static bool is_callee_shadowed (string name) {
+            if (inline_locals != null) {
+                var locs = (GenericArray<string>) inline_locals;
+                for (int i = 0; i < locs.length; i++) {
+                    if (locs[i] == name) return true;
+                }
+            }
+            if (inline_cur_class != null) {
+                var cd = (ClassDecl) inline_cur_class;
+                for (int i = 0; i < cd.methods.length; i++) {
+                    if (cd.methods[i].name == name) return true;
+                }
+                for (int i = 0; i < cd.fields.length; i++) {
+                    if (cd.fields[i].name == name) return true;
+                }
+            }
+            return false;
         }
 
         private static string? lookup_var_class (GenericArray<string> vnames, GenericArray<string> vclasses, string name) {
@@ -344,15 +406,17 @@ namespace Planc {
                 var c = (CallExpr) e;
                 for (int i = 0; i < c.args.length; i++)
                     c.args[i] = inline_expr (prog, c.args[i], vnames, vclasses);
-                unowned var fn = prog.find (c.callee);
-                if (fn != null) {
-                    var body_e = try_extract_inline_ret_expr (fn);
-                    if (body_e != null && can_inline_fn (fn, c.args.length, 0, c.args, body_e)) {
-                        var pnames = new GenericArray<string> ();
-                        for (int i = 0; i < fn.params.length; i++)
-                            pnames.add (fn.params[i].name);
-                        var cloned = prog.clone_expr_plain (body_e);
-                        return subst_inline_expr (prog, cloned, pnames, c.args, null, null);
+                if (!is_callee_shadowed (c.callee)) {
+                    unowned var fn = prog.find (c.callee);
+                    if (fn != null) {
+                        var body_e = try_extract_inline_ret_expr (fn);
+                        if (body_e != null && can_inline_fn (fn, c.args.length, 0, c.args, body_e)) {
+                            var pnames = new GenericArray<string> ();
+                            for (int i = 0; i < fn.params.length; i++)
+                                pnames.add (fn.params[i].name);
+                            var cloned = prog.clone_expr_plain (body_e);
+                            return subst_inline_expr (prog, cloned, pnames, c.args, null, null);
+                        }
                     }
                 }
                 return c;
@@ -806,11 +870,17 @@ namespace Planc {
             if (s is BlockStatement) {
                 var blk = (BlockStatement) s;
                 int mark = vnames.length;
+                int lmark = (inline_locals != null) ? ((GenericArray<string>) inline_locals).length : 0;
                 for (int i = 0; i < blk.statements.length; i++)
                     blk.statements[i] = inline_stmt (prog, blk.statements[i], vnames, vclasses);
                 while (vnames.length > mark) {
                     vnames.remove_index (vnames.length - 1);
                     vclasses.remove_index (vclasses.length - 1);
+                }
+                if (inline_locals != null) {
+                    var locs = (GenericArray<string>) inline_locals;
+                    while (locs.length > lmark)
+                        locs.remove_index (locs.length - 1);
                 }
                 return blk;
             }
@@ -818,6 +888,8 @@ namespace Planc {
                 var d = (VarDeclStatement) s;
                 if (d.init != null)
                     d.init = inline_expr (prog, d.init, vnames, vclasses);
+                if (inline_locals != null)
+                    ((GenericArray<string>) inline_locals).add (d.name);
                 string cname = "";
                 if (d.decl_type == ValaType.CLASS && d.decl_type_name != "")
                     cname = d.decl_type_name;
@@ -1146,7 +1218,8 @@ namespace Planc {
             if (e is BinaryExpr) {
                 var b = (BinaryExpr) e;
                 collect_uncond_calls (b.left, out_calls);
-                collect_uncond_calls (b.right, out_calls);
+                if (b.op != "&&" && b.op != "||")
+                    collect_uncond_calls (b.right, out_calls);
             }
         }
 
@@ -1266,12 +1339,16 @@ namespace Planc {
             rs.value = simplify_offset_expr (cur);
         }
 
-        private static void inline_func (Program prog, Function f) {
+        private static void inline_func (Program prog, Function f, ClassDecl? cd = null) {
             if (f.body == null)
                 return;
+            inline_cur_class = cd;
+            var locs = new GenericArray<string> ();
+            inline_locals = locs;
             var vnames = new GenericArray<string> ();
             var vclasses = new GenericArray<string> ();
             for (int i = 0; i < f.params.length; i++) {
+                locs.add (f.params[i].name);
                 if (f.params[i].param_type == ValaType.CLASS && f.params[i].type_name != "") {
                     vnames.add (f.params[i].name);
                     vclasses.add (f.params[i].type_name);
@@ -1288,10 +1365,10 @@ namespace Planc {
             for (int i = 0; i < prog.classes.length; i++) {
                 var cd = prog.classes[i];
                 for (int j = 0; j < cd.methods.length; j++)
-                    inline_func (prog, cd.methods[j]);
+                    inline_func (prog, cd.methods[j], cd);
                 for (int j = 0; j < cd.named_ctors.length; j++)
-                    inline_func (prog, cd.named_ctors[j]);
-                if (cd.ctor != null) inline_func (prog, cd.ctor);
+                    inline_func (prog, cd.named_ctors[j], cd);
+                if (cd.ctor != null) inline_func (prog, cd.ctor, cd);
             }
         }
 
@@ -1763,7 +1840,10 @@ namespace Planc {
                                     ctor_poff = (cd.ctor.params.length >= 1 && cd.ctor.params[0].name == "this") ? 1 : 0;
                                     if (cd.ctor.params.length == ne.args.length + ctor_poff) {
                                         ctor_ok = true;
-                                        for (int ci = 0; ci < cd.ctor.body.length; ci++) {
+                                        for (int ai = 0; ai < ne.args.length; ai++) {
+                                            if (!is_pure_arg (ne.args[ai])) { ctor_ok = false; break; }
+                                        }
+                                        for (int ci = 0; ctor_ok && ci < cd.ctor.body.length; ci++) {
                                             var cs = cd.ctor.body[ci];
                                             Expr? cval = null;
                                             if (cs is AssignStatement) {
@@ -1891,14 +1971,12 @@ namespace Planc {
             cur_func = f;
             cur_file = f.file;
             active_locals = new GenericArray<string> ();
-            arr_vnames = new GenericArray<string> ();
+            active_local_types = new GenericArray<ValaType> ();
+            active_local_tnames = new GenericArray<string> ();
+            func_has_escape = false;
             licm_counter = 0;
             sra_counter = 0;
             fe_counter = 0;
-            for (int pi = 0; pi < f.params.length; pi++) {
-                if (f.params[pi].param_type == ValaType.ARRAY)
-                    arr_vnames.add (f.params[pi].name);
-            }
             if (f.body != null) {
                 if (level >= 2 && cur_prog != null)
                     sra_stmt_list (f.body);
@@ -1914,18 +1992,67 @@ namespace Planc {
             return @"$line:$col";
         }
 
-        private bool is_local_or_param (string name) {
-            for (int i = 0; i < active_locals.length; i++) {
-                if (active_locals[i] == name)
+        private bool lookup_local_or_param_type (string name, out ValaType vt, out string tname) {
+            for (int i = active_locals.length - 1; i >= 0; i--) {
+                if (active_locals[i] == name) {
+                    vt = active_local_types[i];
+                    tname = active_local_tnames[i];
                     return true;
+                }
             }
             if (cur_func != null) {
                 for (int i = 0; i < cur_func.params.length; i++) {
-                    if (cur_func.params[i].name == name)
+                    if (cur_func.params[i].name == name) {
+                        vt = cur_func.params[i].param_type;
+                        tname = cur_func.params[i].type_name;
                         return true;
+                    }
                 }
             }
+            vt = ValaType.VOID;
+            tname = "";
             return false;
+        }
+
+        private bool is_local_or_param (string name) {
+            ValaType vt;
+            string tn;
+            return lookup_local_or_param_type (name, out vt, out tn);
+        }
+
+        private bool is_known_int_expr (Expr? e) {
+            if (e == null) return false;
+            if (e is IntLiteral) return true;
+            if (e is VarRef) {
+                ValaType vt;
+                string tn;
+                return lookup_local_or_param_type (((VarRef) e).name, out vt, out tn) && vt == ValaType.INT;
+            }
+            if (e is TypeCheckExpr) {
+                var tc = (TypeCheckExpr) e;
+                return tc.op == "cast" && tc.target_type == ValaType.INT;
+            }
+            if (e is UnaryExpr) {
+                var u = (UnaryExpr) e;
+                return (u.op == "-" || u.op == "~") && is_known_int_expr (u.operand);
+            }
+            if (e is BinaryExpr) {
+                var b = (BinaryExpr) e;
+                if (b.op == "+" || b.op == "-" || b.op == "*" || b.op == "/" || b.op == "%"
+                    || b.op == "&" || b.op == "|" || b.op == "^" || b.op == "<<" || b.op == ">>")
+                    return is_known_int_expr (b.left) && is_known_int_expr (b.right);
+            }
+            return false;
+        }
+
+        private static bool block_safe_to_flatten (BlockStatement blk) {
+            if (blk.swap_a != null) return false;
+            for (int i = 0; i < blk.statements.length; i++) {
+                var st = blk.statements[i];
+                if (st is VarDeclStatement || st is DeferStatement)
+                    return false;
+            }
+            return true;
         }
 
         private static bool is_signed_64_int_name (string name) {
@@ -1999,7 +2126,7 @@ namespace Planc {
                 vals[i] = null;
         }
 
-        private static Expr subst_consts_expr (Expr e, GenericArray<string> names, GenericArray<Expr?> vals) {
+        private Expr subst_consts_expr (Expr e, GenericArray<string> names, GenericArray<Expr?> vals) {
             if (e is VarRef) {
                 var vr = (VarRef) e;
                 var c = get_const (names, vals, vr.name);
@@ -2063,6 +2190,65 @@ namespace Planc {
                 ma.target = subst_consts_expr (ma.target, names, vals);
                 return ma;
             }
+            if (e is IncDecExpr) {
+                var id = (IncDecExpr) e;
+                if (id.target is VarRef)
+                    invalidate_var (names, vals, ((VarRef) id.target).name);
+                else
+                    id.target = subst_consts_expr (id.target, names, vals);
+                return id;
+            }
+            if (e is AddrOfExpr) {
+                var ao = (AddrOfExpr) e;
+                func_has_escape = true;
+                if (ao.target is VarRef)
+                    invalidate_var (names, vals, ((VarRef) ao.target).name);
+                else
+                    ao.target = subst_consts_expr (ao.target, names, vals);
+                return ao;
+            }
+            if (e is ClassNewExpr) {
+                var cn = (ClassNewExpr) e;
+                for (int i = 0; i < cn.args.length; i++) {
+                    if (cn.args[i] is VarRef)
+                        invalidate_var (names, vals, ((VarRef) cn.args[i]).name);
+                    else
+                        cn.args[i] = subst_consts_expr (cn.args[i], names, vals);
+                }
+                for (int i = 0; i < cn.init_values.length; i++)
+                    cn.init_values[i] = subst_consts_expr (cn.init_values[i], names, vals);
+                return cn;
+            }
+            if (e is CoalesceExpr) {
+                var co = (CoalesceExpr) e;
+                co.left = subst_consts_expr (co.left, names, vals);
+                co.right = subst_consts_expr (co.right, names, vals);
+                return co;
+            }
+            if (e is TypeCheckExpr) {
+                var tc = (TypeCheckExpr) e;
+                tc.operand = subst_consts_expr (tc.operand, names, vals);
+                return tc;
+            }
+            if (e is SliceExpr) {
+                var sl = (SliceExpr) e;
+                sl.target = subst_consts_expr (sl.target, names, vals);
+                if (sl.start != null) sl.start = subst_consts_expr ((Expr) sl.start, names, vals);
+                if (sl.end != null) sl.end = subst_consts_expr ((Expr) sl.end, names, vals);
+                return sl;
+            }
+            if (e is ArrayNewExpr) {
+                var an = (ArrayNewExpr) e;
+                an.length_expr = subst_consts_expr (an.length_expr, names, vals);
+                if (an.fill_expr != null) an.fill_expr = subst_consts_expr ((Expr) an.fill_expr, names, vals);
+                return an;
+            }
+            if (e is ArrayLiteralExpr) {
+                var al = (ArrayLiteralExpr) e;
+                for (int i = 0; i < al.elements.length; i++)
+                    al.elements[i] = subst_consts_expr (al.elements[i], names, vals);
+                return al;
+            }
             if (e is IndexExpr) {
                 var ix = (IndexExpr) e;
                 ix.target = subst_consts_expr (ix.target, names, vals);
@@ -2085,7 +2271,9 @@ namespace Planc {
             if (e is IntLiteral) return true;
             if (e is VarRef) {
                 string name = ((VarRef) e).name;
-                if (name == "this" || !is_local_or_param (name) || arr_contains_str (mod, name))
+                ValaType vt = ValaType.VOID;
+                string tn = "";
+                if (name == "this" || !lookup_local_or_param_type (name, out vt, out tn) || vt != ValaType.INT || arr_contains_str (mod, name))
                     return false;
                 has_var = true;
                 return true;
@@ -2131,6 +2319,8 @@ namespace Planc {
                     };
                     out_stmts.add (vd);
                     active_locals.add (tname);
+                    active_local_types.add (ValaType.INT);
+                    active_local_tnames.add ("");
                     return new VarRef () { name = tname, line = e.line, column = e.column };
                 }
                 var b = (BinaryExpr) e;
@@ -2230,6 +2420,7 @@ namespace Planc {
         }
 
         private void hoist_for_invariants (ForStatement fs, GenericArray<Statement> out_stmts) {
+            if (func_has_escape) return;
             var mod = new GenericArray<string> ();
             if (!Effects.collect_stmt (fs.init, mod, true)) return;
             if (!Effects.collect_expr (fs.condition, mod, true)) return;
@@ -2241,11 +2432,9 @@ namespace Planc {
         }
 
         private bool is_arr_var (string name) {
-            for (int i = arr_vnames.length - 1; i >= 0; i--) {
-                if (arr_vnames[i] == name)
-                    return true;
-            }
-            return false;
+            ValaType vt;
+            string tn;
+            return lookup_local_or_param_type (name, out vt, out tn) && vt == ValaType.ARRAY;
         }
 
         private Statement try_lower_foreach_arr (ForeachStatement fe) {
@@ -2343,7 +2532,7 @@ namespace Planc {
             var ctracked = new GenericArray<bool> ();
             var tmp_mod = new GenericArray<string> ();
             bool saw_closure = false;
-            int arr_mark = arr_vnames.length;
+            int loc_mark = active_locals.length;
             for (int i = 0; i < stmts.length; i++) {
                 var s = stmts[i];
                 if (level >= 2 && cnames.length > 0) {
@@ -2391,24 +2580,49 @@ namespace Planc {
                 var opt_s = opt_stmt (s);
 
                 if (level >= 2 && opt_s != null) {
+                    tmp_mod.length = 0;
+                    bool effects_ok = Effects.collect_stmt (opt_s, tmp_mod, true);
+                    if (!effects_ok) {
+                        saw_closure = true;
+                        func_has_escape = true;
+                        invalidate_all_consts (cvals);
+                    } else if (saw_closure) {
+                        invalidate_all_consts (cvals);
+                    } else {
+                        for (int mi = 0; mi < tmp_mod.length; mi++)
+                            invalidate_var (cnames, cvals, tmp_mod[mi]);
+                    }
                     if (opt_s is VarDeclStatement) {
                         var vd = (VarDeclStatement) opt_s;
+                        ValaType ltype = vd.decl_type;
+                        string ltname = vd.decl_type_name;
+                        if (vd.infer_type && vd.init != null) {
+                            if (vd.init is ArrayNewExpr || vd.init is ArrayLiteralExpr) ltype = ValaType.ARRAY;
+                            else if (vd.init is IntLiteral) {
+                                ltype = ValaType.INT;
+                                var il = (IntLiteral) vd.init;
+                                ltname = il.is_unsigned ? (il.is_long ? "uint64" : "uint") : "";
+                            } else if (vd.init is BoolLiteral) ltype = ValaType.BOOL;
+                            else if (vd.init is StringLiteral) ltype = ValaType.STRING;
+                            else if (vd.init is FloatLiteral) ltype = ValaType.DOUBLE;
+                            else ltype = ValaType.VOID;
+                        }
                         active_locals.add (vd.name);
-                        if (vd.decl_type == ValaType.ARRAY || (vd.infer_type && (vd.init is ArrayNewExpr || vd.init is ArrayLiteralExpr)))
-                            arr_vnames.add (vd.name);
-                        bool track_const = vd.decl_type == ValaType.BOOL || vd.decl_type == ValaType.STRING;
+                        active_local_types.add (ltype);
+                        active_local_tnames.add (ltname);
+                        bool track_const = vd.decl_type == ValaType.BOOL;
                         if (vd.decl_type == ValaType.INT && is_signed_64_int_name (vd.decl_type_name))
                             track_const = true;
                         else if (vd.infer_type && vd.init != null) {
                             if (vd.init is IntLiteral) {
                                 var il = (IntLiteral) vd.init;
                                 track_const = !il.is_unsigned && !il.is_long;
-                            } else if (vd.init is BoolLiteral || vd.init is StringLiteral) {
+                            } else if (vd.init is BoolLiteral) {
                                 track_const = true;
                             }
                         }
-                        if (track_const) {
-                            if (vd.init != null && (vd.init is IntLiteral || vd.init is BoolLiteral || vd.init is StringLiteral)) {
+                        if (track_const && !saw_closure && effects_ok) {
+                            if (vd.init != null && (vd.init is IntLiteral || vd.init is BoolLiteral)) {
                                 if (vd.init is IntLiteral && (((IntLiteral) vd.init).is_unsigned || ((IntLiteral) vd.init).is_long))
                                     set_const (cnames, cvals, ctracked, vd.name, null);
                                 else
@@ -2416,26 +2630,23 @@ namespace Planc {
                             } else {
                                 set_const (cnames, cvals, ctracked, vd.name, null);
                             }
+                        } else if (track_const) {
+                            set_const (cnames, cvals, ctracked, vd.name, null);
                         }
                     } else if (opt_s is AssignStatement) {
                         var asg = (AssignStatement) opt_s;
                         if (is_tracked_const_var (cnames, asg.name)) {
-                            if ((asg.value is IntLiteral && !((IntLiteral) asg.value).is_unsigned && !((IntLiteral) asg.value).is_long)
-                                || asg.value is BoolLiteral || asg.value is StringLiteral)
+                            if (!saw_closure && effects_ok
+                                && ((asg.value is IntLiteral && !((IntLiteral) asg.value).is_unsigned && !((IntLiteral) asg.value).is_long)
+                                    || asg.value is BoolLiteral))
                                 set_const (cnames, cvals, ctracked, asg.name, asg.value);
                             else
                                 set_const (cnames, cvals, ctracked, asg.name, null);
                         }
                     } else if (opt_s is IfStatement || opt_s is WhileStatement || opt_s is DoWhileStatement
                                || opt_s is ForStatement || opt_s is ForeachStatement || opt_s is SwitchStatement
-                               || opt_s is TryStatement || opt_s is BlockStatement) {
-                        invalidate_all_consts (cvals);
-                    }
-                    tmp_mod.length = 0;
-                    if (!Effects.collect_stmt (opt_s, tmp_mod, true)) {
-                        saw_closure = true;
-                        invalidate_all_consts (cvals);
-                    } else if (saw_closure) {
+                               || opt_s is TryStatement || opt_s is BlockStatement
+                               || opt_s is LockStatement || opt_s is ViewStatement) {
                         invalidate_all_consts (cvals);
                     }
                     if (opt_s is ExprStatement && is_pure_atom (((ExprStatement) opt_s).expr))
@@ -2443,7 +2654,7 @@ namespace Planc {
                 }
 
                 if (opt_s != null) {
-                    if (opt_s is BlockStatement) {
+                    if (opt_s is BlockStatement && block_safe_to_flatten ((BlockStatement) opt_s)) {
                         var inner = (BlockStatement) opt_s;
                         for (int j = 0; j < inner.statements.length; j++)
                             out_stmts.add (inner.statements[j]);
@@ -2463,8 +2674,11 @@ namespace Planc {
                     }
                 }
             }
-            while (arr_vnames.length > arr_mark)
-                arr_vnames.remove_index (arr_vnames.length - 1);
+            while (active_locals.length > loc_mark) {
+                active_locals.remove_index (active_locals.length - 1);
+                active_local_types.remove_index (active_local_types.length - 1);
+                active_local_tnames.remove_index (active_local_tnames.length - 1);
+            }
             stmts.length = 0;
             for (int i = 0; i < out_stmts.length; i++)
                 stmts.add (out_stmts[i]);
@@ -2667,15 +2881,25 @@ namespace Planc {
             if (!(fs.init is VarDeclStatement) || !(fs.condition is BinaryExpr) || fs.step == null || fs.body == null)
                 return fs;
             var vd = (VarDeclStatement) fs.init;
-            if (vd.decl_type != ValaType.INT || vd.is_weak || vd.is_unowned || vd.init == null)
+            if (vd.decl_type != ValaType.INT || !is_signed_64_int_name (vd.decl_type_name) || vd.is_weak || vd.is_unowned || vd.init == null)
                 return fs;
             string iv = vd.name;
             var cb = (BinaryExpr) fs.condition;
             if (cb.op != "<" && cb.op != "<=") return fs;
             if (!(cb.left is VarRef) || ((VarRef) cb.left).name != iv) return fs;
             if (!(cb.right is IntLiteral || cb.right is VarRef)) return fs;
-            if (cb.right is VarRef && ((VarRef) cb.right).name == iv) return fs;
-            if (cb.right is IntLiteral && ((IntLiteral) cb.right).value < int64.MIN + 3) return fs;
+            if (cb.right is VarRef) {
+                string rname = ((VarRef) cb.right).name;
+                ValaType rvt = ValaType.VOID;
+                string rtn = "";
+                if (rname == iv || !lookup_local_or_param_type (rname, out rvt, out rtn)
+                    || rvt != ValaType.INT || !is_signed_64_int_name (rtn))
+                    return fs;
+            }
+            if (cb.right is IntLiteral) {
+                var ril = (IntLiteral) cb.right;
+                if (ril.is_unsigned || ril.value < int64.MIN + 3) return fs;
+            }
 
             bool step_ok = false;
             if (fs.step is ExprStatement) {
@@ -3001,10 +3225,12 @@ namespace Planc {
                         var cb = (BinaryExpr) u.operand;
                         if (cb.op == "==") { cb.op = "!="; return cb; }
                         if (cb.op == "!=") { cb.op = "=="; return cb; }
-                        if (cb.op == "<")  { cb.op = ">="; return cb; }
-                        if (cb.op == "<=") { cb.op = ">";  return cb; }
-                        if (cb.op == ">")  { cb.op = "<="; return cb; }
-                        if (cb.op == ">=") { cb.op = "<";  return cb; }
+                        if (is_known_int_expr (cb.left) && is_known_int_expr (cb.right)) {
+                            if (cb.op == "<")  { cb.op = ">="; return cb; }
+                            if (cb.op == "<=") { cb.op = ">";  return cb; }
+                            if (cb.op == ">")  { cb.op = "<="; return cb; }
+                            if (cb.op == ">=") { cb.op = "<";  return cb; }
+                        }
                     }
                     if (u.operand is UnaryExpr && ((UnaryExpr) u.operand).op == "!") {
                         var inner = ((UnaryExpr) u.operand).operand;
@@ -3170,15 +3396,16 @@ namespace Planc {
                         if (b.op == ">")  return new BoolLiteral () { value = (l > r),  line = e.line, column = e.column };
                         if (b.op == ">=") return new BoolLiteral () { value = (l >= r), line = e.line, column = e.column };
                     } else if (ll.is_unsigned && !rl.is_unsigned && (b.op == "<<" || b.op == ">>")) {
-                        int bits = ll.is_long ? 64 : 32;
+                        bool is64 = ll.is_long || ((uint64) l) > (uint64) 0xFFFFFFFFu;
+                        int bits = is64 ? 64 : 32;
                         if (r < 0 || r >= bits) {
                             Host.eprintln (@"planc: warning: shift count out of range in '$(b.op)' at $(loc_str (e.line, e.column))");
                             return b;
                         }
-                        uint64 ul = (uint64) l;
+                        uint64 ul = is64 ? (uint64) l : ((uint64) l & (uint64) 0xFFFFFFFFu);
                         uint64 res = (b.op == "<<") ? (ul << (int) r) : (ul >> (int) r);
-                        int64 fv = ll.is_long ? (int64) res : (int64) (uint64) (uint32) res;
-                        return new IntLiteral () { value = fv, is_unsigned = true, is_long = ll.is_long, line = e.line, column = e.column };
+                        int64 fv = is64 ? (int64) res : (int64) (uint64) (uint32) res;
+                        return new IntLiteral () { value = fv, is_unsigned = true, is_long = is64, line = e.line, column = e.column };
                     }
                 }
 
@@ -3199,25 +3426,32 @@ namespace Planc {
 
                 // Algebraic identities & strength reduction
                 if (b.right is IntLiteral) {
-                    int64 r = ((IntLiteral) b.right).value;
+                    var rlit = (IntLiteral) b.right;
+                    int64 r = rlit.value;
                     if ((b.op == "+" || b.op == "-" || b.op == "|" || b.op == "^" || b.op == "<<" || b.op == ">>") && r == 0)
                         return b.left;
-                    if ((b.op == "+" || b.op == "-") && b.left is BinaryExpr) {
+                    if ((b.op == "+" || b.op == "-") && b.left is BinaryExpr && !rlit.is_unsigned) {
                         var lb = (BinaryExpr) b.left;
-                        if ((lb.op == "+" || lb.op == "-") && lb.right is IntLiteral) {
+                        if ((lb.op == "+" || lb.op == "-") && lb.right is IntLiteral && !((IntLiteral) lb.right).is_unsigned) {
                             int64 c1 = ((IntLiteral) lb.right).value;
-                            int64 d1 = (lb.op == "+") ? c1 : -c1;
-                            int64 d2 = (b.op == "+") ? r : -r;
-                            int64 sum = d1 + d2;
-                            if (sum == 0) return lb.left;
-                            if (sum > 0)
-                                return new BinaryExpr () { op = "+", left = lb.left, right = new IntLiteral () { value = sum, line = e.line, column = e.column }, line = e.line, column = e.column };
-                            return new BinaryExpr () { op = "-", left = lb.left, right = new IntLiteral () { value = -sum, line = e.line, column = e.column }, line = e.line, column = e.column };
+                            if (c1 > int64.MIN && r > int64.MIN) {
+                                int64 d1 = (lb.op == "+") ? c1 : -c1;
+                                int64 d2 = (b.op == "+") ? r : -r;
+                                bool ovf = (d2 > 0 && d1 > int64.MAX - d2) || (d2 < 0 && d1 < int64.MIN - d2);
+                                if (!ovf) {
+                                    int64 sum = d1 + d2;
+                                    if (sum == 0) return lb.left;
+                                    if (sum > 0)
+                                        return new BinaryExpr () { op = "+", left = lb.left, right = new IntLiteral () { value = sum, line = e.line, column = e.column }, line = e.line, column = e.column };
+                                    if (sum > int64.MIN)
+                                        return new BinaryExpr () { op = "-", left = lb.left, right = new IntLiteral () { value = -sum, line = e.line, column = e.column }, line = e.line, column = e.column };
+                                }
+                            }
                         }
                     }
                     if ((b.op == "*" || b.op == "/") && r == 1)
                         return b.left;
-                    if (b.op == "*" && r == 0 && is_pure_atom (b.left))
+                    if (b.op == "*" && r == 0 && is_pure_atom (b.left) && is_known_int_expr (b.left))
                         return new IntLiteral () { value = 0, line = e.line, column = e.column };
                     if (b.op == "&" && r == 0 && is_pure_atom (b.left))
                         return new IntLiteral () { value = 0, line = e.line, column = e.column };
@@ -3225,7 +3459,7 @@ namespace Planc {
                         return b.left;
                     if (b.op == "|" && r == -1 && is_pure_atom (b.left))
                         return new IntLiteral () { value = -1, line = e.line, column = e.column };
-                    if (b.op == "*") {
+                    if (b.op == "*" && is_known_int_expr (b.left)) {
                         int sh = pow2_shift (r);
                         if (sh > 0) {
                             b.op = "<<";
@@ -3239,9 +3473,9 @@ namespace Planc {
                         return b.right;
                     if (b.op == "*" && l == 1)
                         return b.right;
-                    if (b.op == "*" && l == 0 && is_pure_atom (b.right))
+                    if (b.op == "*" && l == 0 && is_pure_atom (b.right) && is_known_int_expr (b.right))
                         return new IntLiteral () { value = 0, line = e.line, column = e.column };
-                    if (b.op == "*") {
+                    if (b.op == "*" && is_known_int_expr (b.right)) {
                         int sh = pow2_shift (l);
                         if (sh > 0) {
                             b.op = "<<";
@@ -3285,19 +3519,10 @@ namespace Planc {
                 }
                 if (level >= 2 && b.right is IntLiteral && !((IntLiteral) b.right).is_unsigned && b.left is BinaryExpr) {
                     var lb = (BinaryExpr) b.left;
-                    if (lb.right is IntLiteral && !((IntLiteral) lb.right).is_unsigned) {
+                    if (lb.right is IntLiteral && !((IntLiteral) lb.right).is_unsigned && b.op == "*" && lb.op == "*" && is_known_int_expr (lb.left)) {
                         int64 c1 = ((IntLiteral) lb.right).value;
                         int64 c2 = ((IntLiteral) b.right).value;
-                        if (b.op == "+" && lb.op == "+") {
-                            lb.right = new IntLiteral () { value = c1 + c2, line = lb.right.line, column = lb.right.column };
-                            return lb;
-                        }
-                        if (b.op == "+" && lb.op == "-") {
-                            lb.op = "+";
-                            lb.right = new IntLiteral () { value = c2 - c1, line = lb.right.line, column = lb.right.column };
-                            return lb;
-                        }
-                        if (b.op == "*" && lb.op == "*") {
+                        if (c1 == 0 || c2 == 0 || (c1 > -3037000499 && c1 < 3037000499 && c2 > -3037000499 && c2 < 3037000499)) {
                             lb.right = new IntLiteral () { value = c1 * c2, line = lb.right.line, column = lb.right.column };
                             return lb;
                         }

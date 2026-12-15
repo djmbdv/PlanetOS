@@ -4506,6 +4506,10 @@ namespace Planc {
                     var ins = insts[ii];
                     if (ins.lhs >= 0) add_use_bit (b * words, bb_use, bb_def, ins.lhs);
                     if (ins.rhs >= 0) add_use_bit (b * words, bb_use, bb_def, ins.rhs);
+                    if (ins.aux1 >= 0) add_use_bit (b * words, bb_use, bb_def, ins.aux1);
+                    if (ins.aux2 >= 0) add_use_bit (b * words, bb_use, bb_def, ins.aux2);
+                    if (ins.aux3 >= 0) add_use_bit (b * words, bb_use, bb_def, ins.aux3);
+                    if (ins.aux4 >= 0) add_use_bit (b * words, bb_use, bb_def, ins.aux4);
                     if ((ins.op == IROp.ARR_STORE || ins.op == IROp.FLD_STORE) && ins.dst >= 0)
                         add_use_bit (b * words, bb_use, bb_def, ins.dst);
                     for (int ai = 0; ai < ins.args.length; ai++)
@@ -4727,7 +4731,7 @@ namespace Planc {
                     if (ins.aux2 >= 0) set_bit (cur_live, 0, ins.aux2);
                     if (ins.aux3 >= 0) set_bit (cur_live, 0, ins.aux3);
                     if (ins.aux4 >= 0) set_bit (cur_live, 0, ins.aux4);
-                    if (ins.op == IROp.ARR_STORE && ins.dst >= 0) set_bit (cur_live, 0, ins.dst);
+                    if ((ins.op == IROp.ARR_STORE || ins.op == IROp.FLD_STORE) && ins.dst >= 0) set_bit (cur_live, 0, ins.dst);
                     for (int ai = 0; ai < ins.args.length; ai++)
                         set_bit (cur_live, 0, ins.args[ai]);
 
@@ -5534,13 +5538,23 @@ namespace Planc {
                     bool op_ok = (cb.op == "==" || cb.op == "!=" || cb.op == "<"
                                   || cb.op == "<=" || cb.op == ">" || cb.op == ">=");
                     int p_idx = -1;
+                    int p_gpr_idx = -1;
+                    int max_gpr_args = emitter.target_windows ? 4 : 6;
                     if (op_ok && cb.left is VarRef && cb.right is IntLiteral) {
                         string pname = ((VarRef) cb.left).name;
+                        int gpr_i = 0;
                         for (int pi = 0; pi < f.params.length; pi++) {
-                            if (f.params[pi].name == pname && f.params[pi].param_type != ValaType.ARRAY) {
+                            var pt = f.params[pi].param_type;
+                            bool is_fp_p = (pt == ValaType.DOUBLE || pt == ValaType.FLOAT);
+                            int slot_i = emitter.target_windows ? pi : gpr_i;
+                            if (f.params[pi].name == pname
+                                && (pt == ValaType.INT || pt == ValaType.BOOL)
+                                && slot_i < max_gpr_args) {
                                 p_idx = pi;
+                                p_gpr_idx = slot_i;
                                 break;
                             }
+                            if (!is_fp_p) gpr_i++;
                         }
                     }
                     int64 cmp_val = (p_idx >= 0) ? ((IntLiteral) cb.right).value : 0;
@@ -5549,7 +5563,7 @@ namespace Planc {
                         bool ret_is_void = (f.return_type == ValaType.VOID && rs.value == null);
                         bool ret_is_imm = false;
                         int64 ret_imm = 0;
-                        int ret_pidx = -1;
+                        int ret_gpr_idx = -1;
                         if (ret_is_void) {
                             ret_ok = true;
                         } else if (f.return_type == ValaType.INT && rs.value != null) {
@@ -5559,18 +5573,25 @@ namespace Planc {
                                 ret_ok = true;
                             } else if (rs.value is VarRef) {
                                 string rname = ((VarRef) rs.value).name;
+                                int gpr_i = 0;
                                 for (int pi = 0; pi < f.params.length; pi++) {
-                                    if (f.params[pi].name == rname && f.params[pi].param_type != ValaType.ARRAY) {
-                                        ret_pidx = pi;
+                                    var pt = f.params[pi].param_type;
+                                    bool is_fp_p = (pt == ValaType.DOUBLE || pt == ValaType.FLOAT);
+                                    int slot_i = emitter.target_windows ? pi : gpr_i;
+                                    if (f.params[pi].name == rname
+                                        && (pt == ValaType.INT || pt == ValaType.BOOL)
+                                        && slot_i < max_gpr_args) {
+                                        ret_gpr_idx = slot_i;
                                         ret_ok = true;
                                         break;
                                     }
+                                    if (!is_fp_p) gpr_i++;
                                 }
                             }
                         }
                         if (ret_ok) {
                             var slow_lbl = emitter.new_label ();
-                            Reg lhs_r = phys_to_reg (abi_arg_phys (p_idx));
+                            Reg lhs_r = phys_to_reg (abi_arg_phys (p_gpr_idx));
                             if (cmp_val == 0) emit_test_rr (lhs_r, lhs_r);
                             else emit_alu_ri (7, lhs_r, (int32) cmp_val);
                             bool is_u = is_unsigned_name (f.params[p_idx].type_name);
@@ -5580,7 +5601,7 @@ namespace Planc {
                             } else if (ret_is_imm) {
                                 emit_mov_ri (Reg.RAX, ret_imm);
                             } else {
-                                emit_mov_rr (Reg.RAX, phys_to_reg (abi_arg_phys (ret_pidx)));
+                                emit_mov_rr (Reg.RAX, phys_to_reg (abi_arg_phys (ret_gpr_idx)));
                             }
                             emitter.xor_edx ();
                             emitter.ret ();
@@ -6250,15 +6271,17 @@ namespace Planc {
                         }
                         case IROp.ARR_NEW: {
                             Reg lv = read_vreg (ins.lhs, Reg.R10);
+                            int new_stride = ElemLayout.stride (vreg_elem_kind[ins.dst]);
                             if (ins.bounds_check) {
-                                emit_test_rr (lv, lv);
+                                int64 max_n = (int64.MAX - 16) / new_stride;
+                                emit_mov_ri (Reg.R11, max_n);
+                                emit_alu_rr (0x39, lv, Reg.R11); // cmp lv, max_n
                                 used_bounds_panic = true;
-                                emitter.branch (BranchKind.JS, bounds_panic_label);
+                                emitter.branch (BranchKind.JA, bounds_panic_label);
                             }
                             emit_mov_rr (Reg.RDI, lv);
                             emitter.push_reg (Reg.RDI);
                             emitter.sub_rsp (8);
-                            int new_stride = ElemLayout.stride (vreg_elem_kind[ins.dst]);
                             if (new_stride == 2)
                                 emit_shift_ri (4, Reg.RDI, 1);
                             else if (new_stride == 4)
@@ -6278,7 +6301,7 @@ namespace Planc {
                             break;
                         }
                         case IROp.ARR_STACK: {
-                            int disp = -(frame_bytes + ins.target_bb);
+                            int disp = -(frame_bytes + xmm_save_bytes + ins.target_bb);
                             emit_lea_disp (Reg.R10, Reg.RBP, disp);
                             code.u8 (0x45); code.u8 (0x31); code.u8 (0xDB); // xor r11d, r11d
                             emit_rex (true, Reg.R11, Reg.R10);
@@ -6673,9 +6696,9 @@ namespace Planc {
                                 } else if (rstride == 2) {
                                     code.u8 (0xC4); code.u8 (0xC2); code.u8 (0x7D); code.u8 (0x23); code.u8 (0x12); // vpmovsxwd ymm2, [r10]
                                     code.u8 (0xC4); code.u8 (0xE3); code.u8 (0x7D); code.u8 (0x39); code.u8 (0xD3); code.u8 (0x01); // vextracti128 xmm3, ymm2, 1
-                                    code.u8 (0xC4); code.u8 (0xE2); code.u8 (0x7D); code.u8 (0x25); code.u8 (0xE2); // vpmovsxdq ymm4, xmm2
+                                    code.u8 (0xC4); code.u8 (0xE2); code.u8 (0x7D); code.u8 (0x25); code.u8 (0xD2); // vpmovsxdq ymm2, xmm2
                                     code.u8 (0xC4); code.u8 (0xE2); code.u8 (0x7D); code.u8 (0x25); code.u8 (0xDB); // vpmovsxdq ymm3, xmm3
-                                    code.u8 (0xC5); code.u8 (0xFD); code.u8 (0xD4); code.u8 (0xC4);                 // vpaddq ymm0, ymm0, ymm4
+                                    code.u8 (0xC5); code.u8 (0xFD); code.u8 (0xD4); code.u8 (0xC2);                 // vpaddq ymm0, ymm0, ymm2
                                     code.u8 (0xC5); code.u8 (0xFD); code.u8 (0xD4); code.u8 (0xC3);                 // vpaddq ymm0, ymm0, ymm3
                                 } else {
                                     code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7A); code.u8 (0x6F); code.u8 (0x12); // vmovdqu xmm2, [r10]

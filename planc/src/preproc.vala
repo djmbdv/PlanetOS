@@ -43,6 +43,8 @@ namespace Planc {
             if (!name.has_prefix ("VALA_0_"))
                 return false;
             var rest = name.substring (7);
+            if (rest.length == 0 || rest.length > 2)
+                return false;
             int n = 0;
             for (int i = 0; i < rest.length; i++) {
                 if (rest[i] < '0' || rest[i] > '9')
@@ -74,7 +76,9 @@ namespace Planc {
                 expr_pos++;
         }
 
-        private bool eval_or () {
+        private int preproc_depth = 0;
+
+        private bool eval_or () throws LexError {
             bool v = eval_and ();
             while (true) {
                 skip_expr_blanks ();
@@ -89,7 +93,7 @@ namespace Planc {
             }
         }
 
-        private bool eval_and () {
+        private bool eval_and () throws LexError {
             bool v = eval_unary ();
             while (true) {
                 skip_expr_blanks ();
@@ -104,14 +108,21 @@ namespace Planc {
             }
         }
 
-        private bool eval_unary () {
+        private bool eval_unary () throws LexError {
+            if (preproc_depth >= 128)
+                throw new LexError.DIRECTIVE ("preprocessor condition nested too deeply");
+            preproc_depth++;
             skip_expr_blanks ();
-            if (expr_pos >= expr_len)
+            if (expr_pos >= expr_len) {
+                preproc_depth--;
                 return false;
+            }
             var c = expr_text[expr_pos];
             if (c == '!') {
                 expr_pos++;
-                return !eval_unary ();
+                bool r = !eval_unary ();
+                preproc_depth--;
+                return r;
             }
             if (c == '(') {
                 expr_pos++;
@@ -119,23 +130,27 @@ namespace Planc {
                 skip_expr_blanks ();
                 if (expr_pos < expr_len && expr_text[expr_pos] == ')')
                     expr_pos++;
+                preproc_depth--;
                 return v;
             }
             if (is_ident_start (c)) {
                 int s = expr_pos;
                 while (expr_pos < expr_len && is_ident_char (expr_text[expr_pos]))
                     expr_pos++;
+                preproc_depth--;
                 return is_defined (expr_text[s:expr_pos]);
             }
             // Numbers and anything else are not conditions.
             expr_pos++;
+            preproc_depth--;
             return false;
         }
 
-        private bool eval_condition (string text) {
+        private bool eval_condition (string text) throws LexError {
             expr_text = text;
             expr_pos = 0;
             expr_len = text.length;
+            preproc_depth = 0;
             return eval_or ();
         }
 
@@ -311,7 +326,7 @@ namespace Planc {
                 }
                 if (has_nl)
                     outb.append_c ('\n');
-                if (!is_directive)
+                if (!is_directive && active)
                     update_lex_state (ls, content_end);
                 line_no++;
             }
