@@ -379,12 +379,11 @@ namespace PJS {
                         }
                     }
                     // Skip nested function body completely
-                    while (cur.kind != TokKind.EOF && cur.kind != TokKind.LBRACE) advance ();
-                    if (cur.kind == TokKind.TEMPLATE_HEAD) {
-                    skip_template_scan ();
-                    continue;
-                }
-                if (cur.kind == TokKind.LBRACE) {
+                    while (cur.kind != TokKind.EOF && cur.kind != TokKind.LBRACE) {
+                        if (cur.kind == TokKind.TEMPLATE_HEAD) { skip_template_scan (); continue; }
+                        advance ();
+                    }
+                    if (cur.kind == TokKind.LBRACE) {
                         int fd = 1;
                         advance ();
                         while (cur.kind != TokKind.EOF && fd > 0) {
@@ -408,6 +407,7 @@ namespace PJS {
                         } else if (cur.kind == TokKind.LBRACKET || cur.kind == TokKind.LBRACE) {
                             int d = 0;
                             while (cur.kind != TokKind.EOF) {
+                                if (cur.kind == TokKind.TEMPLATE_HEAD) { skip_template_scan (); continue; }
                                 if (cur.kind == TokKind.LBRACKET || cur.kind == TokKind.LBRACE) d++;
                                 else if (cur.kind == TokKind.RBRACKET || cur.kind == TokKind.RBRACE) {
                                     d--;
@@ -423,6 +423,7 @@ namespace PJS {
                             int ed = 0;
                             int ep = 0;
                             while (cur.kind != TokKind.EOF) {
+                                if (cur.kind == TokKind.TEMPLATE_HEAD) { skip_template_scan (); continue; }
                                 if (cur.kind == TokKind.LBRACE || cur.kind == TokKind.LBRACKET) ed++;
                                 else if (cur.kind == TokKind.RBRACE || cur.kind == TokKind.RBRACKET) {
                                     if (ed == 0) break;
@@ -462,6 +463,7 @@ namespace PJS {
                             int ed = 0;
                             int ep = 0;
                             while (cur.kind != TokKind.EOF) {
+                                if (cur.kind == TokKind.TEMPLATE_HEAD) { skip_template_scan (); continue; }
                                 if (cur.kind == TokKind.LBRACE || cur.kind == TokKind.LBRACKET) ed++;
                                 else if (cur.kind == TokKind.RBRACE || cur.kind == TokKind.RBRACKET) {
                                     if (ed == 0) break;
