@@ -221,6 +221,18 @@ namespace PJSTest {
             failed++;
         }
 
+        // Test 8: node:util, node:assert, node:querystring, node:url & Bun-style TypeScript stripping (.ts)
+        FileUtils.set_contents ("/tmp/pjs_pm_proj/hello.ts", "interface User { name: string }\nfunction greet(u: User, n: number): string {\n  return u.name + ':' + n;\n}\nconst assert = require('node:assert');\nconst util = require('node:util');\nconst qs = require('node:querystring');\nassert.strictEqual(greet({ name: 'Ada' }, 2), 'Ada:2');\nglobalThis.__ts_ok = util.format('%s-%d', 'ok', 9) + '|' + qs.stringify({ a: '1' }) + '|' + greet({ name: 'Ada' }, 2);");
+        var ts_r = eng.eval_file ("/tmp/pjs_pm_proj/hello.ts");
+        string ts_ok = eng.ctx.global_obj.get_property (eng.ctx.atoms, eng.ctx.atoms.intern ("__ts_ok")).to_js_string ();
+        if (!ts_r.is_exception () && ts_ok == "ok-9|a=1|Ada:2") {
+            print ("PASS [node_ecosystem_and_ts_strip]\n");
+            passed++;
+        } else {
+            print (@"FAIL [node_ecosystem_and_ts_strip]: out='$(ts_ok)'\n");
+            failed++;
+        }
+
         print (@"PJS Node Extension Suite: $(passed) passed, $(failed) failed\n");
         if (failed == 0) {
             print ("ALL NODE TESTS PASSED\n");

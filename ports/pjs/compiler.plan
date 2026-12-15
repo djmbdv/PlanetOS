@@ -10,6 +10,8 @@ namespace PJS {
         public int idx = 0;
         public bool is_arg = false;
         public bool is_const = false;
+        public bool is_dispose = false;
+        public bool is_async_dispose = false;
         public int scope_depth = 0;
 
         public VarSlot (int atom, int idx, bool is_arg, bool is_const, int depth) {
@@ -534,6 +536,25 @@ namespace PJS {
                 parse_function_decl (true);
                 return false;
             }
+            if ((cur.kind == TokKind.IDENT && cur.text == "using" && next_tok.kind == TokKind.IDENT) ||
+                (cur.kind == TokKind.KW_AWAIT && next_tok.kind == TokKind.IDENT && next_tok.text == "using")) {
+                bool is_async_u = (cur.kind == TokKind.KW_AWAIT);
+                if (is_async_u) advance ();
+                advance (); // 'using'
+                if (cur.kind != TokKind.IDENT) { fail ("Expected identifier after using"); return false; }
+                int atom = ctx.atoms.intern (cur.text);
+                advance ();
+                int slot_idx = fc.declare_var (atom, false, true);
+                fc.vars[fc.var_count - 1].is_dispose = true;
+                fc.vars[fc.var_count - 1].is_async_dispose = is_async_u;
+                expect (TokKind.ASSIGN, "Expected '=' in using declaration");
+                parse_assign ();
+                fc.bc.emit_op (OpCode.SET_LOCAL);
+                fc.bc.emit_u16 ((uint16) slot_idx);
+                fc.bc.emit_op (OpCode.POP);
+                consume_semi ();
+                return false;
+            }
             switch (cur.kind) {
                 case TokKind.SEMI:
                     advance ();
@@ -648,6 +669,21 @@ namespace PJS {
                 parse_statement (false);
             }
             expect (TokKind.RBRACE, "Expected '}'");
+            for (int vi = fc.var_count - 1; vi >= 0; vi--) {
+                var vs = fc.vars[vi];
+                if (vs.scope_depth < fc.scope_depth) break;
+                if (vs.is_dispose) {
+                    fc.bc.emit_op (OpCode.GET_GLOBAL);
+                    fc.bc.emit_i32 ((int32) ctx.atoms.intern ("__pjs_dispose"));
+                    fc.bc.emit_op (OpCode.GET_LOCAL);
+                    fc.bc.emit_u16 ((uint16) vs.idx);
+                    fc.bc.emit_op (vs.is_async_dispose ? OpCode.PUSH_TRUE : OpCode.PUSH_FALSE);
+                    fc.bc.emit_op (OpCode.CALL);
+                    fc.bc.emit_u16 ((uint16) 2);
+                    if (vs.is_async_dispose) fc.bc.emit_op (OpCode.YIELD);
+                    fc.bc.emit_op (OpCode.POP);
+                }
+            }
             fc.pop_scope ();
         }
 

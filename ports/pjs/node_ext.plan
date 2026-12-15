@@ -32,6 +32,7 @@ namespace PJS {
             req_fn.is_constructor = false;
             ctx.global_obj.set_own_property (ctx.atoms.intern ("require"), JSValue.from_object (req_fn));
             install_bun (ctx);
+            install_node_ecosystem (ctx);
 
             // Unified ESM module_loader supporting node:* builtins and filesystem paths
             ctx.module_loader = (c, tv, a) => {
@@ -191,6 +192,7 @@ namespace PJS {
             if (FileUtils.test (candidate, FileTest.IS_REGULAR)) return candidate;
             if (FileUtils.test (candidate + ".js", FileTest.IS_REGULAR)) return candidate + ".js";
             if (FileUtils.test (candidate + ".mjs", FileTest.IS_REGULAR)) return candidate + ".mjs";
+            if (FileUtils.test (candidate + ".ts", FileTest.IS_REGULAR)) return candidate + ".ts";
             if (FileUtils.test (candidate + ".json", FileTest.IS_REGULAR)) return candidate + ".json";
             return null;
         }
@@ -319,6 +321,9 @@ namespace PJS {
                 int nl = src.index_of_char ('\n');
                 if (nl >= 0) src = src.substring (nl + 1);
                 else src = "";
+            }
+            if (resolved.has_suffix (".ts") || resolved.has_suffix (".tsx")) {
+                src = strip_ts_types (src);
             }
             var exports_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
             var mod_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
@@ -1310,6 +1315,225 @@ namespace PJS {
             var comp = new Compiler (ctx, bun_js);
             var bc = comp.compile_program ();
             if (bc != null) VM.exec_bytecode (ctx, (!) bc, null, JSValue.from_object (ctx.global_obj), new JSValue[0]);
+        }
+
+        public static string strip_ts_types (string src) {
+            // Lightweight Bun-style TypeScript type-stripper:
+            // removes `import type ...`, `export type ...`, `interface X { ... }`,
+            // `type X = ...;`, `: Type` annotations, and `as Type` assertions.
+            var sb = new StringBuilder ();
+            string[] lines = src.split ("\n");
+            int skip_brace = 0;
+            for (int li = 0; li < lines.length; li++) {
+                string raw = lines[li];
+                string tr = raw.strip ();
+                if (skip_brace > 0) {
+                    for (int k = 0; k < raw.length; k++) {
+                        if (raw[k] == '{') skip_brace++;
+                        else if (raw[k] == '}') skip_brace--;
+                    }
+                    sb.append_c ('\n');
+                    continue;
+                }
+                if (tr.has_prefix ("import type ") || tr.has_prefix ("export type ") || tr.has_prefix ("type ")) {
+                    sb.append_c ('\n');
+                    continue;
+                }
+                if (tr.has_prefix ("interface ") || tr.has_prefix ("export interface ")) {
+                    for (int k = 0; k < raw.length; k++) {
+                        if (raw[k] == '{') skip_brace++;
+                        else if (raw[k] == '}') skip_brace--;
+                    }
+                    sb.append_c ('\n');
+                    continue;
+                }
+                // Strip `: Type` in parameter lists / variable declarations / return types
+                var lsb = new StringBuilder ();
+                bool in_str = false;
+                char qch = '"';
+                for (int i = 0; i < raw.length; i++) {
+                    char c = raw[i];
+                    if (in_str) {
+                        lsb.append_c (c);
+                        if (c == '\\' && i + 1 < raw.length) { lsb.append_c (raw[++i]); }
+                        else if (c == qch) in_str = false;
+                        continue;
+                    }
+                    if (c == '"' || c == '\'' || c == '`') {
+                        in_str = true; qch = c;
+                        lsb.append_c (c);
+                        continue;
+                    }
+                    if (c == ':' && i + 1 < raw.length) {
+                        // Only strip type annotations inside `(...)` or after `let/const/var x: T =` or `): T {`
+                        string cur_s = lsb.str;
+                        bool is_obj_lit = false;
+                        int pdepth = 0;
+                        int bdepth = 0;
+                        bool saw_kw = false;
+                        for (int j = cur_s.length - 1; j >= 0; j--) {
+                            char pc = cur_s[j];
+                            if (pc == ')') pdepth++;
+                            else if (pc == '(') {
+                                if (pdepth == 0) { saw_kw = true; break; }
+                                pdepth--;
+                            } else if (pc == '}') bdepth++;
+                            else if (pc == '{') {
+                                if (bdepth == 0) { is_obj_lit = true; break; }
+                                bdepth--;
+                            }
+                        }
+                        if (!is_obj_lit && (saw_kw || cur_s.contains ("let ") || cur_s.contains ("const ") || cur_s.contains ("var ") || cur_s.strip ().has_suffix (")"))) {
+                            i++;
+                            int td = 0;
+                            while (i < raw.length) {
+                                char tc = raw[i];
+                                if (tc == '<' || tc == '(' || tc == '[') td++;
+                                else if (tc == '>' || tc == ')' || tc == ']') {
+                                    if (td == 0) break;
+                                    td--;
+                                } else if (td == 0 && (tc == '=' || tc == ',' || tc == '{' || tc == ';')) {
+                                    break;
+                                }
+                                i++;
+                            }
+                            i--;
+                            continue;
+                        }
+                    }
+                    lsb.append_c (c);
+                }
+                sb.append (lsb.str);
+                sb.append_c ('\n');
+            }
+            return sb.str;
+        }
+
+        private static void install_node_ecosystem (JSContext ctx) {
+            string eco_js = """
+(function() {
+    const util = {
+        inherits: function(ctor, superCtor) {
+            ctor.super_ = superCtor;
+            ctor.prototype = Object.create(superCtor.prototype, {
+                constructor: { value: ctor, enumerable: false, writable: true, configurable: true }
+            });
+        },
+        promisify: function(fn) {
+            return function() {
+                const args = [];
+                for (let i = 0; i < arguments.length; i++) args.push(arguments[i]);
+                return new Promise(function(resolve, reject) {
+                    args.push(function(err, val) {
+                        if (err) reject(err);
+                        else resolve(val);
+                    });
+                    fn.apply(this, args);
+                });
+            };
+        },
+        inspect: function(v) {
+            if (typeof v === 'string') return "'" + v + "'";
+            try { return JSON.stringify(v); } catch (e) { return String(v); }
+        },
+        format: function(fmt) {
+            let s = String(fmt);
+            let idx = 1;
+            let out = '';
+            for (let i = 0; i < s.length; i++) {
+                if (s[i] === '%' && i + 1 < s.length && idx < arguments.length) {
+                    const n = s[i + 1];
+                    if (n === 's' || n === 'd' || n === 'i' || n === 'f') {
+                        out += String(arguments[idx++]);
+                        i++;
+                        continue;
+                    } else if (n === 'j') {
+                        out += JSON.stringify(arguments[idx++]);
+                        i++;
+                        continue;
+                    }
+                }
+                out += s[i];
+            }
+            while (idx < arguments.length) out += ' ' + String(arguments[idx++]);
+            return out;
+        },
+        types: {
+            isArray: Array.isArray,
+            isDate: function(v) { return v instanceof Date; },
+            isRegExp: function(v) { return v instanceof RegExp; },
+            isUint8Array: function(v) { return v instanceof Uint8Array; }
+        },
+        TextEncoder: globalThis.TextEncoder,
+        TextDecoder: globalThis.TextDecoder
+    };
+
+    function assertFn(val, msg) {
+        if (!val) throw new Error(msg || 'AssertionError: expected truthy');
+    }
+    assertFn.ok = assertFn;
+    assertFn.strictEqual = function(a, b, msg) {
+        if (!Object.is(a, b)) throw new Error(msg || ('AssertionError: ' + a + ' !== ' + b));
+    };
+    assertFn.notStrictEqual = function(a, b, msg) {
+        if (Object.is(a, b)) throw new Error(msg || ('AssertionError: ' + a + ' === ' + b));
+    };
+    assertFn.deepStrictEqual = function(a, b, msg) {
+        if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(msg || 'AssertionError: deepStrictEqual failed');
+    };
+    assertFn.throws = function(fn, msg) {
+        let threw = false;
+        try { fn(); } catch (e) { threw = true; }
+        if (!threw) throw new Error(msg || 'AssertionError: Missing expected exception');
+    };
+    assertFn.fail = function(msg) { throw new Error(msg || 'AssertionError: Failed'); };
+
+    const qs = {
+        escape: encodeURIComponent,
+        unescape: decodeURIComponent,
+        parse: function(str) {
+            const out = {};
+            const sp = new URLSearchParams(String(str));
+            for (const [k, v] of sp) out[k] = v;
+            return out;
+        },
+        stringify: function(obj) {
+            if (!obj || typeof obj !== 'object') return '';
+            const ks = Object.keys(obj);
+            const parts = [];
+            for (let i = 0; i < ks.length; i++) {
+                parts.push(encodeURIComponent(ks[i]) + '=' + encodeURIComponent(String(obj[ks[i]])));
+            }
+            return parts.join('&');
+        }
+    };
+
+    const urlMod = {
+        URL: globalThis.URL,
+        URLSearchParams: globalThis.URLSearchParams,
+        parse: function(u) { return new URL(String(u)); },
+        format: function(u) { return String(u); }
+    };
+
+    const __reg = globalThis.__pjs_register_builtin;
+    if (typeof __reg === 'function') {
+        __reg('util', util);
+        __reg('assert', assertFn);
+        __reg('querystring', qs);
+        __reg('url', urlMod);
+    }
+})();
+""";
+            Builtins.def_fn (ctx, ctx.global_obj, "__pjs_register_builtin", (c, tv, a) => {
+                if (a.length >= 2 && a[0].is_string () && a[1].is_object ()) {
+                    NodeExt.register_builtin (c, a[0].str_val, (!) a[1].obj_val);
+                }
+                return JSValue.undefined ();
+            });
+            var comp = new Compiler (ctx, eco_js);
+            var bc = comp.compile_program ();
+            if (bc != null) VM.exec_bytecode (ctx, (!) bc, null, JSValue.from_object (ctx.global_obj), new JSValue[0]);
+            ctx.global_obj.delete_own_property (ctx.atoms.intern ("__pjs_register_builtin"));
         }
     }
 }

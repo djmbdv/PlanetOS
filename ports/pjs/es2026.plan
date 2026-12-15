@@ -232,6 +232,54 @@ namespace PJS {
             return JSValue.from_string (sb.str);
         }
 
+        // ---- ES2026: Math.f16round & DataView.getFloat16 / setFloat16 ----
+
+        private static JSValue js_math_f16round (JSContext ctx, JSValue this_val, JSValue[] args) {
+            double d = Builtins.arg_at (args, 0).to_number ();
+            return JSValue.from_double (VM.f16_to_f64 (VM.f64_to_f16 (d)));
+        }
+
+        private static uint8[]? dv_bytes_f16 (JSValue this_val, int off, out int abs_off) {
+            abs_off = 0;
+            if (!this_val.is_object ()) return null;
+            var dv = (!) this_val.obj_val;
+            if (dv.ta_buffer == null) return null;
+            var ab = (!) dv.ta_buffer;
+            if (ab.buf_data == null || off < 0 || off + 2 > dv.ta_length) return null;
+            abs_off = dv.ta_offset + off;
+            var b = (!) ab.buf_data;
+            if (abs_off < 0 || abs_off + 2 > b.length) return null;
+            return b;
+        }
+
+        private static JSValue js_dv_get_f16 (JSContext ctx, JSValue this_val, JSValue[] args) {
+            int off = 0;
+            var b = dv_bytes_f16 (this_val, Builtins.arg_at (args, 0).to_int32 (), out off);
+            if (b == null) return ctx.throw_error ("RangeError", "Offset out of bounds");
+            bool le = Builtins.arg_at (args, 1).to_boolean ();
+            var arr = (!) b;
+            uint16 u = le ? ((uint16) arr[off] | ((uint16) arr[off + 1] << 8))
+                          : (((uint16) arr[off] << 8) | (uint16) arr[off + 1]);
+            return JSValue.from_double (VM.f16_to_f64 (u));
+        }
+
+        private static JSValue js_dv_set_f16 (JSContext ctx, JSValue this_val, JSValue[] args) {
+            int off = 0;
+            var b = dv_bytes_f16 (this_val, Builtins.arg_at (args, 0).to_int32 (), out off);
+            if (b == null) return ctx.throw_error ("RangeError", "Offset out of bounds");
+            uint16 u = VM.f64_to_f16 (Builtins.arg_at (args, 1).to_number ());
+            bool le = Builtins.arg_at (args, 2).to_boolean ();
+            var arr = (!) b;
+            if (le) {
+                arr[off] = (uint8) (u & 0xFF);
+                arr[off + 1] = (uint8) ((u >> 8) & 0xFF);
+            } else {
+                arr[off] = (uint8) ((u >> 8) & 0xFF);
+                arr[off + 1] = (uint8) (u & 0xFF);
+            }
+            return JSValue.undefined ();
+        }
+
         // ---- ES2025: RegExp.escape ----
 
         private static JSValue js_regexp_escape (JSContext ctx, JSValue this_val, JSValue[] args) {
@@ -615,6 +663,19 @@ namespace PJS {
             var math_v = ctx.global_obj.get_property (ctx.atoms, ctx.atoms.intern ("Math"));
             if (math_v.is_object ()) {
                 Builtins.def_fn (ctx, (!) math_v.obj_val, "sumPrecise", js_math_sum_precise);
+                Builtins.def_fn (ctx, (!) math_v.obj_val, "f16round", js_math_f16round);
+            }
+            Builtins.def_fn (ctx, ctx.dv_proto, "getFloat16", js_dv_get_f16);
+            Builtins.def_fn (ctx, ctx.dv_proto, "setFloat16", js_dv_set_f16);
+            var sym_v = ctx.global_obj.get_property (ctx.atoms, ctx.atoms.intern ("Symbol"));
+            if (sym_v.is_object ()) {
+                var so = (!) sym_v.obj_val;
+                if (so.get_property (ctx.atoms, ctx.atoms.intern ("dispose")).is_undefined ()) {
+                    so.set_own_property (ctx.atoms.intern ("dispose"), JSValue.from_symbol (ctx.next_sym_id++, "Symbol.dispose"), 0);
+                }
+                if (so.get_property (ctx.atoms, ctx.atoms.intern ("asyncDispose")).is_undefined ()) {
+                    so.set_own_property (ctx.atoms.intern ("asyncDispose"), JSValue.from_symbol (ctx.next_sym_id++, "Symbol.asyncDispose"), 0);
+                }
             }
             Builtins.def_fn (ctx, ctx.set_proto, "union", js_set_union);
             Builtins.def_fn (ctx, ctx.set_proto, "intersection", js_set_intersection);
@@ -674,6 +735,34 @@ namespace PJS {
             },
             toArray: function() {
                 return arr.slice(idx);
+            },
+            forEach: function(fn) {
+                for (let i = idx; i < arr.length; i++) fn(arr[i], i - idx);
+            },
+            some: function(fn) {
+                for (let i = idx; i < arr.length; i++) { if (fn(arr[i], i - idx)) return true; }
+                return false;
+            },
+            every: function(fn) {
+                for (let i = idx; i < arr.length; i++) { if (!fn(arr[i], i - idx)) return false; }
+                return true;
+            },
+            find: function(fn) {
+                for (let i = idx; i < arr.length; i++) { if (fn(arr[i], i - idx)) return arr[i]; }
+                return undefined;
+            },
+            reduce: function(fn, init) {
+                let acc = (arguments.length >= 2) ? init : arr[idx++];
+                for (let i = idx; i < arr.length; i++) acc = fn(acc, arr[i], i - idx);
+                return acc;
+            },
+            flatMap: function(fn) {
+                const out = [];
+                for (let i = idx; i < arr.length; i++) {
+                    const sub = fn(arr[i], i - idx);
+                    for (const x of sub) out.push(x);
+                }
+                return wrapIter(out);
             }
         };
         it[Symbol.iterator] = function() { return it; };
@@ -692,6 +781,35 @@ namespace PJS {
             }
             return wrapIter(arr);
         }
+    };
+    globalThis.__pjs_dispose = function(val, isAsync) {
+        if (val == null) return;
+        if (isAsync && typeof val[Symbol.asyncDispose] === 'function') {
+            return val[Symbol.asyncDispose]();
+        }
+        if (typeof val[Symbol.dispose] === 'function') {
+            return val[Symbol.dispose]();
+        }
+    };
+    globalThis.DisposableStack = function() {
+        const stack = [];
+        let disposed = false;
+        this.use = function(val) {
+            if (val != null && typeof val[Symbol.dispose] === 'function') {
+                stack.push(function() { val[Symbol.dispose](); });
+            }
+            return val;
+        };
+        this.defer = function(fn) { stack.push(fn); };
+        this.dispose = function() {
+            if (disposed) return;
+            disposed = true;
+            while (stack.length > 0) {
+                const fn = stack.pop();
+                fn();
+            }
+        };
+        this[Symbol.dispose] = this.dispose;
     };
 })();
 """;

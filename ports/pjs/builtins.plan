@@ -2305,6 +2305,7 @@ namespace PJS {
             install_typed_array (ctx, "Uint16Array", 4, new JSObject (JSClassId.OBJECT, ta_base_proto));
             install_typed_array (ctx, "Uint32Array", 5, new JSObject (JSClassId.OBJECT, ta_base_proto));
             install_typed_array (ctx, "Float32Array", 6, new JSObject (JSClassId.OBJECT, ta_base_proto));
+            install_typed_array (ctx, "Float16Array", 7, new JSObject (JSClassId.OBJECT, ta_base_proto));
 
             // SharedArrayBuffer & Atomics (ES2017 §24.2, §24.4)
             var sab_proto = new JSObject (JSClassId.OBJECT, ctx.ab_proto);
@@ -3398,7 +3399,7 @@ namespace PJS {
         }
 
         private static void install_typed_array (JSContext ctx, string name, int kind, JSObject proto) {
-            int bpe = (kind == 2) ? 8 : ((kind == 1 || kind == 5 || kind == 6) ? 4 : ((kind == 4) ? 2 : 1));
+            int bpe = (kind == 2) ? 8 : ((kind == 1 || kind == 5 || kind == 6) ? 4 : ((kind == 4 || kind == 7) ? 2 : 1));
             proto.set_own_property (ctx.atoms.intern ("BYTES_PER_ELEMENT"), JSValue.from_int (bpe), 0);
             def_fn (ctx, proto, "subarray", (c, tv, a) => {
                 if (!tv.is_object () || ((!) tv.obj_val).class_id != JSClassId.TYPED_ARRAY) return JSValue.undefined ();

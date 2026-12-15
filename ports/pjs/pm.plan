@@ -687,7 +687,7 @@ namespace PJS {
                     string full = join_path (dir_path, n);
                     if (FileUtils.test (full, FileTest.IS_DIR)) {
                         collect_test_files (full, out_files);
-                    } else if (n.has_suffix (".test.js") || n.has_suffix (".spec.js")) {
+                    } else if (n.has_suffix (".test.js") || n.has_suffix (".spec.js") || n.has_suffix (".test.ts") || n.has_suffix (".spec.ts")) {
                         out_files.add (full);
                     }
                 }
