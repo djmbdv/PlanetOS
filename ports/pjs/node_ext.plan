@@ -31,6 +31,7 @@ namespace PJS {
             var req_fn = JSObject.new_native_func ("require", js_require, ctx.function_proto);
             req_fn.is_constructor = false;
             ctx.global_obj.set_own_property (ctx.atoms.intern ("require"), JSValue.from_object (req_fn));
+            install_bun (ctx);
 
             // Unified ESM module_loader supporting node:* builtins and filesystem paths
             ctx.module_loader = (c, tv, a) => {
@@ -1235,6 +1236,80 @@ namespace PJS {
             });
             register_builtin (ctx, "http", http_obj);
             register_builtin (ctx, "https", http_obj);
+        }
+
+        private static void install_bun (JSContext ctx) {
+            string bun_js = """
+(function() {
+    const fs = require('node:fs');
+    function bunHash(input) {
+        const s = String(input);
+        let h = 2166136261 >>> 0;
+        for (let i = 0; i < s.length; i++) {
+            h = (h ^ s.charCodeAt(i)) >>> 0;
+            h = ((h * 16777619) >>> 0);
+        }
+        return h;
+    }
+    globalThis.Bun = {
+        version: '1.0.0-pjs',
+        env: process.env,
+        argv: process.argv,
+        hash: bunHash,
+        sleep: function(ms) {
+            return new Promise(function(resolve) { setTimeout(resolve, ms | 0); });
+        },
+        file: function(path) {
+            const p = String(path);
+            return {
+                size: function() {
+                    try { return fs.statSync(p).size; } catch (e) { return 0; }
+                },
+                exists: function() {
+                    return Promise.resolve(fs.existsSync(p));
+                },
+                text: function() {
+                    try { return Promise.resolve(fs.readFileSync(p, 'utf8')); }
+                    catch (e) { return Promise.reject(e); }
+                },
+                json: function() {
+                    try { return Promise.resolve(JSON.parse(fs.readFileSync(p, 'utf8'))); }
+                    catch (e) { return Promise.reject(e); }
+                },
+                bytes: function() {
+                    try { return Promise.resolve(new Uint8Array(fs.readFileSync(p))); }
+                    catch (e) { return Promise.reject(e); }
+                }
+            };
+        },
+        write: function(path, data) {
+            try {
+                const p = String(path);
+                if (typeof data === 'string') {
+                    fs.writeFileSync(p, data, 'utf8');
+                    return Promise.resolve(data.length);
+                }
+                const s = (data instanceof Uint8Array) ? Buffer.from(data).toString('utf8') : String(data);
+                fs.writeFileSync(p, s, 'utf8');
+                return Promise.resolve(s.length);
+            } catch (e) {
+                return Promise.reject(e);
+            }
+        },
+        which: function(cmd) {
+            const c = String(cmd);
+            const cands = [c, '/' + c, '/' + c + '.elf', '/bin/' + c, '/bin/' + c + '.elf'];
+            for (let i = 0; i < cands.length; i++) {
+                if (fs.existsSync(cands[i])) return cands[i];
+            }
+            return null;
+        }
+    };
+})();
+""";
+            var comp = new Compiler (ctx, bun_js);
+            var bc = comp.compile_program ();
+            if (bc != null) VM.exec_bytecode (ctx, (!) bc, null, JSValue.from_object (ctx.global_obj), new JSValue[0]);
         }
     }
 }

@@ -230,10 +230,9 @@ namespace PJS {
 
         // ---- HTTP & JSON Helpers ----
 
-        private static uint8[]? http_get_bytes (string url, out int status) {
+        private static uint8[]? http_get_bytes (Soup.Session sess, string url, out int status) {
             status = 0;
             try {
-                var sess = new Soup.Session ();
                 var msg = new Soup.Message ("GET", url);
                 var body = sess.send_and_read (msg);
                 status = (int) msg.status_code;
@@ -295,7 +294,31 @@ namespace PJS {
             return pkg.replace ("/", "__") + "@" + ver + ".tgz";
         }
 
-        private static bool install_one (Engine eng, string pkg, string range, string nm_dir,
+        private static void link_pkg_bins (Engine eng, string pkg, string pkg_dir, string nm_dir) {
+            string pj = join_path (pkg_dir, "package.json");
+            if (!FileUtils.test (pj, FileTest.IS_REGULAR)) return;
+            var po = read_or_create_json (eng, pj);
+            var bin_v = po.get_property (eng.ctx.atoms, eng.ctx.atoms.intern ("bin"));
+            if (bin_v.is_undefined () || bin_v.is_null ()) return;
+            string bin_dir = join_path (nm_dir, ".bin");
+            DirUtils.create_with_parents (bin_dir, 493);
+            if (bin_v.is_string ()) {
+                string bname = base_name (pkg);
+                FileUtils.set_contents (join_path (bin_dir, bname + ".pjsbin"), join_path (pkg_dir, bin_v.str_val));
+            } else if (bin_v.is_object ()) {
+                var bo = (!) bin_v.obj_val;
+                var batoms = bo.own_enumerable_atoms ();
+                for (int i = 0; i < batoms.length; i++) {
+                    string bname = eng.ctx.atoms.get_name (batoms[i]);
+                    var bv = bo.get_property (eng.ctx.atoms, batoms[i]);
+                    if (bv.is_string ()) {
+                        FileUtils.set_contents (join_path (bin_dir, bname + ".pjsbin"), join_path (pkg_dir, bv.str_val));
+                    }
+                }
+            }
+        }
+
+        private static bool install_one (Engine eng, Soup.Session sess, string pkg, string range, string nm_dir,
                                         JSObject lock_pkgs, HashTable<string, bool> visited) {
             if (visited.contains (pkg)) return true;
             visited.insert (pkg, true);
@@ -321,7 +344,7 @@ namespace PJS {
             if (chosen_ver == null || tarball_url == null) {
                 string reg_url = @"https://registry.npmjs.org/$(pkg)";
                 int status = 0;
-                var meta_bytes = http_get_bytes (reg_url, out status);
+                var meta_bytes = http_get_bytes (sess, reg_url, out status);
                 if (meta_bytes == null) {
                     print (@"pjs: failed to fetch metadata for $(pkg) (HTTP $(status))\n");
                     return false;
@@ -370,28 +393,42 @@ namespace PJS {
                 return false;
             }
 
-            string cdir = cache_dir ();
-            DirUtils.create_with_parents (cdir, 493);
-            string cpath = join_path (cdir, safe_cache_name (pkg, (!) chosen_ver));
-            uint8[]? tgz = null;
-            if (FileUtils.test (cpath, FileTest.IS_REGULAR)) {
-                tgz = read_bytes_file (cpath);
-            }
-            if (tgz == null) {
-                int tstatus = 0;
-                tgz = http_get_bytes ((!) tarball_url, out tstatus);
-                if (tgz == null) {
-                    print (@"pjs: failed to download $(tarball_url) (HTTP $(tstatus))\n");
-                    return false;
+            string pkg_dir = join_path (nm_dir, pkg);
+            string installed_pj = join_path (pkg_dir, "package.json");
+            bool already_installed = false;
+            if (FileUtils.test (installed_pj, FileTest.IS_REGULAR)) {
+                var ipo = read_or_create_json (eng, installed_pj);
+                var iv = ipo.get_property (eng.ctx.atoms, eng.ctx.atoms.intern ("version"));
+                if (iv.is_string () && iv.str_val == (!) chosen_ver) {
+                    already_installed = true;
                 }
-                var tb = (!) tgz;
-                write_bytes_file (cpath, tb, 0, tb.length);
             }
 
-            string pkg_dir = join_path (nm_dir, pkg);
-            if (!extract_tgz ((!) tgz, pkg_dir)) {
-                print (@"pjs: failed to extract $(pkg)@$(chosen_ver)\n");
-                return false;
+            if (!already_installed) {
+                string cdir = cache_dir ();
+                DirUtils.create_with_parents (cdir, 493);
+                string cpath = join_path (cdir, safe_cache_name (pkg, (!) chosen_ver));
+                uint8[]? tgz = null;
+                if (FileUtils.test (cpath, FileTest.IS_REGULAR)) {
+                    tgz = read_bytes_file (cpath);
+                }
+                if (tgz == null) {
+                    int tstatus = 0;
+                    tgz = http_get_bytes (sess, (!) tarball_url, out tstatus);
+                    if (tgz == null) {
+                        print (@"pjs: failed to download $(tarball_url) (HTTP $(tstatus))\n");
+                        return false;
+                    }
+                    var tb = (!) tgz;
+                    write_bytes_file (cpath, tb, 0, tb.length);
+                }
+
+                if (!extract_tgz ((!) tgz, pkg_dir)) {
+                    print (@"pjs: failed to extract $(pkg)@$(chosen_ver)\n");
+                    return false;
+                }
+                link_pkg_bins (eng, pkg, pkg_dir, nm_dir);
+                print (@" + $(pkg)@$(chosen_ver)\n");
             }
 
             // Record in pjs.lock
@@ -402,7 +439,6 @@ namespace PJS {
                 lock_entry.set_own_property (eng.ctx.atoms.intern ("dependencies"), JSValue.from_object ((!) dep_map));
             }
             lock_pkgs.set_own_property (eng.ctx.atoms.intern (pkg), JSValue.from_object (lock_entry));
-            print (@" + $(pkg)@$(chosen_ver)\n");
 
             if (dep_map != null) {
                 var dm = (!) dep_map;
@@ -411,7 +447,7 @@ namespace PJS {
                     string dname = eng.ctx.atoms.get_name (datoms[i]);
                     var dr = dm.get_property (eng.ctx.atoms, datoms[i]);
                     string drange = dr.is_string () ? dr.str_val : "*";
-                    if (!install_one (eng, dname, drange, nm_dir, lock_pkgs, visited)) return false;
+                    if (!install_one (eng, sess, dname, drange, nm_dir, lock_pkgs, visited)) return false;
                 }
             }
             return true;
@@ -441,11 +477,12 @@ namespace PJS {
             return 0;
         }
 
-        public static int cmd_install (Engine eng, string cwd, string[] add_specs) {
+        public static int cmd_install (Engine eng, string cwd, string[] add_specs, bool is_dev = false, bool prod_only = false) {
             string pkg_path = join_path (cwd, "package.json");
             string lock_path = join_path (cwd, "pjs.lock");
             var pkg_obj = read_or_create_json (eng, pkg_path);
             var deps_obj = ensure_sub_obj (eng.ctx, pkg_obj, "dependencies");
+            var dev_deps_obj = ensure_sub_obj (eng.ctx, pkg_obj, "devDependencies");
             var lock_obj = read_or_create_json (eng, lock_path);
             lock_obj.set_own_property (eng.ctx.atoms.intern ("lockfileVersion"), JSValue.from_int (1));
             var lock_pkgs = ensure_sub_obj (eng.ctx, lock_obj, "packages");
@@ -453,23 +490,33 @@ namespace PJS {
             for (int i = 0; i < add_specs.length; i++) {
                 string name; string range;
                 split_pkg_spec (add_specs[i], out name, out range);
-                deps_obj.set_own_property (eng.ctx.atoms.intern (name), JSValue.from_string (range));
+                if (is_dev) dev_deps_obj.set_own_property (eng.ctx.atoms.intern (name), JSValue.from_string (range));
+                else deps_obj.set_own_property (eng.ctx.atoms.intern (name), JSValue.from_string (range));
             }
 
             string nm_dir = join_path (cwd, "node_modules");
             DirUtils.create_with_parents (nm_dir, 493);
             var visited = new HashTable<string, bool> (str_hash, str_equal);
+            var sess = new Soup.Session ();
 
             var atoms = deps_obj.own_enumerable_atoms ();
-            if (atoms.length == 0) {
-                print ("pjs: no dependencies to install\n");
-            } else {
-                for (int i = 0; i < atoms.length; i++) {
-                    string pname = eng.ctx.atoms.get_name (atoms[i]);
-                    var pr = deps_obj.get_property (eng.ctx.atoms, atoms[i]);
+            for (int i = 0; i < atoms.length; i++) {
+                string pname = eng.ctx.atoms.get_name (atoms[i]);
+                var pr = deps_obj.get_property (eng.ctx.atoms, atoms[i]);
+                string prange = pr.is_string () ? pr.str_val : "*";
+                if (!install_one (eng, sess, pname, prange, nm_dir, lock_pkgs, visited)) return 1;
+            }
+            if (!prod_only) {
+                var datoms = dev_deps_obj.own_enumerable_atoms ();
+                for (int i = 0; i < datoms.length; i++) {
+                    string pname = eng.ctx.atoms.get_name (datoms[i]);
+                    var pr = dev_deps_obj.get_property (eng.ctx.atoms, datoms[i]);
                     string prange = pr.is_string () ? pr.str_val : "*";
-                    if (!install_one (eng, pname, prange, nm_dir, lock_pkgs, visited)) return 1;
+                    if (!install_one (eng, sess, pname, prange, nm_dir, lock_pkgs, visited)) return 1;
                 }
+            }
+            if (visited.size () == 0) {
+                print ("pjs: no dependencies to install\n");
             }
 
             if (add_specs.length > 0 || FileUtils.test (pkg_path, FileTest.EXISTS)) {
@@ -480,11 +527,69 @@ namespace PJS {
             return 0;
         }
 
+        public static void load_dotenv (string cwd) {
+            string env_path = join_path (cwd, ".env");
+            if (!FileUtils.test (env_path, FileTest.IS_REGULAR)) return;
+            string raw;
+            if (!FileUtils.get_contents (env_path, out raw)) return;
+            string[] lines = raw.split ("\n");
+            for (int i = 0; i < lines.length; i++) {
+                string line = lines[i].strip ();
+                if (line.length == 0 || line.has_prefix ("#")) continue;
+                if (line.has_prefix ("export ")) line = line.substring (7).strip ();
+                int eq = line.index_of_char ('=');
+                if (eq <= 0) continue;
+                string key = line.substring (0, eq).strip ();
+                string val = line.substring (eq + 1).strip ();
+                if (val.length >= 2) {
+                    if ((val[0] == '"' && val[val.length - 1] == '"') ||
+                        (val[0] == '\'' && val[val.length - 1] == '\'')) {
+                        val = val.substring (1, val.length - 2);
+                    }
+                }
+                Environment.set_variable (key, val, false);
+            }
+        }
+
+        public static int cmd_exec_bin (Engine eng, string cwd, string bin_name, string[] extra_args) {
+            string bin_file = join_path (cwd, "node_modules/.bin/" + bin_name + ".pjsbin");
+            string? target = null;
+            if (FileUtils.test (bin_file, FileTest.IS_REGULAR)) {
+                string p;
+                if (FileUtils.get_contents (bin_file, out p)) target = p.strip ();
+            } else {
+                string pkg_dir = join_path (cwd, "node_modules/" + bin_name);
+                string pj = join_path (pkg_dir, "package.json");
+                if (FileUtils.test (pj, FileTest.IS_REGULAR)) {
+                    var po = read_or_create_json (eng, pj);
+                    var bv = po.get_property (eng.ctx.atoms, eng.ctx.atoms.intern ("bin"));
+                    if (bv.is_string ()) target = join_path (pkg_dir, bv.str_val);
+                    else {
+                        var mv = po.get_property (eng.ctx.atoms, eng.ctx.atoms.intern ("main"));
+                        if (mv.is_string ()) target = join_path (pkg_dir, mv.str_val);
+                    }
+                }
+            }
+            if (target == null || !FileUtils.test ((!) target, FileTest.IS_REGULAR)) {
+                print (@"pjs: executable '$(bin_name)' not found in node_modules/.bin\n");
+                return 1;
+            }
+            var argv = new string[extra_args.length + 2];
+            argv[0] = "pjs-run";
+            argv[1] = (!) target;
+            for (int i = 0; i < extra_args.length; i++) argv[i + 2] = extra_args[i];
+            eng.set_argv (argv);
+            var r = eng.eval_file ((!) target);
+            if (r.is_exception ()) return 1;
+            return 0;
+        }
+
         public static int cmd_remove (Engine eng, string cwd, string[] pkgs) {
             string pkg_path = join_path (cwd, "package.json");
             string lock_path = join_path (cwd, "pjs.lock");
             var pkg_obj = read_or_create_json (eng, pkg_path);
             var deps_obj = ensure_sub_obj (eng.ctx, pkg_obj, "dependencies");
+            var dev_deps_obj = ensure_sub_obj (eng.ctx, pkg_obj, "devDependencies");
             var lock_obj = read_or_create_json (eng, lock_path);
             var lock_pkgs = ensure_sub_obj (eng.ctx, lock_obj, "packages");
             string nm_dir = join_path (cwd, "node_modules");
@@ -492,6 +597,7 @@ namespace PJS {
             for (int i = 0; i < pkgs.length; i++) {
                 string p = pkgs[i];
                 deps_obj.delete_own_property (eng.ctx.atoms.intern (p));
+                dev_deps_obj.delete_own_property (eng.ctx.atoms.intern (p));
                 lock_pkgs.delete_own_property (eng.ctx.atoms.intern (p));
                 remove_tree (join_path (nm_dir, p));
                 print (@" - $(p)\n");
@@ -564,6 +670,102 @@ namespace PJS {
             }
             print (@"$(cdir)\n");
             return 0;
+        }
+
+        private static void collect_test_files (string dir_path, GenericArray<string> out_files) {
+            try {
+                var dir = Dir.open (dir_path);
+                loop {
+                    string? name = dir.read_name ();
+                    if (name == null) break;
+                    string n = (!) name;
+                    if (n == "." || n == ".." || n == "node_modules" || n == ".git") continue;
+                    string full = join_path (dir_path, n);
+                    if (FileUtils.test (full, FileTest.IS_DIR)) {
+                        collect_test_files (full, out_files);
+                    } else if (n.has_suffix (".test.js") || n.has_suffix (".spec.js")) {
+                        out_files.add (full);
+                    }
+                }
+            } catch {}
+        }
+
+        public static int cmd_test (Engine eng, string cwd, string[] files) {
+            string harness = """
+(function() {
+    let suiteStack = [];
+    const results = { passed: 0, failed: 0 };
+    globalThis.__pjs_test_results = results;
+    globalThis.describe = function(name, fn) {
+        suiteStack.push(String(name));
+        try { fn(); } finally { suiteStack.pop(); }
+    };
+    function runTest(name, fn) {
+        const label = suiteStack.length ? (suiteStack.join(' > ') + ' > ' + name) : String(name);
+        try {
+            fn();
+            results.passed++;
+            print('PASS [' + label + ']\n');
+        } catch (e) {
+            results.failed++;
+            print('FAIL [' + label + ']: ' + (e && e.message ? e.message : e) + '\n');
+        }
+    }
+    globalThis.test = runTest;
+    globalThis.it = runTest;
+    function makeMatchers(actual, negated) {
+        function chk(ok, msg) {
+            if (negated ? ok : !ok) throw new Error(msg);
+        }
+        return {
+            toBe(exp) { chk(Object.is(actual, exp), 'Expected ' + actual + (negated ? ' not ' : ' ') + 'toBe ' + exp); },
+            toEqual(exp) { chk(JSON.stringify(actual) === JSON.stringify(exp), 'Expected ' + JSON.stringify(actual) + (negated ? ' not ' : ' ') + 'toEqual ' + JSON.stringify(exp)); },
+            toBeTruthy() { chk(!!actual, 'Expected truthy, got ' + actual); },
+            toBeFalsy() { chk(!actual, 'Expected falsy, got ' + actual); },
+            toContain(item) { chk(actual && typeof actual.includes === 'function' && actual.includes(item), 'Expected ' + actual + ' to contain ' + item); },
+            toBeGreaterThan(n) { chk(actual > n, 'Expected ' + actual + ' > ' + n); },
+            toBeLessThan(n) { chk(actual < n, 'Expected ' + actual + ' < ' + n); },
+            toThrow() {
+                let threw = false;
+                try { actual(); } catch { threw = true; }
+                chk(threw, negated ? 'Expected function not to throw' : 'Expected function to throw');
+            }
+        };
+    }
+    globalThis.expect = function(actual) {
+        const m = makeMatchers(actual, false);
+        m.not = makeMatchers(actual, true);
+        return m;
+    };
+})();
+""";
+            eng.eval (harness, "<test-harness>");
+            var list = new GenericArray<string> ();
+            if (files.length > 0) {
+                for (int i = 0; i < files.length; i++) list.add (join_path (cwd, files[i]));
+            } else {
+                collect_test_files (cwd, list);
+            }
+            if (list.length == 0) {
+                print ("pjs test: no *.test.js or *.spec.js files found\n");
+                return 0;
+            }
+            for (int i = 0; i < list.length; i++) {
+                var r = eng.eval_file (list[i]);
+                if (r.is_exception ()) {
+                    print (@"pjs test: error in $(list[i])\n");
+                    return 1;
+                }
+            }
+            var res_v = eng.ctx.global_obj.get_property (eng.ctx.atoms, eng.ctx.atoms.intern ("__pjs_test_results"));
+            int p = 0; int f = 0;
+            if (res_v.is_object ()) {
+                var ro = (!) res_v.obj_val;
+                p = ro.get_property (eng.ctx.atoms, eng.ctx.atoms.intern ("passed")).to_int32 ();
+                f = ro.get_property (eng.ctx.atoms, eng.ctx.atoms.intern ("failed")).to_int32 ();
+            }
+            print (@"PJS Test Runner: $(p) passed, $(f) failed\n");
+            return (f == 0) ? 0 : 1;
         }
     }
 }

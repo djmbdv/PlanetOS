@@ -197,6 +197,30 @@ namespace PJSTest {
             failed++;
         }
 
+        // Test 7: Bun global API, .env loader, cmd_exec_bin (x), and cmd_test
+        FileUtils.set_contents ("/tmp/pjs_pm_proj/.env", "# comment\nPJS_ENV_TEST='hello_bun'\n");
+        PackageManager.load_dotenv ("/tmp/pjs_pm_proj");
+        FileUtils.set_contents ("/tmp/pjs_pm_proj/node_modules/mini-pkg/package.json", "{\"name\":\"mini-pkg\",\"main\":\"lib/entry.js\",\"bin\":\"lib/cli.js\"}");
+        FileUtils.set_contents ("/tmp/pjs_pm_proj/node_modules/mini-pkg/lib/cli.js", "globalThis.__cli_ran = process.argv[2] || 'ok';");
+        int x_rc = PackageManager.cmd_exec_bin (eng, "/tmp/pjs_pm_proj", "mini-pkg", { "arg1" });
+        FileUtils.set_contents ("/tmp/pjs_pm_proj/sample.test.js", "describe('math', () => { test('adds', () => { expect(1 + 2).toBe(3); expect({a:1}).toEqual({a:1}); expect(() => {}).not.toThrow(); }); });");
+        int trc = PackageManager.cmd_test (eng, "/tmp/pjs_pm_proj", { "sample.test.js" });
+        var bun_r = eng.eval ("globalThis.__bun_out = ''; Promise.all([Bun.write('/tmp/pjs_pm_proj/bun_f.json', '{\"n\":7}').then(() => Bun.file('/tmp/pjs_pm_proj/bun_f.json').json()), Bun.sleep(1)]).then(a => { globalThis.__bun_out = Bun.version + '|' + (Bun.hash('abc') > 0) + '|' + a[0].n + '|' + process.env.PJS_ENV_TEST + '|' + globalThis.__cli_ran; }).catch(e => { globalThis.__bun_out = 'ERR:' + (e && e.message ? e.message : e); });", "bun_t.js");
+        string bun_out = eng.ctx.global_obj.get_property (eng.ctx.atoms, eng.ctx.atoms.intern ("__bun_out")).to_js_string ();
+        if (x_rc == 0 && trc == 0 && !bun_r.is_exception () && bun_out == "1.0.0-pjs|true|7|hello_bun|arg1") {
+            print ("PASS [bun_api_dotenv_x_test]\n");
+            passed++;
+        } else {
+            string exc_s = "none";
+            if (bun_r.is_exception ()) {
+                exc_s = eng.ctx.current_exception.is_object ()
+                    ? ((!) eng.ctx.current_exception.obj_val).get_property (eng.ctx.atoms, eng.ctx.atoms.atom_message).to_js_string ()
+                    : eng.ctx.current_exception.to_js_string ();
+            }
+            print (@"FAIL [bun_api_dotenv_x_test]: rc=$(x_rc)/$(trc) exc='$(exc_s)' out='$(bun_out)'\n");
+            failed++;
+        }
+
         print (@"PJS Node Extension Suite: $(passed) passed, $(failed) failed\n");
         if (failed == 0) {
             print ("ALL NODE TESTS PASSED\n");
