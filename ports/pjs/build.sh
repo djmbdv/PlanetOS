@@ -24,6 +24,7 @@ eval "$(python3 "$ROOT/tools/dlib_layout.py" plan "$LIBDIR" --shell)"
     "$PORT/compiler.plan" \
     "$PORT/builtins.plan" \
     "$PORT/intl.plan" \
+    "$PORT/es2026.plan" \
     "$PORT/web_api.plan" \
     "$PORT/node_ext.plan" \
     "$PORT/engine.plan" \

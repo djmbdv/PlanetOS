@@ -1539,6 +1539,14 @@ namespace PJS {
                     return false;
                 }
                 var obj = (!) v.obj_val;
+                var raw_flag = obj.get_property (ctx.atoms, ctx.atoms.intern ("__pjs_raw_json"));
+                if (raw_flag.is_bool () && raw_flag.bool_val) {
+                    var rj = obj.get_property (ctx.atoms, ctx.atoms.intern ("rawJSON"));
+                    if (rj.is_string ()) {
+                        sb.append (rj.str_val);
+                        return true;
+                    }
+                }
                 if (obj.class_id == JSClassId.ARRAY) {
                     if (obj.elem_count == 0) {
                         sb.append ("[]");
@@ -2370,8 +2378,9 @@ namespace PJS {
             dv_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (ctx.dv_proto), 0);
             ctx.global_obj.set_own_property (ctx.atoms.intern ("DataView"), JSValue.from_object (dv_ctor));
 
-            // Intl (ECMA-402)
+            // Intl (ECMA-402) & ES2024-ES2026 (ECMA-262 17.0)
             IntlExt.install (ctx);
+            Es2026Ext.install (ctx);
 
             // Symbol (§19.4)
             var sym_ctor = JSObject.new_native_func ("Symbol", (c, tv, a) => {
@@ -2422,7 +2431,7 @@ namespace PJS {
             return "#x";
         }
 
-        private static void map_init_storage (JSObject obj) {
+        public static void map_init_storage (JSObject obj) {
             obj.map_table = new HashTable<string, JSBox?> (str_hash, str_equal);
             obj.map_keys = new string[8];
             obj.map_raw_keys = new JSValue[8];

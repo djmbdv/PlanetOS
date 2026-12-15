@@ -1,0 +1,703 @@
+// ES2024, ES2025, and ES2026 (ECMA-262 17th Edition) Built-ins for PJS.
+// Native Plan implementations for all critical math, string, array, Map, Set,
+// Promise, Error, Uint8Array, and JSON paths.
+
+using GLib;
+
+namespace PJS {
+
+    public class Es2026Ext : Object {
+
+        // ---- ES2026: Error.isError ----
+
+        private static JSValue js_error_is_error (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var v = Builtins.arg_at (args, 0);
+            if (!v.is_object ()) return JSValue.from_bool (false);
+            var o = (!) v.obj_val;
+            if (o.class_id == JSClassId.ERROR) return JSValue.from_bool (true);
+            var p = o.proto;
+            while (p != null) {
+                if ((!) p == ctx.error_proto) return JSValue.from_bool (true);
+                p = ((!) p).proto;
+            }
+            return JSValue.from_bool (false);
+        }
+
+        // ---- ES2026: Uint8Array Hex / Base64 ----
+
+        private static JSValue js_u8_to_hex (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.TYPED_ARRAY) {
+                return ctx.throw_error ("TypeError", "Uint8Array.prototype.toHex requires a Uint8Array");
+            }
+            var ta = (!) this_val.obj_val;
+            if (ta.ta_kind != 0 || ta.ta_buffer == null) {
+                return ctx.throw_error ("TypeError", "Uint8Array.prototype.toHex requires a Uint8Array");
+            }
+            var buf = (!) ((!) ta.ta_buffer).buf_data;
+            string hex = "0123456789abcdef";
+            var sb = new StringBuilder ();
+            for (int i = 0; i < ta.ta_length; i++) {
+                uint8 b = buf[ta.ta_offset + i];
+                sb.append_c (hex[(b >> 4) & 0xF]);
+                sb.append_c (hex[b & 0xF]);
+            }
+            return JSValue.from_string (sb.str);
+        }
+
+        private static int hex_nibble (char c) {
+            if (c >= '0' && c <= '9') return (int) (c - '0');
+            if (c >= 'a' && c <= 'f') return (int) (c - 'a' + 10);
+            if (c >= 'A' && c <= 'F') return (int) (c - 'A' + 10);
+            return -1;
+        }
+
+        private static JSValue js_u8_from_hex (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var v = Builtins.arg_at (args, 0);
+            if (!v.is_string ()) return ctx.throw_error ("TypeError", "Uint8Array.fromHex requires a string");
+            string s = v.str_val;
+            if ((s.length & 1) != 0) return ctx.throw_error ("SyntaxError", "Invalid hex string length");
+            int len = s.length / 2;
+            var ab = new JSObject (JSClassId.ARRAY_BUFFER, ctx.ab_proto);
+            ab.buf_data = new uint8[len];
+            var dst = (!) ab.buf_data;
+            for (int i = 0; i < len; i++) {
+                int hi = hex_nibble (s[i * 2]);
+                int lo = hex_nibble (s[i * 2 + 1]);
+                if (hi < 0 || lo < 0) return ctx.throw_error ("SyntaxError", "Invalid hex character");
+                dst[i] = (uint8) ((hi << 4) | lo);
+            }
+            var ta = new JSObject (JSClassId.TYPED_ARRAY, ctx.u8_proto);
+            ta.ta_kind = 0;
+            ta.ta_buffer = ab;
+            ta.ta_offset = 0;
+            ta.ta_length = len;
+            return JSValue.from_object (ta);
+        }
+
+        private static JSValue js_u8_to_base64 (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.TYPED_ARRAY) {
+                return ctx.throw_error ("TypeError", "Uint8Array.prototype.toBase64 requires a Uint8Array");
+            }
+            var ta = (!) this_val.obj_val;
+            if (ta.ta_kind != 0 || ta.ta_buffer == null) {
+                return ctx.throw_error ("TypeError", "Uint8Array.prototype.toBase64 requires a Uint8Array");
+            }
+            var buf = (!) ((!) ta.ta_buffer).buf_data;
+            var slice = new uint8[ta.ta_length];
+            for (int i = 0; i < ta.ta_length; i++) slice[i] = buf[ta.ta_offset + i];
+            return JSValue.from_string (Base64.encode (slice));
+        }
+
+        private static JSValue js_u8_from_base64 (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var v = Builtins.arg_at (args, 0);
+            if (!v.is_string ()) return ctx.throw_error ("TypeError", "Uint8Array.fromBase64 requires a string");
+            uint8[] dec = Base64.decode (v.str_val);
+            var ab = new JSObject (JSClassId.ARRAY_BUFFER, ctx.ab_proto);
+            ab.buf_data = dec;
+            var ta = new JSObject (JSClassId.TYPED_ARRAY, ctx.u8_proto);
+            ta.ta_kind = 0;
+            ta.ta_buffer = ab;
+            ta.ta_offset = 0;
+            ta.ta_length = dec.length;
+            return JSValue.from_object (ta);
+        }
+
+        // ---- ES2026: JSON.rawJSON / isRawJSON ----
+
+        private static JSValue js_json_raw_json (JSContext ctx, JSValue this_val, JSValue[] args) {
+            string s = Builtins.arg_at (args, 0).to_js_string ();
+            if (s.length == 0) return ctx.throw_error ("SyntaxError", "JSON.rawJSON requires non-empty JSON text");
+            var obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            obj.set_own_property (ctx.atoms.intern ("rawJSON"), JSValue.from_string (s));
+            obj.set_own_property (ctx.atoms.intern ("__pjs_raw_json"), JSValue.from_bool (true));
+            return JSValue.from_object (obj);
+        }
+
+        private static JSValue js_json_is_raw_json (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var v = Builtins.arg_at (args, 0);
+            if (!v.is_object ()) return JSValue.from_bool (false);
+            var flag = ((!) v.obj_val).get_property (ctx.atoms, ctx.atoms.intern ("__pjs_raw_json"));
+            return JSValue.from_bool (flag.is_bool () && flag.bool_val);
+        }
+
+        // ---- ES2024: Promise.withResolvers & ES2025: Promise.try ----
+
+        private static JSValue js_promise_with_resolvers (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var p = Builtins.new_promise (ctx);
+            var res_fn = JSObject.new_native_func ("resolve", (c, tv, a) => {
+                Builtins.promise_resolve (c, p, Builtins.arg_at (a, 0));
+                return JSValue.undefined ();
+            }, ctx.function_proto);
+            var rej_fn = JSObject.new_native_func ("reject", (c, tv, a) => {
+                Builtins.promise_reject (c, p, Builtins.arg_at (a, 0));
+                return JSValue.undefined ();
+            }, ctx.function_proto);
+            var out_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            out_obj.set_own_property (ctx.atoms.intern ("promise"), JSValue.from_object (p));
+            out_obj.set_own_property (ctx.atoms.intern ("resolve"), JSValue.from_object (res_fn));
+            out_obj.set_own_property (ctx.atoms.intern ("reject"), JSValue.from_object (rej_fn));
+            return JSValue.from_object (out_obj);
+        }
+
+        private static JSValue js_promise_try (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var fn = Builtins.arg_at (args, 0);
+            var p = Builtins.new_promise (ctx);
+            if (!fn.is_object () || ((!) fn.obj_val).class_id != JSClassId.FUNCTION) {
+                var te = new JSObject (JSClassId.ERROR, ctx.error_proto);
+                te.set_own_property (ctx.atoms.atom_name, JSValue.from_string ("TypeError"));
+                te.set_own_property (ctx.atoms.atom_message, JSValue.from_string ("Promise.try requires a function"));
+                Builtins.promise_reject (ctx, p, JSValue.from_object (te));
+                return JSValue.from_object (p);
+            }
+            var call_args = new JSValue[(args.length > 1) ? (args.length - 1) : 0];
+            for (int i = 1; i < args.length; i++) call_args[i - 1] = args[i];
+            var res = VM.call_value (ctx, fn, JSValue.undefined (), call_args);
+            if (res.is_exception ()) {
+                var exc = ctx.current_exception;
+                ctx.has_exception = false;
+                Builtins.promise_reject (ctx, p, exc);
+            } else {
+                Builtins.promise_resolve (ctx, p, res);
+            }
+            return JSValue.from_object (p);
+        }
+
+        // ---- ES2024: Array.prototype.toSpliced / with ----
+
+        private static JSValue js_arr_to_spliced (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.ARRAY) {
+                return ctx.throw_error ("TypeError", "Array.prototype.toSpliced called on non-Array");
+            }
+            var src = (!) this_val.obj_val;
+            int len = src.elem_count;
+            int start = (args.length > 0) ? args[0].to_int32 () : 0;
+            if (start < 0) start = (len + start < 0) ? 0 : (len + start);
+            if (start > len) start = len;
+            int del_cnt = (args.length > 1) ? args[1].to_int32 () : (len - start);
+            if (del_cnt < 0) del_cnt = 0;
+            if (del_cnt > len - start) del_cnt = len - start;
+
+            var out_arr = JSObject.new_array (ctx.array_proto);
+            for (int i = 0; i < start; i++) {
+                out_arr.set_element (out_arr.elem_count, src.get_element (i));
+            }
+            for (int i = 2; i < args.length; i++) {
+                out_arr.set_element (out_arr.elem_count, args[i]);
+            }
+            for (int i = start + del_cnt; i < len; i++) {
+                out_arr.set_element (out_arr.elem_count, src.get_element (i));
+            }
+            return JSValue.from_object (out_arr);
+        }
+
+        private static JSValue js_arr_with (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.ARRAY) {
+                return ctx.throw_error ("TypeError", "Array.prototype.with called on non-Array");
+            }
+            var src = (!) this_val.obj_val;
+            int len = src.elem_count;
+            int idx = (args.length > 0) ? args[0].to_int32 () : 0;
+            if (idx < 0) idx = len + idx;
+            if (idx < 0 || idx >= len) return ctx.throw_error ("RangeError", "Invalid index");
+            var val = Builtins.arg_at (args, 1);
+            var out_arr = JSObject.new_array (ctx.array_proto);
+            for (int i = 0; i < len; i++) {
+                out_arr.set_element (i, (i == idx) ? val : src.get_element (i));
+            }
+            return JSValue.from_object (out_arr);
+        }
+
+        // ---- ES2024: String.prototype.isWellFormed / toWellFormed ----
+
+        private static JSValue js_str_is_well_formed (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (this_val.is_null () || this_val.is_undefined ()) {
+                return ctx.throw_error ("TypeError", "String.prototype.isWellFormed called on null or undefined");
+            }
+            string s = this_val.to_js_string ();
+            return JSValue.from_bool (s.validate ());
+        }
+
+        private static JSValue js_str_to_well_formed (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (this_val.is_null () || this_val.is_undefined ()) {
+                return ctx.throw_error ("TypeError", "String.prototype.toWellFormed called on null or undefined");
+            }
+            string s = this_val.to_js_string ();
+            if (s.validate ()) return JSValue.from_string (s);
+            var sb = new StringBuilder ();
+            for (int i = 0; i < s.length; i++) {
+                uint8 b = (uint8) s[i];
+                if (b < 0x80) sb.append_c ((char) b);
+                else sb.append ("\uFFFD");
+            }
+            return JSValue.from_string (sb.str);
+        }
+
+        // ---- ES2025: RegExp.escape ----
+
+        private static JSValue js_regexp_escape (JSContext ctx, JSValue this_val, JSValue[] args) {
+            var v = Builtins.arg_at (args, 0);
+            if (!v.is_string ()) return ctx.throw_error ("TypeError", "RegExp.escape requires a string");
+            string s = v.str_val;
+            var sb = new StringBuilder ();
+            for (int i = 0; i < s.length; i++) {
+                char c = s[i];
+                if (c == '^' || c == '$' || c == '\\' || c == '.' || c == '*' ||
+                    c == '+' || c == '?' || c == '(' || c == ')' || c == '[' ||
+                    c == ']' || c == '{' || c == '}' || c == '|' || c == '/') {
+                    sb.append_c ('\\');
+                }
+                sb.append_c (c);
+            }
+            return JSValue.from_string (sb.str);
+        }
+
+        // ---- ES2026: Math.sumPrecise (Neumaier compensated summation) ----
+
+        private static bool collect_iterable (JSContext ctx, JSValue it_val, out JSValue[] items) {
+            if (it_val.is_object ()) {
+                var obj = (!) it_val.obj_val;
+                if (obj.class_id == JSClassId.ARRAY) {
+                    items = new JSValue[obj.elem_count];
+                    for (int i = 0; i < obj.elem_count; i++) items[i] = obj.get_element (i);
+                    return true;
+                }
+                if (obj.class_id == JSClassId.TYPED_ARRAY) {
+                    items = new JSValue[obj.ta_length];
+                    for (int i = 0; i < obj.ta_length; i++) items[i] = VM.ta_get_elem (obj, i);
+                    return true;
+                }
+                if (obj.class_id == JSClassId.SET && obj.map_raw_keys != null && obj.map_table != null) {
+                    var tmp = JSObject.new_array (ctx.array_proto);
+                    var tbl = (!) obj.map_table;
+                    var keys = (!) obj.map_keys;
+                    var raw = (!) obj.map_raw_keys;
+                    for (int i = 0; i < obj.map_count; i++) {
+                        if (tbl.contains (keys[i])) tmp.set_element (tmp.elem_count, raw[i]);
+                    }
+                    items = new JSValue[tmp.elem_count];
+                    for (int i = 0; i < tmp.elem_count; i++) items[i] = tmp.get_element (i);
+                    return true;
+                }
+            }
+            if (!it_val.is_object ()) {
+                ctx.throw_error ("TypeError", "Value is not iterable");
+                items = new JSValue[0];
+                return false;
+            }
+            int it_atom = ctx.atoms.intern (@"@@sym:$(ctx.sym_iterator_id)");
+            var sym_it = ((!) it_val.obj_val).get_property (ctx.atoms, it_atom);
+            if (!sym_it.is_object ()) {
+                ctx.throw_error ("TypeError", "Value is not iterable");
+                items = new JSValue[0];
+                return false;
+            }
+            var iter = VM.call_value (ctx, sym_it, it_val, new JSValue[0]);
+            if (iter.is_exception () || !iter.is_object ()) {
+                items = new JSValue[0];
+                return false;
+            }
+            var tmp = JSObject.new_array (ctx.array_proto);
+            var next_atom = ctx.atoms.intern ("next");
+            var val_atom = ctx.atoms.intern ("value");
+            var done_atom = ctx.atoms.intern ("done");
+            var iter_obj = (!) iter.obj_val;
+            for (int guard = 0; guard < 1000000; guard++) {
+                var next_fn = iter_obj.get_property (ctx.atoms, next_atom);
+                var step = VM.call_value (ctx, next_fn, iter, new JSValue[0]);
+                if (step.is_exception () || !step.is_object ()) {
+                    items = new JSValue[0];
+                    return false;
+                }
+                var so = (!) step.obj_val;
+                if (so.get_property (ctx.atoms, done_atom).to_boolean ()) break;
+                tmp.set_element (tmp.elem_count, so.get_property (ctx.atoms, val_atom));
+            }
+            items = new JSValue[tmp.elem_count];
+            for (int i = 0; i < tmp.elem_count; i++) items[i] = tmp.get_element (i);
+            return true;
+        }
+
+        private static JSValue js_math_sum_precise (JSContext ctx, JSValue this_val, JSValue[] args) {
+            JSValue[] items;
+            if (!collect_iterable (ctx, Builtins.arg_at (args, 0), out items)) return JSValue.exception ();
+            double sum = 0.0;
+            double c = 0.0;
+            for (int i = 0; i < items.length; i++) {
+                if (!items[i].is_number ()) {
+                    return ctx.throw_error ("TypeError", "Math.sumPrecise requires number values");
+                }
+                double x = items[i].to_number ();
+                double t = sum + x;
+                if (Math.fabs (sum) >= Math.fabs (x)) c += (sum - t) + x;
+                else c += (x - t) + sum;
+                sum = t;
+            }
+            return JSValue.from_double (sum + c);
+        }
+
+        // ---- ES2024: Object.groupBy & Map.groupBy ----
+
+        private static JSValue js_object_group_by (JSContext ctx, JSValue this_val, JSValue[] args) {
+            JSValue[] items;
+            if (!collect_iterable (ctx, Builtins.arg_at (args, 0), out items)) return JSValue.exception ();
+            var cb = Builtins.arg_at (args, 1);
+            if (!cb.is_object () || ((!) cb.obj_val).class_id != JSClassId.FUNCTION) {
+                return ctx.throw_error ("TypeError", "Object.groupBy callback must be a function");
+            }
+            var out_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            for (int i = 0; i < items.length; i++) {
+                var kval = VM.call_value (ctx, cb, JSValue.undefined (), JSValue.arr2 (items[i], JSValue.from_int (i)));
+                if (kval.is_exception ()) return kval;
+                int atom = ctx.atoms.intern (kval.to_js_string ());
+                var bucket_v = out_obj.get_property (ctx.atoms, atom);
+                JSObject bucket;
+                if (bucket_v.is_object () && ((!) bucket_v.obj_val).class_id == JSClassId.ARRAY) {
+                    bucket = (!) bucket_v.obj_val;
+                } else {
+                    bucket = JSObject.new_array (ctx.array_proto);
+                    out_obj.set_own_property (atom, JSValue.from_object (bucket));
+                }
+                bucket.set_element (bucket.elem_count, items[i]);
+            }
+            return JSValue.from_object (out_obj);
+        }
+
+        private static JSValue js_map_group_by (JSContext ctx, JSValue this_val, JSValue[] args) {
+            JSValue[] items;
+            if (!collect_iterable (ctx, Builtins.arg_at (args, 0), out items)) return JSValue.exception ();
+            var cb = Builtins.arg_at (args, 1);
+            if (!cb.is_object () || ((!) cb.obj_val).class_id != JSClassId.FUNCTION) {
+                return ctx.throw_error ("TypeError", "Map.groupBy callback must be a function");
+            }
+            var out_map = new JSObject (JSClassId.MAP, ctx.map_proto);
+            Builtins.map_init_storage (out_map);
+            for (int i = 0; i < items.length; i++) {
+                var kval = VM.call_value (ctx, cb, JSValue.undefined (), JSValue.arr2 (items[i], JSValue.from_int (i)));
+                if (kval.is_exception ()) return kval;
+                var bucket_v = Builtins.map_get_val (out_map, kval);
+                JSObject bucket;
+                if (bucket_v.is_object () && ((!) bucket_v.obj_val).class_id == JSClassId.ARRAY) {
+                    bucket = (!) bucket_v.obj_val;
+                } else {
+                    bucket = JSObject.new_array (ctx.array_proto);
+                    Builtins.map_put (out_map, kval, JSValue.from_object (bucket));
+                }
+                bucket.set_element (bucket.elem_count, items[i]);
+            }
+            return JSValue.from_object (out_map);
+        }
+
+        // ---- ES2026: Map.prototype.getOrInsert / getOrInsertComputed ----
+
+        private static JSValue js_map_get_or_insert (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.MAP) {
+                return ctx.throw_error ("TypeError", "Map.prototype.getOrInsert called on non-Map");
+            }
+            var m = (!) this_val.obj_val;
+            var key = Builtins.arg_at (args, 0);
+            string k = Builtins.map_key_of (key);
+            var tbl = (!) m.map_table;
+            if (tbl.contains (k)) {
+                var v = tbl.lookup (k);
+                return (v != null) ? ((!) v).val : JSValue.undefined ();
+            }
+            var def_val = Builtins.arg_at (args, 1);
+            Builtins.map_put (m, key, def_val);
+            return def_val;
+        }
+
+        private static JSValue js_map_get_or_insert_computed (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.MAP) {
+                return ctx.throw_error ("TypeError", "Map.prototype.getOrInsertComputed called on non-Map");
+            }
+            var m = (!) this_val.obj_val;
+            var key = Builtins.arg_at (args, 0);
+            var cb = Builtins.arg_at (args, 1);
+            if (!cb.is_object () || ((!) cb.obj_val).class_id != JSClassId.FUNCTION) {
+                return ctx.throw_error ("TypeError", "callbackFn must be a function");
+            }
+            string k = Builtins.map_key_of (key);
+            var tbl = (!) m.map_table;
+            if (tbl.contains (k)) {
+                var v = tbl.lookup (k);
+                return (v != null) ? ((!) v).val : JSValue.undefined ();
+            }
+            var val = VM.call_value (ctx, cb, JSValue.undefined (), JSValue.arr1 (key));
+            if (val.is_exception ()) return val;
+            Builtins.map_put (m, key, val);
+            return val;
+        }
+
+        // ---- ES2025: Set.prototype set-algebra methods ----
+
+        private static JSObject? to_native_set (JSContext ctx, JSValue v) {
+            if (v.is_object () && ((!) v.obj_val).class_id == JSClassId.SET) {
+                return (!) v.obj_val;
+            }
+            JSValue[] items;
+            if (!collect_iterable (ctx, v, out items)) return null;
+            var s = new JSObject (JSClassId.SET, ctx.set_proto);
+            Builtins.map_init_storage (s);
+            for (int i = 0; i < items.length; i++) {
+                Builtins.map_put (s, items[i], JSValue.from_bool (true));
+            }
+            return s;
+        }
+
+        private static JSValue js_set_union (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.SET) {
+                return ctx.throw_error ("TypeError", "Set.prototype.union called on non-Set");
+            }
+            var a = (!) this_val.obj_val;
+            var b_opt = to_native_set (ctx, Builtins.arg_at (args, 0));
+            if (b_opt == null) return JSValue.exception ();
+            var b = (!) b_opt;
+            var out_s = new JSObject (JSClassId.SET, ctx.set_proto);
+            Builtins.map_init_storage (out_s);
+            var ta = (!) a.map_table; var ka = (!) a.map_keys; var ra = (!) a.map_raw_keys;
+            for (int i = 0; i < a.map_count; i++) {
+                if (ta.contains (ka[i])) Builtins.map_put (out_s, ra[i], JSValue.from_bool (true));
+            }
+            var tb = (!) b.map_table; var kb = (!) b.map_keys; var rb = (!) b.map_raw_keys;
+            for (int i = 0; i < b.map_count; i++) {
+                if (tb.contains (kb[i])) Builtins.map_put (out_s, rb[i], JSValue.from_bool (true));
+            }
+            return JSValue.from_object (out_s);
+        }
+
+        private static JSValue js_set_intersection (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.SET) {
+                return ctx.throw_error ("TypeError", "Set.prototype.intersection called on non-Set");
+            }
+            var a = (!) this_val.obj_val;
+            var b_opt = to_native_set (ctx, Builtins.arg_at (args, 0));
+            if (b_opt == null) return JSValue.exception ();
+            var b = (!) b_opt;
+            var out_s = new JSObject (JSClassId.SET, ctx.set_proto);
+            Builtins.map_init_storage (out_s);
+            var ta = (!) a.map_table; var ka = (!) a.map_keys; var ra = (!) a.map_raw_keys;
+            var tb = (!) b.map_table;
+            for (int i = 0; i < a.map_count; i++) {
+                if (ta.contains (ka[i]) && tb.contains (ka[i])) {
+                    Builtins.map_put (out_s, ra[i], JSValue.from_bool (true));
+                }
+            }
+            return JSValue.from_object (out_s);
+        }
+
+        private static JSValue js_set_difference (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.SET) {
+                return ctx.throw_error ("TypeError", "Set.prototype.difference called on non-Set");
+            }
+            var a = (!) this_val.obj_val;
+            var b_opt = to_native_set (ctx, Builtins.arg_at (args, 0));
+            if (b_opt == null) return JSValue.exception ();
+            var b = (!) b_opt;
+            var out_s = new JSObject (JSClassId.SET, ctx.set_proto);
+            Builtins.map_init_storage (out_s);
+            var ta = (!) a.map_table; var ka = (!) a.map_keys; var ra = (!) a.map_raw_keys;
+            var tb = (!) b.map_table;
+            for (int i = 0; i < a.map_count; i++) {
+                if (ta.contains (ka[i]) && !tb.contains (ka[i])) {
+                    Builtins.map_put (out_s, ra[i], JSValue.from_bool (true));
+                }
+            }
+            return JSValue.from_object (out_s);
+        }
+
+        private static JSValue js_set_sym_diff (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.SET) {
+                return ctx.throw_error ("TypeError", "Set.prototype.symmetricDifference called on non-Set");
+            }
+            var a = (!) this_val.obj_val;
+            var b_opt = to_native_set (ctx, Builtins.arg_at (args, 0));
+            if (b_opt == null) return JSValue.exception ();
+            var b = (!) b_opt;
+            var out_s = new JSObject (JSClassId.SET, ctx.set_proto);
+            Builtins.map_init_storage (out_s);
+            var ta = (!) a.map_table; var ka = (!) a.map_keys; var ra = (!) a.map_raw_keys;
+            var tb = (!) b.map_table; var kb = (!) b.map_keys; var rb = (!) b.map_raw_keys;
+            for (int i = 0; i < a.map_count; i++) {
+                if (ta.contains (ka[i]) && !tb.contains (ka[i])) Builtins.map_put (out_s, ra[i], JSValue.from_bool (true));
+            }
+            for (int i = 0; i < b.map_count; i++) {
+                if (tb.contains (kb[i]) && !ta.contains (kb[i])) Builtins.map_put (out_s, rb[i], JSValue.from_bool (true));
+            }
+            return JSValue.from_object (out_s);
+        }
+
+        private static JSValue js_set_is_subset_of (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.SET) {
+                return ctx.throw_error ("TypeError", "Set.prototype.isSubsetOf called on non-Set");
+            }
+            var a = (!) this_val.obj_val;
+            var b_opt = to_native_set (ctx, Builtins.arg_at (args, 0));
+            if (b_opt == null) return JSValue.exception ();
+            var b = (!) b_opt;
+            var ta = (!) a.map_table; var ka = (!) a.map_keys; var tb = (!) b.map_table;
+            for (int i = 0; i < a.map_count; i++) {
+                if (ta.contains (ka[i]) && !tb.contains (ka[i])) return JSValue.from_bool (false);
+            }
+            return JSValue.from_bool (true);
+        }
+
+        private static JSValue js_set_is_superset_of (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.SET) {
+                return ctx.throw_error ("TypeError", "Set.prototype.isSupersetOf called on non-Set");
+            }
+            var a = (!) this_val.obj_val;
+            var b_opt = to_native_set (ctx, Builtins.arg_at (args, 0));
+            if (b_opt == null) return JSValue.exception ();
+            var b = (!) b_opt;
+            var ta = (!) a.map_table; var tb = (!) b.map_table; var kb = (!) b.map_keys;
+            for (int i = 0; i < b.map_count; i++) {
+                if (tb.contains (kb[i]) && !ta.contains (kb[i])) return JSValue.from_bool (false);
+            }
+            return JSValue.from_bool (true);
+        }
+
+        private static JSValue js_set_is_disjoint_from (JSContext ctx, JSValue this_val, JSValue[] args) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.SET) {
+                return ctx.throw_error ("TypeError", "Set.prototype.isDisjointFrom called on non-Set");
+            }
+            var a = (!) this_val.obj_val;
+            var b_opt = to_native_set (ctx, Builtins.arg_at (args, 0));
+            if (b_opt == null) return JSValue.exception ();
+            var b = (!) b_opt;
+            var ta = (!) a.map_table; var ka = (!) a.map_keys; var tb = (!) b.map_table;
+            for (int i = 0; i < a.map_count; i++) {
+                if (ta.contains (ka[i]) && tb.contains (ka[i])) return JSValue.from_bool (false);
+            }
+            return JSValue.from_bool (true);
+        }
+
+        public static void install (JSContext ctx) {
+            var err_v = ctx.global_obj.get_property (ctx.atoms, ctx.atoms.intern ("Error"));
+            if (err_v.is_object ()) {
+                Builtins.def_fn (ctx, (!) err_v.obj_val, "isError", js_error_is_error);
+            }
+            var u8_v = ctx.global_obj.get_property (ctx.atoms, ctx.atoms.intern ("Uint8Array"));
+            if (u8_v.is_object ()) {
+                var u8_ctor = (!) u8_v.obj_val;
+                Builtins.def_fn (ctx, u8_ctor, "fromHex", js_u8_from_hex);
+                Builtins.def_fn (ctx, u8_ctor, "fromBase64", js_u8_from_base64);
+                Builtins.def_fn (ctx, ctx.u8_proto, "toHex", js_u8_to_hex);
+                Builtins.def_fn (ctx, ctx.u8_proto, "toBase64", js_u8_to_base64);
+            }
+            var json_v = ctx.global_obj.get_property (ctx.atoms, ctx.atoms.intern ("JSON"));
+            if (json_v.is_object ()) {
+                Builtins.def_fn (ctx, (!) json_v.obj_val, "rawJSON", js_json_raw_json);
+                Builtins.def_fn (ctx, (!) json_v.obj_val, "isRawJSON", js_json_is_raw_json);
+            }
+            var prom_v = ctx.global_obj.get_property (ctx.atoms, ctx.atoms.intern ("Promise"));
+            if (prom_v.is_object ()) {
+                Builtins.def_fn (ctx, (!) prom_v.obj_val, "withResolvers", js_promise_with_resolvers);
+                Builtins.def_fn (ctx, (!) prom_v.obj_val, "try", js_promise_try);
+            }
+            var obj_v = ctx.global_obj.get_property (ctx.atoms, ctx.atoms.intern ("Object"));
+            if (obj_v.is_object ()) {
+                Builtins.def_fn (ctx, (!) obj_v.obj_val, "groupBy", js_object_group_by);
+            }
+            var map_v = ctx.global_obj.get_property (ctx.atoms, ctx.atoms.intern ("Map"));
+            if (map_v.is_object ()) {
+                Builtins.def_fn (ctx, (!) map_v.obj_val, "groupBy", js_map_group_by);
+            }
+            Builtins.def_fn (ctx, ctx.map_proto, "getOrInsert", js_map_get_or_insert);
+            Builtins.def_fn (ctx, ctx.map_proto, "getOrInsertComputed", js_map_get_or_insert_computed);
+            Builtins.def_fn (ctx, ctx.array_proto, "toSpliced", js_arr_to_spliced);
+            Builtins.def_fn (ctx, ctx.array_proto, "with", js_arr_with);
+            Builtins.def_fn (ctx, ctx.string_proto, "isWellFormed", js_str_is_well_formed);
+            Builtins.def_fn (ctx, ctx.string_proto, "toWellFormed", js_str_to_well_formed);
+            var re_v = ctx.global_obj.get_property (ctx.atoms, ctx.atoms.intern ("RegExp"));
+            if (re_v.is_object ()) {
+                Builtins.def_fn (ctx, (!) re_v.obj_val, "escape", js_regexp_escape);
+            }
+            var math_v = ctx.global_obj.get_property (ctx.atoms, ctx.atoms.intern ("Math"));
+            if (math_v.is_object ()) {
+                Builtins.def_fn (ctx, (!) math_v.obj_val, "sumPrecise", js_math_sum_precise);
+            }
+            Builtins.def_fn (ctx, ctx.set_proto, "union", js_set_union);
+            Builtins.def_fn (ctx, ctx.set_proto, "intersection", js_set_intersection);
+            Builtins.def_fn (ctx, ctx.set_proto, "difference", js_set_difference);
+            Builtins.def_fn (ctx, ctx.set_proto, "symmetricDifference", js_set_sym_diff);
+            Builtins.def_fn (ctx, ctx.set_proto, "isSubsetOf", js_set_is_subset_of);
+            Builtins.def_fn (ctx, ctx.set_proto, "isSupersetOf", js_set_is_superset_of);
+            Builtins.def_fn (ctx, ctx.set_proto, "isDisjointFrom", js_set_is_disjoint_from);
+
+            string js_src = """
+(function() {
+    Array.fromAsync = function(items, mapFn, thisArg) {
+        return new Promise(function(resolve, reject) {
+            try {
+                const raw = [];
+                for (const it of items) raw.push(it);
+                Promise.all(raw).then(function(vals) {
+                    if (typeof mapFn === 'function') {
+                        const mapped = [];
+                        for (let i = 0; i < vals.length; i++) mapped.push(mapFn.call(thisArg, vals[i], i));
+                        Promise.all(mapped).then(resolve, reject);
+                    } else {
+                        resolve(vals);
+                    }
+                }, reject);
+            } catch (e) {
+                reject(e);
+            }
+        });
+    };
+    function wrapIter(arr) {
+        let idx = 0;
+        const it = {
+            next: function() {
+                if (idx < arr.length) return { value: arr[idx++], done: false };
+                return { value: undefined, done: true };
+            },
+            map: function(fn) {
+                const out = [];
+                for (let i = idx; i < arr.length; i++) out.push(fn(arr[i], i - idx));
+                return wrapIter(out);
+            },
+            filter: function(fn) {
+                const out = [];
+                for (let i = idx; i < arr.length; i++) {
+                    if (fn(arr[i], i - idx)) out.push(arr[i]);
+                }
+                return wrapIter(out);
+            },
+            take: function(n) {
+                const lim = (n < 0) ? 0 : n;
+                return wrapIter(arr.slice(idx, idx + lim));
+            },
+            drop: function(n) {
+                const d = (n < 0) ? 0 : n;
+                return wrapIter(arr.slice(idx + d));
+            },
+            toArray: function() {
+                return arr.slice(idx);
+            }
+        };
+        it[Symbol.iterator] = function() { return it; };
+        return it;
+    }
+    globalThis.Iterator = {
+        from: function(iterable) {
+            const arr = [];
+            for (const x of iterable) arr.push(x);
+            return wrapIter(arr);
+        },
+        concat: function() {
+            const arr = [];
+            for (let i = 0; i < arguments.length; i++) {
+                for (const x of arguments[i]) arr.push(x);
+            }
+            return wrapIter(arr);
+        }
+    };
+})();
+""";
+            var comp = new Compiler (ctx, js_src);
+            var bc = comp.compile_program ();
+            if (bc != null) VM.exec_bytecode (ctx, (!) bc, null, JSValue.from_object (ctx.global_obj), new JSValue[0]);
+        }
+    }
+}
