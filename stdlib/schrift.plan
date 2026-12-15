@@ -4,6 +4,17 @@
 
 namespace Schrift {
 
+    public enum SftTag {
+        CMAP = 0x636D6170,
+        GLYF = 0x676C7966,
+        HEAD = 0x68656164,
+        HHEA = 0x68686561,
+        HMTX = 0x686D7478,
+        KERN = 0x6B65726E,
+        LOCA = 0x6C6F6361,
+        MAXP = 0x6D617870
+    }
+
     public const int SFT_DOWNWARD_Y = 0x01
 
     private const int POINT_IS_ON_CURVE       = 0x01
@@ -174,12 +185,26 @@ namespace Schrift {
         }
     }
 
+    private class SftGlyphSlot : Object {
+        public int glyph = 0
+        public int xs_q = 0
+        public int ys_q = 0
+        public int flags = 0
+        public int w = 0
+        public int h = 0
+        public uint8[] pixels
+    }
+
     public class SftFont : Object {
+        public const int CMAP_CACHE_SIZE = 512
+        public const int GLYPH_CACHE_SIZE = 256
+
         public uint8[] memory
         public int size = 0
         public int units_per_em = 0
         public int loca_format = 0
         public int num_long_hmtx = 0
+        public int num_glyphs = 0
         public int tbl_hhea = -1
         public int tbl_cmap = -1
         public int tbl_hmtx = -1
@@ -189,6 +214,12 @@ namespace Schrift {
         public int cmap12_off = -1
         public int cmap46_off = -1
         public int cmap46_fmt = 0
+        public int[]? loca_offsets = null
+        public int[]? hmtx_adv = null
+        public int[]? hmtx_lsb = null
+        public int[]? cmap_cp = null
+        public int[]? cmap_gid = null
+        private SftGlyphSlot[]? glyph_cache = null
 
         public static SftFont? load_mem (uint8[] data, int len = -1) {
             int n = (len >= 0 && len <= data.length) ? len : data.length
@@ -246,17 +277,7 @@ namespace Schrift {
         }
 
         [NoAlloc]
-        private static int cmp_tag (uint8[] mem, int off, string tag) {
-            for (int i = 0; i < 4; i++) {
-                int a = (int) tag[i]
-                int b = (int) mem[off + i]
-                if (a != b)
-                    return a - b
-            }
-            return 0
-        }
-
-        public int gettable (string tag) {
+        public int gettable_u32 (uint32 tag) {
             int num_tables = getu16 (4)
             if (!is_safe_offset (12, num_tables * 16))
                 return -1
@@ -265,15 +286,32 @@ namespace Schrift {
             while (low <= high) {
                 int mid = low + (high - low) / 2
                 int off = 12 + mid * 16
-                int c = cmp_tag (memory, off, tag)
-                if (c == 0)
+                uint32 cur = (uint32) getu32 (off)
+                if (tag == cur)
                     return getu32 (off + 8)
-                if (c < 0)
+                if (tag < cur)
                     high = mid - 1
                 else
                     low = mid + 1
             }
             return -1
+        }
+
+        [NoAlloc]
+        [AlwaysInline]
+        public int gettable_tag (SftTag tag) {
+            return gettable_u32 ((uint32) tag)
+        }
+
+        [NoAlloc]
+        public int gettable (string tag) {
+            if (tag.length < 4)
+                return -1
+            uint32 t = ((uint32) tag[0] << 24)
+                     | ((uint32) tag[1] << 16)
+                     | ((uint32) tag[2] << 8)
+                     | (uint32) tag[3]
+            return gettable_u32 (t)
         }
 
         private bool init_font () {
@@ -283,7 +321,7 @@ namespace Schrift {
             if (sfnt_version != 0x00010000 && sfnt_version != 0x4F54544F && sfnt_version != 0x74727565)
                 return false
 
-            int head = gettable ("head")
+            int head = gettable_tag (SftTag.HEAD)
             if (head < 0 || !is_safe_offset (head, 54))
                 return false
             units_per_em = getu16 (head + 18)
@@ -291,16 +329,59 @@ namespace Schrift {
                 return false
             loca_format = geti16 (head + 50)
 
-            int hhea = gettable ("hhea")
+            int hhea = gettable_tag (SftTag.HHEA)
             if (hhea < 0 || !is_safe_offset (hhea, 36))
                 return false
             num_long_hmtx = getu16 (hhea + 34)
             tbl_hhea = hhea
-            tbl_cmap = gettable ("cmap")
-            tbl_hmtx = gettable ("hmtx")
-            tbl_loca = gettable ("loca")
-            tbl_glyf = gettable ("glyf")
-            tbl_kern = gettable ("kern")
+            tbl_cmap = gettable_tag (SftTag.CMAP)
+            tbl_hmtx = gettable_tag (SftTag.HMTX)
+            tbl_loca = gettable_tag (SftTag.LOCA)
+            tbl_glyf = gettable_tag (SftTag.GLYF)
+            tbl_kern = gettable_tag (SftTag.KERN)
+
+            int maxp = gettable_tag (SftTag.MAXP)
+            if (maxp >= 0 && is_safe_offset (maxp, 6))
+                num_glyphs = getu16 (maxp + 4)
+
+            if (num_glyphs > 0 && num_glyphs <= 65536) {
+                if (tbl_loca >= 0 && tbl_glyf >= 0) {
+                    if (loca_format == 0 && is_safe_offset (tbl_loca, (num_glyphs + 1) * 2)) {
+                        var lo = new int[num_glyphs + 1]
+                        for (int i = 0; i <= num_glyphs; i++)
+                            lo[i] = 2 * getu16 (tbl_loca + 2 * i)
+                        loca_offsets = lo
+                    } else if (loca_format != 0 && is_safe_offset (tbl_loca, (num_glyphs + 1) * 4)) {
+                        var lo = new int[num_glyphs + 1]
+                        for (int i = 0; i <= num_glyphs; i++)
+                            lo[i] = getu32 (tbl_loca + 4 * i)
+                        loca_offsets = lo
+                    }
+                }
+                if (tbl_hmtx >= 0 && num_long_hmtx > 0) {
+                    int long_cnt = (num_long_hmtx < num_glyphs) ? num_long_hmtx : num_glyphs
+                    int tail_cnt = num_glyphs - long_cnt
+                    if (is_safe_offset (tbl_hmtx, long_cnt * 4 + tail_cnt * 2)) {
+                        var adv = new int[num_glyphs]
+                        var lsb = new int[num_glyphs]
+                        for (int i = 0; i < long_cnt; i++) {
+                            int off = tbl_hmtx + 4 * i
+                            adv[i] = getu16 (off)
+                            lsb[i] = geti16 (off + 2)
+                        }
+                        if (tail_cnt > 0) {
+                            int last_adv = adv[long_cnt - 1]
+                            int base_off = tbl_hmtx + 4 * long_cnt
+                            for (int i = 0; i < tail_cnt; i++) {
+                                adv[long_cnt + i] = last_adv
+                                lsb[long_cnt + i] = geti16 (base_off + 2 * i)
+                            }
+                        }
+                        hmtx_adv = adv
+                        hmtx_lsb = lsb
+                    }
+                }
+            }
             if (tbl_cmap >= 0 && is_safe_offset (tbl_cmap, 4)) {
                 int num_entries = getu16 (tbl_cmap + 2)
                 if (is_safe_offset (tbl_cmap, 4 + num_entries * 8)) {
@@ -335,6 +416,39 @@ namespace Schrift {
                 }
             }
             return true
+        }
+
+        public SftGlyphSlot? lookup_glyph_cache (int glyph, int xs_q, int ys_q, int fl, int w, int h) {
+            if (glyph_cache == null)
+                return null
+            var gc = (!) glyph_cache
+            int idx = (glyph * 73856093 ^ xs_q * 19349663 ^ ys_q * 83492791 ^ fl) & (GLYPH_CACHE_SIZE - 1)
+            var slot = gc[idx]
+            if (slot == null)
+                return null
+            var s = (!) slot
+            if (s.glyph == glyph && s.xs_q == xs_q && s.ys_q == ys_q && s.flags == fl && s.w == w && s.h == h)
+                return s
+            return null
+        }
+
+        public void store_glyph_cache (int glyph, int xs_q, int ys_q, int fl, int w, int h, uint8[] px, int num_px) {
+            if (glyph_cache == null)
+                glyph_cache = new SftGlyphSlot[GLYPH_CACHE_SIZE]
+            var gc = (!) glyph_cache
+            int idx = (glyph * 73856093 ^ xs_q * 19349663 ^ ys_q * 83492791 ^ fl) & (GLYPH_CACHE_SIZE - 1)
+            var copy = new uint8[num_px]
+            for (int i = 0; i < num_px; i++)
+                copy[i] = px[i]
+            var s = new SftGlyphSlot ()
+            s.glyph = glyph
+            s.xs_q = xs_q
+            s.ys_q = ys_q
+            s.flags = fl
+            s.w = w
+            s.h = h
+            s.pixels = copy
+            gc[idx] = s
         }
     }
 
@@ -492,16 +606,41 @@ namespace Schrift {
             if (font == null)
                 return -1
             var f = (SftFont) font
+            int cslot = -1
+            if (codepoint >= 0) {
+                if (f.cmap_cp == null) {
+                    var cp_arr = new int[SftFont.CMAP_CACHE_SIZE]
+                    for (int i = 0; i < SftFont.CMAP_CACHE_SIZE; i++)
+                        cp_arr[i] = -1
+                    f.cmap_cp = cp_arr
+                    f.cmap_gid = new int[SftFont.CMAP_CACHE_SIZE]
+                }
+                cslot = (codepoint ^ (codepoint >> 9)) & (SftFont.CMAP_CACHE_SIZE - 1)
+                var cp_arr = (!) f.cmap_cp
+                if (cp_arr[cslot] == codepoint) {
+                    glyph = ((!) f.cmap_gid)[cslot]
+                    return 0
+                }
+            }
+            int res = -1
             if (f.cmap12_off >= 0)
-                return cmap_fmt12 (f, f.cmap12_off, codepoint, out glyph)
-            if (f.cmap46_fmt == 4)
-                return cmap_fmt4 (f, f.cmap46_off, codepoint, out glyph)
-            if (f.cmap46_fmt == 6)
-                return cmap_fmt6 (f, f.cmap46_off, codepoint, out glyph)
-            return -1
+                res = cmap_fmt12 (f, f.cmap12_off, codepoint, out glyph)
+            else if (f.cmap46_fmt == 4)
+                res = cmap_fmt4 (f, f.cmap46_off, codepoint, out glyph)
+            else if (f.cmap46_fmt == 6)
+                res = cmap_fmt6 (f, f.cmap46_off, codepoint, out glyph)
+            if (res == 0 && cslot >= 0) {
+                var cp_w = (!) f.cmap_cp
+                var gid_w = (!) f.cmap_gid
+                cp_w[cslot] = codepoint
+                gid_w[cslot] = glyph
+            }
+            return res
         }
 
         private static (int, int) hor_metrics! (SftFont f, int glyph) {
+            if (f.hmtx_adv != null && f.hmtx_lsb != null && glyph >= 0 && glyph < f.num_glyphs)
+                return (((!) f.hmtx_adv)[glyph], ((!) f.hmtx_lsb)[glyph])
             int hmtx = f.tbl_hmtx
             if (hmtx < 0)
                 throws -1
@@ -526,6 +665,12 @@ namespace Schrift {
         }
 
         private static int outline_offset! (SftFont f, int glyph) {
+            if (f.loca_offsets != null && glyph >= 0 && glyph < f.num_glyphs) {
+                var lo = (!) f.loca_offsets
+                int cur_off = lo[glyph]
+                int next_off = lo[glyph + 1]
+                return (cur_off == next_off) ? 0 : (f.tbl_glyf + cur_off)
+            }
             int loca = f.tbl_loca
             int glyf = f.tbl_glyf
             if (loca < 0 || glyf < 0)
@@ -827,7 +972,7 @@ namespace Schrift {
             if (rec_depth >= 4)
                 return false
             var local = new double[6]
-            while (true) {
+            loop {
                 for (int k = 0; k < 6; k++)
                     local[k] = 0.0
                 if (!f.is_safe_offset (offset, 4))
@@ -925,7 +1070,7 @@ namespace Schrift {
             int[] se = outl.se
             int[] sc = outl.sc
             int top = 0
-            while (true) {
+            loop {
                 if (is_flat (outl, b, e, c) || top >= 10) {
                     if (!outl.add_line (b, e))
                         return false
@@ -1035,6 +1180,21 @@ namespace Schrift {
             if (font == null || image.width <= 0 || image.height <= 0)
                 return -1
             var f = (SftFont) font
+            int num_px = image.width * image.height
+            bool can_cache = (x_offset == 0.0 && y_offset == 0.0 && glyph >= 0 && num_px <= 4096)
+            int xs_q = 0
+            int ys_q = 0
+            if (can_cache) {
+                xs_q = (int) (x_scale * 64.0 + 0.5)
+                ys_q = (int) (y_scale * 64.0 + 0.5)
+                var cached = f.lookup_glyph_cache (glyph, xs_q, ys_q, flags, image.width, image.height)
+                if (cached != null) {
+                    var cpx = ((!) cached).pixels
+                    for (int i = 0; i < num_px; i++)
+                        image.pixels[i] = cpx[i]
+                    return 0
+                }
+            }
             int outline = 0
             try {
                 outline = outline_offset! (f, glyph)
@@ -1082,15 +1242,15 @@ namespace Schrift {
                     return -1
             }
 
-            int num_px = image.width * image.height
-            if (scratch_area == null || ((!) scratch_area).length < num_px) {
-                int cap = (num_px < 256) ? 256 : num_px
+            int num_px_buf = image.width * image.height
+            if (scratch_area == null || ((!) scratch_area).length < num_px_buf) {
+                int cap = (num_px_buf < 256) ? 256 : num_px_buf
                 scratch_area = new float[cap]
                 scratch_cover = new float[cap]
             } else {
                 var sa = (!) scratch_area
                 var sc = (!) scratch_cover
-                for (int i = 0; i < num_px; i++) {
+                for (int i = 0; i < num_px_buf; i++) {
                     sa[i] = 0.0f
                     sc[i] = 0.0f
                 }
@@ -1104,7 +1264,7 @@ namespace Schrift {
             }
 
             double accum = 0.0
-            for (int i = 0; i < num_px; i++) {
+            for (int i = 0; i < num_px_buf; i++) {
                 double v = d_abs (accum + (double) area[i])
                 if (v > 1.0)
                     v = 1.0
@@ -1114,6 +1274,8 @@ namespace Schrift {
                 image.pixels[i] = (uint8) iv
                 accum += (double) cover[i]
             }
+            if (can_cache)
+                f.store_glyph_cache (glyph, xs_q, ys_q, flags, image.width, image.height, image.pixels, num_px_buf)
             return 0
         }
     }
