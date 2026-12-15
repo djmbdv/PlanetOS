@@ -764,6 +764,32 @@ namespace PJS {
                         fc.bc.emit_op (OpCode.POP);
                         break;
                     }
+                    if (match (TokKind.LBRACKET)) {
+                        fc.bc.emit_op (OpCode.GET_LOCAL);
+                        fc.bc.emit_u16 ((uint16) rhs_slot);
+                        parse_expression ();
+                        expect (TokKind.RBRACKET, "Expected ']' in computed destructuring");
+                        fc.bc.emit_op (OpCode.GET_ELEM);
+                        expect (TokKind.COLON, "Expected ':' after computed destructuring key");
+                        if (cur.kind != TokKind.IDENT) { fail ("Expected identifier after ':'"); return; }
+                        int var_atom = ctx.atoms.intern (cur.text);
+                        advance ();
+                        int slot = fc.declare_var (var_atom, false, is_const);
+                        if (match (TokKind.ASSIGN)) {
+                            fc.bc.emit_op (OpCode.DUP);
+                            fc.bc.emit_op (OpCode.PUSH_UNDEF);
+                            fc.bc.emit_op (OpCode.STRICT_EQ);
+                            int j_keep = emit_jump (OpCode.JUMP_IF_FALSE);
+                            fc.bc.emit_op (OpCode.POP);
+                            parse_assign ();
+                            patch_jump (j_keep);
+                        }
+                        fc.bc.emit_op (OpCode.SET_LOCAL);
+                        fc.bc.emit_u16 ((uint16) slot);
+                        fc.bc.emit_op (OpCode.POP);
+                        if (!match (TokKind.COMMA)) break;
+                        continue;
+                    }
                     if (!is_prop_name ()) { fail ("Expected property name in object destructuring"); return; }
                     string key_name = cur.text;
                     int key_atom = ctx.atoms.intern (key_name);

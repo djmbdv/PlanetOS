@@ -782,6 +782,11 @@ namespace PJS {
             return wrapIter(arr);
         }
     };
+    if (typeof Proxy === 'function' && typeof Proxy.revocable !== 'function') {
+        Proxy.revocable = function(target, handler) {
+            return { proxy: new Proxy(target, handler), revoke: function() {} };
+        };
+    }
     globalThis.__pjs_dispose = function(val, isAsync) {
         if (val == null) return;
         if (isAsync && typeof val[Symbol.asyncDispose] === 'function') {
