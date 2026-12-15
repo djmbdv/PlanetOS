@@ -460,6 +460,34 @@ namespace Planet.Kernel {
             return true;
         }
 
+        // True when [va, va+len) lies inside one of the PT_LOAD segments of the
+        // image in `buf` (already validated), i.e. in memory this loader mapped
+        // for the new process. Keeps relocation writes inside that image.
+        private static bool elf_va_in_load (int buf, int phoff, int phentsize, int phnum, int va, int len) {
+            for (int i = 0; i < phnum; i++) {
+                int ph = buf + phoff + i * phentsize;
+                int p_type = mmio_read32 (ph) & 0xFFFFFFFF;
+                if (p_type != 1)
+                    continue;
+                int p_vaddr = mmio_read64 (ph + 16);
+                int p_memsz = mmio_read64 (ph + 40);
+                if (va >= p_vaddr && len <= p_memsz && va - p_vaddr <= p_memsz - len)
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool plan_va_in_section (int buf, int sec_count, int va, int len) {
+            for (int i = 0; i < sec_count; i++) {
+                int sh = buf + 64 + i * 32;
+                int s_vaddr = mmio_read64 (sh + 0);
+                int s_msz = mmio_read64 (sh + 24);
+                if (s_msz > 0 && va >= s_vaddr && len <= s_msz && va - s_vaddr <= s_msz - len)
+                    return true;
+            }
+            return false;
+        }
+
         private static int load_plan_image (int buf, int size, int user_cr3) {
             if (size < 64)
                 return 0;
@@ -470,10 +498,11 @@ namespace Planet.Kernel {
             }
             int entry = mmio_read64 (buf + 16);
             int sec_count = mmio_read32 (buf + 24) & 0xFFFFFFFF;
-            if (sec_count <= 0 || 64 + sec_count * 32 > size) {
+            if (sec_count <= 0 || sec_count > 64 || 64 + sec_count * 32 > size) {
                 print ("plan: bad section table\n");
                 return 0;
             }
+            bool entry_ok = false;
             for (int i = 0; i < sec_count; i++) {
                 int sh = buf + 64 + i * 32;
                 int vaddr = mmio_read64 (sh + 0);
@@ -482,12 +511,19 @@ namespace Planet.Kernel {
                 int msz = mmio_read64 (sh + 24);
                 if (msz <= 0)
                     continue;
-                if (vaddr < 0x800000 || vaddr + msz > 0x40000000 || foff + fsz > size) {
+                if (vaddr < 0x800000 || vaddr > 0x40000000 || msz > 0x40000000 - vaddr
+                    || foff < 0 || fsz < 0 || fsz > msz || foff > size || fsz > size - foff) {
                     print ("plan: invalid section bounds\n");
                     return 0;
                 }
+                if (entry >= vaddr && entry - vaddr < msz)
+                    entry_ok = true;
                 if (!load_segment_into (buf + foff, fsz, vaddr, msz, user_cr3))
                     return 0;
+            }
+            if (!entry_ok) {
+                print ("plan: entry outside loaded sections\n");
+                return 0;
             }
             int exp_count = mmio_read32 (buf + 28) & 0xFFFFFFFF;
             int imp_count = mmio_read32 (buf + 32) & 0xFFFFFFFF;
@@ -506,7 +542,8 @@ namespace Planet.Kernel {
                         if (didx >= 0)
                             last_loaded_dlib_mask = last_loaded_dlib_mask | (1 << didx);
                         int target = resolve_symbol_hash (dh, sh);
-                        if (target != 0 && gv >= 0x800000 && gv < 0x40000000) {
+                        if (target != 0 && gv >= 0x800000 && gv < 0x40000000
+                            && plan_va_in_section (buf, sec_count, gv, 8)) {
                             int pa = (user_cr3 != 0) ? Vmm.virt_to_phys (user_cr3, gv) : gv;
                             if (pa != 0)
                                 mmio_write64 (pa, target);
@@ -539,7 +576,13 @@ namespace Planet.Kernel {
             int phoff = mmio_read64 (buf + 32);
             int phentsize = read_u16 (buf + 54);
             int phnum = read_u16 (buf + 56);
+            if (phoff < 64 || phentsize < 56 || phnum <= 0 || phnum > 64
+                || phoff > size || phnum * phentsize > size - phoff) {
+                print ("elf: bad program header table\n");
+                return 0;
+            }
 
+            bool entry_ok = false;
             for (int i = 0; i < phnum; i++) {
                 int ph = buf + phoff + i * phentsize;
                 int p_type = mmio_read32 (ph) & 0xFFFFFFFF;
@@ -550,12 +593,21 @@ namespace Planet.Kernel {
                 int p_filesz = mmio_read64 (ph + 32);
                 int p_memsz = mmio_read64 (ph + 40);
 
-                if (p_vaddr < KernelLayout.USER_IMAGE_BASE || p_memsz < 0 || p_vaddr + p_memsz > 0x40000000) {
+                if (p_vaddr < KernelLayout.USER_IMAGE_BASE || p_vaddr >= 0x40000000
+                    || p_memsz < 0 || p_memsz > 0x40000000 - p_vaddr
+                    || p_offset < 0 || p_filesz < 0 || p_filesz > p_memsz
+                    || p_offset > size || p_filesz > size - p_offset) {
                     print ("elf: invalid vaddr (not a PlanetOS binary)\n");
                     return 0;
                 }
+                if (p_memsz > 0 && entry >= p_vaddr && entry - p_vaddr < p_memsz)
+                    entry_ok = true;
                 if (!load_segment_into (buf + p_offset, p_filesz, p_vaddr, p_memsz, user_cr3))
                     return 0;
+            }
+            if (!entry_ok) {
+                print ("elf: entry outside PT_LOAD\n");
+                return 0;
             }
 
             for (int i = 0; i < phnum; i++) {
@@ -565,7 +617,7 @@ namespace Planet.Kernel {
                     continue;
                 int imp_off = mmio_read64 (ph + 8);
                 int imp_sz = mmio_read64 (ph + 32);
-                if (imp_off > 0 && imp_sz >= 24 && imp_off + imp_sz <= size) {
+                if (imp_off > 0 && imp_sz >= 24 && imp_off <= size && imp_sz <= size - imp_off) {
                     ensure_shared_dlibs ();
                     int imp_count = imp_sz / 24;
                     for (int k = 0; k < imp_count; k++) {
@@ -577,7 +629,8 @@ namespace Planet.Kernel {
                         if (didx >= 0)
                             last_loaded_dlib_mask = last_loaded_dlib_mask | (1 << didx);
                         int target = resolve_symbol_hash (dh, sh);
-                        if (target != 0 && gv >= 0x800000 && gv < 0x40000000) {
+                        if (target != 0 && gv >= 0x800000 && gv < 0x40000000
+                            && elf_va_in_load (buf, phoff, phentsize, phnum, gv, 8)) {
                             int pa = (user_cr3 != 0) ? Vmm.virt_to_phys (user_cr3, gv) : gv;
                             if (pa != 0)
                                 mmio_write64 (pa, target);
@@ -703,10 +756,11 @@ namespace Planet.Kernel {
             }
             if (argc == 0) {
                 mmio_write64 (ptr_base + 8, str_base + va_delta);
-                for (int k = 0; k < name_len && k < 250; k++) {
+                int name_cap = (name_len < 250) ? name_len : 250;
+                for (int k = 0; k < name_cap; k++) {
                     mmio_write8 (str_base + k, read_u8 (name_ptr + k));
                 }
-                mmio_write8 (str_base + name_len, 0);
+                mmio_write8 (str_base + name_cap, 0);
                 argc = 1;
             }
             mmio_write64 (ptr_base + 0, argc);

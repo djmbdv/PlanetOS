@@ -66,6 +66,8 @@ namespace Planet.Kernel {
     // +112: stdio_in_fd (8B)
     // +120: stdio_out_fd (8B)
 
+    private int sched_cached_xsave = 0;
+
     private int sched_switch (int cur_rsp, bool is_tick) {
         if (mmio_read64 (KernelLayout.SCHED_ENABLED) == 0)
             return cur_rsp;
@@ -103,7 +105,9 @@ namespace Planet.Kernel {
         }
 
         bool save_fpu = next != cur;
-        bool use_xsave = save_fpu && Hal.has_xsave ();
+        if (sched_cached_xsave == 0)
+            sched_cached_xsave = Hal.has_xsave () ? 2 : 1;
+        bool use_xsave = save_fpu && (sched_cached_xsave == 2);
         if (save_fpu) {
             if (use_xsave)
                 xsave_to (KernelLayout.FXSAVE_AREA + cur * XSAVE_STRIDE);
@@ -112,7 +116,8 @@ namespace Planet.Kernel {
         }
 
         int next_tcb = KernelLayout.TCB_TABLE + next * TCB_SIZE;
-        mmio_write64 (next_tcb, TASK_RUNNING);
+        if (next != cur || mmio_read64 (next_tcb) == TASK_READY)
+            mmio_write64 (next_tcb, TASK_RUNNING);
         mmio_write64 (KernelLayout.SCHED_CUR, next);
         int nrsp0 = mmio_read64 (next_tcb + 104);
         Hal.set_tss_rsp0 ((nrsp0 != 0) ? nrsp0 : KernelLayout.STACK_TOP);
@@ -152,6 +157,8 @@ namespace Planet.Kernel {
         if (cur >= 0 && cur < MAX_TASKS) {
             int cur_tcb = KernelLayout.TCB_TABLE + cur * TCB_SIZE;
             mmio_write64 (cur_tcb + 8, cur_rsp);
+            int tt = mmio_read64 (cur_tcb + 40);
+            mmio_write64 (cur_tcb + 40, tt + 1);
             if (mmio_read64 (cur_tcb) == TASK_RUNNING)
                 mmio_write64 (cur_tcb, TASK_READY);
         } else {
@@ -171,6 +178,16 @@ namespace Planet.Kernel {
             }
         }
 
+        if (sched_cached_xsave == 0)
+            sched_cached_xsave = Hal.has_xsave () ? 2 : 1;
+        bool use_xsave = (sched_cached_xsave == 2);
+        if (cur >= 0 && cur < MAX_TASKS && cur != next) {
+            if (use_xsave)
+                xsave_to (KernelLayout.FXSAVE_AREA + cur * XSAVE_STRIDE);
+            else
+                fxsave_to (KernelLayout.FXSAVE_AREA + cur * XSAVE_STRIDE);
+        }
+
         if (next < 0) {
             Smp.set_ap_tid (c, -1);
             return Smp.ap_idle_rsp (c);
@@ -183,6 +200,12 @@ namespace Planet.Kernel {
         int kcr3 = Vmm.kernel_cr3 ();
         if (kcr3 != 0 && vmm_read_cr3 () != kcr3)
             vmm_write_cr3 (kcr3);
+        if (cur != next) {
+            if (use_xsave)
+                xrstor_from (KernelLayout.FXSAVE_AREA + next * XSAVE_STRIDE);
+            else
+                fxrstor_from (KernelLayout.FXSAVE_AREA + next * XSAVE_STRIDE);
+        }
         return mmio_read64 (next_tcb + 8);
     }
 
@@ -506,6 +529,11 @@ namespace Planet.Kernel {
                 if (mmio_read64 (tcb) != TASK_ZOMBIE)
                     continue;
                 int par = mmio_read64 (tcb + 32);
+                if (par == -2) {
+                    reap_zombie (tid);
+                    reaped = true;
+                    continue;
+                }
                 if (par <= 0 || par >= MAX_TASKS)
                     continue;
                 int pst = mmio_read64 (KernelLayout.TCB_TABLE + par * TCB_SIZE);
@@ -517,7 +545,7 @@ namespace Planet.Kernel {
             return reaped;
         }
 
-        public static int spawn_ready (int entry, int arg_sp, int stack_base, int name_ptr, int name_len) {
+        public static int spawn_ready (int entry, int arg_sp, int stack_base, int name_ptr, int name_len, int rdi_arg = 0) {
             int parent = current_tid ();
             for (int pass = 0; pass < 2; pass++) {
                 for (int tid = 1; tid < MAX_TASKS; tid++) {
@@ -533,6 +561,7 @@ namespace Planet.Kernel {
                         mmio_write64 (arg_sp - 40 - g * 8, 0);
                     }
                     int frame_rsp = arg_sp - 160;
+                    mmio_write64 (frame_rsp + 72, rdi_arg);
 
                     mmio_write64 (tcb + 8, frame_rsp);
                     mmio_write64 (tcb + 16, stack_base);
@@ -590,14 +619,14 @@ namespace Planet.Kernel {
                 // reachable once the range is mapped in this CR3. A frame freed
                 // by an earlier reap is not mapped until this point.
                 write_thread_name (stack_base);
-                tid = spawn_user_ready (entry, arg_sp, stack_base, 16, ucr3, stack_base, 6);
+                tid = spawn_user_ready (entry, arg_sp, stack_base, 16, ucr3, stack_base, 6, arg);
                 if (tid < 0) {
                     Vmm.unmap_user_range (ucr3, stack_base, 16 * 4096);
                     Vmm.map_supervisor_range (ucr3, stack_base, 16 * 4096);
                 }
             } else {
                 write_thread_name (stack_base);
-                tid = spawn_ready (entry, arg_sp, stack_base, stack_base, 6);
+                tid = spawn_ready (entry, arg_sp, stack_base, stack_base, 6, arg);
             }
             if (tid < 0) {
                 for (int p = 0; p < 16; p++)
@@ -606,9 +635,6 @@ namespace Planet.Kernel {
                     Vmm.unmap_user_range (ucr3, stack_base, 16 * 4096);
                 return -1;
             }
-            // Put `arg` into saved %rdi slot (offset +72 in 15-GPR frame)
-            int frame_rsp = mmio_read64 (KernelLayout.TCB_TABLE + tid * TCB_SIZE + 8);
-            mmio_write64 (frame_rsp + 72, arg);
             return tid;
         }
 
@@ -645,7 +671,7 @@ namespace Planet.Kernel {
         }
 
         public static void exit_current (int code) {
-            int cur = mmio_read64 (KernelLayout.SCHED_CUR);
+            int cur = current_tid ();
             int tcb = KernelLayout.TCB_TABLE + cur * TCB_SIZE;
             int ucr3 = mmio_read64 (tcb + 88);
             int survivor = -1;
@@ -670,12 +696,14 @@ namespace Planet.Kernel {
                     }
                 }
                 if (survivor < 0) {
+                    uint64 irq_u = cpu_irq_save ();
                     if (vmm_read_cr3 () != Vmm.kernel_cr3 ())
                         vmm_write_cr3 (Vmm.kernel_cr3 ());
+                    mmio_write64 (tcb + 88, 0);
+                    cpu_irq_restore (irq_u);
                     Fb.release_for_cr3 (ucr3);
                     release_allocs (ucr3);
                     Vmm.destroy_user_space (ucr3);
-                    mmio_write64 (tcb + 88, 0);
                 }
             }
             VirtioGpu.release_task (cur);
@@ -693,7 +721,7 @@ namespace Planet.Kernel {
                     if (ost == TASK_ZOMBIE)
                         reap_zombie (ot);
                     else
-                        mmio_write64 (otcb + 32, 0);
+                        mmio_write64 (otcb + 32, -2);
                 }
             }
             mmio_write64 (tcb + 0, TASK_ZOMBIE);
@@ -742,46 +770,51 @@ namespace Planet.Kernel {
             return st != TASK_FREE && st != TASK_ZOMBIE;
         }
 
-        public static int spawn_user_ready (int entry, int user_sp, int user_stack_base, int user_stack_pages, int user_cr3, int name_ptr, int name_len) {
+        public static int spawn_user_ready (int entry, int user_sp, int user_stack_base, int user_stack_pages, int user_cr3, int name_ptr, int name_len, int rdi_arg = 0) {
             int kstack = Pmm.alloc_contiguous (4);
             if (kstack == 0)
                 return -1;
             int ktop = kstack + 4 * 4096;
             int parent = current_tid ();
-            for (int tid = 1; tid < MAX_TASKS; tid++) {
-                int tcb = KernelLayout.TCB_TABLE + tid * TCB_SIZE;
-                if (mmio_read64 (tcb) == TASK_FREE) {
-                    // Synthetic Ring-3 iretq + 15-GPR frame on kernel stack
-                    mmio_write64 (ktop - 8,  0x1B);     // User SS (RPL=3)
-                    mmio_write64 (ktop - 16, user_sp);  // User RSP
-                    mmio_write64 (ktop - 24, 0x202);    // RFLAGS (IF=1)
-                    mmio_write64 (ktop - 32, 0x23);     // User CS (RPL=3)
-                    mmio_write64 (ktop - 40, entry);    // User RIP
-                    for (int g = 1; g <= 15; g++) {
-                        mmio_write64 (ktop - 40 - g * 8, 0);
+            for (int pass = 0; pass < 2; pass++) {
+                for (int tid = 1; tid < MAX_TASKS; tid++) {
+                    int tcb = KernelLayout.TCB_TABLE + tid * TCB_SIZE;
+                    if (mmio_read64 (tcb) == TASK_FREE) {
+                        // Synthetic Ring-3 iretq + 15-GPR frame on kernel stack
+                        mmio_write64 (ktop - 8,  0x1B);     // User SS (RPL=3)
+                        mmio_write64 (ktop - 16, user_sp);  // User RSP
+                        mmio_write64 (ktop - 24, 0x202);    // RFLAGS (IF=1)
+                        mmio_write64 (ktop - 32, 0x23);     // User CS (RPL=3)
+                        mmio_write64 (ktop - 40, entry);    // User RIP
+                        for (int g = 1; g <= 15; g++) {
+                            mmio_write64 (ktop - 40 - g * 8, 0);
+                        }
+                        int frame_rsp = ktop - 160;
+                        mmio_write64 (frame_rsp + 72, rdi_arg);
+                        mmio_write64 (tcb + 8, frame_rsp);
+                        mmio_write64 (tcb + 16, user_stack_base);
+                        mmio_write64 (tcb + 24, 0);
+                        mmio_write64 (tcb + 32, parent);
+                        mmio_write64 (tcb + 40, 0);
+                        mmio_write64 (tcb + 80, user_stack_pages);
+                        mmio_write64 (tcb + 88, user_cr3);
+                        mmio_write64 (tcb + 96, kstack);
+                        mmio_write64 (tcb + 104, ktop);
+                        int ptcb = KernelLayout.TCB_TABLE + parent * TCB_SIZE;
+                        mmio_write64 (tcb + 112, mmio_read64 (ptcb + 112));
+                        mmio_write64 (tcb + 120, mmio_read64 (ptcb + 120));
+                        int nmax = (name_len < 31) ? name_len : 31;
+                        for (int k = 0; k < nmax; k++) {
+                            mmio_write8 (tcb + 48 + k, read_u8 (name_ptr + k));
+                        }
+                        mmio_write8 (tcb + 48 + nmax, 0);
+                        init_fx_area (tid);
+                        mmio_write64 (tcb + 0, TASK_READY);
+                        return tid;
                     }
-                    int frame_rsp = ktop - 160;
-                    mmio_write64 (tcb + 8, frame_rsp);
-                    mmio_write64 (tcb + 16, user_stack_base);
-                    mmio_write64 (tcb + 24, 0);
-                    mmio_write64 (tcb + 32, parent);
-                    mmio_write64 (tcb + 40, 0);
-                    mmio_write64 (tcb + 80, user_stack_pages);
-                    mmio_write64 (tcb + 88, user_cr3);
-                    mmio_write64 (tcb + 96, kstack);
-                    mmio_write64 (tcb + 104, ktop);
-                    int ptcb = KernelLayout.TCB_TABLE + parent * TCB_SIZE;
-                    mmio_write64 (tcb + 112, mmio_read64 (ptcb + 112));
-                    mmio_write64 (tcb + 120, mmio_read64 (ptcb + 120));
-                    int nmax = (name_len < 31) ? name_len : 31;
-                    for (int k = 0; k < nmax; k++) {
-                        mmio_write8 (tcb + 48 + k, read_u8 (name_ptr + k));
-                    }
-                    mmio_write8 (tcb + 48 + nmax, 0);
-                    init_fx_area (tid);
-                    mmio_write64 (tcb + 0, TASK_READY);
-                    return tid;
                 }
+                if (pass == 0 && !try_reap_orphan_zombies ())
+                    break;
             }
             for (int p = 0; p < 4; p++)
                 Pmm.free_frame (kstack + p * 4096);
@@ -886,16 +919,26 @@ namespace Planet.Kernel {
             int tcb = KernelLayout.TCB_TABLE + tid * TCB_SIZE;
             if (mmio_read64 (tcb) == TASK_FREE)
                 return -1;
-            while (mmio_read64 (tcb) != TASK_ZOMBIE) {
-                cpu_irq_save ();
-                if (mmio_read64 (tcb) == TASK_ZOMBIE) {
-                    cpu_sti ();
+            while (true) {
+                int st = mmio_read64 (tcb);
+                if (st == TASK_FREE)
+                    return -1;
+                if (st == TASK_ZOMBIE)
+                    break;
+                uint64 irq = cpu_irq_save ();
+                st = mmio_read64 (tcb);
+                if (st == TASK_FREE) {
+                    cpu_irq_restore (irq);
+                    return -1;
+                }
+                if (st == TASK_ZOMBIE) {
+                    cpu_irq_restore (irq);
                     break;
                 }
                 Sched.block_on (tcb, 0);
                 if (Sched.has_ready_other ()) {
                     sched_yield_now ();
-                    cpu_sti ();
+                    cpu_irq_restore (irq);
                 } else {
                     cpu_sti ();
                     cpu_hlt ();

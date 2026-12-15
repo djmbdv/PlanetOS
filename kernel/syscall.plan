@@ -38,7 +38,7 @@ namespace Planet.Kernel {
     // A2 per-page ownership (R-40): one 32-bit owner CR3 per tracked 4 KiB page
     // (0 = kernel/unowned). Covers all ZONE_LOW frames (up to 2 GiB) plus the
     // 432 MiB user VA arena [USER_ARENA_BASE, USER_ARENA_END).
-    private const int OWNER_LOW_MAX = 131072;    // 512 MiB
+    private const int OWNER_LOW_MAX = 262144;    // 1 GiB (matches IDENT_LIMIT)
     private const int OWNER_ARENA_SLOTS = 110592; // 432 MiB
     private static int owner_low_slots = 0;
     private static int owner_table_base = 0;
@@ -55,6 +55,11 @@ namespace Planet.Kernel {
     private const int R_POLL  = 8;
     private const int R_CLOSE = 16;
     private const int USER_LIMIT = 0x40000000;
+    // Window Pmm.init reserves for the shared .dlib images: the only place a
+    // user task may map frames nobody owns (the kernel's own heap, page tables
+    // and stacks are unowned too, so everything else is off limits).
+    private const int DLIB_WINDOW_BASE = 0x1800000;
+    private const int DLIB_WINDOW_END = 0x2000000;
     private const int MAX_PATH = 512;
     private const int MAX_XFER = 1048576;
     // Per-call frame ceiling for SYS_ALLOC_PAGE: 16 MiB, enough for a HiDPI
@@ -163,12 +168,12 @@ namespace Planet.Kernel {
     // Every pointer that arrives through int 0x80 is checked against the
     // caller's page table before the kernel dereferences it (KR-07). A kernel
     // caller (CR3 0) keeps the old bound check: its buffers are not user maps.
-    private bool user_range_ok (int ptr, int len, bool write) {
+    private bool user_range_check (int ptr, int len, bool write, int max_len) {
         if (len < 0)
             return false;
         if (ptr < 0x1000)
             return false;
-        if (len > MAX_XFER)
+        if (len > max_len)
             return false;
         int end = ptr + len;
         if (end < ptr)
@@ -180,6 +185,8 @@ namespace Planet.Kernel {
             return end <= 0x80000000;
         if (end > USER_LIMIT)
             return false;
+        if (len == 0)
+            return true;
         int page = ptr & ~0xFFF;
         int last = (end - 1) & ~0xFFF;
         while (true) {
@@ -190,6 +197,51 @@ namespace Planet.Kernel {
             page = page + 4096;
         }
         return true;
+    }
+
+    private bool user_range_ok (int ptr, int len, bool write) {
+        return user_range_check (ptr, len, write, MAX_XFER);
+    }
+
+    // Same walk without the 1 MiB transfer cap, for framebuffer-sized blits.
+    private bool user_range_big (int ptr, int len, bool write) {
+        return user_range_check (ptr, len, write, 0x10000000);
+    }
+
+    // True when a NUL-terminated string starting at `ptr` is readable up to its
+    // terminator, or for `max_len` bytes, checking every page it crosses.
+    private bool user_cstr_ok (int ptr, int max_len) {
+        int cr3 = Sched.current_cr3 ();
+        if (cr3 == 0 || cr3 == Vmm.kernel_cr3 ())
+            return ptr >= 0x1000 && ptr < 0x80000000;
+        if (ptr < 0x1000 || ptr >= USER_LIMIT)
+            return false;
+        int i = 0;
+        int page = -1;
+        while (i < max_len) {
+            int a = ptr + i;
+            if (a >= USER_LIMIT)
+                return false;
+            if ((a & ~0xFFF) != page) {
+                page = a & ~0xFFF;
+                if (!page_user_ok (cr3, page, false))
+                    return false;
+            }
+            int w = mmio_read32 (a & ~3);
+            if (((w >> ((a & 3) * 8)) & 0xFF) == 0)
+                return true;
+            i = i + 1;
+        }
+        return true;
+    }
+
+    // Futex key for a user word: the physical address, so two mappings of one
+    // frame meet. Kernel callers (no user tables) key by the plain address.
+    private int user_wait_key (int addr) {
+        int cr3 = Sched.current_cr3 ();
+        if (cr3 == 0)
+            return addr;
+        return (int) Vmm.virt_to_phys64 (cr3, (uint64) addr);
     }
 
     private bool user_ok (int ptr, int len) {
@@ -340,7 +392,7 @@ namespace Planet.Kernel {
     private static int[] kick_seen_leases;
 
     private static bool inbox_push (int tid, int h) {
-        if (handle_inbox == null || tid < 0 || tid >= 16)
+        if (handle_inbox == null || tid < 0 || tid >= 32)
             return false;
         int base_i = tid * INBOX_SLOTS;
         for (int i = 0; i < INBOX_SLOTS; i++) {
@@ -353,7 +405,7 @@ namespace Planet.Kernel {
     }
 
     private static int inbox_pop (int tid) {
-        if (handle_inbox == null || tid < 0 || tid >= 16)
+        if (handle_inbox == null || tid < 0 || tid >= 32)
             return -1;
         int base_i = tid * INBOX_SLOTS;
         int h = handle_inbox[base_i];
@@ -425,6 +477,11 @@ namespace Planet.Kernel {
             int slot = KernelLayout.FD_TABLE + index * 32;
             if (fd_kind_of (slot) != 0 && fd_owner_of (slot) == tid)
                 fd_release (slot);
+        }
+        if (handle_inbox != null && tid >= 0 && tid < 32) {
+            int base_i = tid * INBOX_SLOTS;
+            for (int i = 0; i < INBOX_SLOTS; i++)
+                handle_inbox[base_i + i] = 0;
         }
     }
 
@@ -602,7 +659,28 @@ namespace Planet.Kernel {
         return true;
     }
 
+    // True when every page of [start, start+len) may be mapped by the caller
+    // even though it does not own the whole range: no page may belong to
+    // another task, and a page nobody owns has to sit in the .dlib window.
+    private static bool range_mappable_unowned (int start, int len) {
+        if (len <= 0 || start < 0 || len > USER_LIMIT - start)
+            return false;
+        int p = start & ~0xFFF;
+        int last = (start + len - 1) & ~0xFFF;
+        while (p <= last) {
+            if (page_owned_by_other (p) != 0)
+                return false;
+            if (page_owner_of (p) == 0) {
+                if (p < DLIB_WINDOW_BASE || p >= DLIB_WINDOW_END)
+                    return false;
+            }
+            p = p + 0x1000;
+        }
+        return true;
+    }
+
     // True when a live grant covers [start, start+len) and lists this task.
+
     private static bool range_granted_to_me (int start, int len) {
         int me = Sched.current_tid ();
         if (len <= 0)
@@ -717,7 +795,8 @@ namespace Planet.Kernel {
                 return false;
             int bytes = chunk * 512;
             int dst = user_va + done * 512;
-            GLib.Memory.copy (dst, KernelLayout.IO_SCRATCH, (size_t) bytes);
+            if (copy_guarded (dst, KernelLayout.IO_SCRATCH, bytes) != 0)
+                return false;
             done = done + chunk;
         }
         return true;
@@ -1186,13 +1265,19 @@ namespace Planet.Kernel {
                     cpu_hlt ();
                 }
             case 12: // SYS_READDIR(buf, max_bytes)
+                if (a1 <= 0)
+                    return 0;
+                if (!user_ok_w (a0, a1))
+                    return fail (E_INVAL);
                 int n1 = Xfs.list_root (a0, a1);
                 if (n1 < 0)
                     n1 = 0;
+                if (n1 > a1)
+                    n1 = a1;
                 int n2 = Ramfs.list (a0 + n1, a1 - n1);
                 return n1 + n2;
             case 13: // SYS_EXEC(name_ptr, name_len, cmdline_ptr)
-                if (!path_ok (a0, a1) || (a2 != 0 && !user_ok (a2, 1)))
+                if (!path_ok (a0, a1) || (a2 != 0 && !user_cstr_ok (a2, 1000)))
                     return -1;
                 int kp13 = copy_path (a0, a1, 0);
                 if (kp13 < 0)
@@ -1255,7 +1340,7 @@ namespace Planet.Kernel {
                     return fail (E_IO);
                 return w15;
             case 16: // SYS_SPAWN(name_ptr, name_len, cmdline_ptr) -> tid
-                if (!path_ok (a0, a1) || (a2 != 0 && !user_ok (a2, 1)))
+                if (!path_ok (a0, a1) || (a2 != 0 && !user_cstr_ok (a2, 1000)))
                     return fail (E_INVAL);
                 int kp16 = copy_path (a0, a1, 0);
                 if (kp16 < 0)
@@ -1302,6 +1387,17 @@ namespace Planet.Kernel {
             case 21: // SYS_FB_INIT(w, h) -> fb_phys or 0
                 return Fb.init (a0, a1);
             case 22: // SYS_FB_BLIT(src_buf, w, h)
+                int fbw22 = Fb.width ();
+                int fbh22 = Fb.height ();
+                if (fbw22 <= 0 || fbh22 <= 0)
+                    return 0;
+                if (a1 <= 0 || a2 <= 0 || a1 > 16384 || a2 > 16384)
+                    return fail (E_INVAL);
+                int cw22 = (a1 < fbw22) ? a1 : fbw22;
+                int ch22 = (a2 < fbh22) ? a2 : fbh22;
+                int stride22 = (cw22 == fbw22) ? cw22 : a1;
+                if (!user_range_big (a0, ((ch22 - 1) * stride22 + cw22) * 4, false))
+                    return fail (E_INVAL);
                 Fb.blit (a0, a1, a2);
                 return 0;
             case 23: // SYS_FB_CLOSE()
@@ -1322,6 +1418,20 @@ namespace Planet.Kernel {
                     return fail (E_INVAL);
                 return fi25;
             case 26: // SYS_FB_BLIT_RECT(src_buf, (x<<16)|y, (w<<16)|h)
+                int fbw26 = Fb.width ();
+                int fbh26 = Fb.height ();
+                if (fbw26 <= 0 || fbh26 <= 0)
+                    return 0;
+                int rx26 = (a1 >> 16) & 0xFFFF;
+                int ry26 = a1 & 0xFFFF;
+                int rw26 = (a2 >> 16) & 0xFFFF;
+                int rh26 = a2 & 0xFFFF;
+                if (rx26 + rw26 > fbw26) rw26 = fbw26 - rx26;
+                if (ry26 + rh26 > fbh26) rh26 = fbh26 - ry26;
+                if (rw26 <= 0 || rh26 <= 0)
+                    return 0;
+                if (!user_range_big (a0, ((ry26 + rh26 - 1) * fbw26 + rx26 + rw26) * 4, false))
+                    return fail (E_INVAL);
                 Fb.blit_rect (a0, a1, a2);
                 return 0;
             case 27: // SYS_THREAD_SPAWN(entry_fn, arg) -> tid
@@ -1467,7 +1577,7 @@ namespace Planet.Kernel {
             case 36: // SYS_SETENV(k_ptr, k_len, v_ptr, v_len) -> 0 or -1
                 if (!path_ok (a0, a1))
                     return -1;
-                if (a2 != 0 && !user_ok (a2, a3))
+                if (a2 != 0 && (a3 < 0 || a3 > 512 || !user_ok (a2, a3)))
                     return -1;
                 return Env.sys_set (a0, a1, a2, a3);
             case 37: // SYS_GPU_INFO() -> packed caps + w/h
@@ -1530,19 +1640,16 @@ namespace Planet.Kernel {
             case 50: // SYS_MAP_USER_AT(start, size) -> 0 or -1 (for .dlib loading)
                 // A HiDPI client block can exceed 8 MiB, so the mapping ceiling
                 // follows the allocation ceiling.
-                if (a0 < KernelLayout.RESERVED_END || a1 <= 0 || a1 > ALLOC_MAX_PAGES * 4096 || a0 + a1 > USER_LIMIT)
+                if (a0 < KernelLayout.RESERVED_END || a1 <= 0 || a1 > ALLOC_MAX_PAGES * 4096 || a1 > USER_LIMIT - a0)
                     return -1;
                 // A2: mapping is allowed for what the caller owns, for a range a
-                // grant shared with it, and for image segments nobody owns (the
-                // .dlib loader). Another task's block is refused (IO-02).
+                // grant shared with it, and for image segments nobody owns that
+                // sit in the .dlib window. Another task's block, and any frame
+                // the kernel keeps for itself, is refused (IO-02).
                 if (!range_owned (a0, a1)) {
                     if (!range_granted_to_me (a0, a1)) {
-                        int p50 = a0;
-                        while (p50 < a0 + a1) {
-                            if (page_owned_by_other (p50) != 0)
-                                return fail (E_ACCES);
-                            p50 = p50 + 0x1000;
-                        }
+                        if (!range_mappable_unowned (a0, a1))
+                            return fail (E_ACCES);
                         if (range_in_live_grant (a0, a1))
                             return fail (E_ACCES);
                     }
@@ -1571,15 +1678,19 @@ namespace Planet.Kernel {
             case 51: // SYS_GPU_3D_READBACK(ctx_id, res_id, width, height) -> 0 or -1
                 return VirtioGpu.transfer_from_host_3d (a0, a1, a2, a3) ? 0 : -1;
             case 52: // SYS_PROTECT_USER_RO(vaddr, size) -> 0 or -1 (read-only .text/.rodata)
-                if (a0 < KernelLayout.RESERVED_END || a1 <= 0 || a1 > 0x800000 || a0 + a1 > 0x40000000)
+                if (a0 < KernelLayout.RESERVED_END || a1 <= 0 || a1 > 0x800000 || a1 > USER_LIMIT - a0)
                     return -1;
                 int ucr3_52 = Sched.current_cr3 ();
                 if (ucr3_52 != 0)
                     Vmm.protect_user_range_ro (ucr3_52, a0, a1);
                 return 0;
             case 53: // SYS_MAP_USER_RO_AT(vaddr, size) -> 0 or -1 (shared read-only .dlib mapping)
-                if (a0 < KernelLayout.RESERVED_END || a1 <= 0 || a1 > 0x800000 || a0 + a1 > 0x40000000)
+                if (a0 < KernelLayout.RESERVED_END || a1 <= 0 || a1 > 0x800000 || a1 > USER_LIMIT - a0)
                     return -1;
+                // Read-only mappings are only for the shared .dlib images.
+                if (Sched.current_cr3 () != 0
+                    && (a0 < DLIB_WINDOW_BASE || a0 + a1 > DLIB_WINDOW_END))
+                    return fail (E_ACCES);
                 int ucr3_53 = Sched.current_cr3 ();
                 Pmm.reserve_range (a0, a1);
                 if (ucr3_53 != 0)
@@ -1628,13 +1739,13 @@ namespace Planet.Kernel {
                 Klog.write_bytes (a0, a1, a2, a3);
                 return 0;
             case 57: // SYS_WAIT_ADDR(addr, expected, timeout_ms)
-                if (a0 < 0x1000 || a0 + 4 > USER_LIMIT)
+                if (!user_ok (a0, 4))
                     return fail (E_INVAL);
                 if (mmio_read32 (a0) != a1) {
                     ok ();
                     return 0;
                 }
-                int key57 = (int) Vmm.virt_to_phys64 (Sched.current_cr3 (), (uint64) a0);
+                int key57 = user_wait_key (a0);
                 if (key57 == 0)
                     key57 = a0;
                 int deadline57 = 0;
@@ -1664,9 +1775,11 @@ namespace Planet.Kernel {
                         return fail (E_TIMEDOUT);
                 }
             case 58: // SYS_WAKE_ADDR(addr, count) -> tasks woken
-                int key58 = (int) Vmm.virt_to_phys64 (Sched.current_cr3 (), (uint64) a0);
-                if (key58 == 0)
-                    key58 = a0;
+                if (!user_ok (a0, 4))
+                    return fail (E_INVAL);
+                int key58 = user_wait_key (a0);
+                if (key58 < KernelLayout.RESERVED_END)
+                    return fail (E_INVAL);
                 return Sched.wake_word (key58, (a1 > 0) ? a1 : 1);
             case 59: // SYS_POLL(fds_ptr, nfds, timeout_ms) -> ready bitmask
                 if (a1 <= 0 || a1 > 30 || !user_ok (a0, a1 * 4))
@@ -1801,6 +1914,8 @@ namespace Planet.Kernel {
                     return fail (E_INVAL);
                 int rstart65 = mmio_read64 (gslot65 + 8);
                 int rlen65 = mmio_read64 (gslot65 + 16);
+                if (!user_range_ok (rstart65, rlen65, true))
+                    return fail (E_INVAL);
                 if (!ring_header_ok (rstart65, rlen65, a1))
                     return fail (E_INVAL);
                 int rkind65 = KIND_RING;
@@ -1857,7 +1972,8 @@ namespace Planet.Kernel {
                     budget66 = budget66 - 1;
                 }
                 mmio_write32 (rstart66 + 24, mmio_read32 (rstart66 + 24) + 1);
-                Sched.wake_word (rstart66 + 24, 1);
+                int rkey66 = user_wait_key (rstart66 + 24);
+                Sched.wake_word ((rkey66 != 0) ? rkey66 : rstart66 + 24, 1);
                 ok ();
                 return done66;
             case 67: // SYS_BLK_READ(buf, sector, count) -> bytes | -1
@@ -1905,6 +2021,12 @@ namespace Planet.Kernel {
                 int nh70 = fd_alloc_for (a0, skind70, srights70, sid70, ssz70, sext70);
                 if (nh70 < 0)
                     return fail (E_NOSPC);
+                if (skind70 == KIND_PIPE && sid70 >= 0 && sid70 < MAX_PIPES) {
+                    if ((srights70 & R_READ) != 0)
+                        pipe_readers[sid70] = pipe_readers[sid70] + 1;
+                    if ((srights70 & R_WRITE) != 0)
+                        pipe_writers[sid70] = pipe_writers[sid70] + 1;
+                }
                 if (!inbox_push (a0, nh70)) {
                     fd_release (handle_slot (nh70));
                     return fail (E_NOSPC);
@@ -1955,7 +2077,8 @@ namespace Planet.Kernel {
                 // surface can never land on top of the program's own image.
                 // That is what lets a client run from the shell or from the
                 // compositor with one build and no baked-in addresses.
-                if (a0 < KernelLayout.RESERVED_END || a1 <= 0 || a1 > ALLOC_MAX_PAGES * 4096)
+                if (a0 < KernelLayout.RESERVED_END || a1 <= 0 || a1 > ALLOC_MAX_PAGES * 4096
+                    || a1 > USER_LIMIT - a0)
                     return fail (E_INVAL);
                 int sh_len = ((a0 + a1 + 0xFFF) & ~0xFFF) - (a0 & ~0xFFF);
                 int sh_pages = sh_len / 0x1000;
@@ -1969,12 +2092,8 @@ namespace Planet.Kernel {
                 int sh_va = KernelLayout.SHARED_WINDOW_BASE + sh_slot * 0x1000;
                 if (!range_owned (a0, a1)) {
                     if (!range_granted_to_me (a0, a1)) {
-                        int sh_p = a0;
-                        while (sh_p < a0 + a1) {
-                            if (page_owned_by_other (sh_p) != 0)
-                                return fail (E_ACCES);
-                            sh_p = sh_p + 0x1000;
-                        }
+                        if (!range_mappable_unowned (a0, a1))
+                            return fail (E_ACCES);
                         if (range_in_live_grant (a0, a1))
                             return fail (E_ACCES);
                     }
@@ -2009,7 +2128,7 @@ namespace Planet.Kernel {
                 // shared window so it can never unmap the program's own image
                 // or another task's frames; a client frees its stale view of a
                 // surface before the compositor hands those frames out again.
-                if (a1 <= 0 || a1 > ALLOC_MAX_PAGES * 4096)
+                if (a1 <= 0 || a1 > ALLOC_MAX_PAGES * 4096 || a0 < 0 || a1 > USER_LIMIT - a0)
                     return fail (E_INVAL);
                 int un_first = a0 & ~0xFFF;
                 int un_last = (a0 + a1 - 1) & ~0xFFF;
@@ -2105,6 +2224,8 @@ namespace Planet.Kernel {
                 }
                 int wfd = fd_alloc (KIND_PIPE, R_WRITE | R_POLL | R_CLOSE, pidx, 0);
                 if (wfd < 0) {
+                    if (pipe_writers[pidx] > 0)
+                        pipe_writers[pidx] = pipe_writers[pidx] - 1;
                     fd_release (handle_slot (rfd));
                     return fail (E_NOSPC);
                 }
@@ -2431,7 +2552,7 @@ namespace Planet.Kernel {
             }
             for (int i = 0; i < MAX_FDS * GRANT_TASKS; i++)
                 mmio_write32 (KernelLayout.GRANT_ACL + i * 4, 0);
-            handle_inbox = new int[16 * INBOX_SLOTS];
+            handle_inbox = new int[32 * INBOX_SLOTS];
             kick_seen_leases = new int[RING_MAX_ENTRIES];
             pipe_pa = new int[MAX_PIPES];
             pipe_rpos = new int[MAX_PIPES];

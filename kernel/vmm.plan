@@ -424,12 +424,15 @@ namespace Planet.Kernel {
                 return;
             int aligned = addr & ~0xFFF;
             if (aligned >= KernelLayout.USER_ARENA_BASE) {
+                // The arena spans PDPT[0] (0x2100_0000..0x3FFF_FFFF) as well as
+                // PDPT[1]; walk the PDPT slot that actually holds `aligned`.
                 int saved = vmm_read_cr3 ();
                 if (saved != vmm_kernel_cr3)
                     vmm_write_cr3 (vmm_kernel_cr3);
+                int pdpt_slot = (aligned >> 30) & 0x1FF;
                 uint64 pdpt1 = Dmap.read_phys ((uint64) cr3) & ~(uint64) 0xFFF;
                 if (pdpt1 != 0) {
-                    uint64 pdpte = Dmap.read_phys (pdpt1 + 8);
+                    uint64 pdpte = Dmap.read_phys (pdpt1 + (uint64) (pdpt_slot * 8));
                     if ((pdpte & PTE_PRESENT) != 0 && (pdpte & PTE_PS) == 0) {
                         uint64 pd1 = pdpte & ~(uint64) 0xFFF;
                         int pd_idx = (aligned >> 21) & 0x1FF;
@@ -437,7 +440,10 @@ namespace Planet.Kernel {
                         if ((pde & PTE_PRESENT) != 0 && (pde & PTE_PS) == 0) {
                             uint64 pt1 = pde & ~(uint64) 0xFFF;
                             int pt_idx = (aligned >> 12) & 0x1FF;
-                            Dmap.write_phys (pt1 + (uint64) (pt_idx * 8), 0);
+                            // PDPT[0] keeps the kernel's supervisor identity map;
+                            // PDPT[1] arena pages simply become not-present.
+                            uint64 newpte = (pdpt_slot == 0) ? ((uint64) aligned | 0x03) : 0;
+                            Dmap.write_phys (pt1 + (uint64) (pt_idx * 8), newpte);
                         }
                     }
                 }
