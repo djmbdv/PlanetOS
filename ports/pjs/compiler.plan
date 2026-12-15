@@ -368,8 +368,15 @@ namespace PJS {
                 if (cur.kind == TokKind.LPAREN) { paren_depth++; advance (); continue; }
                 if (cur.kind == TokKind.RPAREN) { if (paren_depth > 0) paren_depth--; advance (); continue; }
                 if (cur.kind == TokKind.KW_FUNCTION) {
-                    // Skip nested function body completely
                     advance ();
+                    if (cur.kind == TokKind.STAR) advance ();
+                    if (is_func_body && fc.parent != null && brace_depth == 0 && paren_depth == 0 && cur.kind == TokKind.IDENT) {
+                        int fn_atom = ctx.atoms.intern (cur.text);
+                        if (fc.find_func_var (fn_atom) < 0) {
+                            fc.declare_var_at_depth (fn_atom, false, 0);
+                        }
+                    }
+                    // Skip nested function body completely
                     while (cur.kind != TokKind.EOF && cur.kind != TokKind.LBRACE) advance ();
                     if (cur.kind == TokKind.TEMPLATE_HEAD) {
                     skip_template_scan ();

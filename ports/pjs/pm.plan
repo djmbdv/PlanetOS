@@ -230,10 +230,11 @@ namespace PJS {
 
         // ---- HTTP & JSON Helpers ----
 
-        private static uint8[]? http_get_bytes (Soup.Session sess, string url, out int status) {
+        private static uint8[]? http_get_bytes (Soup.Session sess, string url, out int status, string? accept = null) {
             status = 0;
             try {
                 var msg = new Soup.Message ("GET", url);
+                if (accept != null) msg.request_headers.append ("Accept", (!) accept);
                 var body = sess.send_and_read (msg);
                 status = (int) msg.status_code;
                 if (status < 200 || status >= 300) return null;
@@ -344,7 +345,7 @@ namespace PJS {
             if (chosen_ver == null || tarball_url == null) {
                 string reg_url = @"https://registry.npmjs.org/$(pkg)";
                 int status = 0;
-                var meta_bytes = http_get_bytes (sess, reg_url, out status);
+                var meta_bytes = http_get_bytes (sess, reg_url, out status, "application/vnd.npm.install-v1+json");
                 if (meta_bytes == null) {
                     print (@"pjs: failed to fetch metadata for $(pkg) (HTTP $(status))\n");
                     return false;
@@ -354,8 +355,11 @@ namespace PJS {
                 for (int i = 0; i < mb.length; i++) msb.append_c ((char) mb[i]);
                 var meta_val = parse_json_str (eng, msb.str);
                 if (meta_val.is_exception () || !meta_val.is_object ()) {
+                    string err_m = eng.ctx.current_exception.is_object ()
+                        ? ((!) eng.ctx.current_exception.obj_val).get_property (eng.ctx.atoms, eng.ctx.atoms.atom_message).to_js_string ()
+                        : eng.ctx.current_exception.to_js_string ();
                     eng.ctx.has_exception = false;
-                    print (@"pjs: invalid JSON from registry for $(pkg)\n");
+                    print (@"pjs: invalid JSON from registry for $(pkg) (len=$(mb.length), err=$(err_m))\n");
                     return false;
                 }
                 var meta = (!) meta_val.obj_val;

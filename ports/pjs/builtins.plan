@@ -1999,6 +1999,13 @@ namespace PJS {
             def_fn (ctx, num_ctor, "isNaN", js_number_is_nan);
             def_fn (ctx, num_ctor, "isFinite", js_number_is_finite);
             def_fn (ctx, num_ctor, "isInteger", js_number_is_integer);
+            def_fn (ctx, num_ctor, "isSafeInteger", (c, tv, a) => {
+                var v = Builtins.arg_at (a, 0);
+                if (!v.is_number ()) return JSValue.from_bool (false);
+                double d = v.to_number ();
+                if (Math.isfinite (d) == 0 || Math.floor (d) != d) return JSValue.from_bool (false);
+                return JSValue.from_bool (d >= -9007199254740991.0 && d <= 9007199254740991.0);
+            });
             def_fn (ctx, num_ctor, "parseInt", js_parse_int);
             def_fn (ctx, num_ctor, "parseFloat", js_parse_float);
             num_ctor.set_own_property (ctx.atoms.intern ("MAX_SAFE_INTEGER"), JSValue.from_double (9007199254740991.0), 0);
