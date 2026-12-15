@@ -74,6 +74,9 @@ namespace Schrift {
         public int32[] lend
         public int32 num_lines = 0
         public int32 cap_lines = 64
+        public int[] sb = new int[10]
+        public int[] se = new int[10]
+        public int[] sc = new int[10]
 
         public SftOutline () {
             px = new float[64]
@@ -200,6 +203,7 @@ namespace Schrift {
         }
 
         [NoAlloc]
+        [AlwaysInline]
         public bool is_safe_offset (int offset, int margin) {
             if (offset < 0 || margin < 0 || offset > size)
                 return false
@@ -207,27 +211,33 @@ namespace Schrift {
         }
 
         [NoAlloc]
+        [AlwaysInline]
         public int getu8 (int offset) {
             return (int) memory[offset]
         }
 
         [NoAlloc]
+        [AlwaysInline]
         public int geti8 (int offset) {
             int v = (int) memory[offset]
             return (v >= 128) ? (v - 256) : v
         }
 
         [NoAlloc]
+        [AlwaysInline]
         public int getu16 (int offset) {
             return ((int) memory[offset] << 8) | (int) memory[offset + 1]
         }
 
         [NoAlloc]
+        [AlwaysInline]
         public int geti16 (int offset) {
             int v = getu16 (offset)
             return (v >= 32768) ? (v - 65536) : v
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public int getu32 (int offset) {
             return ((int) memory[offset] << 24)
                  | ((int) memory[offset + 1] << 16)
@@ -235,6 +245,7 @@ namespace Schrift {
                  | (int) memory[offset + 3]
         }
 
+        [NoAlloc]
         private static int cmp_tag (uint8[] mem, int off, string tag) {
             for (int i = 0; i < 4; i++) {
                 int a = (int) tag[i]
@@ -338,24 +349,34 @@ namespace Schrift {
         private float[]? scratch_area = null
         private float[]? scratch_cover = null
 
+        [NoAlloc]
+        [AlwaysInline]
         private static int fast_floor (double x) {
             int i = (int) x
             return (x < (double) i) ? (i - 1) : i
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         private static int fast_ceil (double x) {
             int i = (int) x
             return (x > (double) i) ? (i + 1) : i
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         private static double d_abs (double x) {
             return (x < 0.0) ? -x : x
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         private static double d_min (double a, double b) {
             return (a < b) ? a : b
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         private static int i_sign (double x) {
             if (x > 0.0) return 1
             if (x < 0.0) return -1
@@ -887,6 +908,8 @@ namespace Schrift {
             return true
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         private static bool is_flat (SftOutline outl, int b, int e, int c) {
             double ax = outl.px[b]
             double ay = outl.py[b]
@@ -898,9 +921,9 @@ namespace Schrift {
         }
 
         private static bool tesselate_curve (int b, int e, int c, SftOutline outl) {
-            var sb = new int[10]
-            var se = new int[10]
-            var sc = new int[10]
+            int[] sb = outl.sb
+            int[] se = outl.se
+            int[] sc = outl.sc
             int top = 0
             while (true) {
                 if (is_flat (outl, b, e, c) || top >= 10) {
@@ -931,6 +954,7 @@ namespace Schrift {
             return true
         }
 
+        [NoAlloc]
         private static void draw_line (float[] area, float[] cover, int w, int h, double ox, double oy, double gx, double gy) {
             double dx = gx - ox
             double dy = gy - oy

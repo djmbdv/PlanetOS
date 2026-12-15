@@ -28,7 +28,7 @@ WINDOW_BACKEND="gtk"
 # needs a render-server virglrenderer.
 GPU_MODE="gl"
 USE_KVM="auto"
-SMP_CPUS="1"
+SMP_CPUS="4"
 STORAGE_MODE="ide"
 USB_MODE="1"
 NET_MODE="virtio"
