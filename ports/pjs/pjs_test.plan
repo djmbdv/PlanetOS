@@ -176,6 +176,27 @@ namespace PJSTest {
             failed++;
         }
 
+        // Test 6: node_modules + package.json resolution + PackageManager (init, semver, scripts)
+        DirUtils.create_with_parents ("/tmp/pjs_pm_proj/node_modules/mini-pkg/lib", 493);
+        DirUtils.create_with_parents ("/tmp/pjs_pm_proj/sub", 493);
+        int init_rc = PackageManager.cmd_init ("/tmp/pjs_pm_proj");
+        string? start_sc = PackageManager.lookup_script (eng, "/tmp/pjs_pm_proj", "start");
+        FileUtils.set_contents ("/tmp/pjs_pm_proj/node_modules/mini-pkg/package.json", "{\"name\":\"mini-pkg\",\"main\":\"lib/entry.js\"}");
+        FileUtils.set_contents ("/tmp/pjs_pm_proj/node_modules/mini-pkg/lib/entry.js", "module.exports = { ok: 42 };");
+        FileUtils.set_contents ("/tmp/pjs_pm_proj/sub/app.js", "globalThis.__pm_ok = require('mini-pkg').ok;");
+        var r6 = eng.eval_file ("/tmp/pjs_pm_proj/sub/app.js");
+        bool sv1 = PackageManager.semver_satisfies ("1.4.2", "^1.2.0");
+        bool sv2 = !PackageManager.semver_satisfies ("2.0.0", "^1.2.0");
+        bool sv3 = PackageManager.semver_satisfies ("1.2.9", "~1.2.3");
+        int pm_ok = eng.ctx.global_obj.get_property (eng.ctx.atoms, eng.ctx.atoms.intern ("__pm_ok")).to_int32 ();
+        if (init_rc == 0 && start_sc == "pjs-run index.js" && !r6.is_exception () && pm_ok == 42 && sv1 && sv2 && sv3) {
+            print ("PASS [node_modules_and_pm]\n");
+            passed++;
+        } else {
+            print ("FAIL [node_modules_and_pm]\n");
+            failed++;
+        }
+
         print (@"PJS Node Extension Suite: $(passed) passed, $(failed) failed\n");
         if (failed == 0) {
             print ("ALL NODE TESTS PASSED\n");

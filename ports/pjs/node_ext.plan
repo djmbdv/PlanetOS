@@ -186,25 +186,97 @@ namespace PJS {
 
         // ---- Module Resolution & CommonJS require() ----
 
-        public static string? resolve_module_path (JSContext ctx, string spec, string base_dir) {
-            if (spec.length == 0) return null;
-            string candidate = "";
-            if (spec[0] == '/') {
-                candidate = path_normalize (spec);
-            } else if (spec.has_prefix ("./") || spec.has_prefix ("../") || spec == "." || spec == "..") {
-                candidate = path_resolve_pair (base_dir, spec);
-            } else {
-                candidate = path_resolve_pair (base_dir, spec);
-            }
+        private static string? resolve_file_only (string candidate) {
             if (FileUtils.test (candidate, FileTest.IS_REGULAR)) return candidate;
             if (FileUtils.test (candidate + ".js", FileTest.IS_REGULAR)) return candidate + ".js";
             if (FileUtils.test (candidate + ".mjs", FileTest.IS_REGULAR)) return candidate + ".mjs";
             if (FileUtils.test (candidate + ".json", FileTest.IS_REGULAR)) return candidate + ".json";
-            if (FileUtils.test (candidate, FileTest.IS_DIR)) {
-                string idx = path_resolve_pair (candidate, "index.js");
-                if (FileUtils.test (idx, FileTest.IS_REGULAR)) return idx;
+            return null;
+        }
+
+        private static string? read_pkg_entry (JSContext ctx, string dir) {
+            string pkg_path = path_resolve_pair (dir, "package.json");
+            if (!FileUtils.test (pkg_path, FileTest.IS_REGULAR)) return null;
+            string raw;
+            if (!FileUtils.get_contents (pkg_path, out raw)) return null;
+            var json_obj = ctx.global_obj.get_property (ctx.atoms, ctx.atoms.intern ("JSON"));
+            var parse_fn = json_obj.is_object ()
+                ? ((!) json_obj.obj_val).get_property (ctx.atoms, ctx.atoms.intern ("parse"))
+                : JSValue.undefined ();
+            if (!parse_fn.is_object ()) return null;
+            var parsed = VM.call_value (ctx, parse_fn, json_obj, JSValue.arr1 (JSValue.from_string (raw)));
+            if (parsed.is_exception ()) {
+                ctx.has_exception = false;
+                return null;
+            }
+            if (!parsed.is_object ()) return null;
+            var po = (!) parsed.obj_val;
+            string? entry = null;
+            var exp_v = po.get_property (ctx.atoms, ctx.atoms.intern ("exports"));
+            if (exp_v.is_string ()) {
+                entry = exp_v.str_val;
+            } else if (exp_v.is_object ()) {
+                var eo = (!) exp_v.obj_val;
+                var dot_v = eo.get_property (ctx.atoms, ctx.atoms.intern ("."));
+                if (dot_v.is_string ()) {
+                    entry = dot_v.str_val;
+                } else if (dot_v.is_object ()) {
+                    var d_obj = (!) dot_v.obj_val;
+                    var req_v = d_obj.get_property (ctx.atoms, ctx.atoms.intern ("require"));
+                    if (req_v.is_string ()) entry = req_v.str_val;
+                    else {
+                        var def_v = d_obj.get_property (ctx.atoms, ctx.atoms.intern ("default"));
+                        if (def_v.is_string ()) entry = def_v.str_val;
+                    }
+                }
+            }
+            if (entry == null) {
+                var main_v = po.get_property (ctx.atoms, ctx.atoms.intern ("main"));
+                if (main_v.is_string () && main_v.str_val.length > 0) entry = main_v.str_val;
+            }
+            if (entry == null) return null;
+            string target = path_resolve_pair (dir, (!) entry);
+            string? f = resolve_file_only (target);
+            if (f != null) return f;
+            if (FileUtils.test (target, FileTest.IS_DIR)) {
+                string? idx = resolve_file_only (path_resolve_pair (target, "index"));
+                if (idx != null) return idx;
             }
             return null;
+        }
+
+        private static string? resolve_file_or_dir (JSContext ctx, string candidate) {
+            string? f = resolve_file_only (candidate);
+            if (f != null) return f;
+            if (FileUtils.test (candidate, FileTest.IS_DIR)) {
+                string? pkg_entry = read_pkg_entry (ctx, candidate);
+                if (pkg_entry != null) return pkg_entry;
+                string? idx = resolve_file_only (path_resolve_pair (candidate, "index"));
+                if (idx != null) return idx;
+            }
+            return null;
+        }
+
+        public static string? resolve_module_path (JSContext ctx, string spec, string base_dir) {
+            if (spec.length == 0) return null;
+            if (spec[0] == '/') {
+                return resolve_file_or_dir (ctx, path_normalize (spec));
+            }
+            if (spec.has_prefix ("./") || spec.has_prefix ("../") || spec == "." || spec == "..") {
+                return resolve_file_or_dir (ctx, path_resolve_pair (base_dir, spec));
+            }
+            // Bare specifier: walk up node_modules directories
+            string dir = path_normalize (base_dir);
+            while (true) {
+                string nm_cand = path_resolve_pair (dir, "node_modules/" + spec);
+                string? hit = resolve_file_or_dir (ctx, nm_cand);
+                if (hit != null) return hit;
+                if (dir == "/") break;
+                string parent = path_dirname (dir);
+                if (parent == dir) break;
+                dir = parent;
+            }
+            return resolve_file_or_dir (ctx, path_resolve_pair (base_dir, spec));
         }
 
         public static JSValue js_require (JSContext ctx, JSValue this_val, JSValue[] args) {

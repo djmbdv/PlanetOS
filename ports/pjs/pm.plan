@@ -1,0 +1,569 @@
+// Bun-inspired Package Manager for PJS (pjs-run):
+// Supports: init, install (i), add, remove (rm), run, pm cache,
+// global tarball cache, pjs.lock, semver resolution, and native .tgz extraction.
+
+using GLib;
+using Soup;
+
+namespace PJS {
+
+    public class PackageManager : Object {
+
+        private static string cache_dir () {
+            string? env = Environment.get_variable ("PJS_CACHE_DIR");
+            if (env != null && ((!) env).length > 0) return (!) env;
+            return "/tmp/.pjs-cache";
+        }
+
+        private static string join_path (string a, string b) {
+            if (a.length == 0) return b;
+            if (b.length > 0 && b[0] == '/') return b;
+            if (a[a.length - 1] == '/') return a + b;
+            return a + "/" + b;
+        }
+
+        private static string parent_dir (string p) {
+            int slash = p.last_index_of_char ('/');
+            if (slash <= 0) return "/";
+            return p.substring (0, slash);
+        }
+
+        private static string base_name (string p) {
+            int slash = p.last_index_of_char ('/');
+            if (slash < 0) return p;
+            return p.substring (slash + 1);
+        }
+
+        private static string read_cstr (uint8[] buf, int off, int max_len) {
+            var sb = new StringBuilder ();
+            for (int i = 0; i < max_len && off + i < buf.length; i++) {
+                uint8 b = buf[off + i];
+                if (b == 0) break;
+                sb.append_c ((char) b);
+            }
+            return sb.str;
+        }
+
+        private static int64 parse_octal (uint8[] buf, int off, int len) {
+            int64 val = 0;
+            for (int i = 0; i < len && off + i < buf.length; i++) {
+                uint8 b = buf[off + i];
+                if (b == 0 || b == ' ') {
+                    if (val > 0) break;
+                    continue;
+                }
+                if (b >= '0' && b <= '7') {
+                    val = val * 8 + (int64) (b - '0');
+                }
+            }
+            return val;
+        }
+
+        private static bool is_zero_block (uint8[] buf, int off) {
+            for (int i = 0; i < 512 && off + i < buf.length; i++) {
+                if (buf[off + i] != 0) return false;
+            }
+            return true;
+        }
+
+        private static bool write_bytes_file (string path, uint8[] buf, int off, int len) {
+            var fs = FileStream.open (path, "wb");
+            if (fs == null) return false;
+            var f = (!) fs;
+            if (len > 0) {
+                var slice = new uint8[len];
+                Memory.copy_bytes (slice, 0, buf, (size_t) off, (size_t) len);
+                f.write (slice, 1);
+            }
+            return true;
+        }
+
+        private static uint8[]? read_bytes_file (string path) {
+            string raw;
+            if (!FileUtils.get_contents (path, out raw)) return null;
+            var out_b = new uint8[raw.length];
+            for (int i = 0; i < raw.length; i++) out_b[i] = (uint8) raw[i];
+            return out_b;
+        }
+
+        private static void remove_tree (string path) {
+            if (FileUtils.test (path, FileTest.IS_DIR)) {
+                try {
+                    var dir = Dir.open (path);
+                    loop {
+                        string? name = dir.read_name ();
+                        if (name == null) break;
+                        string n = (!) name;
+                        if (n == "." || n == "..") continue;
+                        remove_tree (join_path (path, n));
+                    }
+                } catch {}
+                DirUtils.remove (path);
+            } else if (FileUtils.test (path, FileTest.EXISTS)) {
+                FileUtils.remove (path);
+            }
+        }
+
+        public static bool extract_tar (uint8[] tar_data, string dest_dir) {
+            DirUtils.create_with_parents (dest_dir, 493);
+            int pos = 0;
+            int n = tar_data.length;
+            while (pos + 512 <= n) {
+                if (is_zero_block (tar_data, pos)) break;
+                string name = read_cstr (tar_data, pos, 100);
+                string prefix = read_cstr (tar_data, pos + 345, 155);
+                if (prefix.length > 0) name = prefix + "/" + name;
+                int64 size = parse_octal (tar_data, pos + 124, 12);
+                uint8 typeflag = tar_data[pos + 156];
+                pos += 512;
+
+                // Strip leading "./" or "package/"
+                while (name.has_prefix ("./")) name = name.substring (2);
+                if (name.has_prefix ("package/")) name = name.substring (8);
+                else if (name == "package") name = "";
+
+                bool unsafe = (name.length == 0 || name[0] == '/' || name.contains (".."));
+                if (!unsafe) {
+                    string out_path = join_path (dest_dir, name);
+                    if (typeflag == '5' || name.has_suffix ("/")) {
+                        DirUtils.create_with_parents (out_path, 493);
+                    } else if (typeflag == '0' || typeflag == 0) {
+                        DirUtils.create_with_parents (parent_dir (out_path), 493);
+                        int copy_len = (pos + (int) size <= n) ? (int) size : (n - pos);
+                        if (!write_bytes_file (out_path, tar_data, pos, copy_len)) return false;
+                    }
+                }
+
+                int64 padded = ((size + 511) / 512) * 512;
+                pos += (int) padded;
+            }
+            return true;
+        }
+
+        public static bool extract_tgz (uint8[] tgz_data, string dest_dir) {
+            try {
+                uint8[] tar_data = ZlibDecompressor.decompress_all (tgz_data, ZlibCompressorFormat.GZIP, 32 * 1024 * 1024);
+                if (tar_data.length == 0) return false;
+                return extract_tar (tar_data, dest_dir);
+            } catch (Error e) {
+                return false;
+            }
+        }
+
+        // ---- Semver ----
+
+        private static bool parse_semver (string v, out int maj, out int min, out int pat, out bool has_pre) {
+            maj = 0; min = 0; pat = 0; has_pre = false;
+            string s = v.strip ();
+            if (s.has_prefix ("v")) s = s.substring (1);
+            int dash = s.index_of_char ('-');
+            if (dash >= 0) {
+                has_pre = true;
+                s = s.substring (0, dash);
+            }
+            string[] parts = s.split (".");
+            if (parts.length < 1) return false;
+            maj = int.parse (parts[0]);
+            min = (parts.length >= 2) ? int.parse (parts[1]) : 0;
+            pat = (parts.length >= 3) ? int.parse (parts[2]) : 0;
+            return true;
+        }
+
+        private static int cmp_semver (int a1, int a2, int a3, int b1, int b2, int b3) {
+            if (a1 != b1) return (a1 < b1) ? -1 : 1;
+            if (a2 != b2) return (a2 < b2) ? -1 : 1;
+            if (a3 != b3) return (a3 < b3) ? -1 : 1;
+            return 0;
+        }
+
+        public static bool semver_satisfies (string version, string range) {
+            string r = range.strip ();
+            if (r.length == 0 || r == "*" || r == "latest" || r == "x") return true;
+            int vm = 0; int vn = 0; int vp = 0; bool vpre = false;
+            if (!parse_semver (version, out vm, out vn, out vp, out vpre)) return false;
+            if (vpre && !r.contains ("-")) return false;
+
+            if (r.has_prefix ("^")) {
+                int rm = 0; int rn = 0; int rp = 0; bool rpre = false;
+                if (!parse_semver (r.substring (1), out rm, out rn, out rp, out rpre)) return false;
+                if (cmp_semver (vm, vn, vp, rm, rn, rp) < 0) return false;
+                if (rm > 0) return vm == rm;
+                if (rn > 0) return vm == 0 && vn == rn;
+                return vm == 0 && vn == 0 && vp == rp;
+            }
+            if (r.has_prefix ("~")) {
+                int rm = 0; int rn = 0; int rp = 0; bool rpre = false;
+                if (!parse_semver (r.substring (1), out rm, out rn, out rp, out rpre)) return false;
+                if (cmp_semver (vm, vn, vp, rm, rn, rp) < 0) return false;
+                return vm == rm && vn == rn;
+            }
+            if (r.has_prefix (">=")) {
+                int rm = 0; int rn = 0; int rp = 0; bool rpre = false;
+                if (!parse_semver (r.substring (2), out rm, out rn, out rp, out rpre)) return false;
+                return cmp_semver (vm, vn, vp, rm, rn, rp) >= 0;
+            }
+            int rm = 0; int rn = 0; int rp = 0; bool rpre = false;
+            if (!parse_semver (r, out rm, out rn, out rp, out rpre)) return false;
+            return cmp_semver (vm, vn, vp, rm, rn, rp) == 0;
+        }
+
+        private static string? pick_best_version (JSContext ctx, JSObject versions_obj, string range, string latest_tag) {
+            if ((range == "*" || range == "latest" || range == "") && latest_tag.length > 0) {
+                var lv = versions_obj.get_property (ctx.atoms, ctx.atoms.intern (latest_tag));
+                if (lv.is_object ()) return latest_tag;
+            }
+            var atoms = versions_obj.own_enumerable_atoms ();
+            string? best = null;
+            int bm = -1; int bn = -1; int bp = -1;
+            for (int i = 0; i < atoms.length; i++) {
+                string ver = ctx.atoms.get_name (atoms[i]);
+                if (!semver_satisfies (ver, range)) continue;
+                int vm = 0; int vn = 0; int vp = 0; bool vpre = false;
+                if (!parse_semver (ver, out vm, out vn, out vp, out vpre)) continue;
+                if (best == null || cmp_semver (vm, vn, vp, bm, bn, bp) > 0) {
+                    best = ver;
+                    bm = vm; bn = vn; bp = vp;
+                }
+            }
+            return best;
+        }
+
+        // ---- HTTP & JSON Helpers ----
+
+        private static uint8[]? http_get_bytes (string url, out int status) {
+            status = 0;
+            try {
+                var sess = new Soup.Session ();
+                var msg = new Soup.Message ("GET", url);
+                var body = sess.send_and_read (msg);
+                status = (int) msg.status_code;
+                if (status < 200 || status >= 300) return null;
+                return body.get_data ();
+            } catch (Error e) {
+                return null;
+            }
+        }
+
+        private static JSValue parse_json_str (Engine eng, string text) {
+            var json_obj = eng.ctx.global_obj.get_property (eng.ctx.atoms, eng.ctx.atoms.intern ("JSON"));
+            var parse_fn = ((!) json_obj.obj_val).get_property (eng.ctx.atoms, eng.ctx.atoms.intern ("parse"));
+            return VM.call_value (eng.ctx, parse_fn, json_obj, JSValue.arr1 (JSValue.from_string (text)));
+        }
+
+        private static string stringify_json_pretty (Engine eng, JSValue val) {
+            var json_obj = eng.ctx.global_obj.get_property (eng.ctx.atoms, eng.ctx.atoms.intern ("JSON"));
+            var str_fn = ((!) json_obj.obj_val).get_property (eng.ctx.atoms, eng.ctx.atoms.intern ("stringify"));
+            var res = VM.call_value (eng.ctx, str_fn, json_obj, JSValue.arr3 (val, JSValue.undefined (), JSValue.from_int (2)));
+            if (res.is_exception () || !res.is_string ()) {
+                eng.ctx.has_exception = false;
+                return "{}";
+            }
+            return res.str_val + "\n";
+        }
+
+        private static JSObject read_or_create_json (Engine eng, string path) {
+            string raw;
+            if (FileUtils.test (path, FileTest.IS_REGULAR) && FileUtils.get_contents (path, out raw)) {
+                var v = parse_json_str (eng, raw);
+                if (!v.is_exception () && v.is_object ()) return (!) v.obj_val;
+                eng.ctx.has_exception = false;
+            }
+            return new JSObject (JSClassId.OBJECT, eng.ctx.object_proto);
+        }
+
+        private static JSObject ensure_sub_obj (JSContext ctx, JSObject parent, string key) {
+            var atom = ctx.atoms.intern (key);
+            var v = parent.get_property (ctx.atoms, atom);
+            if (v.is_object ()) return (!) v.obj_val;
+            var obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            parent.set_own_property (atom, JSValue.from_object (obj));
+            return obj;
+        }
+
+        private static void split_pkg_spec (string spec, out string name, out string range) {
+            int at = spec.last_index_of_char ('@');
+            if (at > 0) {
+                name = spec.substring (0, at);
+                range = spec.substring (at + 1);
+            } else {
+                name = spec;
+                range = "latest";
+            }
+        }
+
+        private static string safe_cache_name (string pkg, string ver) {
+            return pkg.replace ("/", "__") + "@" + ver + ".tgz";
+        }
+
+        private static bool install_one (Engine eng, string pkg, string range, string nm_dir,
+                                        JSObject lock_pkgs, HashTable<string, bool> visited) {
+            if (visited.contains (pkg)) return true;
+            visited.insert (pkg, true);
+
+            string? chosen_ver = null;
+            string? tarball_url = null;
+            JSObject? dep_map = null;
+
+            // Fast path: check pjs.lock if range is satisfied by locked version
+            var locked_v = lock_pkgs.get_property (eng.ctx.atoms, eng.ctx.atoms.intern (pkg));
+            if (locked_v.is_object ()) {
+                var lo = (!) locked_v.obj_val;
+                var lv = lo.get_property (eng.ctx.atoms, eng.ctx.atoms.intern ("version"));
+                var lurl = lo.get_property (eng.ctx.atoms, eng.ctx.atoms.intern ("resolved"));
+                if (lv.is_string () && lurl.is_string () && semver_satisfies (lv.str_val, range)) {
+                    chosen_ver = lv.str_val;
+                    tarball_url = lurl.str_val;
+                    var ldeps = lo.get_property (eng.ctx.atoms, eng.ctx.atoms.intern ("dependencies"));
+                    if (ldeps.is_object ()) dep_map = (!) ldeps.obj_val;
+                }
+            }
+
+            if (chosen_ver == null || tarball_url == null) {
+                string reg_url = @"https://registry.npmjs.org/$(pkg)";
+                int status = 0;
+                var meta_bytes = http_get_bytes (reg_url, out status);
+                if (meta_bytes == null) {
+                    print (@"pjs: failed to fetch metadata for $(pkg) (HTTP $(status))\n");
+                    return false;
+                }
+                var mb = (!) meta_bytes;
+                var msb = new StringBuilder ();
+                for (int i = 0; i < mb.length; i++) msb.append_c ((char) mb[i]);
+                var meta_val = parse_json_str (eng, msb.str);
+                if (meta_val.is_exception () || !meta_val.is_object ()) {
+                    eng.ctx.has_exception = false;
+                    print (@"pjs: invalid JSON from registry for $(pkg)\n");
+                    return false;
+                }
+                var meta = (!) meta_val.obj_val;
+                string latest_tag = "";
+                var dt_v = meta.get_property (eng.ctx.atoms, eng.ctx.atoms.intern ("dist-tags"));
+                if (dt_v.is_object ()) {
+                    var lv = ((!) dt_v.obj_val).get_property (eng.ctx.atoms, eng.ctx.atoms.intern ("latest"));
+                    if (lv.is_string ()) latest_tag = lv.str_val;
+                }
+                var vers_v = meta.get_property (eng.ctx.atoms, eng.ctx.atoms.intern ("versions"));
+                if (!vers_v.is_object ()) {
+                    print (@"pjs: no versions found for $(pkg)\n");
+                    return false;
+                }
+                var vers_obj = (!) vers_v.obj_val;
+                chosen_ver = pick_best_version (eng.ctx, vers_obj, range, latest_tag);
+                if (chosen_ver == null) {
+                    print (@"pjs: no version of $(pkg) matches '$(range)'\n");
+                    return false;
+                }
+                var ver_v = vers_obj.get_property (eng.ctx.atoms, eng.ctx.atoms.intern ((!) chosen_ver));
+                if (!ver_v.is_object ()) return false;
+                var ver_obj = (!) ver_v.obj_val;
+                var dist_v = ver_obj.get_property (eng.ctx.atoms, eng.ctx.atoms.intern ("dist"));
+                if (dist_v.is_object ()) {
+                    var tb_v = ((!) dist_v.obj_val).get_property (eng.ctx.atoms, eng.ctx.atoms.intern ("tarball"));
+                    if (tb_v.is_string ()) tarball_url = tb_v.str_val;
+                }
+                var deps_v = ver_obj.get_property (eng.ctx.atoms, eng.ctx.atoms.intern ("dependencies"));
+                if (deps_v.is_object ()) dep_map = (!) deps_v.obj_val;
+            }
+
+            if (tarball_url == null) {
+                print (@"pjs: missing tarball URL for $(pkg)@$(chosen_ver)\n");
+                return false;
+            }
+
+            string cdir = cache_dir ();
+            DirUtils.create_with_parents (cdir, 493);
+            string cpath = join_path (cdir, safe_cache_name (pkg, (!) chosen_ver));
+            uint8[]? tgz = null;
+            if (FileUtils.test (cpath, FileTest.IS_REGULAR)) {
+                tgz = read_bytes_file (cpath);
+            }
+            if (tgz == null) {
+                int tstatus = 0;
+                tgz = http_get_bytes ((!) tarball_url, out tstatus);
+                if (tgz == null) {
+                    print (@"pjs: failed to download $(tarball_url) (HTTP $(tstatus))\n");
+                    return false;
+                }
+                var tb = (!) tgz;
+                write_bytes_file (cpath, tb, 0, tb.length);
+            }
+
+            string pkg_dir = join_path (nm_dir, pkg);
+            if (!extract_tgz ((!) tgz, pkg_dir)) {
+                print (@"pjs: failed to extract $(pkg)@$(chosen_ver)\n");
+                return false;
+            }
+
+            // Record in pjs.lock
+            var lock_entry = new JSObject (JSClassId.OBJECT, eng.ctx.object_proto);
+            lock_entry.set_own_property (eng.ctx.atoms.intern ("version"), JSValue.from_string ((!) chosen_ver));
+            lock_entry.set_own_property (eng.ctx.atoms.intern ("resolved"), JSValue.from_string ((!) tarball_url));
+            if (dep_map != null) {
+                lock_entry.set_own_property (eng.ctx.atoms.intern ("dependencies"), JSValue.from_object ((!) dep_map));
+            }
+            lock_pkgs.set_own_property (eng.ctx.atoms.intern (pkg), JSValue.from_object (lock_entry));
+            print (@" + $(pkg)@$(chosen_ver)\n");
+
+            if (dep_map != null) {
+                var dm = (!) dep_map;
+                var datoms = dm.own_enumerable_atoms ();
+                for (int i = 0; i < datoms.length; i++) {
+                    string dname = eng.ctx.atoms.get_name (datoms[i]);
+                    var dr = dm.get_property (eng.ctx.atoms, datoms[i]);
+                    string drange = dr.is_string () ? dr.str_val : "*";
+                    if (!install_one (eng, dname, drange, nm_dir, lock_pkgs, visited)) return false;
+                }
+            }
+            return true;
+        }
+
+        // ---- CLI Commands ----
+
+        public static int cmd_init (string cwd) {
+            string pkg_path = join_path (cwd, "package.json");
+            if (!FileUtils.test (pkg_path, FileTest.EXISTS)) {
+                string proj = base_name (cwd);
+                if (proj.length == 0 || proj == "/") proj = "pjs-app";
+                string content = "{\n  \"name\": \"" + proj + "\",\n  \"version\": \"1.0.0\",\n  \"main\": \"index.js\",\n  \"scripts\": {\n    \"start\": \"pjs-run index.js\"\n  },\n  \"dependencies\": {}\n}\n";
+                if (!FileUtils.set_contents (pkg_path, content)) {
+                    print ("pjs: failed to write package.json\n");
+                    return 1;
+                }
+                print ("Wrote package.json\n");
+            } else {
+                print ("package.json already exists\n");
+            }
+            string idx_path = join_path (cwd, "index.js");
+            if (!FileUtils.test (idx_path, FileTest.EXISTS)) {
+                FileUtils.set_contents (idx_path, "console.log('Hello from PJS!');\n");
+                print ("Wrote index.js\n");
+            }
+            return 0;
+        }
+
+        public static int cmd_install (Engine eng, string cwd, string[] add_specs) {
+            string pkg_path = join_path (cwd, "package.json");
+            string lock_path = join_path (cwd, "pjs.lock");
+            var pkg_obj = read_or_create_json (eng, pkg_path);
+            var deps_obj = ensure_sub_obj (eng.ctx, pkg_obj, "dependencies");
+            var lock_obj = read_or_create_json (eng, lock_path);
+            lock_obj.set_own_property (eng.ctx.atoms.intern ("lockfileVersion"), JSValue.from_int (1));
+            var lock_pkgs = ensure_sub_obj (eng.ctx, lock_obj, "packages");
+
+            for (int i = 0; i < add_specs.length; i++) {
+                string name; string range;
+                split_pkg_spec (add_specs[i], out name, out range);
+                deps_obj.set_own_property (eng.ctx.atoms.intern (name), JSValue.from_string (range));
+            }
+
+            string nm_dir = join_path (cwd, "node_modules");
+            DirUtils.create_with_parents (nm_dir, 493);
+            var visited = new HashTable<string, bool> (str_hash, str_equal);
+
+            var atoms = deps_obj.own_enumerable_atoms ();
+            if (atoms.length == 0) {
+                print ("pjs: no dependencies to install\n");
+            } else {
+                for (int i = 0; i < atoms.length; i++) {
+                    string pname = eng.ctx.atoms.get_name (atoms[i]);
+                    var pr = deps_obj.get_property (eng.ctx.atoms, atoms[i]);
+                    string prange = pr.is_string () ? pr.str_val : "*";
+                    if (!install_one (eng, pname, prange, nm_dir, lock_pkgs, visited)) return 1;
+                }
+            }
+
+            if (add_specs.length > 0 || FileUtils.test (pkg_path, FileTest.EXISTS)) {
+                FileUtils.set_contents (pkg_path, stringify_json_pretty (eng, JSValue.from_object (pkg_obj)));
+            }
+            FileUtils.set_contents (lock_path, stringify_json_pretty (eng, JSValue.from_object (lock_obj)));
+            print (@"Installed $(visited.size ()) package(s)\n");
+            return 0;
+        }
+
+        public static int cmd_remove (Engine eng, string cwd, string[] pkgs) {
+            string pkg_path = join_path (cwd, "package.json");
+            string lock_path = join_path (cwd, "pjs.lock");
+            var pkg_obj = read_or_create_json (eng, pkg_path);
+            var deps_obj = ensure_sub_obj (eng.ctx, pkg_obj, "dependencies");
+            var lock_obj = read_or_create_json (eng, lock_path);
+            var lock_pkgs = ensure_sub_obj (eng.ctx, lock_obj, "packages");
+            string nm_dir = join_path (cwd, "node_modules");
+
+            for (int i = 0; i < pkgs.length; i++) {
+                string p = pkgs[i];
+                deps_obj.delete_own_property (eng.ctx.atoms.intern (p));
+                lock_pkgs.delete_own_property (eng.ctx.atoms.intern (p));
+                remove_tree (join_path (nm_dir, p));
+                print (@" - $(p)\n");
+            }
+            if (FileUtils.test (pkg_path, FileTest.EXISTS)) {
+                FileUtils.set_contents (pkg_path, stringify_json_pretty (eng, JSValue.from_object (pkg_obj)));
+            }
+            if (FileUtils.test (lock_path, FileTest.EXISTS)) {
+                FileUtils.set_contents (lock_path, stringify_json_pretty (eng, JSValue.from_object (lock_obj)));
+            }
+            return 0;
+        }
+
+        public static string? lookup_script (Engine eng, string cwd, string script_name) {
+            string pkg_path = join_path (cwd, "package.json");
+            if (!FileUtils.test (pkg_path, FileTest.IS_REGULAR)) return null;
+            var pkg_obj = read_or_create_json (eng, pkg_path);
+            var sc_v = pkg_obj.get_property (eng.ctx.atoms, eng.ctx.atoms.intern ("scripts"));
+            if (!sc_v.is_object ()) return null;
+            var cmd_v = ((!) sc_v.obj_val).get_property (eng.ctx.atoms, eng.ctx.atoms.intern (script_name));
+            if (cmd_v.is_string () && cmd_v.str_val.length > 0) return cmd_v.str_val;
+            return null;
+        }
+
+        public static int cmd_run_script (Engine eng, string cwd, string script_name, string[] extra_args) {
+            string? cmd_opt = lookup_script (eng, cwd, script_name);
+            if (cmd_opt == null) {
+                print (@"pjs: script '$(script_name)' not found in package.json\n");
+                return 1;
+            }
+            string cmd = (!) cmd_opt;
+            if (extra_args.length > 0) {
+                var sb = new StringBuilder (cmd);
+                for (int i = 0; i < extra_args.length; i++) {
+                    sb.append_c (' ');
+                    sb.append (extra_args[i]);
+                }
+                cmd = sb.str;
+            }
+            print ("$ " + cmd + "\n");
+            string[] parts = cmd.strip ().split (" ");
+            if (parts.length > 0 && (parts[0] == "pjs-run" || parts[0] == "pjs-run.elf" || parts[0] == "node" || parts[0] == "bun")) {
+                if (parts.length >= 2) {
+                    string target = join_path (cwd, parts[1]);
+                    var r = eng.eval_file (target);
+                    if (r.is_exception ()) return 1;
+                    return 0;
+                }
+            }
+            int status = 0;
+            string out_s = "";
+            string err_s = "";
+            try {
+                Process.spawn_command_line_sync (cmd, out out_s, out err_s, out status);
+                if (out_s.length > 0) print (out_s);
+                if (err_s.length > 0) print (err_s);
+                return status;
+            } catch (Error e) {
+                print (@"pjs: failed to execute '$(cmd)'\n");
+                return 1;
+            }
+        }
+
+        public static int cmd_pm_cache (string sub) {
+            string cdir = cache_dir ();
+            if (sub == "clear" || sub == "rm") {
+                remove_tree (cdir);
+                print (@"Cleared cache: $(cdir)\n");
+                return 0;
+            }
+            print (@"$(cdir)\n");
+            return 0;
+        }
+    }
+}

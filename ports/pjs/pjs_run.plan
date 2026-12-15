@@ -18,13 +18,20 @@ namespace PJSRun {
     }
 
     private static void print_usage () {
-        print ("Usage: pjs-run [options] [script.js] [args...]\n");
+        print ("Usage: pjs-run [command|options] [script.js] [args...]\n");
+        print ("Commands (Bun-style):\n");
+        print ("  init                 Initialize package.json and index.js\n");
+        print ("  install, i           Install dependencies from package.json / pjs.lock\n");
+        print ("  add <pkg[@ver]...>   Add and install packages into node_modules/\n");
+        print ("  remove, rm <pkg...>  Remove packages from node_modules/ and package.json\n");
+        print ("  run <script>         Run a script from package.json\n");
+        print ("  pm cache [clear]     Print or clear the global tarball cache\n");
         print ("Options:\n");
-        print ("  -e <code>     Evaluate inline JavaScript\n");
-        print ("  -p <code>     Evaluate and print result\n");
-        print ("  -i, --repl    Start interactive REPL\n");
-        print ("  -v, --version Print PJS version\n");
-        print ("  -h, --help    Show this help\n");
+        print ("  -e <code>            Evaluate inline JavaScript\n");
+        print ("  -p <code>            Evaluate and print result\n");
+        print ("  -i, --repl           Start interactive REPL\n");
+        print ("  -v, --version        Print PJS version\n");
+        print ("  -h, --help           Show this help\n");
     }
 
     private static string? read_repl_line () {
@@ -111,7 +118,42 @@ namespace PJSRun {
             return 0;
         }
 
+        if (args.length >= 2 && args[1] == "init") {
+            return PackageManager.cmd_init (eng.ctx.cwd);
+        }
+        if (args.length >= 2 && (args[1] == "install" || args[1] == "i")) {
+            return PackageManager.cmd_install (eng, eng.ctx.cwd, new string[0]);
+        }
+        if (args.length >= 3 && args[1] == "add") {
+            var specs = new string[args.length - 2];
+            for (int i = 2; i < args.length; i++) specs[i - 2] = args[i];
+            return PackageManager.cmd_install (eng, eng.ctx.cwd, specs);
+        }
+        if (args.length >= 3 && (args[1] == "remove" || args[1] == "rm")) {
+            var pkgs = new string[args.length - 2];
+            for (int i = 2; i < args.length; i++) pkgs[i - 2] = args[i];
+            return PackageManager.cmd_remove (eng, eng.ctx.cwd, pkgs);
+        }
+        if (args.length >= 3 && args[1] == "run") {
+            var extra = new string[args.length - 3];
+            for (int i = 3; i < args.length; i++) extra[i - 3] = args[i];
+            int rc = PackageManager.cmd_run_script (eng, eng.ctx.cwd, args[2], extra);
+            if (rc != 0 && eng.ctx.has_exception) print_error (eng.ctx);
+            return rc;
+        }
+        if (args.length >= 3 && args[1] == "pm" && args[2] == "cache") {
+            string sub = (args.length >= 4) ? args[3] : "";
+            return PackageManager.cmd_pm_cache (sub);
+        }
+
         string script_path = args[1];
+        if (!FileUtils.test (script_path, FileTest.IS_REGULAR) && PackageManager.lookup_script (eng, eng.ctx.cwd, script_path) != null) {
+            var extra = new string[args.length - 2];
+            for (int i = 2; i < args.length; i++) extra[i - 2] = args[i];
+            int rc = PackageManager.cmd_run_script (eng, eng.ctx.cwd, script_path, extra);
+            if (rc != 0 && eng.ctx.has_exception) print_error (eng.ctx);
+            return rc;
+        }
         var res = eng.eval_file (script_path);
         if (res.is_exception ()) {
             print_error (eng.ctx);
