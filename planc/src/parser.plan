@@ -1299,7 +1299,7 @@ namespace Planc {
             comptime_type_fns.add (fn);
         }
 
-        private bool ct_eval_int (Expr e, GenericArray<string> pnames, GenericArray<int64?> pvals, out int64 res) {
+        private bool ct_eval_int (Expr e, GenericArray<string> pnames, int64[] pvals, out int64 res) {
             res = 0;
             if (e is IntLiteral) {
                 res = ((IntLiteral) e).value;
@@ -1351,7 +1351,7 @@ namespace Planc {
             return false;
         }
 
-        private bool ct_exec_stmt (Statement s, GenericArray<string> pnames, GenericArray<int64?> pvals,
+        private bool ct_exec_stmt (Statement s, GenericArray<string> pnames, int64[] pvals,
                                    out ValaType rt, out string rn) throws ParseError {
             rt = ValaType.VOID;
             rn = "";
@@ -1416,14 +1416,14 @@ namespace Planc {
                 throw new ParseError.UNEXPECTED_TOKEN (
                     @"[Comptime] '$fname' expects $(found.params.length) arg(s), got $(args.length) at $cl:$cc");
             var pnames = new GenericArray<string> ();
-            var pvals = new GenericArray<int64?> ();
+            var pvals = new int64[found.params.length];
             for (int i = 0; i < found.params.length; i++) {
                 int64 av = 0;
                 if (!ct_eval_int (args[i], pnames, pvals, out av))
                     throw new ParseError.UNEXPECTED_TOKEN (
                         @"[Comptime] argument $i to '$fname' must be a constant integer/bool at $cl:$cc");
                 pnames.add (found.params[i].name);
-                pvals.add (av);
+                pvals[i] = av;
             }
             rt = ValaType.VOID;
             rn = "";
@@ -1675,7 +1675,7 @@ namespace Planc {
                     expect (TokenKind.RPAREN, "')'");
                 } else if (current.kind == TokenKind.STRING) {
                     string first_s = current.text;
-                    var sb_lit = new StringBuilder ();
+                    var sb_lit = new StrBuilder ();
                     sb_lit.append (first_s);
                     advance ();
                     while (current.kind == TokenKind.PIPE) {
@@ -1702,7 +1702,7 @@ namespace Planc {
                     if (lo_neg) lo = -lo;
                     advance ();
                     if (current.kind == TokenKind.PIPE) {
-                        var sb_lit = new StringBuilder ();
+                        var sb_lit = new StrBuilder ();
                         sb_lit.append (lo.to_string ());
                         while (current.kind == TokenKind.PIPE) {
                             advance ();

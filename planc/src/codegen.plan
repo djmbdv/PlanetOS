@@ -13540,7 +13540,7 @@ namespace Planc {
                     if (tt == ValaType.CLASS) {
                         unowned var cd = program.find_class (strip_null (tt_name));
                         unowned ClassField? cf = null;
-                        int slot_off = (cd != null) ? class_field_offset_slots (cd, ma.member, out cf) : -1;
+                        int slot_off = (cd != null) ? class_field_offset_slots ((ClassDecl) cd, ma.member, out cf) : -1;
                         if (slot_off < 0 || cf == null)
                             throw new SemanticError.UNKNOWN_MEMBER (
                                 @"class '$(strip_null (tt_name))' has no field '$(ma.member)' at $(ao.line):$(ao.column)");
@@ -16062,7 +16062,7 @@ namespace Planc {
                     ft_name = fld.type_name;
                     owner_label = base_name;
                     byte_off = (sd != null && sd.is_packed)
-                        ? struct_field_byte_offset (sd, fa.field_name, out fld) : 8 * off_slots;
+                        ? struct_field_byte_offset ((StructDecl) sd, fa.field_name, out fld) : 8 * off_slots;
                     string vt_name = "";
                     if (fa.op == "=")
                         coerce_byte_array_literal (fa.value, ft, ft_name);
@@ -19120,7 +19120,7 @@ namespace Planc {
                 }
                 gen_expr (m.target);
                 int byte_off = (sd != null && sd.is_packed)
-                    ? struct_field_byte_offset (sd, m.member, out fld) : 8 * off_slots;
+                    ? struct_field_byte_offset ((StructDecl) sd, m.member, out fld) : 8 * off_slots;
                 if (fld.field_type == ValaType.STRUCT || fld.fixed_len > 0) {
                     emitter.add_rax_imm (byte_off);
                 } else if (sd != null && sd.is_packed) {

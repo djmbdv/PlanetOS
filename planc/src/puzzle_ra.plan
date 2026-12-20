@@ -3071,10 +3071,10 @@ namespace Planc {
                                 && match_idx_plus_var (ax_ia.index, idx_name, out dst_off_e)
                                 && match_idx_plus_var (src_ix.index, idx_name, out src_off_e)) {
                                 int cnt_v = lower_expr (cb.right);
-                                int dst_off_v = (dst_off_e != null) ? lower_expr (dst_off_e) : new_vreg ();
+                                int dst_off_v = (dst_off_e != null) ? lower_expr ((Expr) dst_off_e) : new_vreg ();
                                 if (dst_off_e == null)
                                     emit_ir (new IRInst () { op = IROp.MOV_IMM, dst = dst_off_v, imm = 0 });
-                                int src_off_v = (src_off_e != null) ? lower_expr (src_off_e) : new_vreg ();
+                                int src_off_v = (src_off_e != null) ? lower_expr ((Expr) src_off_e) : new_vreg ();
                                 if (src_off_e == null)
                                     emit_ir (new IRInst () { op = IROp.MOV_IMM, dst = src_off_v, imm = 0 });
                                 emit_ir (new IRInst () {
