@@ -9,6 +9,8 @@ namespace GLib {
         public const double PI_4 = 0.78539816339744830962;
         public const double LN2 = 0.69314718055994530942;
         public const double LN10 = 2.30258509299404568402;
+        private const double INV_LN2 = 1.44269504088896340736;
+        private const double INV_LN10 = 0.43429448190325182765;
         public const double SQRT2 = 1.41421356237309504880;
         public const double LOG_2_BASE_10 = 0.30102999566398119521;
 
@@ -59,6 +61,8 @@ namespace GLib {
             return isnan ((double) value);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static int isinf (double value) {
             uint64 b = dbl_bits (value);
             if ((b & 0x7FFFFFFFFFFFFFFFUL) == 0x7FF0000000000000UL)
@@ -66,42 +70,60 @@ namespace GLib {
             return 0;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static int isfinite (double value) {
             uint64 b = dbl_bits (value) & 0x7FFFFFFFFFFFFFFFUL;
             return (b < 0x7FF0000000000000UL) ? 1 : 0;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static int isinff (float value) {
             return isinf ((double) value);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static int finite (double value) {
             uint64 exp = (dbl_bits (value) >> 52) & 0x7FFUL;
             return (exp != 0x7FFUL) ? 1 : 0;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static int finitef (float value) {
             return finite ((double) value);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static int signbit (double value) {
             return (int) ((dbl_bits (value) >> 63) & 1UL);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static double fabs (double x) {
             return bits_to_dbl (dbl_bits (x) & 0x7FFFFFFFFFFFFFFFUL);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static float fabsf (float x) {
             return (float) fabs ((double) x);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static double copysign (double x, double y) {
             uint64 mag = dbl_bits (x) & 0x7FFFFFFFFFFFFFFFUL;
             uint64 sgn = dbl_bits (y) & 0x8000000000000000UL;
             return bits_to_dbl (mag | sgn);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static float copysignf (float x, float y) {
             return (float) copysign ((double) x, (double) y);
         }
@@ -133,13 +155,23 @@ namespace GLib {
             return bits_to_dbl (mant);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static float frexpf (float x, out int exponent) {
             return (float) frexp ((double) x, out exponent);
         }
 
         public static double ldexp (double x, int exponent) {
-            if (finite (x) == 0 || x == 0.0 || exponent == 0)
+            uint64 b = dbl_bits (x);
+            int cur_exp = (int) ((b >> 52) & 0x7FFUL);
+            if (cur_exp == 0x7FF || (b & 0x7FFFFFFFFFFFFFFFUL) == 0UL || exponent == 0)
                 return x;
+            // Fast path: normal input and normal result just adjust biased exponent.
+            if (cur_exp > 0) {
+                int64 ne = (int64) cur_exp + (int64) exponent;
+                if (ne > 0 && ne < 2047)
+                    return bits_to_dbl ((b & 0x800FFFFFFFFFFFFFUL) | ((uint64) ne << 52));
+            }
             int e = 0;
             double m = frexp (x, out e);
             int64 target64 = (int64) e + (int64) exponent;
@@ -159,32 +191,46 @@ namespace GLib {
             return bits_to_dbl (mb2 | (eb2 << 52)) * bits_to_dbl (0x3C90000000000000UL);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static float ldexpf (float x, int exponent) {
             return (float) ldexp ((double) x, exponent);
         }
 
         // ---- Rounding, min/max, remainder ----
 
+        [NoAlloc]
+        [AlwaysInline]
         public static double trunc (double x) {
             return Math.trunc (x);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static float truncf (float x) {
             return Math.truncf (x);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static double floor (double x) {
             return Math.floor (x);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static float floorf (float x) {
             return Math.floorf (x);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static double ceil (double x) {
             return Math.ceil (x);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static float ceilf (float x) {
             return Math.ceilf (x);
         }
@@ -199,22 +245,32 @@ namespace GLib {
             return copysign (t, x);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static float roundf (float x) {
             return (float) round ((double) x);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static double rint (double x) {
             return Math.round (x);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static float rintf (float x) {
             return Math.roundf (x);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static long lrint (double x) {
             return (long) rint (x);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static long lround (double x) {
             return (long) round (x);
         }
@@ -250,6 +306,8 @@ namespace GLib {
             return (r == 0.0) ? copysign (0.0, x) : r;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static float fmodf (float x, float y) {
             return (float) fmod ((double) x, (double) y);
         }
@@ -264,26 +322,36 @@ namespace GLib {
             return (r == 0.0) ? copysign (0.0, x) : r;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static double fmin (double x, double y) {
             if (isnan (x) != 0) return y;
             if (isnan (y) != 0) return x;
             return (x < y) ? x : y;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static float fminf (float x, float y) {
             return (float) fmin ((double) x, (double) y);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static double fmax (double x, double y) {
             if (isnan (x) != 0) return y;
             if (isnan (y) != 0) return x;
             return (x > y) ? x : y;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static float fmaxf (float x, float y) {
             return (float) fmax ((double) x, (double) y);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static double fdim (double x, double y) {
             if (isnan (x) != 0 || isnan (y) != 0)
                 return nan_val ();
@@ -292,10 +360,14 @@ namespace GLib {
 
         // ---- Roots & hypotenuse ----
 
+        [NoAlloc]
+        [AlwaysInline]
         public static double sqrt (double x) {
             return Math.sqrt (x);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static float sqrtf (float x) {
             return Math.sqrtf (x);
         }
@@ -317,6 +389,8 @@ namespace GLib {
             return copysign (y, x);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static float cbrtf (float x) {
             return (float) cbrt ((double) x);
         }
@@ -338,6 +412,8 @@ namespace GLib {
             return ax * Math.sqrt (1.0 + r * r);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static float hypotf (float x, float y) {
             return (float) hypot ((double) x, (double) y);
         }
@@ -372,14 +448,20 @@ namespace GLib {
             return ldexp (sum, k);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static float expf (float x) {
             return (float) exp ((double) x);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static double exp2 (double x) {
             return exp (x * LN2);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static double exp10 (double x) {
             return exp (x * LN10);
         }
@@ -407,25 +489,35 @@ namespace GLib {
             }
             double u = (m - 1.0) / (m + 1.0);
             double u2 = u * u;
-            double p = u;
-            double sum = u;
-            for (int k = 3; k <= 17; k += 2) {
-                p = p * u2;
-                sum = sum + p / (double) k;
-            }
-            return 2.0 * sum + ((double) e) * LN2;
+            // Horner evaluation of atanh(u) up to u^17 / 17 (zero runtime FP divisions).
+            double sum = 1.0 / 17.0;
+            sum = sum * u2 + (1.0 / 15.0);
+            sum = sum * u2 + (1.0 / 13.0);
+            sum = sum * u2 + (1.0 / 11.0);
+            sum = sum * u2 + (1.0 / 9.0);
+            sum = sum * u2 + (1.0 / 7.0);
+            sum = sum * u2 + (1.0 / 5.0);
+            sum = sum * u2 + (1.0 / 3.0);
+            sum = sum * u2 + 1.0;
+            return 2.0 * u * sum + ((double) e) * LN2;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static float logf (float x) {
             return (float) log ((double) x);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static double log2 (double x) {
-            return log (x) / LN2;
+            return log (x) * INV_LN2;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static double log10 (double x) {
-            return log (x) / LN10;
+            return log (x) * INV_LN10;
         }
 
         public static double log1p (double x) {
@@ -460,12 +552,16 @@ namespace GLib {
             return exp (y * log (x));
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static float powf (float x, float y) {
             return (float) pow ((double) x, (double) y);
         }
 
         // ---- Trigonometry & hyperbolic functions ----
 
+        [NoAlloc]
+        [AlwaysInline]
         private static double poly_sin (double r) {
             double r2 = r * r;
             double p = -1.0 / 6227020800.0;
@@ -477,6 +573,8 @@ namespace GLib {
             return r + (r * r2) * (-p);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         private static double poly_cos (double r) {
             double r2 = r * r;
             double p = 1.0 / 479001600.0;
@@ -510,6 +608,8 @@ namespace GLib {
             return -poly_cos (r);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static float sinf (float x) {
             return (float) sin ((double) x);
         }
@@ -525,6 +625,8 @@ namespace GLib {
             return poly_sin (r);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static float cosf (float x) {
             return (float) cos ((double) x);
         }
@@ -552,6 +654,8 @@ namespace GLib {
             return s / c;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static float tanf (float x) {
             return (float) tan ((double) x);
         }
@@ -589,6 +693,8 @@ namespace GLib {
             return neg ? -sum : sum;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static float atanf (float x) {
             return (float) atan ((double) x);
         }
@@ -616,6 +722,8 @@ namespace GLib {
             return (signbit (y) != 0) ? copysign (0.0, -1.0) : 0.0;
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static float atan2f (float y, float x) {
             return (float) atan2 ((double) y, (double) x);
         }
@@ -628,6 +736,8 @@ namespace GLib {
             return atan2 (x, Math.sqrt (1.0 - x * x));
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static float asinf (float x) {
             return (float) asin ((double) x);
         }
@@ -638,6 +748,8 @@ namespace GLib {
             return PI_2 - asin (x);
         }
 
+        [NoAlloc]
+        [AlwaysInline]
         public static float acosf (float x) {
             return (float) acos ((double) x);
         }

@@ -1,0 +1,25 @@
+// Verify zero-call Math.dbl_bits / bits_to_dbl / flt_bits / bits_to_flt intrinsics.
+
+int main () {
+    double d = 1.5;
+    uint64 db = Math.dbl_bits (d);
+    double d2 = Math.bits_to_dbl (db);
+    // 1.5 in IEEE-754 binary64 is 0x3FF8000000000000.
+    bool ok_d = (db == 0x3FF8000000000000UL) && (d2 == 1.5);
+
+    double neg_z = Math.bits_to_dbl (0x8000000000000000UL);
+    bool ok_nz = (Math.dbl_bits (neg_z) == 0x8000000000000000UL);
+
+    float f = 1.5f;
+    uint32 fb = Math.flt_bits (f);
+    float f2 = Math.bits_to_flt (fb);
+    // 1.5f in IEEE-754 binary32 is 0x3FC00000.
+    bool ok_f = (fb == 0x3FC00000u) && (f2 == 1.5f);
+
+    if (ok_d && ok_nz && ok_f) {
+        print ("OK\n");
+        return 0;
+    }
+    print ("FAIL\n");
+    return 1;
+}

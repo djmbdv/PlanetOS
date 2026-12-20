@@ -291,22 +291,34 @@ private uint8 __planc_rt_ascii_lower (uint8 c) {
         if (old_str == null || ((!) old_str).length == 0) return src;
         string needle = (!) old_str;
         string rep = (new_str != null) ? (!) new_str : "";
-        if (src.length == 0 || needle == rep) return src;
+        int slen = src.length;
+        int nlen = needle.length;
+        int rlen = rep.length;
+        if (slen == 0 || needle == rep) return src;
         int first = __planc_str_index_of (src, needle, 0);
         if (first < 0) return src;
-        string acc = "";
-        if (first > 0) acc = acc + src.substring (0, first);
-        acc = acc + rep;
-        int pos = first + needle.length;
-        while (pos < src.length) {
+        // Pass 1: count matches to allocate exact output length (O(N), zero concat churn).
+        int count = 1;
+        int pos = first + nlen;
+        while (pos <= slen - nlen) {
             int idx = __planc_str_index_of (src, needle, pos);
-            if (idx < 0) {
-                acc = acc + src.substring (pos);
-                break;
-            }
-            if (idx > pos) acc = acc + src.substring (pos, idx - pos);
-            acc = acc + rep;
-            pos = idx + needle.length;
+            if (idx < 0) break;
+            count++;
+            pos = idx + nlen;
         }
-        return acc;
+        int out_len = slen + count * (rlen - nlen);
+        if (out_len <= 0) return "";
+        var out_buf = new uint8[out_len];
+        // Pass 2: copy spans and replacements directly.
+        int w = 0;
+        pos = 0;
+        int next_idx = first;
+        while (next_idx >= 0) {
+            for (int i = pos; i < next_idx; i++) out_buf[w++] = src[i];
+            for (int j = 0; j < rlen; j++) out_buf[w++] = rep[j];
+            pos = next_idx + nlen;
+            next_idx = (pos <= slen - nlen) ? __planc_str_index_of (src, needle, pos) : -1;
+        }
+        for (int i = pos; i < slen; i++) out_buf[w++] = src[i];
+        return (string) out_buf;
     }

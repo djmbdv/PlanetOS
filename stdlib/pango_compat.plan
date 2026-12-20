@@ -125,6 +125,10 @@ namespace Pango {
         public int cache_cursor = 0
         public float cached_asc = 14.0f
         public float cached_desc = -3.0f
+        public Sft? font_sft = null
+        public Sft? fb_sft = null
+        public SftGMetrics? gm_tmp = null
+        public SftLMetrics? lm_tmp = null
         public int16 cached_size = 0
 
         public void ensure_htab () {
@@ -134,6 +138,37 @@ namespace Pango {
             for (int i = 0; i < HTAB_SIZE; i++)
                 t[i] = -1
             htab = t
+        }
+
+        public void htab_delete_idx (int target_idx, int32 key) {
+            if (htab == null)
+                return;
+            int mask = HTAB_SIZE - 1
+            int pos = (int) ((((uint32) key * 2654435761u) >> 16) & (uint32) mask)
+            for (int step = 0; step < HTAB_SIZE; step++) {
+                int idx = (int) htab[pos]
+                if (idx < 0)
+                    return;
+                if (idx == target_idx)
+                    break;
+                pos = (pos + 1) & mask
+            }
+            // Backward-shift deletion: O(1) average, zero full-table rebuild.
+            int hole = pos
+            int scan = (pos + 1) & mask
+            for (int step = 0; step < HTAB_SIZE; step++) {
+                int next_idx = (int) htab[scan]
+                if (next_idx < 0)
+                    break;
+                int32 nk = cache[next_idx].key
+                int ideal = (int) ((((uint32) nk * 2654435761u) >> 16) & (uint32) mask)
+                if (((scan - ideal) & mask) >= ((scan - hole) & mask)) {
+                    htab[hole] = (int16) next_idx
+                    hole = scan
+                }
+                scan = (scan + 1) & mask
+            }
+            htab[hole] = -1
         }
     }
 
@@ -207,8 +242,22 @@ namespace Pango {
         private static HashTable<hstring, FontSlot?>? pango_custom_slots
 
         private static string norm_family (string family) {
+            int n = family.length
+            if (n == 0) return ""
+            bool clean = (family[0] != ' ' && family[0] != '\t' && family[0] != '\r' && family[0] != '\n'
+                && family[n - 1] != ' ' && family[n - 1] != '\t' && family[n - 1] != '\r' && family[n - 1] != '\n')
+            if (clean) {
+                for (int i = 0; i < n; i++) {
+                    uint8 c = family[i]
+                    if (c >= 'A' && c <= 'Z') {
+                        clean = false
+                        break
+                    }
+                }
+                if (clean) return family
+            }
             var sb = new StringBuilder ()
-            for (int i = 0; i < family.length; i++) {
+            for (int i = 0; i < n; i++) {
                 uint8 c = family[i]
                 if (c >= 'A' && c <= 'Z') c = (uint8) (c + 32)
                 sb.append_c ((char) c)
@@ -285,12 +334,16 @@ namespace Pango {
                 size_px = 512
             if ((int) slot.cached_size == size_px)
                 return;
-            var sft = new Sft ()
+            if (slot.font_sft == null)
+                slot.font_sft = new Sft ()
+            var sft = (!) slot.font_sft
             sft.font = slot.font
             sft.x_scale = (double) size_px
             sft.y_scale = (double) size_px
             sft.flags = SFT_DOWNWARD_Y
-            var lm = new SftLMetrics ()
+            if (slot.lm_tmp == null)
+                slot.lm_tmp = new SftLMetrics ()
+            var lm = (!) slot.lm_tmp
             if (sft.lmetrics (lm) == 0) {
                 slot.cached_asc = (float) lm.ascender
                 slot.cached_desc = (float) lm.descender
@@ -320,7 +373,7 @@ namespace Pango {
             slot.ensure_htab ()
             int mask = FontSlot.HTAB_SIZE - 1
             int32 key = (int32) ((cp << 10) | (size_px & 0x3FF))
-            int h = ((key * 2654435761) >> 16) & mask
+            int h = (int) ((((uint32) key * 2654435761u) >> 16) & (uint32) mask)
             int probe = h
             for (int step = 0; step < FontSlot.HTAB_SIZE; step++) {
                 int idx = (int) slot.htab[probe]
@@ -330,7 +383,9 @@ namespace Pango {
                     return slot.cache[idx]
                 probe = (probe + 1) & mask
             }
-            var sft = new Sft ()
+            if (slot.font_sft == null)
+                slot.font_sft = new Sft ()
+            var sft = (!) slot.font_sft
             sft.font = slot.font
             sft.x_scale = (double) size_px
             sft.y_scale = (double) size_px
@@ -341,7 +396,9 @@ namespace Pango {
             if (gid == 0 && cp != 0) {
                 FontSlot? fb = (slot == pango_mono_slot) ? pango_sans_slot : pango_mono_slot
                 if (fb != null && fb.font != null) {
-                    var fb_sft = new Sft ()
+                    if (slot.fb_sft == null)
+                        slot.fb_sft = new Sft ()
+                    var fb_sft = (!) slot.fb_sft
                     fb_sft.font = fb.font
                     fb_sft.x_scale = (double) size_px
                     fb_sft.y_scale = (double) size_px
@@ -354,14 +411,16 @@ namespace Pango {
                 }
                 if (gid == 0 && pango_fallback_slots != null) {
                     var fbs = (!) pango_fallback_slots
+                    if (slot.fb_sft == null)
+                        slot.fb_sft = new Sft ()
+                    var fb_sft = (!) slot.fb_sft
+                    fb_sft.x_scale = (double) size_px
+                    fb_sft.y_scale = (double) size_px
+                    fb_sft.flags = SFT_DOWNWARD_Y
                     for (int fi = 0; fi < fbs.length; fi++) {
                         var fs = fbs[fi]
                         if (fs.font == null) continue
-                        var fb_sft = new Sft ()
                         fb_sft.font = fs.font
-                        fb_sft.x_scale = (double) size_px
-                        fb_sft.y_scale = (double) size_px
-                        fb_sft.flags = SFT_DOWNWARD_Y
                         int fb_gid = 0
                         if (fb_sft.lookup (cp, out fb_gid) == 0 && fb_gid != 0) {
                             sft = fb_sft
@@ -371,7 +430,9 @@ namespace Pango {
                     }
                 }
             }
-            var gm = new SftGMetrics ()
+            if (slot.gm_tmp == null)
+                slot.gm_tmp = new SftGMetrics ()
+            var gm = (!) slot.gm_tmp
             if (sft.gmetrics (gid, gm) != 0)
                 return null
             var ge = new GlyphEntry ()
@@ -390,17 +451,14 @@ namespace Pango {
                 slot.htab[probe] = (int16) new_idx
             } else {
                 int evict_idx = slot.cache_cursor
+                int32 old_key = slot.cache[evict_idx].key
+                slot.htab_delete_idx (evict_idx, old_key)
                 slot.cache[evict_idx] = ge
                 slot.cache_cursor = (evict_idx + 1) % FontSlot.CACHE_CAP
-                for (int i = 0; i < FontSlot.HTAB_SIZE; i++)
-                    slot.htab[i] = -1
-                for (int i = 0; i < slot.cache.length; i++) {
-                    int32 k = slot.cache[i].key
-                    int p = ((k * 2654435761) >> 16) & mask
-                    while (slot.htab[p] >= 0)
-                        p = (p + 1) & mask
-                    slot.htab[p] = (int16) i
-                }
+                int p = h
+                while (slot.htab[p] >= 0)
+                    p = (p + 1) & mask
+                slot.htab[p] = (int16) evict_idx
             }
             return ge
         }
@@ -925,7 +983,7 @@ namespace PangoCairo {
         int sp = layout.spacing_px ()
         int n = layout.line_count ()
         var desc = layout.font ()
-        var slot = FontRegistry.slot_for_family (desc.family)
+        var slot = FontRegistry.slot_for_style (desc.family, desc.weight, desc.style)
         bool use_ttf = (slot != null && slot.font != null)
         string body = layout.text_body ()
         bool has_attrs = layout.has_attributes ()
@@ -954,8 +1012,6 @@ namespace PangoCairo {
                         int col = layout.color_at (cp_byte)
                         if (col != last_col) {
                             apply_color (cr, col)
-                            if (!use_ttf)
-                                cr.set_font_size ((double) (layout.scale () * 8))
                             last_col = col
                         }
                     }

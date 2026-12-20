@@ -32,10 +32,20 @@ namespace Soup {
             append (name, value);
         }
 
+        private static bool eq_ascii_ci (string lower_name, string name) {
+            int n = lower_name.length;
+            if (n != name.length) return false;
+            for (int i = 0; i < n; i++) {
+                uint8 c = name[i];
+                if (c >= 'A' && c <= 'Z') c = (uint8) (c + 32);
+                if (lower_name[i] != c) return false;
+            }
+            return true;
+        }
+
         public void remove (string name) {
-            string ln = CookieJar.ascii_lower (name);
             for (int i = entries.length - 1; i >= 0; i--) {
-                if (entries[i].lower_name == ln) {
+                if (eq_ascii_ci (entries[i].lower_name, name)) {
                     entries.remove_index (i);
                 }
             }
@@ -46,18 +56,16 @@ namespace Soup {
         }
 
         public string? get_one (string name) {
-            string ln = CookieJar.ascii_lower (name);
             for (int i = 0; i < entries.length; i++) {
-                if (entries[i].lower_name == ln) return entries[i].value;
+                if (eq_ascii_ci (entries[i].lower_name, name)) return entries[i].value;
             }
             return null;
         }
 
         public string[] get_all (string name) {
-            string ln = CookieJar.ascii_lower (name);
             var list = new GenericArray<string> ();
             for (int i = 0; i < entries.length; i++) {
-                if (entries[i].lower_name == ln) list.add (entries[i].value);
+                if (eq_ascii_ci (entries[i].lower_name, name)) list.add (entries[i].value);
             }
             var res = new string[list.length];
             for (int i = 0; i < list.length; i++) res[i] = list[i];

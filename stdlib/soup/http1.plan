@@ -88,6 +88,7 @@ namespace Soup {
         private FastBuf out_buf;
         private FastBuf in_buf;
         private int in_pos = 0;
+        private int hdr_scan_pos = 0;
 
         private bool headers_done = false;
         private bool complete = false;
@@ -174,6 +175,8 @@ namespace Soup {
             in_buf.append_bytes (data, 0, len);
             process_input ();
             if (in_pos > 4096) {
+                hdr_scan_pos -= in_pos;
+                if (hdr_scan_pos < 0) hdr_scan_pos = 0;
                 in_buf.consume (in_pos);
                 in_pos = 0;
             }
@@ -254,12 +257,15 @@ namespace Soup {
 
         private int find_crlfcrlf () {
             int n = in_buf.len;
-            for (int i = in_pos; i + 3 < n; i++) {
+            int start = (hdr_scan_pos > in_pos) ? hdr_scan_pos : in_pos;
+            for (int i = start; i + 3 < n; i++) {
                 if (in_buf.buf[i] == '\r' && in_buf.buf[i + 1] == '\n'
                     && in_buf.buf[i + 2] == '\r' && in_buf.buf[i + 3] == '\n') {
+                    hdr_scan_pos = i;
                     return i;
                 }
             }
+            if (n - 3 > in_pos) hdr_scan_pos = n - 3;
             return -1;
         }
 
@@ -272,9 +278,11 @@ namespace Soup {
         }
 
         private string slice_str (int from, int to) {
-            var sb = new StringBuilder ();
-            for (int i = from; i < to; i++) sb.append_c ((char) in_buf.buf[i]);
-            return sb.str;
+            int n = to - from;
+            if (n <= 0) return "";
+            var raw = new uint8[n];
+            Memory.copy (Sys.byte_arr_addr (raw), Sys.byte_arr_addr (in_buf.buf) + from, (size_t) n);
+            return (string) raw;
         }
 
         private void parse_headers (int hdr_end) throws IOError {

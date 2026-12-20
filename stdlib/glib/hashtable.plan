@@ -226,8 +226,8 @@ namespace GLib {
                 vals[slot] = val;
                 return false;
             }
-            if ((_size + 1) * 4 >= _cap * 3) {
-                // Cap growth at 2^29 slots so (_size + 1) * 4 and _cap << 1 never overflow int.
+            if (_size + 1 >= _cap - (_cap >> 2)) {
+                // Cap growth at 2^29 slots so _cap << 1 never overflows int.
                 if (_cap >= 0x20000000)
                     return false;
                 rehash (_cap << 1);

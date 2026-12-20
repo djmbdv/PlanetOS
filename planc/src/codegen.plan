@@ -10826,6 +10826,21 @@ namespace Planc {
                         ret_t = is_f32 ? ValaType.FLOAT : ValaType.DOUBLE;
                         return true;
                     }
+                    if (m == "dbl_bits" || m == "flt_bits") {
+                        kind = "math_" + m;
+                        ret_t = ValaType.INT;
+                        return true;
+                    }
+                    if (m == "bits_to_dbl") {
+                        kind = "math_bits_to_dbl";
+                        ret_t = ValaType.DOUBLE;
+                        return true;
+                    }
+                    if (m == "bits_to_flt") {
+                        kind = "math_bits_to_flt";
+                        ret_t = ValaType.FLOAT;
+                        return true;
+                    }
                 }
                 if (is_type_name (vn))
                     return false;
@@ -13277,6 +13292,10 @@ namespace Planc {
                     check_builtin_method_args (mc, bi_kind);
                     if (bi_kind == "uintptr_from_pointer")
                         tname = "uintptr";
+                    else if (bi_kind == "math_dbl_bits")
+                        tname = "uint64";
+                    else if (bi_kind == "math_flt_bits")
+                        tname = "uint32";
                     else if (bi_kind == "int_to_pointer")
                         tname = "ptr:void";
                     else if (bi_kind == "str_split")
@@ -20924,6 +20943,45 @@ namespace Planc {
                 else if (kind == "math_truncf") emitter.roundss_xmm0 (0x0B);
                 else if (kind == "math_round") emitter.roundsd_xmm0 (0x08);
                 else if (kind == "math_roundf") emitter.roundss_xmm0 (0x08);
+                return;
+            }
+            if (kind == "math_dbl_bits" || kind == "math_flt_bits") {
+                bool is_f32 = (kind == "math_flt_bits");
+                if (mc.args.length != 1)
+                    throw new SemanticError.WRONG_ARG_COUNT (
+                        @"Math.$(mc.method_name)() expects 1 argument at $(mc.line):$(mc.column)");
+                string at_name = "";
+                var at = expr_type_full (mc.args[0], out at_name);
+                if (!is_int_like (at) && !is_fp_type (at))
+                    throw new SemanticError.TYPE_MISMATCH (
+                        @"Math.$(mc.method_name)() expects numeric argument at $(mc.line):$(mc.column)");
+                gen_expr (mc.args[0]);
+                emit_fp_coerce (at, is_f32 ? ValaType.FLOAT : ValaType.DOUBLE);
+                emitter.movq_rax_xmm (0);
+                if (is_f32) {
+                    // Zero-extend low 32 bits (mov eax, eax) for uint32 result.
+                    emitter.code.u8 (0x89);
+                    emitter.code.u8 (0xC0);
+                }
+                return;
+            }
+            if (kind == "math_bits_to_dbl" || kind == "math_bits_to_flt") {
+                bool is_f32 = (kind == "math_bits_to_flt");
+                if (mc.args.length != 1)
+                    throw new SemanticError.WRONG_ARG_COUNT (
+                        @"Math.$(mc.method_name)() expects 1 argument at $(mc.line):$(mc.column)");
+                string at_name = "";
+                var at = expr_type_full (mc.args[0], out at_name);
+                if (!is_int_like (at))
+                    throw new SemanticError.TYPE_MISMATCH (
+                        @"Math.$(mc.method_name)() expects integer argument at $(mc.line):$(mc.column)");
+                gen_expr (mc.args[0]);
+                if (is_f32) {
+                    // Zero-extend low 32 bits (mov eax, eax) before loading xmm0.
+                    emitter.code.u8 (0x89);
+                    emitter.code.u8 (0xC0);
+                }
+                emitter.movq_xmm_rax (0);
                 return;
             }
             if (kind == "float_parse" || kind == "double_parse") {

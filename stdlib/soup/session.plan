@@ -45,13 +45,13 @@ namespace Soup {
         public TlsCertificateFlags tls_validation_flags = TlsCertificateFlags.VALIDATE_ALL;
         public CookieJar cookie_jar;
         private HashTable<hstring, PooledConn?> conn_pool;
-        private HashTable<string, HttpCacheEntry?> http_cache;
+        private HashTable<hstring, HttpCacheEntry?> http_cache;
         private int state_lock = 0;
 
         public Session () {
             cookie_jar = new CookieJar ();
             conn_pool = new HashTable<hstring, PooledConn?> (hstr_hash, hstr_equal);
-            http_cache = new HashTable<string, HttpCacheEntry?> (str_hash, str_equal);
+            http_cache = new HashTable<hstring, HttpCacheEntry?> (hstr_hash, hstr_equal);
         }
 
         ~Session () {
@@ -194,12 +194,16 @@ namespace Soup {
             int idx = s.index_of ("max-age=");
             if (idx < 0) return 0;
             int p = idx + 8;
-            int sec = 0;
+            int64 sec = 0;
+            const int64 MAX_AGE_SEC = 31536000L; // 1 year cap prevents int/int64 overflow
             while (p < s.length && s[p] >= '0' && s[p] <= '9') {
-                sec = sec * 10 + (int) (s[p] - '0');
+                if (sec < MAX_AGE_SEC) {
+                    sec = sec * 10L + (int64) (s[p] - '0');
+                    if (sec > MAX_AGE_SEC) sec = MAX_AGE_SEC;
+                }
                 p++;
             }
-            return (int64) sec * 100;
+            return sec * 100L;
         }
 
         public Bytes send_and_read (Message msg, Cancellable? cancellable = null) throws IOError {
@@ -207,7 +211,7 @@ namespace Soup {
             string cur_method = msg.method;
             bool dropped_body = false;
             string initial_origin = "";
-            var rbuf = new uint8[16384];
+            uint8[]? rbuf_opt = null;
 
             for (int redir = 0; redir <= max_redirects; redir++) {
                 if (cancellable != null && ((!) cancellable).is_cancelled ())
@@ -276,10 +280,10 @@ namespace Soup {
                     }
                 }
 
-                HttpProtocol proto = (msg.http_version == HttpVersion.HTTP_2_0)
-                    ? (HttpProtocol) new H2Connection ()
-                    : (HttpProtocol) new Http1Connection ();
+                HttpProtocol? proto_opt = null;
                 bool keep_alive_ok = false;
+                if (rbuf_opt == null) rbuf_opt = new uint8[16384];
+                var rbuf = (!) rbuf_opt;
 
                 for (int attempt = 0; attempt < 2; attempt++) {
                     bool reused = false;
@@ -324,12 +328,14 @@ namespace Soup {
                     bool use_h2 = (pooled_h2 != null) || (msg.http_version == HttpVersion.HTTP_2_0)
                         || (negotiated_alpn != null && (!) negotiated_alpn == "h2");
                     H2Connection? h2_inst = null;
+                    HttpProtocol proto;
                     if (use_h2) {
                         h2_inst = (pooled_h2 != null) ? pooled_h2 : new H2Connection ();
                         proto = (HttpProtocol) ((!) h2_inst);
                     } else {
                         proto = (HttpProtocol) new Http1Connection ();
                     }
+                    proto_opt = proto;
                     bool got_any = false;
                     try {
                         proto.send_request (step_msg, host_hdr, path_query);
@@ -409,6 +415,8 @@ namespace Soup {
                     }
                 }
 
+                if (proto_opt == null) throw new IOError.FAILED (@"Failed to execute HTTP request to $(host):$(port)");
+                var proto = (!) proto_opt;
                 msg.status_code = proto.get_status_code ();
                 msg.reason_phrase = proto.get_reason_phrase ();
                 msg.response_headers = proto.get_response_headers ();
