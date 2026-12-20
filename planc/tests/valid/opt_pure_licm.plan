@@ -1,0 +1,18 @@
+[Pure]
+int heavy_scale (int x, int y) {
+    return (x * 7 + y * 13) ^ (x + y)
+}
+
+int run_loop (int n, int a, int b) {
+    int acc = 0
+    for (int i = 0; i < n; i++) {
+        acc += heavy_scale (a, b) + i
+    }
+    return acc
+}
+
+int main () {
+    int r = run_loop (1000, 3, 5)
+    print (@"$r\n")
+    return 0
+}

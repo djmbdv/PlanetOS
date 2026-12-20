@@ -1,0 +1,8 @@
+type Axis = "x" | "y" | "z"
+
+int main () {
+    Axis ax = "x"
+    ax = "w"
+    print (@"$ax\n")
+    return 0
+}

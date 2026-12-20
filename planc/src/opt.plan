@@ -2301,6 +2301,21 @@ namespace Planc {
                 has_var = hv1 || hv2;
                 return true;
             }
+            if (e is CallExpr && cur_prog != null) {
+                var c = (CallExpr) e;
+                unowned Function? fn = cur_prog.find (c.callee);
+                if (fn != null && fn.is_pure && !fn.can_throw && !fn.is_async && fn.return_type == ValaType.INT) {
+                    bool any_var = false;
+                    for (int i = 0; i < c.args.length; i++) {
+                        bool hvi = false;
+                        if (!is_licm_pure_arith (c.args[i], mod, out hvi)) return false;
+                        if (hvi) any_var = true;
+                    }
+                    has_var = any_var || (c.args.length > 0);
+                    return true;
+                }
+                return false;
+            }
             return false;
         }
 
@@ -2351,6 +2366,22 @@ namespace Planc {
             }
             if (e is CallExpr) {
                 var c = (CallExpr) e;
+                bool hv = false;
+                if (is_licm_pure_arith (e, mod, out hv)) {
+                    string tname = @"__licm_$(licm_counter++)";
+                    var vd = new VarDeclStatement () {
+                        name = tname,
+                        infer_type = true,
+                        init = e,
+                        line = line,
+                        column = col
+                    };
+                    out_stmts.add (vd);
+                    active_locals.add (tname);
+                    active_local_types.add (ValaType.INT);
+                    active_local_tnames.add ("");
+                    return new VarRef () { name = tname, line = e.line, column = e.column };
+                }
                 for (int i = 0; i < c.args.length; i++)
                     c.args[i] = licm_rewrite_expr (c.args[i], mod, out_stmts, line, col);
                 return c;

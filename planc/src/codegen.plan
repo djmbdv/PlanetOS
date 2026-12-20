@@ -23,6 +23,7 @@ namespace Planc {
 
     internal class SBBound : Object {
         public string name = "";
+        public string type_name = "";
         public bool is_arr = false;
         public bool has_min = false;
         public bool has_max = false;
@@ -9525,7 +9526,7 @@ namespace Planc {
             if (s is VarDeclStatement) {
                 var d = (VarDeclStatement) s;
                 sb_check_expr (d.init);
-                var b = new SBBound () { name = d.name };
+                var b = new SBBound () { name = d.name, type_name = d.decl_type_name };
                 b.is_arr = (d.decl_type == ValaType.ARRAY)
                     || (d.init is ArrayNewExpr)
                     || (d.init is ArrayLiteralExpr);
@@ -9578,6 +9579,41 @@ namespace Planc {
             if (s is AssignStatement) {
                 var a = (AssignStatement) s;
                 sb_check_expr (a.value);
+                string a_tn = "";
+                for (int bi = sb_vars.length - 1; bi >= 0; bi--) {
+                    if (sb_vars[bi].name == a.name) {
+                        a_tn = sb_vars[bi].type_name;
+                        break;
+                    }
+                }
+                if (a_tn.has_prefix ("range<")) {
+                    int64 rlo = 0; int64 rhi = 0;
+                    if (parse_range_tn (a_tn, out rlo, out rhi)) {
+                        int64 kv = 0;
+                        if (sb_eval_const (a.value, out kv) && (kv < rlo || kv > rhi))
+                            throw new SemanticError.TYPE_MISMATCH (
+                                @"value $kv is outside range [$rlo..$rhi] for '$(a.name)' at $(a.line):$(a.column)");
+                        sb_invalidate (a.name);
+                        for (int bi = sb_vars.length - 1; bi >= 0; bi--) {
+                            if (sb_vars[bi].name == a.name) {
+                                sb_vars[bi].has_min = true; sb_vars[bi].min_v = rlo;
+                                sb_vars[bi].has_max = true; sb_vars[bi].max_v = rhi;
+                                break;
+                            }
+                        }
+                        return;
+                    }
+                } else if (a_tn.has_prefix ("lit_int<")) {
+                    int64 kv = 0;
+                    if (sb_eval_const (a.value, out kv) && !check_lit_int_tn (a_tn, kv))
+                        throw new SemanticError.TYPE_MISMATCH (
+                            @"value $kv is not allowed for literal type '$a_tn' at $(a.line):$(a.column)");
+                } else if (a_tn.has_prefix ("lit_str<") && a.value is StringLiteral) {
+                    string sv = ((StringLiteral) a.value).value;
+                    if (!check_lit_str_tn (a_tn, sv))
+                        throw new SemanticError.TYPE_MISMATCH (
+                            @"value \"$sv\" is not allowed for literal type '$a_tn' at $(a.line):$(a.column)");
+                }
                 sb_invalidate (a.name);
                 return;
             }
@@ -9709,6 +9745,7 @@ namespace Planc {
                 var p = f.params[i];
                 var sb = new SBBound () {
                     name = p.name,
+                    type_name = p.type_name,
                     is_arr = (p.param_type == ValaType.ARRAY)
                 };
                 int64 rlo = 0; int64 rhi = 0;

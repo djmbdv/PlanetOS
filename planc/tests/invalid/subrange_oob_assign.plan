@@ -1,0 +1,7 @@
+type Percent = 0..100
+
+int main () {
+    Percent p = 10
+    p = 200
+    return p
+}
