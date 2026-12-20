@@ -157,29 +157,29 @@ run_job planc_cached "$PLANC" --target=spirv "$ROOT/user/frag_pattern.plan" -o "
 run_job planc_cached "$PLANC" --target=spirv "$ROOT/user/quad_tex.plan" -o "$OUT/quad_tex.spv"
 run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/user/pluto.plan" -o "$OUT/pluto.elf"
 run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/user/jsmn_demo.plan" "$ROOT/tools/c2plan_rt.plan" -o "$OUT/jsmn_demo.elf"
-run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/planc/src/buffer.vala" "$ROOT/planc/src/host_planetos.vala" \
+run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/planc/src/buffer.plan" "$ROOT/planc/src/host_planetos.plan" \
     "$ROOT/tools/c2plan/ast.plan" "$ROOT/tools/c2plan/preproc.plan" "$ROOT/tools/c2plan/lexer.plan" \
     "$ROOT/tools/c2plan/parser.plan" "$ROOT/tools/c2plan/ptr_analyzer.plan" "$ROOT/tools/c2plan/translator_models.plan" "$ROOT/tools/c2plan/translator.plan" "$ROOT/tools/c2plan/main.plan" -o "$OUT/c2plan.elf"
 run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS \
-    "$ROOT/planc/src/buffer.vala" \
-    "$ROOT/planc/src/host_planetos.vala" \
-    "$ROOT/planc/src/ast.vala" \
-    "$ROOT/planc/src/diag.vala" \
-    "$ROOT/planc/src/preproc.vala" \
-    "$ROOT/planc/src/lexer.vala" \
-    "$ROOT/planc/src/parser.vala" \
-    "$ROOT/planc/src/asm.vala" \
-    "$ROOT/planc/src/emitter.vala" \
-    "$ROOT/planc/src/elf.vala" \
+    "$ROOT/planc/src/buffer.plan" \
+    "$ROOT/planc/src/host_planetos.plan" \
+    "$ROOT/planc/src/ast.plan" \
+    "$ROOT/planc/src/diag.plan" \
+    "$ROOT/planc/src/preproc.plan" \
+    "$ROOT/planc/src/lexer.plan" \
+    "$ROOT/planc/src/parser.plan" \
+    "$ROOT/planc/src/asm.plan" \
+    "$ROOT/planc/src/emitter.plan" \
+    "$ROOT/planc/src/elf.plan" \
     "$ROOT/planc/src/dwarf.plan" \
-    "$ROOT/planc/src/spirv.vala" \
-    "$ROOT/planc/src/opt.vala" \
+    "$ROOT/planc/src/spirv.plan" \
+    "$ROOT/planc/src/opt.plan" \
     "$ROOT/planc/src/pe.plan" \
     "$ROOT/planc/src/elem_layout.plan" \
     "$ROOT/planc/src/effects.plan" \
-    "$ROOT/planc/src/puzzle_ra.vala" \
-    "$ROOT/planc/src/codegen.vala" \
-    "$ROOT/planc/src/main.vala" \
+    "$ROOT/planc/src/puzzle_ra.plan" \
+    "$ROOT/planc/src/codegen.plan" \
+    "$ROOT/planc/src/main.plan" \
     -o "$OUT/planc.elf"
 run_job planc_cached "$PLANC" $OPT -D KERNEL --strict-ownership --freestanding \
     "$ROOT/planetrt/boot_mb2.plan" \
