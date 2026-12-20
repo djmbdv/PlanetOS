@@ -3036,8 +3036,11 @@ namespace C2Plan {
                 var prescan_p = fn_locals[func_idx];
                 string ret_t = vala_type (fn.ret_type, sig.ret_is_array);
                 assert_supported_type (ret_t);
-                if (plan_mode)
+                if (plan_mode) {
+                    if (is_fn_pure_plan (fn))
+                        sb.append ("[Pure]\n");
                     sb.append ("[Wrap]\n");
+                }
                 sb.append (@"$ret_t $(esc_ident (fn.name)) (");
                 for (int i = 0; i < fn.params.length; i++) {
                     var p = fn.params[i];
@@ -5840,6 +5843,92 @@ namespace C2Plan {
                 && !(target_vt == "char" && is_byte_element_read (e)))
                 return emit_expr (e);
             return @"(($target_vt) $(wrap_operand (emit_expr (e))))";
+        }
+
+        private static bool pure_has_name (GenericArray<string> locals, string name) {
+            for (int i = 0; i < locals.length; i++)
+                if (locals[i] == name) return true;
+            return false;
+        }
+
+        private static bool pure_c_expr (CExpr? e, GenericArray<string> locals) {
+            if (e == null) return true;
+            if (e is ExprInt || e is ExprFloat || e is ExprChar || e is ExprStr) return true;
+            if (e is ExprIdent) return pure_has_name (locals, ((ExprIdent) e).name);
+            if (e is ExprUnary) {
+                var u = (ExprUnary) e;
+                if (u.op == "*" || u.op == "&" || u.op == "++" || u.op == "--") return false;
+                return pure_c_expr (u.operand, locals);
+            }
+            if (e is ExprBinary) {
+                var b = (ExprBinary) e;
+                return pure_c_expr (b.left, locals) && pure_c_expr (b.right, locals);
+            }
+            if (e is ExprTernary) {
+                var t = (ExprTernary) e;
+                return pure_c_expr (t.cond, locals)
+                    && pure_c_expr (t.if_true, locals)
+                    && pure_c_expr (t.if_false, locals);
+            }
+            if (e is ExprCast) return pure_c_expr (((ExprCast) e).expr, locals);
+            if (e is ExprAssign) {
+                var a = (ExprAssign) e;
+                if (!(a.lvalue is ExprIdent)) return false;
+                if (!pure_has_name (locals, ((ExprIdent) a.lvalue).name)) return false;
+                return pure_c_expr (a.rvalue, locals);
+            }
+            return false;
+        }
+
+        private static bool pure_c_stmt (CStmt? s, GenericArray<string> locals) {
+            if (s == null) return true;
+            if (s is StmtBreak || s is StmtContinue) return true;
+            if (s is StmtReturn) return pure_c_expr (((StmtReturn) s).expr, locals);
+            if (s is StmtExpr) return pure_c_expr (((StmtExpr) s).expr, locals);
+            if (s is StmtDecl) {
+                var d = (StmtDecl) s;
+                if (d.init != null && !pure_c_expr (d.init, locals)) return false;
+                if (d.name != "") locals.add (d.name);
+                return true;
+            }
+            if (s is StmtBlock) {
+                var blk = (StmtBlock) s;
+                for (int i = 0; i < blk.stmts.length; i++)
+                    if (!pure_c_stmt (blk.stmts[i], locals)) return false;
+                return true;
+            }
+            if (s is StmtIf) {
+                var ifs = (StmtIf) s;
+                return pure_c_expr (ifs.cond, locals)
+                    && pure_c_stmt (ifs.then_branch, locals)
+                    && pure_c_stmt (ifs.else_branch, locals);
+            }
+            if (s is StmtWhile) {
+                var ws = (StmtWhile) s;
+                return pure_c_expr (ws.cond, locals) && pure_c_stmt (ws.body, locals);
+            }
+            if (s is StmtFor) {
+                var fs = (StmtFor) s;
+                if (fs.init_decl != null && !pure_c_stmt (fs.init_decl, locals)) return false;
+                if (fs.init_expr != null && !pure_c_expr (fs.init_expr, locals)) return false;
+                if (fs.cond != null && !pure_c_expr (fs.cond, locals)) return false;
+                if (fs.next != null && !pure_c_expr (fs.next, locals)) return false;
+                return pure_c_stmt (fs.body, locals);
+            }
+            return false;
+        }
+
+        private static bool is_fn_pure_plan (FuncDef fn) {
+            if (fn.body == null || fn.is_varargs)
+                return false;
+            var locals = new GenericArray<string> ();
+            for (int i = 0; i < fn.params.length; i++) {
+                var p = fn.params[i];
+                if (p.ctype.kind != CTypeKind.SCALAR && p.ctype.kind != CTypeKind.ENUM)
+                    return false;
+                locals.add (p.name);
+            }
+            return pure_c_stmt (fn.body, locals);
         }
 
         private string coerce_value (CExpr value, string? target) throws RefuseError {
