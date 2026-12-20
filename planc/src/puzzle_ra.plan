@@ -6937,8 +6937,10 @@ namespace Planc {
                                 Reg vv;
                                 if (vreg_is_fp[ins.rhs]) {
                                     int sx = read_fp_vreg (ins.rhs, 0);
-                                    emit_movq_gpr_xmm (Reg.RAX, sx);
-                                    vv = Reg.RAX;
+                                    Reg sc = (av != Reg.RAX && iv != Reg.RAX) ? Reg.RAX
+                                        : ((av != Reg.R10 && iv != Reg.R10) ? Reg.R10 : Reg.R11);
+                                    emit_movq_gpr_xmm (sc, sx);
+                                    vv = sc;
                                 } else {
                                     vv = read_vreg (ins.rhs, Reg.RAX);
                                 }
