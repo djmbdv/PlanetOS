@@ -9,16 +9,16 @@ OUT="${1:-$HERE/build/c2plan}"
 mkdir -p "$(dirname "$OUT")"
 
 "$PLANC" \
-    "$ROOT/planc/src/buffer.vala" \
-    "$ROOT/planc/src/host_native.vala" \
-    "$HERE/ast.vala" \
-    "$HERE/preproc.vala" \
-    "$HERE/lexer.vala" \
-    "$HERE/parser.vala" \
-    "$HERE/ptr_analyzer.vala" \
-    "$HERE/translator_models.vala" \
-    "$HERE/translator.vala" \
-    "$HERE/main.vala" \
+    "$ROOT/planc/src/buffer.plan" \
+    "$ROOT/planc/src/host_native.plan" \
+    "$HERE/ast.plan" \
+    "$HERE/preproc.plan" \
+    "$HERE/lexer.plan" \
+    "$HERE/parser.plan" \
+    "$HERE/ptr_analyzer.plan" \
+    "$HERE/translator_models.plan" \
+    "$HERE/translator.plan" \
+    "$HERE/main.plan" \
     -o "$OUT"
 
 echo "built: $OUT"

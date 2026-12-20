@@ -14,15 +14,21 @@ OUT="${1:-$HERE/build/c2plan.exe}"
 
 mkdir -p "$(dirname "$OUT")"
 
+TMP_VALA=$(mktemp -d)
+trap 'rm -rf "$TMP_VALA"' EXIT
+for f in host_glib ast preproc lexer parser ptr_analyzer translator_models translator main; do
+    cp "$HERE/$f.plan" "$TMP_VALA/$f.vala"
+done
+
 valac --pkg=glib-2.0 -o "$OUT" \
-    "$HERE/host_glib.vala" \
-    "$HERE/ast.vala" \
-    "$HERE/preproc.vala" \
-    "$HERE/lexer.vala" \
-    "$HERE/parser.vala" \
-    "$HERE/ptr_analyzer.vala" \
-    "$HERE/translator_models.vala" \
-    "$HERE/translator.vala" \
-    "$HERE/main.vala"
+    "$TMP_VALA/host_glib.vala" \
+    "$TMP_VALA/ast.vala" \
+    "$TMP_VALA/preproc.vala" \
+    "$TMP_VALA/lexer.vala" \
+    "$TMP_VALA/parser.vala" \
+    "$TMP_VALA/ptr_analyzer.vala" \
+    "$TMP_VALA/translator_models.vala" \
+    "$TMP_VALA/translator.vala" \
+    "$TMP_VALA/main.vala"
 
 echo "built: $OUT"

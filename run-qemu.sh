@@ -158,8 +158,8 @@ run_job planc_cached "$PLANC" --target=spirv "$ROOT/user/quad_tex.plan" -o "$OUT
 run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/user/pluto.plan" -o "$OUT/pluto.elf"
 run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/user/jsmn_demo.plan" "$ROOT/tools/c2plan_rt.plan" -o "$OUT/jsmn_demo.elf"
 run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/planc/src/buffer.vala" "$ROOT/planc/src/host_planetos.vala" \
-    "$ROOT/tools/c2plan/ast.vala" "$ROOT/tools/c2plan/preproc.vala" "$ROOT/tools/c2plan/lexer.vala" \
-    "$ROOT/tools/c2plan/parser.vala" "$ROOT/tools/c2plan/ptr_analyzer.vala" "$ROOT/tools/c2plan/translator_models.vala" "$ROOT/tools/c2plan/translator.vala" "$ROOT/tools/c2plan/main.vala" -o "$OUT/c2plan.elf"
+    "$ROOT/tools/c2plan/ast.plan" "$ROOT/tools/c2plan/preproc.plan" "$ROOT/tools/c2plan/lexer.plan" \
+    "$ROOT/tools/c2plan/parser.plan" "$ROOT/tools/c2plan/ptr_analyzer.plan" "$ROOT/tools/c2plan/translator_models.plan" "$ROOT/tools/c2plan/translator.plan" "$ROOT/tools/c2plan/main.plan" -o "$OUT/c2plan.elf"
 run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS \
     "$ROOT/planc/src/buffer.vala" \
     "$ROOT/planc/src/host_planetos.vala" \

@@ -6115,7 +6115,7 @@ namespace C2Plan {
                 int vv0 = ptr_view (value, vt0);
                 int tv0 = target_view;
                 if (tv0 == 0)
-                    tv0 = target_expr != null ? ptr_view (target_expr, target) : 1;
+                    tv0 = target_expr != null ? ptr_view ((CExpr) target_expr, target) : 1;
                 if (vv0 == 2 && tv0 == 1 && target.inner.kind == CTypeKind.STRUCT) {
                     string? direct = direct_struct_elem_expr (value, (CType) target.inner);
                     if (direct != null)
@@ -6134,7 +6134,7 @@ namespace C2Plan {
             }
             int tv = target_view;
             if (tv == 0)
-                tv = target_expr != null ? ptr_view (target_expr, target) : 1;
+                tv = target_expr != null ? ptr_view ((CExpr) target_expr, target) : 1;
             if (tv == 2 && target.kind == CTypeKind.PTR && target.inner != null) {
                 var tinner_s = (CType) target.inner;
                 if ((tinner_s.is_scalar ("void") || tinner_s.is_scalar ("char")
