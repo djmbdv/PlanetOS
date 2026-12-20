@@ -1,0 +1,51 @@
+void add_i64 (int[] dst, int[] a, int[] b) {
+    for (int i = 0; i < dst.length; i++) dst[i] = a[i] + b[i]
+}
+
+void xor_i64 (int[] dst, int[] a, int[] b) {
+    for (int i = 0; i < dst.length; i++) dst[i] = a[i] ^ b[i]
+}
+
+void iadd_i64 (int[] dst, int[] b) {
+    for (int i = 0; i < dst.length; i++) dst[i] += b[i]
+}
+
+void add_f64 (double[] dst, double[] a, double[] b) {
+    for (int i = 0; i < dst.length; i++) dst[i] = a[i] + b[i]
+}
+
+void mul_f64 (double[] dst, double[] a, double[] b) {
+    for (int i = 0; i < dst.length; i++) dst[i] = a[i] * b[i]
+}
+
+void iadd_f64 (double[] dst, double[] b) {
+    for (int i = 0; i < dst.length; i++) dst[i] += b[i]
+}
+
+int main () {
+    int n = 11
+    var a = new int[n]
+    var b = new int[n]
+    var d = new int[n]
+    for (int i = 0; i < n; i++) {
+        a[i] = i * 100
+        b[i] = i * 3 + 1
+    }
+    add_i64 (d, a, b)
+    iadd_i64 (d, b)
+    int s1 = d[0] + d[4] + d[10]
+    xor_i64 (d, a, b)
+    int s2 = d[1] ^ d[10]
+
+    double[] fa = { 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0 }
+    double[] fb = { 2.5, 2.5, 2.5, 2.5, 2.5, 2.5, 2.5, 2.5, 2.5, 2.5, 2.5 }
+    double[] fd = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 }
+    mul_f64 (fd, fa, fb)
+    iadd_f64 (fd, fb)
+    int sf1 = (int) fd[10]
+    add_f64 (fd, fa, fb)
+    int sf2 = (int) fd[10]
+
+    print (@"$s1,$s2,$sf1,$sf2\n")
+    return 0
+}

@@ -3186,12 +3186,20 @@ namespace Planc {
                             }
                         }
                     }
-                } else if (ia.value is BinaryExpr && (arr_stride == 1 || arr_stride == 2 || arr_stride == 4)
+                } else if (ia.value is BinaryExpr && (arr_stride == 1 || arr_stride == 2 || arr_stride == 4 || arr_stride == 8)
                            && fill_cnt_v < 0 && cb.op == "<") {
                     var vb = (BinaryExpr) ia.value;
-                    if ((vb.op == "+" || vb.op == "-" || vb.op == "&" || vb.op == "|" || vb.op == "^"
-                         || (vb.op == "*" && (arr_stride == 2 || arr_stride == 4)))
-                        && vb.left is IndexExpr && vb.right is IndexExpr) {
+                    string dn_chk = (arr_name != "") ? var_tnames[lookup_var (arr_name)] : "";
+                    string d_base = ElemLayout.base_name (dn_chk.has_suffix ("[]") ? dn_chk.substring (0, dn_chk.length - 2) : dn_chk);
+                    bool is_dbl_arr = (arr_stride == 8 && d_base == "double");
+                    bool is_i64_arr = (arr_stride == 8 && (d_base == "int" || d_base == "int64" || d_base == "uint64" || d_base == "long" || d_base == "ulong" || d_base == "size_t" || d_base == "ssize_t"));
+                    bool op_ok = is_dbl_arr
+                        ? (vb.op == "+" || vb.op == "-" || vb.op == "*")
+                        : (arr_stride == 8
+                            ? (is_i64_arr && (vb.op == "+" || vb.op == "-" || vb.op == "&" || vb.op == "|" || vb.op == "^"))
+                            : (vb.op == "+" || vb.op == "-" || vb.op == "&" || vb.op == "|" || vb.op == "^"
+                               || (vb.op == "*" && (arr_stride == 2 || arr_stride == 4))));
+                    if (op_ok && vb.left is IndexExpr && vb.right is IndexExpr) {
                         var ix1 = (IndexExpr) vb.left;
                         var ix2 = (IndexExpr) vb.right;
                         if (ix1.target is VarRef && ix2.target is VarRef
@@ -3207,6 +3215,7 @@ namespace Planc {
                                 && var_types[ai1] == ValaType.ARRAY && var_types[ai2] == ValaType.ARRAY
                                 && ElemLayout.kind (var_tnames[ai1]) == ElemLayout.kind (var_tnames[di2])
                                 && ElemLayout.kind (var_tnames[ai2]) == ElemLayout.kind (var_tnames[di2])
+                                && (arr_stride != 8 || (var_tnames[ai1] == var_tnames[di2] && var_tnames[ai2] == var_tnames[di2]))
                                 && ElemLayout.is_scalar_unmanaged (var_tnames[di2])
                                 && arr_name != a_name && arr_name != b_name) {
                                 int cnt_v = -1;
@@ -3218,7 +3227,7 @@ namespace Planc {
                                 }
                                 emit_ir (new IRInst () {
                                     op = IROp.SIMD_ARR_BINOP,
-                                    sop = vb.op,
+                                    sop = is_dbl_arr ? (@"f$(vb.op)") : vb.op,
                                     dst = -1,
                                     lhs = arr_v,
                                     rhs = var_vregs[ai1],
@@ -3255,15 +3264,20 @@ namespace Planc {
             if (ia != null && (ia.op == "+=" || ia.op == "-=") && ia.target is VarRef
                 && ((VarRef) ia.target).name == arr_name
                 && ia.index is VarRef && ((VarRef) ia.index).name == idx_name
-                && (arr_stride == 1 || arr_stride == 2 || arr_stride == 4)
+                && (arr_stride == 1 || arr_stride == 2 || arr_stride == 4 || arr_stride == 8)
                 && fill_cnt_v < 0 && cb.op == "<" && ia.value is IndexExpr) {
                 var ix2 = (IndexExpr) ia.value;
                 if (ix2.target is VarRef && ix2.index is VarRef && ((VarRef) ix2.index).name == idx_name) {
                     string b_name = ((VarRef) ix2.target).name;
                     int ai2 = lookup_var (b_name);
                     int di2 = lookup_var (arr_name);
+                    string d_tn = (di2 >= 0) ? var_tnames[di2] : "";
+                    string d_base = ElemLayout.base_name (d_tn.has_suffix ("[]") ? d_tn.substring (0, d_tn.length - 2) : d_tn);
+                    bool is_dbl_ip = (arr_stride == 8 && d_base == "double");
+                    bool is_i64_ip = (arr_stride == 8 && (d_base == "int" || d_base == "int64" || d_base == "uint64" || d_base == "long" || d_base == "ulong" || d_base == "size_t" || d_base == "ssize_t"));
                     if (ai2 >= 0 && di2 >= 0 && var_types[ai2] == ValaType.ARRAY
                         && ElemLayout.kind (var_tnames[ai2]) == ElemLayout.kind (var_tnames[di2])
+                        && (arr_stride != 8 || ((is_dbl_ip || is_i64_ip) && var_tnames[ai2] == var_tnames[di2]))
                         && ElemLayout.is_scalar_unmanaged (var_tnames[di2])
                         && arr_name != b_name) {
                         int cnt_v = -1;
@@ -3273,9 +3287,10 @@ namespace Planc {
                               && ((VarRef) ((MemberAccessExpr) cb.right).target).name == arr_name)) {
                             cnt_v = lower_expr (cb.right);
                         }
+                        string base_op = (ia.op == "+=") ? "+" : "-";
                         emit_ir (new IRInst () {
                             op = IROp.SIMD_ARR_BINOP,
-                            sop = (ia.op == "+=") ? "+" : "-",
+                            sop = is_dbl_ip ? (@"f$base_op") : base_op,
                             dst = -1,
                             lhs = arr_v,
                             rhs = arr_v,
@@ -6637,7 +6652,7 @@ namespace Planc {
                             emit_alu_ri (0, Reg.RDX, 16);
 
                             int stride = (int) ins.imm;
-                            int vec_elems = (stride == 1) ? 32 : ((stride == 2) ? 16 : 8);
+                            int vec_elems = (stride == 1) ? 32 : ((stride == 2) ? 16 : ((stride == 4) ? 8 : 4));
                             var l_vec = emitter.new_label ();
                             var l_tail = emitter.new_label ();
                             emitter.bind (l_vec);
@@ -6645,17 +6660,23 @@ namespace Planc {
                             emitter.branch (BranchKind.JB, l_tail);
                             code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7E); code.u8 (0x6F); code.u8 (0x03); // vmovdqu ymm0, [r11]
                             code.u8 (0xC5); code.u8 (0xFE); code.u8 (0x6F); code.u8 (0x0A);                 // vmovdqu ymm1, [rdx]
-                            if (ins.sop == "&") {
+                            if (ins.sop == "f+") {
+                                code.u8 (0xC5); code.u8 (0xFD); code.u8 (0x58); code.u8 (0xC1); // vaddpd ymm0, ymm0, ymm1
+                            } else if (ins.sop == "f-") {
+                                code.u8 (0xC5); code.u8 (0xFD); code.u8 (0x5C); code.u8 (0xC1); // vsubpd ymm0, ymm0, ymm1
+                            } else if (ins.sop == "f*") {
+                                code.u8 (0xC5); code.u8 (0xFD); code.u8 (0x59); code.u8 (0xC1); // vmulpd ymm0, ymm0, ymm1
+                            } else if (ins.sop == "&") {
                                 code.u8 (0xC5); code.u8 (0xFD); code.u8 (0xDB); code.u8 (0xC1); // vpand ymm0, ymm0, ymm1
                             } else if (ins.sop == "|") {
                                 code.u8 (0xC5); code.u8 (0xFD); code.u8 (0xEB); code.u8 (0xC1); // vpor ymm0, ymm0, ymm1
                             } else if (ins.sop == "^") {
                                 code.u8 (0xC5); code.u8 (0xFD); code.u8 (0xEF); code.u8 (0xC1); // vpxor ymm0, ymm0, ymm1
                             } else if (ins.sop == "+") {
-                                uint8 opb = (stride == 1) ? 0xFC : ((stride == 2) ? 0xFD : 0xFE);
+                                uint8 opb = (stride == 1) ? 0xFC : ((stride == 2) ? 0xFD : ((stride == 4) ? 0xFE : 0xD4));
                                 code.u8 (0xC5); code.u8 (0xFD); code.u8 (opb); code.u8 (0xC1);
                             } else if (ins.sop == "-") {
-                                uint8 opb = (stride == 1) ? 0xF8 : ((stride == 2) ? 0xF9 : 0xFA);
+                                uint8 opb = (stride == 1) ? 0xF8 : ((stride == 2) ? 0xF9 : ((stride == 4) ? 0xFA : 0xFB));
                                 code.u8 (0xC5); code.u8 (0xFD); code.u8 (opb); code.u8 (0xC1);
                             } else if (ins.sop == "*") {
                                 if (stride == 2) {
@@ -6690,6 +6711,19 @@ namespace Planc {
                                     code.u8 (0x66); code.u8 (sop16); code.u8 (0x02); // op ax, [rdx]
                                 }
                                 code.u8 (0x66); code.u8 (0x41); code.u8 (0x89); code.u8 (0x02); // mov [r10], ax
+                            } else if (stride == 8) {
+                                if (ins.sop == "f+" || ins.sop == "f-" || ins.sop == "f*") {
+                                    code.u8 (0xF2); code.u8 (0x41); code.u8 (0x0F); code.u8 (0x10); code.u8 (0x03); // movsd xmm0, [r11]
+                                    uint8 fop = (ins.sop == "f+") ? 0x58 : ((ins.sop == "f-") ? 0x5C : 0x59);
+                                    code.u8 (0xF2); code.u8 (0x0F); code.u8 (fop); code.u8 (0x02);                  // addsd/subsd/mulsd xmm0, [rdx]
+                                    code.u8 (0xF2); code.u8 (0x41); code.u8 (0x0F); code.u8 (0x11); code.u8 (0x02); // movsd [r10], xmm0
+                                } else {
+                                    code.u8 (0x49); code.u8 (0x8B); code.u8 (0x03); // mov rax, [r11]
+                                    uint8 sop64 = (ins.sop == "+") ? 0x03 : ((ins.sop == "-") ? 0x2B
+                                        : ((ins.sop == "&") ? 0x23 : ((ins.sop == "|") ? 0x0B : 0x33)));
+                                    code.u8 (0x48); code.u8 (sop64); code.u8 (0x02); // op rax, [rdx]
+                                    code.u8 (0x49); code.u8 (0x89); code.u8 (0x02);  // mov [r10], rax
+                                }
                             } else {
                                 code.u8 (0x41); code.u8 (0x8B); code.u8 (0x03); // mov eax, [r11]
                                 if (ins.sop == "*") {
