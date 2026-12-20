@@ -1,0 +1,35 @@
+void axpy_u32 (uint32[] dst, uint32[] src, uint32 s, int n) {
+    for (int i = 0; i < n; i++) {
+        dst[i] += s * src[i]
+    }
+}
+
+void copy_u32 (uint32[] dst, uint32[] src) {
+    for (int i = 0; i < dst.length; i++) {
+        dst[i] = src[i]
+    }
+}
+
+int main () {
+    int n = 19
+    var dst = new uint32[n]
+    var src = new uint32[n]
+    for (int i = 0; i < n; i++) {
+        dst[i] = (uint32) i
+        src[i] = (uint32) (i + 1)
+    }
+    axpy_u32 (dst, src, 3u, n)
+    print (@"$(dst[0]),$(dst[5]),$(dst[18])\n")
+
+    // Self-copy fast path
+    copy_u32 (dst, dst)
+    print (@"$(dst[0]),$(dst[18])\n")
+
+    // Copy with 16B tail (19*4 = 76 = 64 + 12) and 20*4 = 80 = 64 + 16
+    var dst2 = new uint32[20]
+    var src2 = new uint32[20]
+    for (int i = 0; i < 20; i++) src2[i] = (uint32) (i * 2)
+    copy_u32 (dst2, src2)
+    print (@"$(dst2[0]),$(dst2[19])\n")
+    return 0
+}
