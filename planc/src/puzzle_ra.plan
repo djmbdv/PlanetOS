@@ -5819,8 +5819,8 @@ namespace Planc {
                                 code.u8 (0x0F); code.u8 (0xEF);
                                 code.u8 ((uint8) (0xC0 | ((dx & 7) << 3) | (dx & 7)));
                             } else {
-                                emit_mov_ri (Reg.RAX, ins.imm);
-                                emit_movq_xmm_gpr (dx, Reg.RAX);
+                                emit_mov_ri (Reg.R10, ins.imm);
+                                emit_movq_xmm_gpr (dx, Reg.R10);
                             }
                             if (vreg_phys[ins.dst] < 0)
                                 emit_movsd_rbp_x (spill_disp (vreg_spill[ins.dst]), dx);
@@ -5830,8 +5830,8 @@ namespace Planc {
                             int sx = read_fp_vreg (ins.lhs, 0);
                             int dx = dst_xmm_for (ins.dst, 0);
                             if (dx != sx) emit_movapd_xx (dx, sx);
-                            emit_mov_ri (Reg.RAX, ins.is_32bit ? (int64) 0x80000000 : (int64) ((uint64) 1 << 63));
-                            emit_movq_xmm_gpr (1, Reg.RAX);
+                            emit_mov_ri (Reg.R10, ins.is_32bit ? (int64) 0x80000000 : (int64) ((uint64) 1 << 63));
+                            emit_movq_xmm_gpr (1, Reg.R10);
                             emit_xmm_rex (0x66, false, dx, 1);
                             code.u8 (0x0F); code.u8 (0xEF);
                             code.u8 ((uint8) (0xC0 | ((dx & 7) << 3) | 1));
@@ -6194,9 +6194,10 @@ namespace Planc {
                                 emitter.branch (BranchKind.JE, null_panic_label);
                             }
                             if (vreg_is_fp[ins.dst]) {
-                                emit_load_disp (Reg.RAX, obj, (int32) ins.imm);
+                                Reg sc = (obj != Reg.R10) ? Reg.R10 : Reg.R11;
+                                emit_load_disp (sc, obj, (int32) ins.imm);
                                 int dx = dst_xmm_for (ins.dst, 0);
-                                emit_movq_xmm_gpr (dx, Reg.RAX);
+                                emit_movq_xmm_gpr (dx, sc);
                                 if (vreg_phys[ins.dst] < 0)
                                     emit_movsd_rbp_x (spill_disp (vreg_spill[ins.dst]), dx);
                             } else {
@@ -6939,8 +6940,8 @@ namespace Planc {
                                 Reg vv;
                                 if (vreg_is_fp[ins.rhs]) {
                                     int sx = read_fp_vreg (ins.rhs, 0);
-                                    Reg sc = (av != Reg.RAX && iv != Reg.RAX) ? Reg.RAX
-                                        : ((av != Reg.R10 && iv != Reg.R10) ? Reg.R10 : Reg.R11);
+                                    Reg sc = (av != Reg.R10 && iv != Reg.R10) ? Reg.R10
+                                        : ((av != Reg.R11 && iv != Reg.R11) ? Reg.R11 : Reg.RAX);
                                     emit_movq_gpr_xmm (sc, sx);
                                     vv = sc;
                                 } else {
