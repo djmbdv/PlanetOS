@@ -1,0 +1,11 @@
+int counter = 0
+
+[Pure]
+int bad_write (int x) {
+    counter = counter + x
+    return counter
+}
+
+int main () {
+    return bad_write (1)
+}

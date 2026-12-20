@@ -1,0 +1,10 @@
+[Size (8)]
+struct TooSmall {
+    public uint32 a
+    [Offset (6)]
+    public uint32 b
+}
+
+int main () {
+    return 0
+}

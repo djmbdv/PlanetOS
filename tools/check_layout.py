@@ -57,13 +57,13 @@ REGIONS = [
 # Addresses that only exist as literals inside asm bodies, which cannot use the
 # Vala constants. mask is the page-flag mask the literal ORs into the address.
 ASM_REFS = [
-    ("planetrt/boot_mb2.vala", "MB_INFO", 0),
-    ("planetrt/boot_mb2.vala", "PAGE_TABLES", 0),
-    ("planetrt/boot_mb2.vala", "PDPT", 0xFFF),
-    ("planetrt/boot_mb2.vala", "PD", 0xFFF),
-    ("planetrt/boot_mb2.vala", "GDT", 0),
-    ("planetrt/boot_mb2.vala", "STACK_TOP", 0),
-    ("planetrt/boot_mb2.vala", "IMAGE_BASE", 0),
+    ("planetrt/boot_mb2.plan", "MB_INFO", 0),
+    ("planetrt/boot_mb2.plan", "PAGE_TABLES", 0),
+    ("planetrt/boot_mb2.plan", "PDPT", 0xFFF),
+    ("planetrt/boot_mb2.plan", "PD", 0xFFF),
+    ("planetrt/boot_mb2.plan", "GDT", 0),
+    ("planetrt/boot_mb2.plan", "STACK_TOP", 0),
+    ("planetrt/boot_mb2.plan", "IMAGE_BASE", 0),
     ("kernel/cpu.plan", "TICK", 0),
     ("kernel/elf_loader.plan", "TSS_RSP0", 0),
     ("kernel/keyboard.plan", "KB_RING", 0),

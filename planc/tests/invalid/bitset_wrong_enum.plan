@@ -1,0 +1,8 @@
+enum Perm { READ, WRITE }
+enum Color { RED, BLUE }
+
+int main () {
+    bitset<Perm> p = bitset<Perm> (Perm.READ)
+    bool bad = Color.RED in p
+    return bad ? 1 : 0
+}

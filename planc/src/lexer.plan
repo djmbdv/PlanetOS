@@ -24,6 +24,7 @@ namespace Planc {
         SEMICOLON,
         COMMA,
         DOT,         // .
+        DOTDOT,      // ..
         ELLIPSIS,    // ...
         COLON,       // :
         QUESTION,    // ?
@@ -580,6 +581,11 @@ namespace Planc {
                         advance ();
                         advance ();
                         return Token () { kind = TokenKind.ELLIPSIS, text = "...", line = l, column = c };
+                    }
+                    if (peek (1) == '.') {
+                        advance ();
+                        advance ();
+                        return Token () { kind = TokenKind.DOTDOT, text = "..", line = l, column = c };
                     }
                     kind = TokenKind.DOT;
                     break;

@@ -6130,7 +6130,7 @@ namespace Planc {
             bind (l_apply_sign);
             code.u8 (0x45); code.u8 (0x84); code.u8 (0xD2); // test r10b, r10b
             branch (BranchKind.JE, l_ret);
-            mov_rax_imm ((int64) 0x8000000000000000);
+            mov_rax_imm (int64.MIN);
             movq_xmm_rax (1);
             pxor_xmm0_xmm1 ();
             branch (BranchKind.JMP, l_ret);

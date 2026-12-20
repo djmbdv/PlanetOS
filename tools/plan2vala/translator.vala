@@ -30,6 +30,15 @@ namespace Plan2Vala {
         public Translator (bool strip_asm = true) {
             this.strip_asm = strip_asm;
             str_vars = new HashTable<string, bool> (str_hash, str_equal);
+            // Pre-register `string` and `string?` declarations/parameters so slices on them stay native.
+            for (int k = 0; k + 1 < n; k++) {
+                if (toks[k].kind == TokenKind.IDENTIFIER && toks[k].text == "string") {
+                    if (toks[k + 1].kind == TokenKind.QUESTION && k + 2 < n && toks[k + 2].kind == TokenKind.IDENTIFIER)
+                        str_vars.set (toks[k + 2].text, true);
+                    else if (toks[k + 1].kind == TokenKind.IDENTIFIER)
+                        str_vars.set (toks[k + 1].text, true);
+                }
+            }
             hstring_vars = new HashTable<string, bool> (str_hash, str_equal);
             arr_elem_types = new HashTable<string, string> (str_hash, str_equal);
             view_ptr_vars = new HashTable<string, bool> (str_hash, str_equal);
@@ -51,6 +60,15 @@ namespace Plan2Vala {
                 toks[i] = (Token) list[i];
             n = toks.length;
             str_vars = new HashTable<string, bool> (str_hash, str_equal);
+            // Pre-register `string` and `string?` declarations/parameters so slices on them stay native.
+            for (int k = 0; k + 1 < n; k++) {
+                if (toks[k].kind == TokenKind.IDENTIFIER && toks[k].text == "string") {
+                    if (toks[k + 1].kind == TokenKind.QUESTION && k + 2 < n && toks[k + 2].kind == TokenKind.IDENTIFIER)
+                        str_vars.set (toks[k + 2].text, true);
+                    else if (toks[k + 1].kind == TokenKind.IDENTIFIER)
+                        str_vars.set (toks[k + 1].text, true);
+                }
+            }
             hstring_vars = new HashTable<string, bool> (str_hash, str_equal);
             arr_elem_types = new HashTable<string, string> (str_hash, str_equal);
             view_ptr_vars = new HashTable<string, bool> (str_hash, str_equal);
@@ -87,10 +105,50 @@ namespace Plan2Vala {
             if (t.kind == TokenKind.STRING)
                 return "\"" + escape_str (t.text) + "\"";
             if (t.kind == TokenKind.TEMPLATE_STRING)
-                return "@\"" + escape_str (t.text) + "\"";
+                return "@\"" + escape_template_str (t.text) + "\"";
             if (t.kind == TokenKind.INTEGER && t.is_unsigned)
                 return t.text + "u";
             return t.text;
+        }
+
+        private static string escape_template_str (string s) {
+            var sb = new StrBuilder ();
+            int expr_depth = 0;
+            bool in_inner_str = false;
+            for (int i = 0; i < s.length; i++) {
+                char c = s[i];
+                if (expr_depth > 0) {
+                    if (in_inner_str) {
+                        if (c == '\\' && i + 1 < s.length) {
+                            sb.append (s.substring (i, 2));
+                            i++;
+                            continue;
+                        }
+                        if (c == '"') in_inner_str = false;
+                        sb.append (s.substring (i, 1));
+                        continue;
+                    }
+                    if (c == '"') { in_inner_str = true; sb.append ("\""); continue; }
+                    if (c == '(') expr_depth++;
+                    else if (c == ')') expr_depth--;
+                    sb.append (s.substring (i, 1));
+                    continue;
+                }
+                if (c == '$' && i + 1 < s.length && s[i + 1] == '(') {
+                    sb.append ("$(");
+                    i++;
+                    expr_depth = 1;
+                    continue;
+                }
+                if (c == '\n') sb.append ("\\n");
+                else if (c == '\r') sb.append ("\\r");
+                else if (c == '\t') sb.append ("\\t");
+                else if (c == '\0') sb.append ("\\0");
+                else if (c == '\\') sb.append ("\\\\");
+                else if (c == '"') sb.append ("\\\"");
+                else sb.append (s.substring (i, 1));
+            }
+            return sb.str;
         }
 
         private static string escape_str (string s) {
@@ -124,14 +182,18 @@ namespace Plan2Vala {
         private int find_slice_colon (int lbrack, int rbrack) {
             int pd = 0;
             int bd = 0;
+            int qd = 0;
             for (int i = lbrack + 1; i < rbrack; i++) {
                 var k = toks[i].kind;
                 if (k == TokenKind.LPAREN) pd++;
                 else if (k == TokenKind.RPAREN) pd--;
                 else if (k == TokenKind.LBRACKET) bd++;
                 else if (k == TokenKind.RBRACKET) bd--;
-                else if (k == TokenKind.COLON && pd == 0 && bd == 0)
-                    return i;
+                else if (k == TokenKind.QUESTION && pd == 0 && bd == 0) qd++;
+                else if (k == TokenKind.COLON && pd == 0 && bd == 0) {
+                    if (qd > 0) qd--;
+                    else return i;
+                }
             }
             return -1;
         }
@@ -192,6 +254,8 @@ namespace Plan2Vala {
         }
 
         private static bool is_stmt_end_tok (Token t) {
+            if (t.kind == TokenKind.IDENTIFIER && t.text == "else")
+                return false;
             if (t.kind == TokenKind.IDENTIFIER || t.kind == TokenKind.INTEGER
                 || t.kind == TokenKind.FLOAT || t.kind == TokenKind.STRING
                 || t.kind == TokenKind.TEMPLATE_STRING
@@ -291,14 +355,33 @@ namespace Plan2Vala {
                 // Track `{` / `}` for defer frames and initializer braces.
                 if (t.kind == TokenKind.LBRACE) {
                     in_cond_header = false;
-                    bool is_ctor_init = (i >= from + 4
-                        && toks[i - 1].kind == TokenKind.RPAREN
-                        && toks[i - 2].kind == TokenKind.LPAREN
-                        && toks[i - 3].kind == TokenKind.IDENTIFIER
-                        && (toks[i - 4].kind == TokenKind.ASSIGN
-                            || toks[i - 4].kind == TokenKind.COMMA
-                            || toks[i - 4].kind == TokenKind.LPAREN
-                            || (toks[i - 4].kind == TokenKind.IDENTIFIER && toks[i - 4].text == "return")));
+                    bool is_ctor_init = false;
+                    if (i > from && toks[i - 1].kind == TokenKind.RPAREN) {
+                        int d = 0;
+                        int open_p = -1;
+                        for (int k = i - 1; k >= from; k--) {
+                            if (toks[k].kind == TokenKind.RPAREN) d++;
+                            else if (toks[k].kind == TokenKind.LPAREN) {
+                                d--;
+                                if (d == 0) { open_p = k; break; }
+                            }
+                        }
+                        if (open_p >= from + 1 && toks[open_p - 1].kind == TokenKind.IDENTIFIER) {
+                            if (open_p == from + 1) {
+                                is_ctor_init = true;
+                            } else {
+                                var prev_tok = toks[open_p - 2];
+                                if (prev_tok.kind == TokenKind.ASSIGN
+                                    || prev_tok.kind == TokenKind.COMMA
+                                    || prev_tok.kind == TokenKind.LPAREN
+                                    || prev_tok.kind == TokenKind.COLON
+                                    || (prev_tok.kind == TokenKind.IDENTIFIER
+                                        && (prev_tok.text == "new" || prev_tok.text == "return"))) {
+                                    is_ctor_init = true;
+                                }
+                            }
+                        }
+                    }
                     bool is_init = is_ctor_init || (i > from && (toks[i - 1].kind == TokenKind.ASSIGN
                         || toks[i - 1].kind == TokenKind.RBRACKET
                         || toks[i - 1].kind == TokenKind.COMMA
@@ -351,8 +434,10 @@ namespace Plan2Vala {
                         continue;
                     }
                     if (is_init && pd == 0 && bd == 0
-                        && (i + 1 >= to || (toks[i + 1].line > t.line && !is_cont_tok (toks[i + 1]))
-                            || toks[i + 1].kind == TokenKind.RBRACE)) {
+                        && i + 1 < to
+                        && ((toks[i + 1].line > t.line && !is_cont_tok (toks[i + 1]))
+                            || toks[i + 1].kind == TokenKind.RBRACE)
+                        && !(brace_is_init.length > 0 && brace_is_init[brace_is_init.length - 1])) {
                         sb.append (";\n");
                         i++;
                         continue;
@@ -641,12 +726,29 @@ namespace Plan2Vala {
                 }
                 if (t.kind == TokenKind.IDENTIFIER && t.text == "throws" && defer_stack.length > 0
                     && i + 1 < to && toks[i + 1].kind == TokenKind.IDENTIFIER) {
-                    int se = find_stmt_end (i + 1, to);
-                    sb.append ("{ _p2v_err_code = (int) (");
-                    emit_range (sb, i + 1, (se > i + 1 && toks[se - 1].kind == TokenKind.SEMICOLON) ? se - 1 : se);
-                    sb.append ("); throw new _P2VLightError.CODE (\"\"); }\n");
-                    i = se;
-                    continue;
+                    // Distinguish method signature `(...) throws Domain1, Domain2 {` from light-error stmt `throws code;`
+                    bool is_sig_throws = false;
+                    if (i > 0 && toks[i - 1].kind == TokenKind.RPAREN) {
+                        int k = i + 1;
+                        while (k < to && toks[k].kind == TokenKind.IDENTIFIER) {
+                            k++;
+                            if (k < to && toks[k].kind == TokenKind.COMMA) {
+                                k++;
+                                continue;
+                            }
+                            break;
+                        }
+                        if (k < to && (toks[k].kind == TokenKind.LBRACE || toks[k].kind == TokenKind.SEMICOLON))
+                            is_sig_throws = true;
+                    }
+                    if (!is_sig_throws) {
+                        int se = find_stmt_end (i + 1, to);
+                        sb.append ("{ _p2v_err_code = (int) (");
+                        emit_range (sb, i + 1, (se > i + 1 && toks[se - 1].kind == TokenKind.SEMICOLON) ? se - 1 : se);
+                        sb.append ("); throw new _P2VLightError.CODE (\"\"); }\n");
+                        i = se;
+                        continue;
+                    }
                 }
 
                 // `catch (int e) { ... }` / `catch { ... }`
@@ -736,10 +838,13 @@ namespace Plan2Vala {
                     } else if (i + 1 < expr_end) {
                         emit_range (val_sb, i + 1, expr_end);
                     }
+                    string val_s = val_sb.str.chomp ();
+                    if (val_s.has_suffix (";"))
+                        val_s = val_s.substring (0, val_s.length - 1);
                     if (has_def) {
-                        if (val_sb.str.length > 0) {
+                        if (val_s.length > 0) {
                             int id = tmp_id++;
-                            sb.append (@"{ var _p2v_ret_$id = $(val_sb.str);\n");
+                            sb.append (@"{ var _p2v_ret_$id = $val_s;\n");
                             emit_defers (sb, defer_stack, defer_err_stack, 0, false);
                             sb.append (@"return _p2v_ret_$id; }\n");
                         } else {
@@ -748,8 +853,8 @@ namespace Plan2Vala {
                             sb.append ("return; }\n");
                         }
                     } else {
-                        if (val_sb.str.length > 0)
-                            sb.append (@"return $(val_sb.str);\n");
+                        if (val_s.length > 0)
+                            sb.append (@"return $val_s;\n");
                         else
                             sb.append ("return;\n");
                     }

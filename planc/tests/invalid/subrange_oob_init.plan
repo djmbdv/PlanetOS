@@ -1,0 +1,6 @@
+type Percent = 0..100
+
+int main () {
+    Percent bad = 150
+    return bad
+}

@@ -1,0 +1,9 @@
+struct Overlap {
+    public uint32 a
+    [Offset (2)]
+    public uint32 b
+}
+
+int main () {
+    return 0
+}

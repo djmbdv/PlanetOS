@@ -588,8 +588,8 @@ if (-not $NoBuild) {
 
     Invoke-Planc @(
         $Opt, '-D', 'KERNEL', '--strict-ownership', '--freestanding',
-        (Join-Path $RtDir 'boot_mb2.vala'),
-        (Join-Path $RtDir 'serial.vala'),
+        (Join-Path $RtDir 'boot_mb2.plan'),
+        (Join-Path $RtDir 'serial.plan'),
         (Join-Path $StdDir 'glib\str_rt.plan'),
         (Join-Path $StdDir 'glib\float_rt.plan'),
         (Join-Path $StdDir 'glib\bit.plan'),

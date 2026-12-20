@@ -1,0 +1,25 @@
+variant Result {
+    Ok (int value)
+    Err (int code)
+    Empty
+}
+
+int eval_result (Result r) {
+    switch (r.tag) {
+        case ResultTag.Ok:
+            return r.value
+        case ResultTag.Err:
+            return -r.code
+        case ResultTag.Empty:
+            return 0
+    }
+    return 0
+}
+
+int main () {
+    Result a = Result.Ok (42)
+    Result b = Result.Err (7)
+    Result c = Result.Empty ()
+    print (@"$(eval_result (a)),$(eval_result (b)),$(eval_result (c))\n")
+    return 0
+}

@@ -1,0 +1,15 @@
+type Percent = 0..100
+type ByteIdx = 0..3
+
+int pick (ByteIdx i) {
+    int[] tbl = { 10, 20, 30, 40 }
+    return tbl[i]
+}
+
+int main () {
+    Percent p = 42
+    ByteIdx idx = 2
+    int v = pick (idx)
+    print (@"$p,$v\n")
+    return 0
+}

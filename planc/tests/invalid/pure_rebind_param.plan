@@ -1,0 +1,12 @@
+[Pure]
+int bad_rebind (int[] param) {
+    int[] local = new int[2]
+    local = param
+    local[0] = 42
+    return local[0]
+}
+
+int main () {
+    int[] a = new int[2]
+    return bad_rebind (a)
+}

@@ -1,0 +1,5 @@
+type Bad = comptime (missing_fn (32))
+
+int main () {
+    return 0
+}

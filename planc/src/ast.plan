@@ -201,6 +201,7 @@ namespace Planc {
         public GenericArray<Expr> args { get; private set; }
         public GenericArray<string> type_arg_names { get; private set; }
         public GenericArray<int> span_slots { get; private set; }
+        public string bitset_enum { get; set; default = ""; }
         public int temp_slot { get; set; default = -1; }
 
         public CallExpr () {
@@ -220,6 +221,7 @@ namespace Planc {
         public Expr? operand { get; set; default = null; }
         public bool is_type_form { get; set; default = true; }
         public bool is_packed_size { get; set; default = false; }
+        public string offset_field { get; set; default = ""; }
     }
 
     public class VaArgExpr : Expr {
@@ -265,6 +267,7 @@ namespace Planc {
         public bool is_null_cond { get; set; default = false; }
         public int nc_slot { get; set; default = -1; }
         public GenericArray<int> span_slots { get; private set; }
+        public string bitset_enum { get; set; default = ""; }
 
         public MethodCallExpr () {
             args = new GenericArray<Expr> ();
@@ -475,6 +478,7 @@ namespace Planc {
         public bool infer_type { get; set; default = false; }
         public bool is_unowned { get; set; default = false; }
         public bool is_reverse { get; set; default = false; }
+        public bool is_concurrent { get; set; default = false; }
         public string var_name { get; set; }
         public Expr collection { get; set; }
         public Statement body { get; set; }
@@ -553,6 +557,7 @@ namespace Planc {
         public bool is_const { get; set; default = false; }
         public bool is_readonly { get; set; default = false; }
         public int fixed_len { get; set; default = -1; }
+        public int explicit_offset { get; set; default = -1; }
         public string name { get; set; }
         public int line { get; set; }
         public int column { get; set; }
@@ -564,6 +569,8 @@ namespace Planc {
         public bool is_defined { get; set; default = false; }
         public bool is_union { get; set; default = false; }
         public bool is_packed { get; set; default = false; }
+        public int explicit_size { get; set; default = -1; }
+        public bool has_explicit_offset { get; set; default = false; }
         public bool is_simple_type { get; set; default = false; }
         public bool is_generic_template { get; set; default = false; }
         public bool is_delegate { get; set; default = false; }
@@ -626,6 +633,7 @@ namespace Planc {
         public bool is_compact_free { get; set; default = false; }
         public bool is_arena { get; set; default = false; }
         public bool is_noalloc { get; set; default = false; }
+        public bool is_pure { get; set; default = false; }
         public bool is_always_inline { get; set; default = false; }
         public bool is_checked_overflow { get; set; default = false; }
         public bool is_wrap { get; set; default = false; }
@@ -1236,10 +1244,13 @@ namespace Planc {
                 int max_slots = 0;
                 int byte_off = 0;
                 int max_bytes = 0;
+                int max_end = 0;
                 bool refs = false;
                 bool pod = true;
                 for (int i = 0; i < nf; i++) {
                     var fld = sd.fields[i];
+                    if (fld.explicit_offset >= 0 && !sd.is_union)
+                        byte_off = fld.explicit_offset;
                     if (fld.fixed_len > 0) {
                         string etn = fld.type_name.has_suffix ("[]")
                             ? fld.type_name.substring (0, fld.type_name.length - 2)
@@ -1263,6 +1274,7 @@ namespace Planc {
                             if (fb > max_bytes) max_bytes = fb;
                         } else {
                             byte_off += fb;
+                            if (byte_off > max_end) max_end = byte_off;
                         }
                         if (etn == "string") {
                             refs = true;
@@ -1290,13 +1302,17 @@ namespace Planc {
                             max_bytes = fb;
                     } else {
                         byte_off += fb;
+                        if (byte_off > max_end) max_end = byte_off;
                     }
                     if (fl.has_refs)
                         refs = true;
                     if (!fl.is_pod)
                         pod = false;
                 }
-                tl.packed_bytes = sd.is_packed ? (sd.is_union ? max_bytes : byte_off) : 0;
+                int packed_span = sd.is_union ? max_bytes : (sd.has_explicit_offset ? max_end : byte_off);
+                if (sd.explicit_size >= 0 && sd.explicit_size > packed_span)
+                    packed_span = sd.explicit_size;
+                tl.packed_bytes = sd.is_packed ? packed_span : 0;
                 if (sd.is_packed) {
                     tl.slots = (tl.packed_bytes > 0) ? (tl.packed_bytes + 7) / 8 : 1;
                 } else {
@@ -1336,7 +1352,8 @@ namespace Planc {
                     }
                 }
                 assert (tl.storage_bytes >= tl.packed_bytes);
-                assert (tl.packed_bytes >= sum_fb);
+                if (!sd.has_explicit_offset)
+                    assert (tl.packed_bytes >= sum_fb);
             }
         }
 
@@ -1792,6 +1809,7 @@ namespace Planc {
                         type_name = tn,
                         is_type_form = true,
                         is_packed_size = o.is_packed_size,
+                        offset_field = o.offset_field,
                         line = o.line, column = o.column
                     };
                 }
@@ -1799,6 +1817,7 @@ namespace Planc {
                     operand = (o.operand != null) ? clone_expr (o.operand, tparams, targs, targ_names) : null,
                     is_type_form = false,
                     is_packed_size = o.is_packed_size,
+                    offset_field = o.offset_field,
                     line = o.line, column = o.column
                 };
             }
@@ -2079,6 +2098,7 @@ namespace Planc {
                     elem_type_name = en,
                     infer_type = o.infer_type,
                     is_reverse = o.is_reverse,
+                    is_concurrent = o.is_concurrent,
                     var_name = o.var_name,
                     collection = clone_expr (o.collection, tparams, targs, targ_names),
                     body = clone_stmt (o.body, tparams, targs, targ_names),
@@ -2175,6 +2195,7 @@ namespace Planc {
                 asm_line = f.asm_line,
                 asm_column = f.asm_column,
                 is_noalloc = f.is_noalloc,
+                is_pure = f.is_pure,
                 is_always_inline = f.is_always_inline,
                 is_arena = f.is_arena,
                 is_checked_overflow = f.is_checked_overflow,

@@ -1,0 +1,13 @@
+int helper_impure (int x) {
+    print (@"$x\n")
+    return x + 1
+}
+
+[Pure]
+int bad_call (int x) {
+    return helper_impure (x) * 2
+}
+
+int main () {
+    return bad_call (5)
+}

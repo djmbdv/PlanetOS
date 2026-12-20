@@ -3,7 +3,7 @@
 #
 # Stage 0 is the valac build, and it is the only stage that links GLib -- through
 # stage0/host_stage0.vala. From stage 1 on, planc compiles the sources itself and
-# takes its host layer from src/host_native.vala, so this list is not the one
+# takes its host layer from src/host_native.plan, so this list is not the one
 # build.sh feeds to valac, and pe.plan/elem_layout.plan/effects.plan have to be
 # compiled here as `.plan` sources rather than translated to Vala first.
 #
@@ -15,25 +15,25 @@ set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 SRCS="
-src/buffer.vala
-src/diag.vala
-src/preproc.vala
-src/lexer.vala
-src/ast.vala
-src/parser.vala
-src/emitter.vala
-src/asm.vala
+src/buffer.plan
+src/diag.plan
+src/preproc.plan
+src/lexer.plan
+src/ast.plan
+src/parser.plan
+src/emitter.plan
+src/asm.plan
 src/dwarf.plan
-src/elf.vala
-src/spirv.vala
-src/opt.vala
+src/elf.plan
+src/spirv.plan
+src/opt.plan
 src/pe.plan
 src/elem_layout.plan
 src/effects.plan
-src/puzzle_ra.vala
-src/codegen.vala
-src/main.vala
-src/host_native.vala
+src/puzzle_ra.plan
+src/codegen.plan
+src/main.plan
+src/host_native.plan
 "
 
 usage () {

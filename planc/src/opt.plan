@@ -113,9 +113,9 @@ namespace Planc {
             if (e is TypeCheckExpr) return count_var_uses (((TypeCheckExpr) e).operand, name);
             if (e is TernaryExpr) {
                 var te = (TernaryExpr) e;
-                return count_var_uses (te.condition, name)
-                    + count_var_uses (te.then_expr, name)
-                    + count_var_uses (te.else_expr, name);
+                return count_var_uses (te.condition, name) +
+                    count_var_uses (te.then_expr, name) +
+                    count_var_uses (te.else_expr, name);
             }
             return 0;
         }
@@ -1072,9 +1072,9 @@ namespace Planc {
             }
             if (e is TernaryExpr) {
                 var te = (TernaryExpr) e;
-                return count_self_calls_rec (te.condition, fn_name)
-                    + count_self_calls_rec (te.then_expr, fn_name)
-                    + count_self_calls_rec (te.else_expr, fn_name);
+                return count_self_calls_rec (te.condition, fn_name) +
+                    count_self_calls_rec (te.then_expr, fn_name) +
+                    count_self_calls_rec (te.else_expr, fn_name);
             }
             return 0;
         }

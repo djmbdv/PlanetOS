@@ -361,7 +361,21 @@ planc --target=windows -O2 output.plan -o output.exe
 
 ---
 
-## 7. Summary of Targets
+## 7. New Safety, Layout & Type-System Features
+
+- **`[Pure]` (transitive purity check):** Lazy BFS verification mirroring `[NoAlloc]`. Rejects I/O (`print`, `exit`, `lock`), writes to globals/non-locals, mutating fields/elements of parameters (including rebound locals), raw pointers (`&`, `*`), `ref`/`out`, lambdas, `yield`, bodyless/extern declarations, `[AsmBody]`, `async`, and transitive calls to impure functions.
+- **Explicit struct layout (`[Size (N)]`, `[Offset (M)]`, `offsetof (T, field)`):** Extends `[Packed]` for POD non-union structs with compile-time overlap and size checks (`check_struct_layouts`). `N` and `M` accept constant integer expressions.
+- **`bitset<Enum>`:** Zero-allocation 64-bit bitset over defined enums with `<= 64` members. Construct with `bitset<Perm> (Perm.READ, Perm.WRITE)` or `bitset<Perm> ()`, test with `Perm.READ in p`, and compose with bitwise `|`, `&`, `^`, `~`.
+- **`concurrent_foreach (var x in arr)`:** Companion to `inverse_foreach` declaring independent iteration order; rejects `iterator ()` and checks loop-body independence via `pure_scan_stmt` (including slice collections).
+- **Subrange type aliases (`type Percent = 0..100`):** Zero-ABI-change `ValaType.INT` aliases (`range<lo..hi>`) that reject out-of-range constant initializers and seed `SBBound` intervals for `check_static_bounds_func` and `--strict-bounds`.
+- **Literal union type aliases:** `type Bit = 0 | 1` (`lit_int<...>`) and `type Axis = "x" | "y" | "z"` (`lit_str<...>`) validated against constant initializers.
+- **`is` → non-null narrowing:** Extends existing `nullable_narrowing` so `if (a is T)` automatically narrows `a` to non-nullable in the `then` branch.
+- **`variant` (discriminated unions):** `variant Result { Ok (int value); Err (int code); Empty }` desugars into `enum ResultTag` (inheriting exhaustive `switch` checking) and `struct Result` with static factory constructors (`Result.Ok (42)`).
+- **`[Comptime]` type-selection functions:** Bounded compile-time functions (`[Comptime] type word (int bits) { if (bits <= 32) return uint32; return uint64; }`) evaluated deterministically in `parser.vala` via `comptime (word (32))` in `type` aliases and `struct` field declarations.
+
+---
+
+## 8. Summary of Targets
 
 | Target Flag | Output Format | Runtime / Imports |
 |---|---|---|

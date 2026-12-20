@@ -661,7 +661,7 @@ namespace Planc {
                 Host.eprintln ("--boot=limine requires --freestanding");
                 return 2;
             }
-            if (base_addr < (uint64) 0xffffffff80000000) {
+            if (base_addr < 0xffffffff80000000UL) {
                 Host.eprintln ("--boot=limine needs --image-base >= 0xFFFFFFFF80000000 (the protocol refuses lower-half kernels)");
                 return 2;
             }
@@ -673,8 +673,8 @@ namespace Planc {
         // loads .dlib files just above it. An image that grows into that window
         // would only fail at load time inside the kernel, so catch it here.
         if (target_planetos && !target_windows && emit_format != 2) {
-            uint64 img_end = base_addr + (uint64) layout.data_offset
-                             + (uint64) data.length + (uint64) codegen.emitter.bss_size;
+            uint64 img_end = base_addr + (uint64) layout.data_offset +
+                             (uint64) data.length + (uint64) codegen.emitter.bss_size;
             if (base_addr < (uint64) 0x800000 || img_end > (uint64) 0x1800000) {
                 Host.eprintln (@"planc: image needs [$((uint64) base_addr), $img_end) which does not fit the PlanetOS executable window [0x800000, 0x1800000); lower --image-base or split the program");
                 return 1;
@@ -730,8 +730,8 @@ namespace Planc {
                     target = iat_vaddr + (uint64) patch.target;
                     break;
                 default: // BSS: zeroed memory right after .data
-                    target = data_vaddr + (uint64) data_layout_size
-                           + (uint64) patch.target;
+                    target = data_vaddr + (uint64) data_layout_size +
+                           (uint64) patch.target;
                     break;
             }
             var delta = (int64) target - (int64) next;

@@ -1,0 +1,29 @@
+[Pure]
+int add_mul (int a, int b, int c) {
+    int tmp = a + b
+    return tmp * c
+}
+
+[Pure]
+int sum_squares (int n) {
+    int acc = 0
+    for (int i = 1; i <= n; i++) {
+        acc += add_mul (i, 0, i)
+    }
+    return acc
+}
+
+[Pure]
+int local_array_sum (int a, int b) {
+    int[] arr = new int[2]
+    arr[0] = a
+    arr[1] = b
+    return arr[0] + arr[1]
+}
+
+int main () {
+    int r1 = sum_squares (4)
+    int r2 = local_array_sum (10, 32)
+    print (@"$r1,$r2\n")
+    return 0
+}

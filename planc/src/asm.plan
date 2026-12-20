@@ -106,7 +106,7 @@ namespace Planc {
         }
 
         private void run () throws SemanticError {
-            var src = fn.asm_body;
+            string src = fn.asm_body;
             int n = src.length;
             int i = 0;
             int rel_line = 0;
@@ -449,7 +449,7 @@ namespace Planc {
                 return op;
             }
             if (t[0] == '%') {
-                var rname = ascii_lower (t[1:t.length]);
+                string rname = ascii_lower (t[1:t.length]);
                 if (rname.has_prefix ("cr")) {
                     int cr = (int) parse_int_val (rname[2:rname.length], rel_line);
                     op.kind = AsmOpKind.CREG;
@@ -488,7 +488,7 @@ namespace Planc {
                 var inner = trim_ws (t[lp + 1:rp]);
                 var parts = split_top_commas (inner);
                 if (parts.length >= 1) {
-                    var b = trim_ws (parts[0]);
+                    string b = trim_ws (parts[0]);
                     if (b != "") {
                         if (b[0] != '%')
                             fail (rel_line, @"expected '%reg' in memory base '$t'");
@@ -510,7 +510,7 @@ namespace Planc {
                 if (disp_str != "")
                     op.disp = (int32) parse_int_val (disp_str, rel_line);
                 if (parts.length >= 2) {
-                    var ix = trim_ws (parts[1]);
+                    string ix = trim_ws (parts[1]);
                     if (ix != "") {
                         if (ix[0] != '%')
                             fail (rel_line, @"expected '%reg' in memory index '$t'");

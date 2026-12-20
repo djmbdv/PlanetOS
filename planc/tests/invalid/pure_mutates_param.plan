@@ -1,0 +1,10 @@
+[Pure]
+int bad_param_mut (int[] arr) {
+    arr[0] = 99
+    return arr[0]
+}
+
+int main () {
+    int[] a = new int[2]
+    return bad_param_mut (a)
+}

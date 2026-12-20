@@ -1,0 +1,7 @@
+type Axis = "x" | "y" | "z"
+
+int main () {
+    Axis bad = "w"
+    print (@"$bad\n")
+    return 0
+}

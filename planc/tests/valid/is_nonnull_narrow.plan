@@ -1,0 +1,28 @@
+class Animal {
+    public int legs
+    public Animal (int legs) {
+        this.legs = legs
+    }
+}
+
+class Dog : Animal {
+    public Dog (int legs) {
+        base (legs)
+    }
+}
+
+int count_legs (Animal? a) {
+    if (a is Dog) {
+        Animal guaranteed = a
+        return guaranteed.legs
+    }
+    return 0
+}
+
+int main () {
+    Dog d = new Dog (4)
+    int r1 = count_legs (d)
+    int r2 = count_legs (null)
+    print (@"$r1,$r2\n")
+    return 0
+}

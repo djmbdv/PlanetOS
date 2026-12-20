@@ -1,0 +1,9 @@
+type Bit = 0 | 1
+type Axis = "x" | "y" | "z"
+
+int main () {
+    Bit b = 1
+    Axis ax = "y"
+    print (@"$b,$ax\n")
+    return 0
+}

@@ -159,6 +159,17 @@ namespace Planc {
 
         private void parse_generic_type_args (ref ValaType t, ref string tname)
                 throws ParseError, LexError {
+            if (t == ValaType.INT && tname == "bitset" && current.kind == TokenKind.LT) {
+                advance (); // '<'
+                if (current.kind != TokenKind.IDENTIFIER)
+                    throw new ParseError.UNEXPECTED_TOKEN (
+                        @"expected enum name in bitset<...> at $(current.line):$(current.column)");
+                string ename = current.text;
+                advance ();
+                expect (TokenKind.GT, "'>'");
+                tname = @"bitset<$ename>";
+                return;
+            }
             if ((t != ValaType.CLASS && t != ValaType.STRUCT && t != ValaType.INTERFACE)
                 || current.kind != TokenKind.LT)
                 return;
@@ -423,6 +434,11 @@ namespace Planc {
                 if (text == "view") {
                     t = ValaType.CLASS;
                     tname = "View";
+                    return true;
+                }
+                if (text == "bitset") {
+                    t = ValaType.INT;
+                    tname = "bitset";
                     return true;
                 }
             }
@@ -1110,11 +1126,15 @@ namespace Planc {
         }
 
         private bool last_noalloc_attr = false;
+        private bool last_pure_attr = false;
+        private bool last_comptime_attr = false;
         private bool last_inline_attr = false;
         private bool last_checked_ov_attr = false;
         private bool last_wrap_attr = false;
 
         private bool last_packed_attr = false;
+        private int last_size_attr = -1;
+        private int last_offset_attr = -1;
 
         private void parse_attributes (out string? asm_body, out int asm_line, out int asm_col,
                                        out bool compact_attr, out bool simple_type_attr,
@@ -1127,10 +1147,14 @@ namespace Planc {
             simple_type_attr = false;
             arena_attr = false;
             last_noalloc_attr = false;
+            last_pure_attr = false;
+            last_comptime_attr = false;
             last_inline_attr = false;
             last_checked_ov_attr = false;
             last_wrap_attr = false;
             last_packed_attr = false;
+            last_size_attr = -1;
+            last_offset_attr = -1;
             while (current.kind == TokenKind.LBRACKET) {
                 advance (); // '['
                 if (current.kind != TokenKind.IDENTIFIER)
@@ -1148,6 +1172,10 @@ namespace Planc {
                     arena_attr = true;
                 else if (attr_name == "NoAlloc")
                     last_noalloc_attr = true;
+                else if (attr_name == "Pure")
+                    last_pure_attr = true;
+                else if (attr_name == "Comptime")
+                    last_comptime_attr = true;
                 else if (attr_name == "AlwaysInline")
                     last_inline_attr = true;
                 else if (attr_name == "CheckedOverflow")
@@ -1156,7 +1184,19 @@ namespace Planc {
                     last_wrap_attr = true;
                 else if (attr_name == "Packed")
                     last_packed_attr = true;
-                if (attr_name == "AsmBody") {
+                if (attr_name == "Size" || attr_name == "Offset") {
+                    expect (TokenKind.LPAREN, "'('");
+                    int64 aval = parse_const_int_expr (@"[$attr_name] expects a constant integer expression", "");
+                    if (attr_name == "Size" && aval <= 0)
+                        throw new ParseError.UNEXPECTED_TOKEN (
+                            @"[Size] must be positive, got $aval at $(current.line):$(current.column)");
+                    if (attr_name == "Offset" && aval < 0)
+                        throw new ParseError.UNEXPECTED_TOKEN (
+                            @"[Offset] must be non-negative, got $aval at $(current.line):$(current.column)");
+                    if (attr_name == "Size") last_size_attr = (int) aval;
+                    else last_offset_attr = (int) aval;
+                    expect (TokenKind.RPAREN, "')'");
+                } else if (attr_name == "AsmBody") {
                     expect (TokenKind.LPAREN, "'('");
                     if (current.kind != TokenKind.STRING && current.kind != TokenKind.TEMPLATE_STRING)
                         throw new ParseError.UNEXPECTED_TOKEN (
@@ -1179,6 +1219,348 @@ namespace Planc {
                 }
                 expect (TokenKind.RBRACKET, "']'");
             }
+        }
+
+        private GenericArray<Function> comptime_type_fns = new GenericArray<Function> ();
+
+        private Statement parse_ct_stmt () throws ParseError, LexError {
+            int sl = current.line;
+            int sc = current.column;
+            if (current.kind == TokenKind.LBRACE) {
+                advance ();
+                var blk = new BlockStatement () { line = sl, column = sc };
+                while (current.kind != TokenKind.RBRACE) {
+                    if (current.kind == TokenKind.EOF)
+                        throw new ParseError.UNEXPECTED_TOKEN ("unterminated [Comptime] block");
+                    blk.statements.add (parse_ct_stmt ());
+                }
+                expect (TokenKind.RBRACE, "'}'");
+                return blk;
+            }
+            if (is_tok_kw (current, "if")) {
+                advance ();
+                expect (TokenKind.LPAREN, "'('");
+                var cond = parse_expr ();
+                expect (TokenKind.RPAREN, "')'");
+                var then_b = parse_ct_stmt ();
+                Statement? else_b = null;
+                if (is_tok_kw (current, "else")) {
+                    advance ();
+                    else_b = parse_ct_stmt ();
+                }
+                return new IfStatement () {
+                    condition = cond,
+                    then_body = then_b,
+                    else_body = else_b,
+                    line = sl,
+                    column = sc
+                };
+            }
+            if (is_tok_kw (current, "return")) {
+                advance ();
+                if (current.kind != TokenKind.IDENTIFIER)
+                    throw new ParseError.UNEXPECTED_TOKEN (
+                        @"[Comptime] expected type name after 'return' at $(current.line):$(current.column)");
+                string tstr = current.text;
+                advance ();
+                expect_semi ();
+                return new ReturnStatement () {
+                    value = new VarRef () { name = tstr, line = sl, column = sc },
+                    line = sl,
+                    column = sc
+                };
+            }
+            throw new ParseError.UNEXPECTED_TOKEN (
+                @"[Comptime] only 'if'/'else' and 'return <type>' are supported in v1 at $sl:$sc");
+        }
+
+        private void parse_comptime_type_fn (string fname) throws ParseError, LexError {
+            int fl = current.line;
+            int fc = current.column;
+            var plist = parse_param_list ();
+            var fn = new Function () {
+                name = fname,
+                line = fl,
+                column = fc
+            };
+            foreach (var p in plist) {
+                if (p.param_type != ValaType.INT && p.param_type != ValaType.BOOL)
+                    throw new ParseError.UNEXPECTED_TOKEN (
+                        @"[Comptime] type function '$fname' only supports int/bool parameters in v1 at $(p.line):$(p.column)");
+                fn.params.add (p);
+            }
+            var body_stmt = parse_ct_stmt ();
+            if (body_stmt is BlockStatement) {
+                foreach (var st in ((BlockStatement) body_stmt).statements)
+                    fn.body.add (st);
+            } else {
+                fn.body.add (body_stmt);
+            }
+            comptime_type_fns.add (fn);
+        }
+
+        private bool ct_eval_int (Expr e, GenericArray<string> pnames, GenericArray<int64?> pvals, out int64 res) {
+            res = 0;
+            if (e is IntLiteral) {
+                res = ((IntLiteral) e).value;
+                return true;
+            }
+            if (e is BoolLiteral) {
+                res = ((BoolLiteral) e).value ? 1 : 0;
+                return true;
+            }
+            if (e is VarRef) {
+                string vn = ((VarRef) e).name;
+                for (int i = 0; i < pnames.length; i++) {
+                    if (pnames[i] == vn) {
+                        res = pvals[i];
+                        return true;
+                    }
+                }
+                return false;
+            }
+            if (e is UnaryExpr) {
+                var u = (UnaryExpr) e;
+                int64 ov = 0;
+                if (!ct_eval_int (u.operand, pnames, pvals, out ov)) return false;
+                if (u.op == "-") { res = -ov; return true; }
+                if (u.op == "!") { res = (ov == 0) ? 1 : 0; return true; }
+                if (u.op == "~") { res = ~ov; return true; }
+                return false;
+            }
+            if (e is BinaryExpr) {
+                var b = (BinaryExpr) e;
+                int64 lv = 0; int64 rv = 0;
+                if (!ct_eval_int (b.left, pnames, pvals, out lv)) return false;
+                if (!ct_eval_int (b.right, pnames, pvals, out rv)) return false;
+                if (b.op == "+")  { res = lv + rv; return true; }
+                if (b.op == "-")  { res = lv - rv; return true; }
+                if (b.op == "*")  { res = lv * rv; return true; }
+                if (b.op == "/" && rv != 0) { res = lv / rv; return true; }
+                if (b.op == "%" && rv != 0) { res = lv % rv; return true; }
+                if (b.op == "<=") { res = (lv <= rv) ? 1 : 0; return true; }
+                if (b.op == "<")  { res = (lv < rv) ? 1 : 0; return true; }
+                if (b.op == ">=") { res = (lv >= rv) ? 1 : 0; return true; }
+                if (b.op == ">")  { res = (lv > rv) ? 1 : 0; return true; }
+                if (b.op == "==") { res = (lv == rv) ? 1 : 0; return true; }
+                if (b.op == "!=") { res = (lv != rv) ? 1 : 0; return true; }
+                if (b.op == "&&") { res = (lv != 0 && rv != 0) ? 1 : 0; return true; }
+                if (b.op == "||") { res = (lv != 0 || rv != 0) ? 1 : 0; return true; }
+                return false;
+            }
+            return false;
+        }
+
+        private bool ct_exec_stmt (Statement s, GenericArray<string> pnames, GenericArray<int64?> pvals,
+                                   out ValaType rt, out string rn) throws ParseError {
+            rt = ValaType.VOID;
+            rn = "";
+            if (s is ReturnStatement) {
+                var r = (ReturnStatement) s;
+                if (r.value is VarRef) {
+                    string tstr = ((VarRef) r.value).name;
+                    if (!parse_type (tstr, out rt, out rn, false))
+                        throw new ParseError.UNEXPECTED_TOKEN (
+                            @"[Comptime] unknown return type '$tstr' at $(r.line):$(r.column)");
+                    return true;
+                }
+                throw new ParseError.UNEXPECTED_TOKEN (
+                    @"[Comptime] type function must return a type name at $(r.line):$(r.column)");
+            }
+            if (s is BlockStatement) {
+                var b = (BlockStatement) s;
+                for (int i = 0; i < b.statements.length; i++) {
+                    if (ct_exec_stmt (b.statements[i], pnames, pvals, out rt, out rn))
+                        return true;
+                }
+                return false;
+            }
+            if (s is IfStatement) {
+                var ifs = (IfStatement) s;
+                int64 cv = 0;
+                if (!ct_eval_int (ifs.condition, pnames, pvals, out cv))
+                    throw new ParseError.UNEXPECTED_TOKEN (
+                        @"[Comptime] condition is not a constant expression at $(ifs.line):$(ifs.column)");
+                if (cv != 0)
+                    return ct_exec_stmt (ifs.then_body, pnames, pvals, out rt, out rn);
+                if (ifs.else_body != null)
+                    return ct_exec_stmt (ifs.else_body, pnames, pvals, out rt, out rn);
+                return false;
+            }
+            return false;
+        }
+
+        private void eval_comptime_type_call (out ValaType rt, out string rn) throws ParseError, LexError {
+            int cl = current.line;
+            int cc = current.column;
+            if (current.kind != TokenKind.IDENTIFIER)
+                throw new ParseError.UNEXPECTED_TOKEN (
+                    @"expected [Comptime] function name at $cl:$cc");
+            string fname = current.text;
+            advance ();
+            Function? found = null;
+            for (int i = 0; i < comptime_type_fns.length; i++) {
+                if (comptime_type_fns[i].name == fname) {
+                    found = comptime_type_fns[i];
+                    break;
+                }
+            }
+            if (found == null)
+                throw new ParseError.UNEXPECTED_TOKEN (
+                    @"unknown [Comptime] type function '$fname' at $cl:$cc");
+            expect (TokenKind.LPAREN, "'('");
+            var args = new GenericArray<Expr> ();
+            parse_arg_list (args);
+            expect (TokenKind.RPAREN, "')'");
+            if (args.length != found.params.length)
+                throw new ParseError.UNEXPECTED_TOKEN (
+                    @"[Comptime] '$fname' expects $(found.params.length) arg(s), got $(args.length) at $cl:$cc");
+            var pnames = new GenericArray<string> ();
+            var pvals = new GenericArray<int64?> ();
+            for (int i = 0; i < found.params.length; i++) {
+                int64 av = 0;
+                if (!ct_eval_int (args[i], pnames, pvals, out av))
+                    throw new ParseError.UNEXPECTED_TOKEN (
+                        @"[Comptime] argument $i to '$fname' must be a constant integer/bool at $cl:$cc");
+                pnames.add (found.params[i].name);
+                pvals.add (av);
+            }
+            rt = ValaType.VOID;
+            rn = "";
+            for (int i = 0; i < found.body.length; i++) {
+                if (ct_exec_stmt (found.body[i], pnames, pvals, out rt, out rn))
+                    return;
+            }
+            throw new ParseError.UNEXPECTED_TOKEN (
+                @"[Comptime] function '$fname' did not return a type for the given arguments at $cl:$cc");
+        }
+
+        private void parse_variant_decl () throws ParseError, LexError {
+            int vl = current.line;
+            int vc = current.column;
+            advance (); // 'variant'
+            if (current.kind != TokenKind.IDENTIFIER || is_tok_reserved (current))
+                throw new ParseError.UNEXPECTED_TOKEN (
+                    @"expected variant name at $(current.line):$(current.column)");
+            string vname = current.text;
+            advance ();
+            string tag_name = @"$(vname)Tag";
+            var ed = new EnumDecl () {
+                name = tag_name,
+                is_defined = true,
+                line = vl,
+                column = vc
+            };
+            var sd = new StructDecl () {
+                name = vname,
+                is_defined = true,
+                line = vl,
+                column = vc
+            };
+            sd.fields.add (new StructField () {
+                field_type = ValaType.ENUM,
+                type_name = tag_name,
+                name = "tag",
+                line = vl,
+                column = vc
+            });
+            program.enums.add (ed);
+            program.structs.add (sd);
+            expect (TokenKind.LBRACE, "'{'");
+            int64 idx = 0;
+            while (current.kind != TokenKind.RBRACE) {
+                if (current.kind == TokenKind.EOF)
+                    throw new ParseError.UNEXPECTED_TOKEN ("unterminated variant declaration");
+                if (current.kind != TokenKind.IDENTIFIER || is_tok_reserved (current))
+                    throw new ParseError.UNEXPECTED_TOKEN (
+                        @"expected variant case name in '$vname' at $(current.line):$(current.column)");
+                int cl = current.line;
+                int cc = current.column;
+                string cname = current.text;
+                advance ();
+                ed.members.add (new EnumMember () {
+                    name = cname,
+                    value = idx
+                });
+                var lit = new StructLiteral () {
+                    struct_name = vname,
+                    line = cl,
+                    column = cc
+                };
+                lit.field_names.add ("tag");
+                lit.field_values.add (new MemberAccessExpr () {
+                    target = new VarRef () { name = tag_name, line = cl, column = cc },
+                    member = cname,
+                    line = cl,
+                    column = cc
+                });
+                var mfn = new Function () {
+                    name = cname,
+                    return_type = ValaType.STRUCT,
+                    return_type_name = vname,
+                    is_static = true,
+                    owner_class = vname,
+                    visibility = Visibility.PUBLIC,
+                    line = cl,
+                    column = cc
+                };
+                if (current.kind == TokenKind.LPAREN) {
+                    advance (); // '('
+                    if (current.kind != TokenKind.RPAREN) {
+                        while (true) {
+                            ValaType pt = ValaType.VOID;
+                            string pn = "";
+                            if (current.kind != TokenKind.IDENTIFIER
+                                || !parse_type (current.text, out pt, out pn, current.is_escaped))
+                                throw new ParseError.UNEXPECTED_TOKEN (
+                                    @"expected payload type in variant case '$vname.$cname' at $(current.line):$(current.column)");
+                            advance ();
+                            parse_type_suffix (ref pt, ref pn);
+                            string fname = "value";
+                            if (current.kind == TokenKind.IDENTIFIER) {
+                                fname = current.text;
+                                advance ();
+                            } else {
+                                fname = @"$(cname)_val";
+                            }
+                            if (sd.find_field (fname) == null) {
+                                sd.fields.add (new StructField () {
+                                    field_type = pt,
+                                    type_name = pn,
+                                    name = fname,
+                                    line = cl,
+                                    column = cc
+                                });
+                            }
+                            mfn.params.add (new Param () {
+                                param_type = pt,
+                                type_name = pn,
+                                name = fname
+                            });
+                            lit.field_names.add (fname);
+                            lit.field_values.add (new VarRef () { name = fname, line = cl, column = cc });
+                            if (current.kind == TokenKind.COMMA) {
+                                advance ();
+                                continue;
+                            }
+                            break;
+                        }
+                    }
+                    expect (TokenKind.RPAREN, "')'");
+                }
+                mfn.body.add (new ReturnStatement () {
+                    value = lit,
+                    line = cl,
+                    column = cc
+                });
+                sd.methods.add (mfn);
+                if (current.kind == TokenKind.COMMA)
+                    advance ();
+                else if (current.kind == TokenKind.SEMICOLON)
+                    advance ();
+                idx++;
+            }
+            expect (TokenKind.RBRACE, "'}'");
         }
 
         private void parse_top_level () throws ParseError, LexError {
@@ -1252,6 +1634,11 @@ namespace Planc {
                 return;
             }
 
+            if (is_plan && is_tok_kw (current, "variant")) {
+                parse_variant_decl ();
+                return;
+            }
+
             if (is_tok_kw (current, "interface")) {
                 parse_interface ();
                 return;
@@ -1274,17 +1661,96 @@ namespace Planc {
                         @"expected type alias name after 'type' at $(current.line):$(current.column)");
                 string aname = current.text;
                 advance ();
+                if (last_comptime_attr && current.kind == TokenKind.LPAREN) {
+                    parse_comptime_type_fn (aname);
+                    return;
+                }
                 expect (TokenKind.ASSIGN, "'='");
-                if (current.kind != TokenKind.IDENTIFIER)
-                    throw new ParseError.UNEXPECTED_TOKEN (
-                        @"expected type name after '=' at $(current.line):$(current.column)");
                 ValaType at;
                 string at_name;
-                if (!parse_type (current.text, out at, out at_name, current.is_escaped))
-                    throw new ParseError.UNEXPECTED_TOKEN (
-                        @"unknown target type '$(current.text)' at $(current.line):$(current.column)");
-                advance ();
-                parse_type_suffix (ref at, ref at_name);
+                if (is_tok_kw (current, "comptime")) {
+                    advance (); // 'comptime'
+                    expect (TokenKind.LPAREN, "'('");
+                    eval_comptime_type_call (out at, out at_name);
+                    expect (TokenKind.RPAREN, "')'");
+                } else if (current.kind == TokenKind.STRING) {
+                    string first_s = current.text;
+                    var sb_lit = new StringBuilder ();
+                    sb_lit.append (first_s);
+                    advance ();
+                    while (current.kind == TokenKind.PIPE) {
+                        advance ();
+                        if (current.kind != TokenKind.STRING)
+                            throw new ParseError.UNEXPECTED_TOKEN (
+                                @"expected string literal after '|' in literal union type at $(current.line):$(current.column)");
+                        sb_lit.append ("|");
+                        sb_lit.append (current.text);
+                        advance ();
+                    }
+                    at = ValaType.STRING;
+                    at_name = @"lit_str<$(sb_lit.str)>";
+                } else if (current.kind == TokenKind.INTEGER || current.kind == TokenKind.MINUS) {
+                    bool lo_neg = false;
+                    if (current.kind == TokenKind.MINUS) {
+                        lo_neg = true;
+                        advance ();
+                    }
+                    if (current.kind != TokenKind.INTEGER)
+                        throw new ParseError.UNEXPECTED_TOKEN (
+                            @"expected integer literal in range or literal type at $(current.line):$(current.column)");
+                    int64 lo = int64.parse (current.text);
+                    if (lo_neg) lo = -lo;
+                    advance ();
+                    if (current.kind == TokenKind.PIPE) {
+                        var sb_lit = new StringBuilder ();
+                        sb_lit.append (lo.to_string ());
+                        while (current.kind == TokenKind.PIPE) {
+                            advance ();
+                            bool n2 = false;
+                            if (current.kind == TokenKind.MINUS) {
+                                n2 = true;
+                                advance ();
+                            }
+                            if (current.kind != TokenKind.INTEGER)
+                                throw new ParseError.UNEXPECTED_TOKEN (
+                                    @"expected integer literal after '|' in literal union type at $(current.line):$(current.column)");
+                            int64 v2 = int64.parse (current.text);
+                            if (n2) v2 = -v2;
+                            advance ();
+                            sb_lit.append ("|");
+                            sb_lit.append (v2.to_string ());
+                        }
+                        at = ValaType.INT;
+                        at_name = @"lit_int<$(sb_lit.str)>";
+                    } else {
+                        expect (TokenKind.DOTDOT, "'..'");
+                        bool hi_neg = false;
+                        if (current.kind == TokenKind.MINUS) {
+                            hi_neg = true;
+                            advance ();
+                        }
+                        if (current.kind != TokenKind.INTEGER)
+                            throw new ParseError.UNEXPECTED_TOKEN (
+                                @"expected integer literal after '..' at $(current.line):$(current.column)");
+                        int64 hi = int64.parse (current.text);
+                        if (hi_neg) hi = -hi;
+                        advance ();
+                        if (lo > hi)
+                            throw new ParseError.UNEXPECTED_TOKEN (
+                                @"invalid range type $lo..$hi (lower bound exceeds upper bound) at $(current.line):$(current.column)");
+                        at = ValaType.INT;
+                        at_name = @"range<$lo..$hi>";
+                    }
+                } else {
+                    if (current.kind != TokenKind.IDENTIFIER)
+                        throw new ParseError.UNEXPECTED_TOKEN (
+                            @"expected type name after '=' at $(current.line):$(current.column)");
+                    if (!parse_type (current.text, out at, out at_name, current.is_escaped))
+                        throw new ParseError.UNEXPECTED_TOKEN (
+                            @"unknown target type '$(current.text)' at $(current.line):$(current.column)");
+                    advance ();
+                    parse_type_suffix (ref at, ref at_name);
+                }
                 expect_semi ();
                 int prev_ai = find_type_alias (aname);
                 if (prev_ai >= 0) {
@@ -1416,6 +1882,7 @@ namespace Planc {
                 f.is_async = is_async;
                 f.is_arena = arena_attr;
                 f.is_noalloc = last_noalloc_attr;
+                f.is_pure = last_pure_attr;
                 f.is_always_inline = last_inline_attr;
                 f.is_checked_overflow = last_checked_ov_attr;
                 f.is_wrap = last_wrap_attr;
@@ -1699,7 +2166,7 @@ namespace Planc {
             bool unused = false;
             uint64 bits = Ieee754.parse_bits (raw, out unused);
             if (negated)
-                bits ^= as_f32 ? (uint64) 0x80000000 : (uint64) 0x8000000000000000;
+                bits ^= as_f32 ? (uint64) 0x80000000 : 0x8000000000000000UL;
             advance ();
             return (int64) bits;
         }
@@ -2534,15 +3001,23 @@ namespace Planc {
                 }
             }
             if (sd_existing == null) {
-                sd_existing = new StructDecl () { name = name, is_union = is_union_kw, is_simple_type = is_simple_type, is_packed = last_packed_attr };
+                sd_existing = new StructDecl () {
+                    name = name,
+                    is_union = is_union_kw,
+                    is_simple_type = is_simple_type,
+                    is_packed = last_packed_attr || last_size_attr >= 0,
+                    explicit_size = last_size_attr
+                };
                 program.structs.add (sd_existing);
             } else {
                 if (is_union_kw)
                     sd_existing.is_union = true;
                 if (is_simple_type)
                     sd_existing.is_simple_type = true;
-                if (last_packed_attr)
+                if (last_packed_attr || last_size_attr >= 0)
                     sd_existing.is_packed = true;
+                if (last_size_attr >= 0)
+                    sd_existing.explicit_size = last_size_attr;
             }
             if (current.kind == TokenKind.LT) {
                 advance ();
@@ -2573,6 +3048,21 @@ namespace Planc {
             while (current.kind != TokenKind.RBRACE) {
                 if (current.kind == TokenKind.EOF)
                     throw new ParseError.UNEXPECTED_TOKEN ("unterminated struct declaration");
+                int field_offset = -1;
+                if (current.kind == TokenKind.LBRACKET) {
+                    string? f_asm = null;
+                    int f_al = 0;
+                    int f_ac = 0;
+                    bool f_c = false;
+                    bool f_st = false;
+                    bool f_ar = false;
+                    parse_attributes (out f_asm, out f_al, out f_ac, out f_c, out f_st, out f_ar);
+                    field_offset = last_offset_attr;
+                    if (field_offset >= 0) {
+                        sd.has_explicit_offset = true;
+                        sd.is_packed = true;
+                    }
+                }
                 var m_vis = parse_visibility_prefix ();
                 if (is_tok_kw (current, "const")) {
                     parse_const_decl (sd.name);
@@ -2589,14 +3079,21 @@ namespace Planc {
                 parse_ownership_weak ();
                 ValaType ft = ValaType.VOID;
                 string ft_name = "";
-                if (current.kind != TokenKind.IDENTIFIER
-                    || !parse_type (current.text, out ft, out ft_name, current.is_escaped)) {
-                    throw new ParseError.UNEXPECTED_TOKEN (
-                        @"expected field or method type in struct '$name' at $(current.line):$(current.column)");
-                }
                 var fl = current.line;
                 var fc = current.column;
-                advance ();
+                if (is_plan && is_tok_kw (current, "comptime")) {
+                    advance ();
+                    expect (TokenKind.LPAREN, "'('");
+                    eval_comptime_type_call (out ft, out ft_name);
+                    expect (TokenKind.RPAREN, "')'");
+                } else {
+                    if (current.kind != TokenKind.IDENTIFIER
+                        || !parse_type (current.text, out ft, out ft_name, current.is_escaped)) {
+                        throw new ParseError.UNEXPECTED_TOKEN (
+                            @"expected field or method type in struct '$name' at $(current.line):$(current.column)");
+                    }
+                    advance ();
+                }
                 int struct_fixed_len = -1;
                 if (is_plan && current.kind == TokenKind.LBRACKET) {
                     var look_fl = lexer.clone_state ();
@@ -2693,6 +3190,7 @@ namespace Planc {
                         type_name = ft_name,
                         is_readonly = is_readonly,
                         fixed_len = struct_fixed_len,
+                        explicit_offset = field_offset,
                         name = fname,
                         line = fl,
                         column = fc
@@ -3411,6 +3909,7 @@ namespace Planc {
                         is_async = is_async_m,
                         is_arena = m_arena,
                         is_noalloc = last_noalloc_attr,
+                        is_pure = last_pure_attr,
                         is_always_inline = last_inline_attr,
                         is_checked_overflow = last_checked_ov_attr,
                         is_wrap = last_wrap_attr,
@@ -4258,8 +4757,9 @@ namespace Planc {
                     };
                     return ws;
                 }
-                if (name == "foreach" || name == "inverse_foreach") {
+                if (name == "foreach" || name == "inverse_foreach" || name == "concurrent_foreach") {
                     bool is_rev = (name == "inverse_foreach");
+                    bool is_conc = (name == "concurrent_foreach");
                     advance ();
                     expect (TokenKind.LPAREN, "'('");
                     bool fe_unowned = false;
@@ -4295,6 +4795,7 @@ namespace Planc {
                         infer_type = infer_v,
                         is_unowned = fe_unowned,
                         is_reverse = is_rev,
+                        is_concurrent = is_conc,
                         var_name = vname,
                         collection = col_expr,
                         body = body
@@ -4632,7 +5133,8 @@ namespace Planc {
                                           || dt == ValaType.ERROR || dt == ValaType.TYPE_PARAM
                                           || (dt == ValaType.STRUCT && types_prog.find_delegate (dt_name) != null))
                                          && current.kind == TokenKind.QUESTION)
-                                     || ((dt == ValaType.CLASS || dt == ValaType.STRUCT || dt == ValaType.INTERFACE)
+                                     || ((dt == ValaType.CLASS || dt == ValaType.STRUCT || dt == ValaType.INTERFACE
+                                          || (dt == ValaType.INT && dt_name == "bitset"))
                                          && current.kind == TokenKind.LT)
                                      || looks_like_array_suffix ()
                                      || current.kind == TokenKind.STAR);
@@ -4699,8 +5201,11 @@ namespace Planc {
                     }
                     return grp;
                 }
-                if (escaped || name != "var")
+                if (escaped || name != "var") {
+                    if (dt == ValaType.INT && dt_name == "bitset" && current.kind == TokenKind.LT)
+                        parse_generic_type_args (ref dt, ref dt_name);
                     parse_type_suffix (ref dt, ref dt_name);
+                }
                 if (current.kind != TokenKind.IDENTIFIER)
                     throw new ParseError.UNEXPECTED_TOKEN (
                         @"expected a variable name at $(current.line):$(current.column)");
@@ -6074,6 +6579,63 @@ namespace Planc {
                         vr.line = l;
                         vr.column = c;
                         return vr;
+                    }
+                }
+                if (is_tok_kw (current, "bitset")) {
+                    var bs_lx = lexer.clone_state ();
+                    var bs_cur = current;
+                    advance ();
+                    if (current.kind != TokenKind.LT) {
+                        lexer = bs_lx;
+                        current = bs_cur;
+                    } else {
+                        advance (); // '<'
+                        if (current.kind != TokenKind.IDENTIFIER)
+                            throw new ParseError.UNEXPECTED_TOKEN (
+                                @"expected enum name in bitset<...> at $(current.line):$(current.column)");
+                        string ename = current.text;
+                        advance ();
+                        expect (TokenKind.GT, "'>'");
+                        expect (TokenKind.LPAREN, "'('");
+                        var ce = new CallExpr ();
+                        ce.callee = "__planc_bitset";
+                        ce.bitset_enum = ename;
+                        ce.line = l;
+                        ce.column = c;
+                        parse_arg_list (ce.args);
+                        expect (TokenKind.RPAREN, "')'");
+                        return ce;
+                    }
+                }
+                if (is_tok_kw (current, "offsetof")) {
+                    var of_lx = lexer.clone_state ();
+                    var of_cur = current;
+                    advance ();
+                    if (current.kind != TokenKind.LPAREN) {
+                        lexer = of_lx;
+                        current = of_cur;
+                    } else {
+                        expect (TokenKind.LPAREN, "'('");
+                        ValaType tt = ValaType.VOID;
+                        string tn = "";
+                        if (current.kind != TokenKind.IDENTIFIER || !parse_type_with_ns (out tt, out tn))
+                            throw new ParseError.UNEXPECTED_TOKEN (
+                                @"expected struct type in offsetof at $(current.line):$(current.column)");
+                        expect (TokenKind.COMMA, "','");
+                        if (current.kind != TokenKind.IDENTIFIER)
+                            throw new ParseError.UNEXPECTED_TOKEN (
+                                @"expected field name in offsetof at $(current.line):$(current.column)");
+                        string of_name = current.text;
+                        advance ();
+                        expect (TokenKind.RPAREN, "')'");
+                        var se = new SizeofExpr ();
+                        se.target_type = tt;
+                        se.type_name = tn;
+                        se.is_type_form = true;
+                        se.offset_field = of_name;
+                        se.line = l;
+                        se.column = c;
+                        return se;
                     }
                 }
                 if (is_tok_kw (current, "sizeof") || is_tok_kw (current, "packed_size")) {

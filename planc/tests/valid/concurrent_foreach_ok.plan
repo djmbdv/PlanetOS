@@ -1,0 +1,11 @@
+int main () {
+    int[] arr = { 1, 2, 3, 4 }
+    concurrent_foreach (var x in arr) {
+        int y = x * x
+        if (y > 100) {
+            return y
+        }
+    }
+    print ("ok\n")
+    return 0
+}

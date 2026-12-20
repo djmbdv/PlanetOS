@@ -501,6 +501,8 @@ namespace Planc {
 
             program_uses_heap = check_leaks || debug_memory || main_takes_args || scan_program_heap ();
             check_noalloc_functions ();
+            check_pure_functions ();
+            check_struct_layouts ();
             if (main_takes_args)
                 need_build_args = true;
             if (program_uses_heap) {
@@ -1431,6 +1433,442 @@ namespace Planc {
                 noalloc_note_locals_in_stmt (fs.body);
             } else if (s is ForeachStatement) {
                 noalloc_note_locals_in_stmt (((ForeachStatement) s).body);
+            }
+        }
+
+        // `[Pure]` transitive verifier, following the same lazy BFS pattern as
+        // `check_noalloc_functions ()`: zero overhead when a program has no
+        // `[Pure]` roots. Rejects I/O, global/static writes, mutations through
+        // parameters/references, extern/asm/async calls, and calls to impure
+        // functions.
+        private StrIndexMap pure_locals = new StrIndexMap ();
+        private StrIndexMap pure_owned_locals = new StrIndexMap ();
+
+        private static string? pure_root_var (Expr? e) {
+            Expr? cur = e;
+            while (cur != null) {
+                if (cur is VarRef) return ((VarRef) cur).name;
+                if (cur is MemberAccessExpr) cur = ((MemberAccessExpr) cur).target;
+                else if (cur is IndexExpr) cur = ((IndexExpr) cur).target;
+                else return null;
+            }
+            return null;
+        }
+
+        private bool pure_scan_expr (Expr? e, out string reason) {
+            reason = "";
+            if (e == null) return true;
+            if (e is IntLiteral || e is FloatLiteral || e is BoolLiteral
+                || e is StringLiteral || e is NullLiteral || e is SizeofExpr
+                || e is VarRef)
+                return true;
+            if (e is LambdaExpr) { reason = "uses a lambda"; return false; }
+            if (e is AddrOfExpr) { reason = "takes an address (&)"; return false; }
+            if (e is YieldExpr)  { reason = "uses yield"; return false; }
+            if (e is DerefExpr)  { reason = "dereferences a raw pointer"; return false; }
+            if (e is IncDecExpr) {
+                var inc = (IncDecExpr) e;
+                string? root = pure_root_var (inc.target);
+                if (inc.target is VarRef) {
+                    if (root == null || pure_locals.lookup (root) <= 0) {
+                        reason = @"mutates non-local '$(root ?? "?")'";
+                        return false;
+                    }
+                    return true;
+                }
+                if (root == null || pure_owned_locals.lookup (root) <= 0) {
+                    reason = @"mutates non-local state via '$(root ?? "?")'";
+                    return false;
+                }
+                return pure_scan_expr (inc.target, out reason);
+            }
+            if (e is UnaryExpr) return pure_scan_expr (((UnaryExpr) e).operand, out reason);
+            if (e is BinaryExpr) {
+                var b = (BinaryExpr) e;
+                return pure_scan_expr (b.left, out reason) && pure_scan_expr (b.right, out reason);
+            }
+            if (e is TernaryExpr) {
+                var t = (TernaryExpr) e;
+                return pure_scan_expr (t.condition, out reason)
+                    && pure_scan_expr (t.then_expr, out reason)
+                    && pure_scan_expr (t.else_expr, out reason);
+            }
+            if (e is CoalesceExpr) {
+                var c = (CoalesceExpr) e;
+                return pure_scan_expr (c.left, out reason) && pure_scan_expr (c.right, out reason);
+            }
+            if (e is MemberAccessExpr) return pure_scan_expr (((MemberAccessExpr) e).target, out reason);
+            if (e is IndexExpr) {
+                var ix = (IndexExpr) e;
+                return pure_scan_expr (ix.target, out reason) && pure_scan_expr (ix.index, out reason);
+            }
+            if (e is SliceExpr) {
+                var sl = (SliceExpr) e;
+                return pure_scan_expr (sl.target, out reason)
+                    && pure_scan_expr (sl.start, out reason)
+                    && pure_scan_expr (sl.end, out reason);
+            }
+            if (e is TypeCheckExpr) return pure_scan_expr (((TypeCheckExpr) e).operand, out reason);
+            if (e is LengthDimExpr) {
+                var ld = (LengthDimExpr) e;
+                return pure_scan_expr (ld.target, out reason) && pure_scan_expr (ld.dim, out reason);
+            }
+            if (e is ArrayNewExpr) {
+                var an = (ArrayNewExpr) e;
+                return pure_scan_expr (an.length_expr, out reason) && pure_scan_expr (an.fill_expr, out reason);
+            }
+            if (e is ArrayNew2Expr) {
+                var a2 = (ArrayNew2Expr) e;
+                return pure_scan_expr (a2.dim0, out reason) && pure_scan_expr (a2.dim1, out reason);
+            }
+            if (e is ArrayLiteralExpr) {
+                var al = (ArrayLiteralExpr) e;
+                for (int i = 0; i < al.elements.length; i++)
+                    if (!pure_scan_expr (al.elements[i], out reason)) return false;
+                return true;
+            }
+            if (e is StructLiteral) {
+                var sl = (StructLiteral) e;
+                for (int i = 0; i < sl.field_values.length; i++)
+                    if (!pure_scan_expr (sl.field_values[i], out reason)) return false;
+                return true;
+            }
+            if (e is TupleExpr) {
+                var tp = (TupleExpr) e;
+                for (int i = 0; i < tp.elements.length; i++)
+                    if (!pure_scan_expr (tp.elements[i], out reason)) return false;
+                return true;
+            }
+            if (e is TemplateExpr) {
+                var te = (TemplateExpr) e;
+                for (int i = 0; i < te.parts.length; i++)
+                    if (!pure_scan_expr (te.parts[i], out reason)) return false;
+                return true;
+            }
+            if (e is ClassNewExpr) {
+                var cn = (ClassNewExpr) e;
+                for (int i = 0; i < cn.args.length; i++)
+                    if (!pure_scan_expr (cn.args[i], out reason)) return false;
+                for (int i = 0; i < cn.init_values.length; i++)
+                    if (!pure_scan_expr (cn.init_values[i], out reason)) return false;
+                return true;
+            }
+            if (e is CallExpr) {
+                var c = (CallExpr) e;
+                for (int i = 0; i < c.args.length; i++) {
+                    if (c.args[i].is_out_arg) {
+                        reason = @"passes out/ref argument to '$(c.callee)'";
+                        return false;
+                    }
+                    if (!pure_scan_expr (c.args[i], out reason)) return false;
+                }
+                return true;
+            }
+            if (e is MethodCallExpr) {
+                var mc = (MethodCallExpr) e;
+                if (!pure_scan_expr (mc.target, out reason)) return false;
+                for (int i = 0; i < mc.args.length; i++) {
+                    if (mc.args[i].is_out_arg) {
+                        reason = @"passes out/ref argument to '$(mc.method_name)'";
+                        return false;
+                    }
+                    if (!pure_scan_expr (mc.args[i], out reason)) return false;
+                }
+                return true;
+            }
+            return true;
+        }
+
+        private bool pure_scan_stmt (Statement s, out string reason) {
+            reason = "";
+            if (s is PrintStatement) { reason = "performs I/O (print)"; return false; }
+            if (s is ExitStatement)  { reason = "calls exit"; return false; }
+            if (s is LockStatement)  { reason = "acquires a lock"; return false; }
+            if (s is DerefAssignStatement) { reason = "writes through a raw pointer"; return false; }
+            if (s is BreakStatement || s is ContinueStatement) return true;
+            if (s is ReturnStatement) return pure_scan_expr (((ReturnStatement) s).value, out reason);
+            if (s is ThrowStatement)  return pure_scan_expr (((ThrowStatement) s).message, out reason);
+            if (s is ExprStatement)   return pure_scan_expr (((ExprStatement) s).expr, out reason);
+            if (s is VarDeclStatement) {
+                var vd = (VarDeclStatement) s;
+                if (vd.init != null && !pure_scan_expr (vd.init, out reason))
+                    return false;
+                pure_locals.put (vd.name, 1);
+                // Freshly allocated/constructed locals may be populated safely inside a pure function.
+                if (vd.init == null
+                    || vd.init is ArrayNewExpr || vd.init is ArrayNew2Expr
+                    || vd.init is ArrayLiteralExpr || vd.init is StructLiteral
+                    || vd.init is ClassNewExpr) {
+                    pure_owned_locals.put (vd.name, 1);
+                }
+                return true;
+            }
+            if (s is AssignStatement) {
+                var a = (AssignStatement) s;
+                if (pure_locals.lookup (a.name) <= 0) {
+                    reason = @"writes non-local '$(a.name)'";
+                    return false;
+                }
+                if (!pure_scan_expr (a.value, out reason))
+                    return false;
+                if (!(a.value is ArrayNewExpr || a.value is ArrayNew2Expr
+                      || a.value is ArrayLiteralExpr || a.value is StructLiteral
+                      || a.value is ClassNewExpr)) {
+                    pure_owned_locals.put (a.name, 0);
+                }
+                return true;
+            }
+            if (s is FieldAssignStatement) {
+                var fa = (FieldAssignStatement) s;
+                string? root = pure_root_var (fa.target);
+                if (root == null || pure_owned_locals.lookup (root) <= 0) {
+                    reason = @"mutates field '$(fa.field_name)' on non-local '$(root ?? "?")'";
+                    return false;
+                }
+                return pure_scan_expr (fa.value, out reason);
+            }
+            if (s is IndexAssignStatement) {
+                var ia = (IndexAssignStatement) s;
+                string? root = pure_root_var (ia.target);
+                if (root == null || pure_owned_locals.lookup (root) <= 0) {
+                    reason = @"mutates element of non-local '$(root ?? "?")'";
+                    return false;
+                }
+                return pure_scan_expr (ia.index, out reason) && pure_scan_expr (ia.value, out reason);
+            }
+            if (s is BlockStatement) {
+                var b = (BlockStatement) s;
+                for (int i = 0; i < b.statements.length; i++)
+                    if (!pure_scan_stmt (b.statements[i], out reason)) return false;
+                return true;
+            }
+            if (s is IfStatement) {
+                var ifs = (IfStatement) s;
+                if (!pure_scan_expr (ifs.condition, out reason)) return false;
+                if (!pure_scan_stmt (ifs.then_body, out reason)) return false;
+                if (ifs.else_body != null && !pure_scan_stmt (ifs.else_body, out reason)) return false;
+                return true;
+            }
+            if (s is WhileStatement) {
+                var w = (WhileStatement) s;
+                return pure_scan_expr (w.condition, out reason) && pure_scan_stmt (w.body, out reason);
+            }
+            if (s is DoWhileStatement) {
+                var dw = (DoWhileStatement) s;
+                return pure_scan_stmt (dw.body, out reason) && pure_scan_expr (dw.condition, out reason);
+            }
+            if (s is ForStatement) {
+                var fs = (ForStatement) s;
+                if (fs.init != null && !pure_scan_stmt (fs.init, out reason)) return false;
+                if (fs.condition != null && !pure_scan_expr (fs.condition, out reason)) return false;
+                if (fs.step != null && !pure_scan_stmt (fs.step, out reason)) return false;
+                return pure_scan_stmt (fs.body, out reason);
+            }
+            if (s is ForeachStatement) {
+                var fe = (ForeachStatement) s;
+                if (!pure_scan_expr (fe.collection, out reason)) return false;
+                pure_locals.put (fe.var_name, 1);
+                return pure_scan_stmt (fe.body, out reason);
+            }
+            if (s is ViewStatement) {
+                var vs = (ViewStatement) s;
+                if (!pure_scan_expr (vs.source_expr, out reason)) return false;
+                if (vs.offset_expr != null && !pure_scan_expr (vs.offset_expr, out reason)) return false;
+                pure_locals.put (vs.var_name, 1);
+                return pure_scan_stmt (vs.body, out reason);
+            }
+            if (s is SwitchStatement) {
+                var sw = (SwitchStatement) s;
+                if (!pure_scan_expr (sw.target, out reason)) return false;
+                for (int i = 0; i < sw.cases.length; i++) {
+                    var sc = sw.cases[i];
+                    for (int j = 0; j < sc.values.length; j++)
+                        if (!pure_scan_expr (sc.values[j], out reason)) return false;
+                    for (int j = 0; j < sc.body.length; j++)
+                        if (!pure_scan_stmt (sc.body[j], out reason)) return false;
+                }
+                for (int i = 0; i < sw.default_body.length; i++)
+                    if (!pure_scan_stmt (sw.default_body[i], out reason)) return false;
+                return true;
+            }
+            if (s is DeferStatement) {
+                return pure_scan_stmt (((DeferStatement) s).body, out reason);
+            }
+            if (s is TryStatement) {
+                var ts = (TryStatement) s;
+                for (int i = 0; i < ts.try_body.length; i++)
+                    if (!pure_scan_stmt (ts.try_body[i], out reason)) return false;
+                for (int i = 0; i < ts.catches.length; i++) {
+                    var cc = ts.catches[i];
+                    if (cc.var_name != "") pure_locals.put (cc.var_name, 1);
+                    for (int j = 0; j < cc.body.length; j++)
+                        if (!pure_scan_stmt (cc.body[j], out reason)) return false;
+                }
+                for (int i = 0; i < ts.finally_body.length; i++)
+                    if (!pure_scan_stmt (ts.finally_body[i], out reason)) return false;
+                return true;
+            }
+            if (s is CtorChainStatement) {
+                var cc = (CtorChainStatement) s;
+                for (int i = 0; i < cc.args.length; i++)
+                    if (!pure_scan_expr (cc.args[i], out reason)) return false;
+                return true;
+            }
+            return true;
+        }
+
+        private void check_pure_functions () throws SemanticError {
+            bool any_pure = false;
+            foreach (var f in program.functions) {
+                if (f.is_pure) {
+                    any_pure = true;
+                    break;
+                }
+            }
+            if (!any_pure)
+                return;
+
+            var all_fns = new GenericArray<Function> ();
+            foreach (var f in program.functions)
+                all_fns.add (f);
+            int n = all_fns.length;
+
+            var fn_map = new StrIndexMap ();
+            for (int i = 0; i < n; i++) {
+                var f = all_fns[i];
+                if (fn_map.lookup (f.name) < 0)
+                    fn_map.put (f.name, i + 1);
+                if (f.method_name != "" && fn_map.lookup (f.method_name) < 0)
+                    fn_map.put (f.method_name, i + 1);
+            }
+
+            var callee_off = new int[n];
+            var callee_cnt = new int[n];
+            for (int i = 0; i < n; i++)
+                callee_off[i] = -1;
+            var callee_idx = new GenericArray<int> ();
+            var callee_name = new GenericArray<string> ();
+            var reachable = new bool[n + 1];
+            var work = new GenericArray<int> ();
+            for (int i = 0; i < n; i++) {
+                if (all_fns[i].is_pure) {
+                    reachable[i + 1] = true;
+                    work.add (i + 1);
+                }
+            }
+
+            for (int qi = 0; qi < work.length; qi++) {
+                int u = work[qi];
+                noalloc_collect_callees (all_fns[u - 1], u - 1, fn_map,
+                                         callee_off, callee_cnt, callee_idx, callee_name);
+                for (int k = callee_off[u - 1]; k < callee_off[u - 1] + callee_cnt[u - 1]; k++) {
+                    int v = callee_idx[k];
+                    if (!reachable[v]) {
+                        reachable[v] = true;
+                        work.add (v);
+                    }
+                }
+            }
+
+            var impure = new bool[n + 1];
+            for (int qi = 0; qi < work.length; qi++) {
+                int u = work[qi];
+                var f = all_fns[u - 1];
+                if (!f.has_body || f.is_asm_body || f.is_async) {
+                    impure[u] = true;
+                    if (f.is_pure) {
+                        throw new SemanticError.TYPE_MISMATCH (
+                            @"[Pure] function '$(f.name)' cannot be extern, [AsmBody], or async at $(f.line):$(f.column)");
+                    }
+                    continue;
+                }
+                pure_locals = new StrIndexMap ();
+                pure_owned_locals = new StrIndexMap ();
+                for (int i = 0; i < f.params.length; i++) {
+                    var p = f.params[i];
+                    if (p.is_ref || p.is_out) {
+                        impure[u] = true;
+                        if (f.is_pure) {
+                            throw new SemanticError.TYPE_MISMATCH (
+                                @"[Pure] function '$(f.name)' cannot take ref/out parameter '$(p.name)' at $(f.line):$(f.column)");
+                        }
+                        break;
+                    }
+                    pure_locals.put (p.name, 1);
+                }
+                if (impure[u])
+                    continue;
+                foreach (var st in f.body) {
+                    string reason;
+                    if (!pure_scan_stmt (st, out reason)) {
+                        impure[u] = true;
+                        if (f.is_pure) {
+                            throw new SemanticError.TYPE_MISMATCH (
+                                @"[Pure] function '$(f.name)' is impure ($reason) at $(f.line):$(f.column)");
+                        }
+                        break;
+                    }
+                }
+            }
+
+            bool changed = true;
+            while (changed) {
+                changed = false;
+                for (int qi = 0; qi < work.length; qi++) {
+                    int u = work[qi];
+                    if (impure[u])
+                        continue;
+                    var f = all_fns[u - 1];
+                    for (int k = callee_off[u - 1]; k < callee_off[u - 1] + callee_cnt[u - 1]; k++) {
+                        int v = callee_idx[k];
+                        if (!impure[v])
+                            continue;
+                        impure[u] = true;
+                        changed = true;
+                        if (f.is_pure) {
+                            throw new SemanticError.TYPE_MISMATCH (
+                                @"[Pure] function '$(f.name)' calls impure '$(callee_name[k])' at $(f.line):$(f.column)");
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Validates explicit `[Size (N)]` and `[Offset (M)]` struct layouts:
+        // requires POD non-union structs, forbids overlapping field byte ranges,
+        // and rejects layouts whose fields exceed `[Size (N)]`.
+        private void check_struct_layouts () throws SemanticError {
+            foreach (var sd in program.structs) {
+                if (sd.explicit_size < 0 && !sd.has_explicit_offset)
+                    continue;
+                if (sd.is_union) {
+                    throw new SemanticError.TYPE_MISMATCH (
+                        @"[Size]/[Offset] cannot be used on union '$(sd.name)' at $(sd.line):$(sd.column)");
+                }
+                var tl = program.type_layout (ValaType.STRUCT, sd.name);
+                if (tl.has_refs) {
+                    throw new SemanticError.TYPE_MISMATCH (
+                        @"[Size]/[Offset] requires a POD struct without references: '$(sd.name)' at $(sd.line):$(sd.column)");
+                }
+                int max_end = 0;
+                for (int i = 0; i < sd.fields.length; i++) {
+                    int s1 = tl.field_byte_offsets[i];
+                    int e1 = s1 + tl.field_bytes[i];
+                    if (e1 > max_end) max_end = e1;
+                    for (int j = i + 1; j < sd.fields.length; j++) {
+                        int s2 = tl.field_byte_offsets[j];
+                        int e2 = s2 + tl.field_bytes[j];
+                        if (s1 < e2 && s2 < e1) {
+                            throw new SemanticError.TYPE_MISMATCH (
+                                @"field '$(sd.fields[j].name)' [$s2..$e2) overlaps '$(sd.fields[i].name)' [$s1..$e1) in struct '$(sd.name)' at $(sd.fields[j].line):$(sd.fields[j].column)");
+                        }
+                    }
+                }
+                if (sd.explicit_size >= 0 && max_end > sd.explicit_size) {
+                    throw new SemanticError.TYPE_MISMATCH (
+                        @"struct '$(sd.name)' layout requires $max_end bytes, exceeding [Size ($(sd.explicit_size))] at $(sd.line):$(sd.column)");
+                }
             }
         }
 
@@ -3821,7 +4259,26 @@ namespace Planc {
             return null;
         }
 
+        private static bool is_bitset_tn (string tname) {
+            return tname.has_prefix ("bitset<") && tname.has_suffix (">");
+        }
+
+        private static string bitset_enum_name (string tname) {
+            if (!is_bitset_tn (tname))
+                return "";
+            return tname.substring (7, tname.length - 8);
+        }
+
         private static void collect_non_null_when (Expr cond, bool when_true, GenericArray<string> out_keys) {
+            if (cond is TypeCheckExpr) {
+                var tc = (TypeCheckExpr) cond;
+                if (when_true && tc.op == "is") {
+                    string? tk = null_cmp_expr_key (tc.operand);
+                    if (tk != null)
+                        out_keys.add (tk);
+                }
+                return;
+            }
             if (cond is UnaryExpr) {
                 var u = (UnaryExpr) cond;
                 if (u.op == "!")
@@ -6904,6 +7361,26 @@ namespace Planc {
                 if (lookup (fe.var_name) >= 0)
                     throw new SemanticError.DUPLICATE_VARIABLE (
                         @"duplicate variable: $(fe.var_name) at $(fe.line):$(fe.column)");
+                if (is_iter && (fe.is_reverse || fe.is_concurrent))
+                    throw new SemanticError.TYPE_MISMATCH (
+                        @"$(fe.is_concurrent ? "concurrent_foreach" : "inverse_foreach") requires an array, GenericArray, or ArrayList at $(fe.line):$(fe.column)");
+                if (fe.is_concurrent) {
+                    var saved_pl = pure_locals;
+                    var saved_po = pure_owned_locals;
+                    pure_locals = new StrIndexMap ();
+                    pure_owned_locals = new StrIndexMap ();
+                    pure_locals.put (fe.var_name, 1);
+                    string conc_reason;
+                    if (!pure_scan_stmt (fe.body, out conc_reason)) {
+                        pure_locals = saved_pl;
+                        pure_owned_locals = saved_po;
+                        throw new SemanticError.TYPE_MISMATCH (
+                            @"concurrent_foreach body is not independent ($conc_reason) at $(fe.line):$(fe.column)");
+                    }
+                    pure_locals = saved_pl;
+                    pure_owned_locals = saved_po;
+                }
+
                 var col_mark = locals.length;
                 if (is_al) {
                     var al_slot = next_var_slot++;
@@ -8999,6 +9476,42 @@ namespace Planc {
             return dst;
         }
 
+        private static bool parse_range_tn (string tname, out int64 lo, out int64 hi) {
+            lo = 0;
+            hi = 0;
+            if (!tname.has_prefix ("range<") || !tname.has_suffix (">"))
+                return false;
+            string inner = tname.substring (6, tname.length - 7);
+            int sep = inner.index_of ("..");
+            if (sep <= 0)
+                return false;
+            lo = int64.parse (inner.substring (0, sep));
+            hi = int64.parse (inner.substring (sep + 2));
+            return true;
+        }
+
+        private static bool check_lit_int_tn (string tname, int64 val) {
+            if (!tname.has_prefix ("lit_int<") || !tname.has_suffix (">"))
+                return true;
+            string inner = tname.substring (8, tname.length - 9);
+            foreach (var part in inner.split ("|")) {
+                if (int64.parse (part) == val)
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool check_lit_str_tn (string tname, string val) {
+            if (!tname.has_prefix ("lit_str<") || !tname.has_suffix (">"))
+                return true;
+            string inner = tname.substring (8, tname.length - 9);
+            foreach (var part in inner.split ("|")) {
+                if (part == val)
+                    return true;
+            }
+            return false;
+        }
+
         private void sb_check_stmt (Statement? s) throws SemanticError {
             if (s == null) return;
             if (s is BlockStatement) {
@@ -9032,6 +9545,32 @@ namespace Planc {
                     string lta = ""; string lea = "";
                     sb_eval_range (d.init, out b.has_min, out b.min_v, out b.has_max, out b.max_v, out lta, out lea);
                     b.lt_arr = lta; b.le_arr = lea;
+                    int64 rlo = 0; int64 rhi = 0;
+                    if (d.decl_type == ValaType.INT && parse_range_tn (d.decl_type_name, out rlo, out rhi)) {
+                        int64 kv = 0;
+                        if (d.init != null && sb_eval_const (d.init, out kv)) {
+                            if (kv < rlo || kv > rhi)
+                                throw new SemanticError.TYPE_MISMATCH (
+                                    @"value $kv is outside range [$rlo..$rhi] for '$(d.name)' at $(d.line):$(d.column)");
+                        }
+                        if (!b.has_min || b.min_v < rlo) { b.has_min = true; b.min_v = rlo; }
+                        if (!b.has_max || b.max_v > rhi) { b.has_max = true; b.max_v = rhi; }
+                    }
+                    if (d.decl_type == ValaType.INT && d.decl_type_name.has_prefix ("lit_int<")) {
+                        int64 kv = 0;
+                        if (d.init != null && sb_eval_const (d.init, out kv)) {
+                            if (!check_lit_int_tn (d.decl_type_name, kv))
+                                throw new SemanticError.TYPE_MISMATCH (
+                                    @"value $kv is not allowed for literal type '$(d.decl_type_name)' at $(d.line):$(d.column)");
+                        }
+                    }
+                } else if (d.decl_type == ValaType.STRING && d.decl_type_name.has_prefix ("lit_str<")) {
+                    if (d.init is StringLiteral) {
+                        string sv = ((StringLiteral) d.init).value;
+                        if (!check_lit_str_tn (d.decl_type_name, sv))
+                            throw new SemanticError.TYPE_MISMATCH (
+                                @"value \"$sv\" is not allowed for literal type '$(d.decl_type_name)' at $(d.line):$(d.column)");
+                    }
                 }
                 sb_vars.add (b);
                 return;
@@ -9168,10 +9707,18 @@ namespace Planc {
             sb_in_bang = f.is_bang_err;
             for (int i = 0; i < f.params.length; i++) {
                 var p = f.params[i];
-                sb_vars.add (new SBBound () {
+                var sb = new SBBound () {
                     name = p.name,
                     is_arr = (p.param_type == ValaType.ARRAY)
-                });
+                };
+                int64 rlo = 0; int64 rhi = 0;
+                if (p.param_type == ValaType.INT && parse_range_tn (p.type_name, out rlo, out rhi)) {
+                    sb.has_min = true;
+                    sb.min_v = rlo;
+                    sb.has_max = true;
+                    sb.max_v = rhi;
+                }
+                sb_vars.add (sb);
             }
             for (int i = 0; i < f.requires_exprs.length; i++)
                 sb_apply_cond (f.requires_exprs[i], false);
@@ -12224,6 +12771,13 @@ namespace Planc {
                 rt = expr_type_full (b.right, out rt_name);
             }
             if (b.op == "in") {
+                if (is_bitset_tn (rt_name)) {
+                    string en = bitset_enum_name (rt_name);
+                    if (lt != ValaType.ENUM || lt_name != en)
+                        throw new SemanticError.TYPE_MISMATCH (
+                            @"'in' on bitset<$en> requires a '$en' value, got $(type_label (lt, lt_name)) at $(b.line):$(b.column)");
+                    return ValaType.BOOL;
+                }
                 if (rt == ValaType.STRING) {
                     if (lt != ValaType.STRING)
                         throw new SemanticError.TYPE_MISMATCH (
@@ -13303,6 +13857,17 @@ namespace Planc {
                 return type_of_binary ((BinaryExpr) e, out tname);
             if (e is CallExpr) {
                 var ce = (CallExpr) e;
+                if (ce.bitset_enum != "") {
+                    unowned EnumDecl? ed = program.find_enum (ce.bitset_enum);
+                    if (ed == null)
+                        throw new SemanticError.TYPE_MISMATCH (
+                            @"bitset requires a defined enum, got '$(ce.bitset_enum)' at $(ce.line):$(ce.column)");
+                    if (ed.members.length > 64)
+                        throw new SemanticError.TYPE_MISMATCH (
+                            @"enum '$(ce.bitset_enum)' has $(ed.members.length) members; bitset supports at most 64 at $(ce.line):$(ce.column)");
+                    tname = @"bitset<$(ce.bitset_enum)>";
+                    return ValaType.INT;
+                }
                 var span_f = resolve_call_target (ce.callee, ce);
                 int span_poff = (span_f != null && span_f.owner_class != "" && !span_f.name.has_prefix ("__planc_init_") && !span_f.is_static) ? 1 : 0;
                 for (int i = 0; i < ce.args.length; i++) {
@@ -16072,6 +16637,26 @@ namespace Planc {
                     throw new SemanticError.DUPLICATE_VARIABLE (
                         @"duplicate variable: $(fe.var_name) at $(fe.line):$(fe.column)");
 
+                if (is_iter && (fe.is_reverse || fe.is_concurrent))
+                    throw new SemanticError.TYPE_MISMATCH (
+                        @"$(fe.is_concurrent ? "concurrent_foreach" : "inverse_foreach") requires an array, GenericArray, or ArrayList at $(fe.line):$(fe.column)");
+                if (fe.is_concurrent) {
+                    var saved_pl = pure_locals;
+                    var saved_po = pure_owned_locals;
+                    pure_locals = new StrIndexMap ();
+                    pure_owned_locals = new StrIndexMap ();
+                    pure_locals.put (fe.var_name, 1);
+                    string conc_reason;
+                    if (!pure_scan_stmt (fe.body, out conc_reason)) {
+                        pure_locals = saved_pl;
+                        pure_owned_locals = saved_po;
+                        throw new SemanticError.TYPE_MISMATCH (
+                            @"concurrent_foreach body is not independent ($conc_reason) at $(fe.line):$(fe.column)");
+                    }
+                    pure_locals = saved_pl;
+                    pure_owned_locals = saved_po;
+                }
+
                 var col_mark = locals.length;
                 int al_slot = -1;
                 if (is_al)
@@ -16130,9 +16715,6 @@ namespace Planc {
                     push_local (@"#fe_idx_$(col_mark)", ValaType.INT, "", idx_slot, false);
                     push_local (@"#fe_len_$(col_mark)", ValaType.INT, "", len_slot, true);
                 } else {
-                if (is_iter && fe.is_reverse)
-                    throw new SemanticError.TYPE_MISMATCH (
-                        @"inverse_foreach requires an array, GenericArray, or ArrayList at $(fe.line):$(fe.column)");
                 gen_expr (fe.collection);
                 emit_null_check_if_nullable (ct, ct_name);
                 if (is_iter) {
@@ -17530,7 +18112,24 @@ namespace Planc {
                     st = expr_type_full (sz.operand, out on);
                     st_name = on;
                 }
-                if (sz.is_packed_size) {
+                if (sz.offset_field != "") {
+                    unowned StructDecl? sd = (st == ValaType.STRUCT) ? program.find_struct (st_name) : null;
+                    if (sd == null)
+                        throw new SemanticError.TYPE_MISMATCH (
+                            @"offsetof requires a struct type, got $(type_label (st, st_name)) at $(sz.line):$(sz.column)");
+                    var tl = program.type_layout (ValaType.STRUCT, sd.name);
+                    int found_off = -1;
+                    for (int i = 0; i < sd.fields.length; i++) {
+                        if (sd.fields[i].name == sz.offset_field) {
+                            found_off = tl.field_byte_offsets[i];
+                            break;
+                        }
+                    }
+                    if (found_off < 0)
+                        throw new SemanticError.TYPE_MISMATCH (
+                            @"struct '$(sd.name)' has no field '$(sz.offset_field)' at $(sz.line):$(sz.column)");
+                    emitter.mov_rax_imm (found_off);
+                } else if (sz.is_packed_size) {
                     var tl = program.type_layout (st, st_name);
                     if (tl.has_refs)
                         throw new SemanticError.TYPE_MISMATCH (
@@ -19156,7 +19755,7 @@ namespace Planc {
                 } else {
                     gen_expr (u.operand);
                     if (u.op == "-" && is_fp_type (ot)) {
-                        emitter.mov_rax_imm ((ot == ValaType.FLOAT) ? (int64) 0x80000000 : (int64) 0x8000000000000000);
+                        emitter.mov_rax_imm ((ot == ValaType.FLOAT) ? (int64) 0x80000000 : int64.MIN);
                         emitter.movq_xmm_rax (1);
                         emitter.pxor_xmm0_xmm1 ();
                     } else if (u.op == "-") {
@@ -19469,6 +20068,18 @@ namespace Planc {
             string rt_name = "";
             var lt = expr_type_full (b.left, out lt_name);
             var rt = expr_type_full (b.right, out rt_name);
+            if (is_bitset_tn (rt_name)) {
+                gen_expr (b.right);
+                emitter.push_rax ();
+                push_depth++;
+                gen_expr (b.left);
+                emitter.mov_rcx_rax ();
+                emitter.pop_rax ();
+                push_depth--;
+                emitter.shr_rax_cl ();
+                emitter.and_rax_imm (1);
+                return;
+            }
             if (rt == ValaType.STRING) {
                 gen_expr (b.right);
                 emit_null_check_if_nullable (ValaType.STRING, rt_name);
@@ -21924,6 +22535,33 @@ namespace Planc {
         }
 
         private void gen_call (CallExpr e) throws SemanticError {
+            if (e.bitset_enum != "") {
+                unowned EnumDecl? ed = program.find_enum (e.bitset_enum);
+                if (ed == null)
+                    throw new SemanticError.TYPE_MISMATCH (
+                        @"bitset requires a defined enum, got '$(e.bitset_enum)' at $(e.line):$(e.column)");
+                if (ed.members.length > 64)
+                    throw new SemanticError.TYPE_MISMATCH (
+                        @"enum '$(e.bitset_enum)' has $(ed.members.length) members; bitset supports at most 64 at $(e.line):$(e.column)");
+                emitter.mov_rax_imm (0);
+                for (int i = 0; i < e.args.length; i++) {
+                    string an = "";
+                    ValaType at = expr_type_full (e.args[i], out an);
+                    if (at != ValaType.ENUM || an != e.bitset_enum)
+                        throw new SemanticError.TYPE_MISMATCH (
+                            @"bitset<$(e.bitset_enum)> expects '$(e.bitset_enum)' arguments, got $(type_label (at, an)) at $(e.args[i].line):$(e.args[i].column)");
+                    emitter.push_rax ();
+                    push_depth++;
+                    gen_expr (e.args[i]);
+                    emitter.mov_rcx_rax ();
+                    emitter.mov_rax_imm (1);
+                    emitter.shl_rax_cl ();
+                    emitter.pop_reg (Reg.RCX);
+                    push_depth--;
+                    emitter.or_rax_rcx ();
+                }
+                return;
+            }
             var span_f = resolve_call_target (e.callee, e);
             int span_poff = (span_f != null && span_f.owner_class != "" && !span_f.name.has_prefix ("__planc_init_") && !span_f.is_static) ? 1 : 0;
             for (int i = 0; i < e.args.length; i++) {

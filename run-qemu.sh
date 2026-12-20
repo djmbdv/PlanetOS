@@ -145,18 +145,18 @@ run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --format=dlib --
 # In-guest compiles need the GLib declarations (c2plan_sdk.plan),
 # packed into one file because the guest shell line buffer is only 480 bytes.
 run_job make_sdk_cached
-run_job planc_cached "$PLANC" $OPT --target=planetos --nostdlib "$ROOT/user/init.vala" -o "$OUT/init.elf"
-run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/user/worker.vala" -o "$OUT/worker.elf"
-run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/user/banner.vala" -o "$OUT/banner.elf"
+run_job planc_cached "$PLANC" $OPT --target=planetos --nostdlib "$ROOT/user/init.plan" -o "$OUT/init.elf"
+run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/user/worker.plan" -o "$OUT/worker.elf"
+run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/user/banner.plan" -o "$OUT/banner.elf"
 # `--format=dlib` defaults to image base 0x1800000, which is glib's; a dlib
 # loaded at runtime (GModule.open) must sit above the packed library window
 # instead, or its sections overwrite glib's read-only pages.
 run_job planc_cached "$PLANC" $OPT --target=planetos --nostdlib --image-base=0x1C00000 "$ROOT/stdlib/planet_math_kernels.plan" "$ROOT/user/mathlib.plan" -o "$OUT/mathlib.dlib"
-run_job planc_cached "$PLANC" --target=spirv "$ROOT/user/frag_planet.vala" -o "$OUT/frag.spv"
-run_job planc_cached "$PLANC" --target=spirv "$ROOT/user/frag_pattern.vala" -o "$OUT/frag_pattern.spv"
-run_job planc_cached "$PLANC" --target=spirv "$ROOT/user/quad_tex.vala" -o "$OUT/quad_tex.spv"
+run_job planc_cached "$PLANC" --target=spirv "$ROOT/user/frag_planet.plan" -o "$OUT/frag.spv"
+run_job planc_cached "$PLANC" --target=spirv "$ROOT/user/frag_pattern.plan" -o "$OUT/frag_pattern.spv"
+run_job planc_cached "$PLANC" --target=spirv "$ROOT/user/quad_tex.plan" -o "$OUT/quad_tex.spv"
 run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/user/pluto.plan" -o "$OUT/pluto.elf"
-run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/user/jsmn_demo.vala" "$ROOT/tools/c2plan_rt.plan" -o "$OUT/jsmn_demo.elf"
+run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/user/jsmn_demo.plan" "$ROOT/tools/c2plan_rt.plan" -o "$OUT/jsmn_demo.elf"
 run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/planc/src/buffer.vala" "$ROOT/planc/src/host_planetos.vala" \
     "$ROOT/tools/c2plan/ast.vala" "$ROOT/tools/c2plan/preproc.vala" "$ROOT/tools/c2plan/lexer.vala" \
     "$ROOT/tools/c2plan/parser.vala" "$ROOT/tools/c2plan/ptr_analyzer.vala" "$ROOT/tools/c2plan/translator_models.vala" "$ROOT/tools/c2plan/translator.vala" "$ROOT/tools/c2plan/main.vala" -o "$OUT/c2plan.elf"
@@ -182,8 +182,8 @@ run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS \
     "$ROOT/planc/src/main.vala" \
     -o "$OUT/planc.elf"
 run_job planc_cached "$PLANC" $OPT -D KERNEL --strict-ownership --freestanding \
-    "$ROOT/planetrt/boot_mb2.vala" \
-    "$ROOT/planetrt/serial.vala" \
+    "$ROOT/planetrt/boot_mb2.plan" \
+    "$ROOT/planetrt/serial.plan" \
     "$ROOT/stdlib/glib/str_rt.plan" \
     "$ROOT/stdlib/glib/float_rt.plan" \
     "$ROOT/stdlib/glib/bit.plan" \
@@ -241,21 +241,21 @@ run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=uns
 run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gee "$ROOT/user/wc.plan" -o "$OUT/wc.elf"
 run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/user/top.plan" -o "$OUT/top.elf"
 run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS "$ROOT/user/colors.plan" -o "$OUT/colors.elf"
-run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gobject "$ROOT/user/gobject_demo.vala" -o "$OUT/gobject_demo.elf"
-run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe "$ROOT/user/sys_demo.vala" -o "$OUT/sys_demo.elf"
+run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gobject "$ROOT/user/gobject_demo.plan" -o "$OUT/gobject_demo.elf"
+run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe "$ROOT/user/sys_demo.plan" -o "$OUT/sys_demo.elf"
 run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gee "$ROOT/user/shell.plan" -o "$OUT/shell.elf"
 run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gee "$ROOT/user/shell.plan" -o "$OUT/vte_sh.elf"
 wait_wave
 
 # Wave 4: gsk + binaries using Wave 3 libs
 run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe --import-lib=cairo --import-lib=gdk --import-lib=spirv --import-lib=venus --format=dlib --image-base="$BASE_gsk" "${GSK_SRCS[@]}" -o "$LIBDIR/gsk/gsk.dlib"
-run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio "$ROOT/user/gio_demo.vala" -o "$OUT/gio_demo.elf"
-run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gmodule "$ROOT/user/gmodule_demo.vala" -o "$OUT/gmodule_demo.elf"
+run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio "$ROOT/user/gio_demo.plan" -o "$OUT/gio_demo.elf"
+run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gmodule "$ROOT/user/gmodule_demo.plan" -o "$OUT/gmodule_demo.elf"
 run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe --import-lib=gmodule "$ROOT/user/plan_demo.plan" -o "$OUT/plan_demo.b"
-run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio "$ROOT/user/mainloop_demo.vala" -o "$OUT/mainloop_demo.elf"
-run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=cairo --import-lib=gdk "$ROOT/user/cairo_demo.vala" -o "$OUT/cairo_demo.elf"
-run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe --import-lib=spirv --import-lib=cairo --import-lib=gdk "$ROOT/user/spv_demo.vala" -o "$OUT/spv_demo.elf"
-run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=cairo --import-lib=pango "$ROOT/user/pango_demo.vala" -o "$OUT/pango_demo.elf"
+run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio "$ROOT/user/mainloop_demo.plan" -o "$OUT/mainloop_demo.elf"
+run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=cairo --import-lib=gdk "$ROOT/user/cairo_demo.plan" -o "$OUT/cairo_demo.elf"
+run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe --import-lib=spirv --import-lib=cairo --import-lib=gdk "$ROOT/user/spv_demo.plan" -o "$OUT/spv_demo.elf"
+run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=cairo --import-lib=pango "$ROOT/user/pango_demo.plan" -o "$OUT/pango_demo.elf"
 run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio "$ROOT/user/mercury.plan" -o "$OUT/mercury.elf"
 wait_wave
 
@@ -265,7 +265,7 @@ mkdir -p "$LIBDIR/soup"
 run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio --format=dlib --image-base="$BASE_soup" "${SOUP_SRCS[@]}" -o "$LIBDIR/soup/soup.dlib"
 mkdir -p "$LIBDIR/gst"
 run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gio --format=dlib --image-base="$BASE_gst" "${GST_SRCS[@]}" -o "$LIBDIR/gst/gst.dlib"
-run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=spirv --import-lib=venus --import-lib=cairo --import-lib=gdk --import-lib=gsk "$ROOT/user/vk_demo.vala" -o "$OUT/vk_demo.elf"
+run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=spirv --import-lib=venus --import-lib=cairo --import-lib=gdk --import-lib=gsk "$ROOT/user/vk_demo.plan" -o "$OUT/vk_demo.elf"
 wait_wave
 
 # Wave 6: pjs + gtk apps
@@ -276,7 +276,7 @@ run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=uns
 run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gee --import-lib=gio --import-lib=spirv --import-lib=venus --import-lib=cairo --import-lib=gdk --import-lib=gsk --import-lib=pango --import-lib=gtk "$ROOT/user/pcm4.plan" -o "$OUT/pcm4.elf"
 run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=gst "$ROOT/user/mp3play.plan" -o "$OUT/mp3play.elf"
 run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe --import-lib=gee --import-lib=gio --import-lib=spirv --import-lib=venus --import-lib=cairo --import-lib=gdk --import-lib=gsk --import-lib=pango --import-lib=gtk "$ROOT/user/saturn.plan" -o "$OUT/saturn.elf"
-run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe --import-lib=gee --import-lib=gio --import-lib=spirv --import-lib=venus --import-lib=cairo --import-lib=gdk --import-lib=gsk --import-lib=pango --import-lib=gtk "$ROOT/user/gtk_demo.vala" -o "$OUT/gtk_demo.elf"
+run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS --import-lib=unsafe --import-lib=gee --import-lib=gio --import-lib=spirv --import-lib=venus --import-lib=cairo --import-lib=gdk --import-lib=gsk --import-lib=pango --import-lib=gtk "$ROOT/user/gtk_demo.plan" -o "$OUT/gtk_demo.elf"
 wait_wave
 
 # Wave 7: pweb (depends on soup + pjs)

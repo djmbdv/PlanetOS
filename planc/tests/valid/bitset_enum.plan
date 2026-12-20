@@ -1,0 +1,26 @@
+enum Perm {
+    READ,
+    WRITE,
+    EXEC
+}
+
+int main () {
+    bitset<Perm> p = bitset<Perm> (Perm.READ, Perm.EXEC)
+    bool r = Perm.READ in p
+    bool w = Perm.WRITE in p
+    bool e = Perm.EXEC in p
+    print (@"$r,$w,$e\n")
+
+    p = p | bitset<Perm> (Perm.WRITE)
+    w = Perm.WRITE in p
+    print (@"$w\n")
+
+    p = p & ~bitset<Perm> (Perm.EXEC)
+    e = Perm.EXEC in p
+    print (@"$e\n")
+
+    bitset<Perm> empty = bitset<Perm> ()
+    bool er = Perm.READ in empty
+    print (@"$er\n")
+    return 0
+}

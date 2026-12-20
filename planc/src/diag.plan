@@ -60,13 +60,12 @@ namespace Planc {
                 Host.spin_unlock (diag_lock);
                 return;
             }
-            var d = new Diag () {
-                file = file,
-                line = line,
-                column = column,
-                kind = kind,
-                message = strip_position (message)
-            };
+            var d = new Diag ();
+            d.file = file;
+            d.line = line;
+            d.column = column;
+            d.kind = kind;
+            d.message = strip_position (message);
             entries.add (d);
             Host.spin_unlock (diag_lock);
         }

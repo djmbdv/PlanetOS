@@ -1,0 +1,17 @@
+[Size (16)]
+struct Header {
+    public uint8 kind
+    [Offset (8)]
+    public uint32 id
+}
+
+int main () {
+    assert (sizeof (Header) == 16)
+    assert (packed_size (Header) == 16)
+    assert (offsetof (Header, kind) == 0)
+    assert (offsetof (Header, id) == 8)
+
+    Header h = Header () { kind = 7, id = 0x12345678u }
+    print (@"$(h.kind),$(h.id),$(offsetof (Header, id)),$(sizeof (Header))\n")
+    return 0
+}

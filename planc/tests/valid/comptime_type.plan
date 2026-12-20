@@ -1,0 +1,21 @@
+[Comptime]
+type word (int bits) {
+    if (bits <= 32) {
+        return uint32
+    }
+    return uint64
+}
+
+type Word32 = comptime (word (32))
+
+[Packed]
+struct Packet {
+    public comptime (word (64)) data
+}
+
+int main () {
+    Word32 w = 42u
+    Packet p = Packet () { data = 100u }
+    print (@"$w,$(p.data),$(packed_size (Packet))\n")
+    return 0
+}

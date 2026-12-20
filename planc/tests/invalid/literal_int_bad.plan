@@ -1,0 +1,6 @@
+type Bit = 0 | 1
+
+int main () {
+    Bit bad = 2
+    return bad
+}
