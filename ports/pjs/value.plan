@@ -137,7 +137,7 @@ namespace PJS {
             } else {
                 var arr = (!) objs;
                 if (n_objs >= arr.length) {
-                    int nc = arr.length * 2;
+                    int nc = (arr.length >= 65536) ? (arr.length + (arr.length >> 1)) : (arr.length * 2);
                     var na = new JSObject[nc];
                     for (int i = 0; i < n_objs; i++) na[i] = arr[i];
                     objs = na;
@@ -214,7 +214,7 @@ namespace PJS {
             } else {
                 var arr = (!) strs;
                 if (n_strs >= arr.length) {
-                    int nc = arr.length * 2;
+                    int nc = (arr.length >= 65536) ? (arr.length + (arr.length >> 1)) : (arr.length * 2);
                     var na = new string[nc];
                     for (int i = 0; i < n_strs; i++) na[i] = arr[i];
                     strs = na;
@@ -621,13 +621,23 @@ namespace PJS {
         }
 
         public static JSValue concat_str_vals (JSValue a, JSValue b) {
-            JSRope ra = ((a.raw >> 48) == 0xfffbUL)
+            bool a_rope = ((a.raw >> 48) == 0xfffbUL);
+            bool b_rope = ((b.raw >> 48) == 0xfffbUL);
+            if (!a_rope && !b_rope) {
+                string sa = a.to_js_string ();
+                string sb = b.to_js_string ();
+                if (sa.length + sb.length <= 128) {
+                    return JSValue.from_string (sa + sb);
+                }
+                return JSValue.from_rope (new JSRope.concat (new JSRope.from_str (sa), new JSRope.from_str (sb)));
+            }
+            JSRope ra = a_rope
                 ? (!) ((!) JSValuePool.ropes)[(int) (uint32) a.raw]
                 : new JSRope.from_str (a.to_js_string ());
-            JSRope rb = ((b.raw >> 48) == 0xfffbUL)
+            JSRope rb = b_rope
                 ? (!) ((!) JSValuePool.ropes)[(int) (uint32) b.raw]
                 : new JSRope.from_str (b.to_js_string ());
-            if (ra.len + rb.len <= 24) {
+            if (ra.len + rb.len <= 128) {
                 return JSValue.from_string (ra.flatten () + rb.flatten ());
             }
             return JSValue.from_rope (new JSRope.concat (ra, rb));

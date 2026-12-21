@@ -30,14 +30,14 @@ namespace PJS {
                 return ctx.throw_error ("TypeError", "Uint8Array.prototype.toHex requires a Uint8Array");
             }
             var ta = (!) this_val.obj_val;
-            if (ta.ta_kind != 0 || ta.ta_buffer == null) {
+            if (ta.aux.ta_kind != 0 || ta.aux.ta_buffer == null) {
                 return ctx.throw_error ("TypeError", "Uint8Array.prototype.toHex requires a Uint8Array");
             }
-            var buf = (!) ((!) ta.ta_buffer).buf_data;
+            var buf = (!) ((!) ta.aux.ta_buffer).aux.buf_data;
             string hex = "0123456789abcdef";
             var sb = new StringBuilder ();
-            for (int i = 0; i < ta.ta_length; i++) {
-                uint8 b = buf[ta.ta_offset + i];
+            for (int i = 0; i < ta.aux.ta_length; i++) {
+                uint8 b = buf[ta.aux.ta_offset + i];
                 sb.append_c (hex[(b >> 4) & 0xF]);
                 sb.append_c (hex[b & 0xF]);
             }
@@ -58,8 +58,8 @@ namespace PJS {
             if ((s.length & 1) != 0) return ctx.throw_error ("SyntaxError", "Invalid hex string length");
             int len = s.length / 2;
             var ab = new JSObject (JSClassId.ARRAY_BUFFER, ctx.ab_proto);
-            ab.buf_data = new uint8[len];
-            var dst = (!) ab.buf_data;
+            ab.aux.buf_data = new uint8[len];
+            var dst = (!) ab.aux.buf_data;
             for (int i = 0; i < len; i++) {
                 int hi = hex_nibble (s[i * 2]);
                 int lo = hex_nibble (s[i * 2 + 1]);
@@ -67,10 +67,10 @@ namespace PJS {
                 dst[i] = (uint8) ((hi << 4) | lo);
             }
             var ta = new JSObject (JSClassId.TYPED_ARRAY, ctx.u8_proto);
-            ta.ta_kind = 0;
-            ta.ta_buffer = ab;
-            ta.ta_offset = 0;
-            ta.ta_length = len;
+            ta.aux.ta_kind = 0;
+            ta.aux.ta_buffer = ab;
+            ta.aux.ta_offset = 0;
+            ta.aux.ta_length = len;
             return JSValue.from_object (ta);
         }
 
@@ -79,12 +79,12 @@ namespace PJS {
                 return ctx.throw_error ("TypeError", "Uint8Array.prototype.toBase64 requires a Uint8Array");
             }
             var ta = (!) this_val.obj_val;
-            if (ta.ta_kind != 0 || ta.ta_buffer == null) {
+            if (ta.aux.ta_kind != 0 || ta.aux.ta_buffer == null) {
                 return ctx.throw_error ("TypeError", "Uint8Array.prototype.toBase64 requires a Uint8Array");
             }
-            var buf = (!) ((!) ta.ta_buffer).buf_data;
-            var slice = new uint8[ta.ta_length];
-            for (int i = 0; i < ta.ta_length; i++) slice[i] = buf[ta.ta_offset + i];
+            var buf = (!) ((!) ta.aux.ta_buffer).aux.buf_data;
+            var slice = new uint8[ta.aux.ta_length];
+            for (int i = 0; i < ta.aux.ta_length; i++) slice[i] = buf[ta.aux.ta_offset + i];
             return JSValue.from_string (Base64.encode (slice));
         }
 
@@ -93,12 +93,12 @@ namespace PJS {
             if (!v.is_string ()) return ctx.throw_error ("TypeError", "Uint8Array.fromBase64 requires a string");
             uint8[] dec = Base64.decode (v.str_val);
             var ab = new JSObject (JSClassId.ARRAY_BUFFER, ctx.ab_proto);
-            ab.buf_data = dec;
+            ab.aux.buf_data = dec;
             var ta = new JSObject (JSClassId.TYPED_ARRAY, ctx.u8_proto);
-            ta.ta_kind = 0;
-            ta.ta_buffer = ab;
-            ta.ta_offset = 0;
-            ta.ta_length = dec.length;
+            ta.aux.ta_kind = 0;
+            ta.aux.ta_buffer = ab;
+            ta.aux.ta_offset = 0;
+            ta.aux.ta_length = dec.length;
             return JSValue.from_object (ta);
         }
 
@@ -243,11 +243,11 @@ namespace PJS {
             abs_off = 0;
             if (!this_val.is_object ()) return null;
             var dv = (!) this_val.obj_val;
-            if (dv.ta_buffer == null) return null;
-            var ab = (!) dv.ta_buffer;
-            if (ab.buf_data == null || off < 0 || off + 2 > dv.ta_length) return null;
-            abs_off = dv.ta_offset + off;
-            var b = (!) ab.buf_data;
+            if (dv.aux.ta_buffer == null) return null;
+            var ab = (!) dv.aux.ta_buffer;
+            if (ab.aux.buf_data == null || off < 0 || off + 2 > dv.aux.ta_length) return null;
+            abs_off = dv.aux.ta_offset + off;
+            var b = (!) ab.aux.buf_data;
             if (abs_off < 0 || abs_off + 2 > b.length) return null;
             return b;
         }
@@ -310,16 +310,16 @@ namespace PJS {
                     return true;
                 }
                 if (obj.class_id == JSClassId.TYPED_ARRAY) {
-                    items = new JSValue[obj.ta_length];
-                    for (int i = 0; i < obj.ta_length; i++) items[i] = VM.ta_get_elem (obj, i);
+                    items = new JSValue[obj.aux.ta_length];
+                    for (int i = 0; i < obj.aux.ta_length; i++) items[i] = VM.ta_get_elem (obj, i);
                     return true;
                 }
-                if (obj.class_id == JSClassId.SET && obj.map_raw_keys != null && obj.map_table != null) {
+                if (obj.class_id == JSClassId.SET && obj.aux.map_raw_keys != null && obj.aux.map_table != null) {
                     var tmp = JSObject.new_array (ctx.array_proto);
-                    var tbl = (!) obj.map_table;
-                    var keys = (!) obj.map_keys;
-                    var raw = (!) obj.map_raw_keys;
-                    for (int i = 0; i < obj.map_count; i++) {
+                    var tbl = (!) obj.aux.map_table;
+                    var keys = (!) obj.aux.map_keys;
+                    var raw = (!) obj.aux.map_raw_keys;
+                    for (int i = 0; i < obj.aux.map_count; i++) {
                         if (tbl.contains (keys[i])) tmp.set_element (tmp.elem_count, raw[i]);
                     }
                     items = new JSValue[tmp.elem_count];
@@ -444,7 +444,7 @@ namespace PJS {
             var m = (!) this_val.obj_val;
             var key = Builtins.arg_at (args, 0);
             string k = Builtins.map_key_of (key);
-            var tbl = (!) m.map_table;
+            var tbl = (!) m.aux.map_table;
             if (tbl.contains (k)) {
                 var v = tbl.lookup (k);
                 return (v != null) ? ((!) v).val : JSValue.undefined ();
@@ -465,7 +465,7 @@ namespace PJS {
                 return ctx.throw_error ("TypeError", "callbackFn must be a function");
             }
             string k = Builtins.map_key_of (key);
-            var tbl = (!) m.map_table;
+            var tbl = (!) m.aux.map_table;
             if (tbl.contains (k)) {
                 var v = tbl.lookup (k);
                 return (v != null) ? ((!) v).val : JSValue.undefined ();
@@ -502,12 +502,12 @@ namespace PJS {
             var b = (!) b_opt;
             var out_s = new JSObject (JSClassId.SET, ctx.set_proto);
             Builtins.map_init_storage (out_s);
-            var ta = (!) a.map_table; var ka = (!) a.map_keys; var ra = (!) a.map_raw_keys;
-            for (int i = 0; i < a.map_count; i++) {
+            var ta = (!) a.aux.map_table; var ka = (!) a.aux.map_keys; var ra = (!) a.aux.map_raw_keys;
+            for (int i = 0; i < a.aux.map_count; i++) {
                 if (ta.contains (ka[i])) Builtins.map_put (out_s, ra[i], JSValue.from_bool (true));
             }
-            var tb = (!) b.map_table; var kb = (!) b.map_keys; var rb = (!) b.map_raw_keys;
-            for (int i = 0; i < b.map_count; i++) {
+            var tb = (!) b.aux.map_table; var kb = (!) b.aux.map_keys; var rb = (!) b.aux.map_raw_keys;
+            for (int i = 0; i < b.aux.map_count; i++) {
                 if (tb.contains (kb[i])) Builtins.map_put (out_s, rb[i], JSValue.from_bool (true));
             }
             return JSValue.from_object (out_s);
@@ -523,9 +523,9 @@ namespace PJS {
             var b = (!) b_opt;
             var out_s = new JSObject (JSClassId.SET, ctx.set_proto);
             Builtins.map_init_storage (out_s);
-            var ta = (!) a.map_table; var ka = (!) a.map_keys; var ra = (!) a.map_raw_keys;
-            var tb = (!) b.map_table;
-            for (int i = 0; i < a.map_count; i++) {
+            var ta = (!) a.aux.map_table; var ka = (!) a.aux.map_keys; var ra = (!) a.aux.map_raw_keys;
+            var tb = (!) b.aux.map_table;
+            for (int i = 0; i < a.aux.map_count; i++) {
                 if (ta.contains (ka[i]) && tb.contains (ka[i])) {
                     Builtins.map_put (out_s, ra[i], JSValue.from_bool (true));
                 }
@@ -543,9 +543,9 @@ namespace PJS {
             var b = (!) b_opt;
             var out_s = new JSObject (JSClassId.SET, ctx.set_proto);
             Builtins.map_init_storage (out_s);
-            var ta = (!) a.map_table; var ka = (!) a.map_keys; var ra = (!) a.map_raw_keys;
-            var tb = (!) b.map_table;
-            for (int i = 0; i < a.map_count; i++) {
+            var ta = (!) a.aux.map_table; var ka = (!) a.aux.map_keys; var ra = (!) a.aux.map_raw_keys;
+            var tb = (!) b.aux.map_table;
+            for (int i = 0; i < a.aux.map_count; i++) {
                 if (ta.contains (ka[i]) && !tb.contains (ka[i])) {
                     Builtins.map_put (out_s, ra[i], JSValue.from_bool (true));
                 }
@@ -563,12 +563,12 @@ namespace PJS {
             var b = (!) b_opt;
             var out_s = new JSObject (JSClassId.SET, ctx.set_proto);
             Builtins.map_init_storage (out_s);
-            var ta = (!) a.map_table; var ka = (!) a.map_keys; var ra = (!) a.map_raw_keys;
-            var tb = (!) b.map_table; var kb = (!) b.map_keys; var rb = (!) b.map_raw_keys;
-            for (int i = 0; i < a.map_count; i++) {
+            var ta = (!) a.aux.map_table; var ka = (!) a.aux.map_keys; var ra = (!) a.aux.map_raw_keys;
+            var tb = (!) b.aux.map_table; var kb = (!) b.aux.map_keys; var rb = (!) b.aux.map_raw_keys;
+            for (int i = 0; i < a.aux.map_count; i++) {
                 if (ta.contains (ka[i]) && !tb.contains (ka[i])) Builtins.map_put (out_s, ra[i], JSValue.from_bool (true));
             }
-            for (int i = 0; i < b.map_count; i++) {
+            for (int i = 0; i < b.aux.map_count; i++) {
                 if (tb.contains (kb[i]) && !ta.contains (kb[i])) Builtins.map_put (out_s, rb[i], JSValue.from_bool (true));
             }
             return JSValue.from_object (out_s);
@@ -582,8 +582,8 @@ namespace PJS {
             var b_opt = to_native_set (ctx, Builtins.arg_at (args, 0));
             if (b_opt == null) return JSValue.exception ();
             var b = (!) b_opt;
-            var ta = (!) a.map_table; var ka = (!) a.map_keys; var tb = (!) b.map_table;
-            for (int i = 0; i < a.map_count; i++) {
+            var ta = (!) a.aux.map_table; var ka = (!) a.aux.map_keys; var tb = (!) b.aux.map_table;
+            for (int i = 0; i < a.aux.map_count; i++) {
                 if (ta.contains (ka[i]) && !tb.contains (ka[i])) return JSValue.from_bool (false);
             }
             return JSValue.from_bool (true);
@@ -597,8 +597,8 @@ namespace PJS {
             var b_opt = to_native_set (ctx, Builtins.arg_at (args, 0));
             if (b_opt == null) return JSValue.exception ();
             var b = (!) b_opt;
-            var ta = (!) a.map_table; var tb = (!) b.map_table; var kb = (!) b.map_keys;
-            for (int i = 0; i < b.map_count; i++) {
+            var ta = (!) a.aux.map_table; var tb = (!) b.aux.map_table; var kb = (!) b.aux.map_keys;
+            for (int i = 0; i < b.aux.map_count; i++) {
                 if (tb.contains (kb[i]) && !ta.contains (kb[i])) return JSValue.from_bool (false);
             }
             return JSValue.from_bool (true);
@@ -612,8 +612,8 @@ namespace PJS {
             var b_opt = to_native_set (ctx, Builtins.arg_at (args, 0));
             if (b_opt == null) return JSValue.exception ();
             var b = (!) b_opt;
-            var ta = (!) a.map_table; var ka = (!) a.map_keys; var tb = (!) b.map_table;
-            for (int i = 0; i < a.map_count; i++) {
+            var ta = (!) a.aux.map_table; var ka = (!) a.aux.map_keys; var tb = (!) b.aux.map_table;
+            for (int i = 0; i < a.aux.map_count; i++) {
                 if (ta.contains (ka[i]) && tb.contains (ka[i])) return JSValue.from_bool (false);
             }
             return JSValue.from_bool (true);

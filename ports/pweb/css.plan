@@ -325,6 +325,87 @@ namespace PWeb {
             return true;
         }
 
+        private static HashTable<hstring, bool>? supports_props;
+
+        private static bool supports_decl_supported (string raw_decl) {
+            string d = raw_decl.strip ();
+            if (d.has_prefix ("(") && d.has_suffix (")")) {
+                d = d.substring (1, d.length - 2).strip ();
+            }
+            int colon = d.index_of_char (':');
+            if (colon <= 0) return false;
+            string prop = DomNode.ascii_lower (d.substring (0, colon).strip ());
+            string val = DomNode.ascii_lower (d.substring (colon + 1).strip ());
+            if (prop.has_prefix ("--")) return true;
+            if (prop == "display") {
+                return val == "block" || val == "inline" || val == "inline-block" || val == "flex"
+                    || val == "inline-flex" || val == "grid" || val == "inline-grid" || val == "none"
+                    || val == "table" || val == "table-row" || val == "table-cell";
+            }
+            if (prop == "position") {
+                return val == "static" || val == "relative" || val == "absolute" || val == "fixed" || val == "sticky";
+            }
+            if (supports_props == null) {
+                var tbl = new HashTable<hstring, bool> (hstr_hash, hstr_equal);
+                string[] known = {
+                    "color", "background", "background-color",
+                    "font-size", "font-weight", "font-family", "font-style",
+                    "width", "height", "min-width", "max-width", "min-height", "max-height",
+                    "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
+                    "padding", "padding-top", "padding-right", "padding-bottom", "padding-left",
+                    "border", "border-radius", "border-width", "border-color", "border-style",
+                    "box-shadow", "box-sizing", "opacity", "overflow", "text-overflow",
+                    "text-align", "text-decoration", "line-height", "z-index",
+                    "gap", "row-gap", "column-gap",
+                    "flex", "flex-direction", "flex-wrap", "flex-grow", "flex-shrink",
+                    "justify-content", "align-items", "align-self",
+                    "grid-template-columns", "grid-template-rows", "grid-column", "grid-row",
+                    "transform", "visibility", "float", "clear"
+                };
+                for (int i = 0; i < known.length; i++) tbl.insert (known[i], true);
+                supports_props = tbl;
+            }
+            return ((!) supports_props).contains (prop);
+        }
+
+        private static bool supports_matches (string raw_q) {
+            string q = raw_q.strip ();
+            if (q.length == 0) return false;
+            string low = DomNode.ascii_lower (q);
+            if (low.has_prefix ("not ") || low.has_prefix ("not(")) {
+                string inner = low.has_prefix ("not ") ? q.substring (4).strip () : q.substring (3).strip ();
+                return !supports_matches (inner);
+            }
+            // Split top-level "or" first (lower precedence)
+            int depth = 0;
+            for (int i = 0; i + 4 <= low.length; i++) {
+                char ch = low[i];
+                if (ch == '(') depth++;
+                else if (ch == ')') { if (depth > 0) depth--; }
+                else if (depth == 0 && low.substring (i, 4) == " or ") {
+                    return supports_matches (q.substring (0, i)) || supports_matches (q.substring (i + 4));
+                }
+            }
+            // Split top-level "and"
+            depth = 0;
+            for (int i = 0; i + 5 <= low.length; i++) {
+                char ch = low[i];
+                if (ch == '(') depth++;
+                else if (ch == ')') { if (depth > 0) depth--; }
+                else if (depth == 0 && low.substring (i, 5) == " and ") {
+                    return supports_matches (q.substring (0, i)) && supports_matches (q.substring (i + 5));
+                }
+            }
+            if (q.has_prefix ("(") && q.has_suffix (")")) {
+                string inner = q.substring (1, q.length - 2).strip ();
+                if (inner.index_of_char (':') > 0 && inner.index_of (" and ") < 0 && inner.index_of (" or ") < 0) {
+                    return supports_decl_supported (inner);
+                }
+                return supports_matches (inner);
+            }
+            return supports_decl_supported (q);
+        }
+
         private static bool media_matches (string query, double viewport_w) {
             var branches = query.split (",");
             for (int i = 0; i < branches.length; i++) {
@@ -984,6 +1065,17 @@ namespace PWeb {
                                 }
                             }
                         } else if (at_hdr.has_prefix ("@supports")) {
+                            string squery = css.substring (p + 9, lba - (p + 9)).strip ();
+                            if (supports_matches (squery)) {
+                                int inner_end = (q > lba + 1 && css[q - 1] == '}') ? (q - 1) : q;
+                                string inner_css = css.substring (lba + 1, inner_end - (lba + 1));
+                                var sub_rules = parse_stylesheet (inner_css, viewport_w, depth + 1, font_faces);
+                                for (int i = 0; i < sub_rules.length; i++) {
+                                    sub_rules[i].order = order++;
+                                    rules.add (sub_rules[i]);
+                                }
+                            }
+                        } else if (at_hdr.has_prefix ("@layer")) {
                             int inner_end = (q > lba + 1 && css[q - 1] == '}') ? (q - 1) : q;
                             string inner_css = css.substring (lba + 1, inner_end - (lba + 1));
                             var sub_rules = parse_stylesheet (inner_css, viewport_w, depth + 1, font_faces);
@@ -2260,7 +2352,7 @@ namespace PWeb {
             } else if (node.node_type == NodeType.ELEMENT) {
                 hstring t = node.tag_name;
                 if (t == "head" || t == "script" || t == "style" || t == "meta" || t == "link"
-                    || t == "title" || t == "base" || t == "template") {
+                    || t == "title" || t == "base" || t == "template" || t == "noscript") {
                     st.display = "none";
                 } else if (t == "table") {
                     st.display = "table";

@@ -70,7 +70,7 @@ namespace Planet.Kernel {
         // planc.elf is expected to build large programs on-target and its codegen
         // recurses per expression, so the old 64 KiB of usable stack left no
         // headroom: compiling the c2vala SDK died writing into the guard page.
-        private const int USER_STACK_PAGES = 257; // 1 guard + 256 usable (1 MiB)
+        private const int USER_STACK_PAGES = 513; // 1 guard + 512 usable (2 MiB)
 
         public static int exec_depth = 0;
         private const int MAX_SHARED_DLIBS = 24;

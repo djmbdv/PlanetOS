@@ -89,6 +89,71 @@ namespace PJS {
 
     public delegate JSValue JSNativeFunc (JSContext ctx, JSValue this_val, JSValue[] args);
 
+    public sealed class JSAccessor : Object {
+        public JSObject? getter = null;
+        public JSObject? setter = null;
+
+        public JSAccessor (JSObject? getter = null, JSObject? setter = null) {
+            this.getter = getter;
+            this.setter = setter;
+        }
+    }
+
+    // Cold payload storage allocated lazily only for special JSClassId objects
+    // (RegExp, Map, Set, Promise, Date, ArrayBuffer, TypedArray, Proxy, Generator, DataView)
+    // so plain OBJECT / ARRAY / FUNCTION instances stay compact.
+    public sealed class JSObjectAux : Object {
+        // Map / Set storage (for JSClassId.MAP / JSClassId.SET)
+        public HashTable<string, JSBox?>? map_table = null;
+        public string[]? map_keys = null;
+        public JSValue[]? map_raw_keys = null;
+        public int map_count = 0;
+
+        // RegExp payload (for JSClassId.REGEXP)
+        public Regex? regex_val = null;
+        public string regex_pattern = "";
+        public string regex_flags = "";
+        public int regex_last_index = 0;
+
+        // Promise payload (for JSClassId.PROMISE): 0=pending, 1=fulfilled, 2=rejected
+        public int promise_state = 0;
+        public JSValue promise_result = JSValue.undefined ();
+        public GenericArray<JSObject>? promise_thens = null;
+        public GenericArray<JSObject>? promise_catches = null;
+        public GenericArray<JSObject>? promise_targets = null;
+
+        // Date payload (for JSClassId.DATE)
+        public double date_ms = 0.0;
+
+        // ArrayBuffer & TypedArray payload (ta_kind: 0=Uint8, 1=Int32, 2=Float64)
+        public uint8[]? buf_data = null;
+        public int ta_kind = 0;
+        public int ta_offset = 0;
+        public int ta_length = 0;
+        public JSObject? ta_buffer = null;
+
+        // Proxy payload
+        public JSObject? proxy_target = null;
+        public JSObject? proxy_handler = null;
+
+        // Generator payload
+        public JSGeneratorState? gen_state = null;
+
+        public void clear_refs () {
+            map_table = null;
+            map_keys = null;
+            map_raw_keys = null;
+            buf_data = null;
+            promise_thens = null;
+            promise_catches = null;
+            promise_targets = null;
+            ta_buffer = null;
+            proxy_target = null;
+            proxy_handler = null;
+            gen_state = null;
+        }
+    }
+
     public sealed class JSPropertySlot : Object {
         public int atom = 0;
         public int flags = JSPropFlags.DEFAULT;
@@ -123,9 +188,11 @@ namespace PJS {
         // (the vast majority) pays nothing until its first property. The flat
         // arrays serve lookups up to 8 props; a HashTable is built only when an
         // object grows past that, so simple objects never allocate one.
-        private HashTable<int, JSPropertySlot?>? props = null;
-        private int[]? prop_order = null;
-        public JSPropertySlot[]? prop_slots = null;
+        private HashTable<int, int>? prop_idx_map = null;
+        private HashTable<int, JSAccessor?>? accessors = null;
+        public int[]? prop_atoms = null;
+        public JSValue[]? prop_vals = null;
+        public uint8[]? prop_flags = null;
         private int prop_count = 0;
         private int prop_cap = 0;
         public int shape_id = 1;
@@ -165,48 +232,21 @@ namespace PJS {
         public string func_name = "";
         public bool is_constructor = true;
 
-        // Map / Set storage (for JSClassId.MAP / JSClassId.SET)
-        public HashTable<string, JSBox?>? map_table = null;
-        public string[]? map_keys = null;
-        public JSValue[]? map_raw_keys = null;
-        public int map_count = 0;
-
-        // RegExp payload (for JSClassId.REGEXP)
-        public Regex? regex_val = null;
-        public string regex_pattern = "";
-        public string regex_flags = "";
-        public int regex_last_index = 0;
-
-        // Promise payload (for JSClassId.PROMISE): 0=pending, 1=fulfilled, 2=rejected
-        public int promise_state = 0;
-        public JSValue promise_result = JSValue.undefined ();
-        public GenericArray<JSObject>? promise_thens = null;
-        public GenericArray<JSObject>? promise_catches = null;
-        public GenericArray<JSObject>? promise_targets = null;
-
-        // Date payload (for JSClassId.DATE)
-        public double date_ms = 0.0;
-
-        // ArrayBuffer & TypedArray payload (ta_kind: 0=Uint8, 1=Int32, 2=Float64)
-        public uint8[]? buf_data = null;
-        public int ta_kind = 0;
-        public int ta_offset = 0;
-        public int ta_length = 0;
-        public JSObject? ta_buffer = null;
-
-        // Proxy payload
-        public JSObject? proxy_target = null;
-        public JSObject? proxy_handler = null;
-
-        // Generator payload
-        public JSGeneratorState? gen_state = null;
+        // Cold special-object payload (allocated on demand or for class_id >= REGEXP)
+        public JSObjectAux? aux = null;
         public Object? native_data = null;
+
+        public JSObjectAux ensure_aux () {
+            if (aux == null) aux = new JSObjectAux ();
+            return (!) aux;
+        }
 
         public JSObject (JSClassId class_id = JSClassId.OBJECT, JSObject? proto = null) {
             this.class_id = class_id;
             this.proto = proto;
             this.obj_id = next_obj_id++;
             this.shape_id = 1;
+            if (class_id >= JSClassId.REGEXP) this.aux = new JSObjectAux ();
             if (JSObject.rec != null) {
                 if (JSObject.rec_persist) JSObject.rec.track_persist (this);
                 else JSObject.rec.track (this);
@@ -217,6 +257,15 @@ namespace PJS {
             var obj = new JSObject (JSClassId.ARRAY, array_proto);
             obj.elem_cap = 8;
             obj.elements = new JSValue[obj.elem_cap];
+            obj.elem_count = 0;
+            return obj;
+        }
+
+        public static JSObject new_array_cap (JSObject? array_proto, int cap) {
+            var obj = new JSObject (JSClassId.ARRAY, array_proto);
+            int c = (cap > 0) ? cap : 0;
+            obj.elem_cap = c;
+            obj.elements = (c > 0) ? new JSValue[c] : null;
             obj.elem_count = 0;
             return obj;
         }
@@ -237,20 +286,37 @@ namespace PJS {
         }
 
         [NoAlloc]
-        public JSPropertySlot? get_own_slot (int atom) {
-            if (props != null)
-                return ((!) props).lookup (atom);
-            if (prop_order == null)
-                return null;
-            var po = (!) prop_order;
-            var ps = (!) prop_slots;
-            for (int i = 0; i < prop_count; i++) {
-                if (po[i] == atom) return ps[i];
+        public int find_own_index (int atom) {
+            if (prop_idx_map != null) {
+                if (((!) prop_idx_map).contains (atom))
+                    return ((!) prop_idx_map).lookup (atom);
+                return -1;
             }
-            return null;
+            if (prop_atoms == null) return -1;
+            var pa = (!) prop_atoms;
+            for (int i = 0; i < prop_count; i++) {
+                if (pa[i] == atom) return i;
+            }
+            return -1;
         }
 
-        [NoAlloc]
+        public JSPropertySlot? get_own_slot (int atom) {
+            int idx = find_own_index (atom);
+            if (idx < 0) return null;
+            var pf = (!) prop_flags;
+            var pv = (!) prop_vals;
+            var s = new JSPropertySlot (atom, pv[idx], (int) pf[idx]);
+            s.slot_idx = idx;
+            if ((pf[idx] & (uint8) JSPropFlags.GETSET) != 0 && accessors != null) {
+                var acc = ((!) accessors).lookup (atom);
+                if (acc != null) {
+                    s.getter = ((!) acc).getter;
+                    s.setter = ((!) acc).setter;
+                }
+            }
+            return s;
+        }
+
         public JSPropertySlot? get_slot_in_chain (int atom) {
             JSObject? cur = this;
             while (cur != null) {
@@ -263,89 +329,92 @@ namespace PJS {
         }
 
         public void define_accessor (int atom, JSObject? getter, JSObject? setter, int flags = (int) JSPropFlags.ENUMERABLE | (int) JSPropFlags.CONFIGURABLE | (int) JSPropFlags.GETSET) {
-            var existing = get_own_slot (atom);
-            if (existing != null) {
-                var s = (!) existing;
-                s.flags = flags | (int) JSPropFlags.GETSET;
-                if (getter != null) s.getter = getter;
-                if (setter != null) s.setter = setter;
+            int idx = find_own_index (atom);
+            if (idx >= 0) {
+                var pf = (!) prop_flags;
+                pf[idx] = (uint8) (flags | (int) JSPropFlags.GETSET);
+                if (accessors == null) accessors = new HashTable<int, JSAccessor?> (int_hash, int_equal);
+                var acc = ((!) accessors).lookup (atom);
+                if (acc == null) {
+                    acc = new JSAccessor (getter, setter);
+                    ((!) accessors).insert (atom, acc);
+                } else {
+                    if (getter != null) ((!) acc).getter = getter;
+                    if (setter != null) ((!) acc).setter = setter;
+                }
                 return;
             }
             set_own_property (atom, JSValue.undefined (), flags | (int) JSPropFlags.GETSET);
-            var s = get_own_slot (atom);
-            if (s != null) {
-                ((!) s).getter = getter;
-                ((!) s).setter = setter;
-            }
+            if (accessors == null) accessors = new HashTable<int, JSAccessor?> (int_hash, int_equal);
+            ((!) accessors).insert (atom, new JSAccessor (getter, setter));
         }
 
         public void set_own_property (int atom, JSValue val, int flags = JSPropFlags.DEFAULT) {
-            var existing = get_own_slot (atom);
-            if (existing != null) {
-                var slot = (!) existing;
-                if ((slot.flags & (int) JSPropFlags.WRITABLE) == 0) return;
-                slot.val = val;
+            int existing = find_own_index (atom);
+            if (existing >= 0) {
+                var pf = (!) prop_flags;
+                if ((pf[existing] & (uint8) JSPropFlags.WRITABLE) == 0) return;
+                ((!) prop_vals)[existing] = val;
                 return;
             }
-            if (prop_order == null) {
-                prop_cap = 4;
-                prop_order = new int[prop_cap];
-                prop_slots = new JSPropertySlot[prop_cap];
+            if (prop_atoms == null) {
+                prop_cap = 2;
+                prop_atoms = new int[prop_cap];
+                prop_vals = new JSValue[prop_cap];
+                prop_flags = new uint8[prop_cap];
             }
             if (prop_count >= prop_cap) {
                 int new_cap = prop_cap * 2;
-                var next = new int[new_cap];
-                var next_slots = new JSPropertySlot[new_cap];
-                var old_o = (!) prop_order;
-                var old_s = (!) prop_slots;
+                var next_a = new int[new_cap];
+                var next_v = new JSValue[new_cap];
+                var next_f = new uint8[new_cap];
+                var old_a = (!) prop_atoms;
+                var old_v = (!) prop_vals;
+                var old_f = (!) prop_flags;
                 for (int i = 0; i < prop_count; i++) {
-                    next[i] = old_o[i];
-                    next_slots[i] = old_s[i];
+                    next_a[i] = old_a[i];
+                    next_v[i] = old_v[i];
+                    next_f[i] = old_f[i];
                 }
-                prop_order = next;
-                prop_slots = next_slots;
+                prop_atoms = next_a;
+                prop_vals = next_v;
+                prop_flags = next_f;
                 prop_cap = new_cap;
             }
             int idx = prop_count;
-            var nslot = new JSPropertySlot (atom, val, flags);
-            nslot.slot_idx = idx;
-            var po = (!) prop_order;
-            var ps = (!) prop_slots;
-            po[idx] = atom;
-            ps[idx] = nslot;
+            var pa = (!) prop_atoms;
+            var pv = (!) prop_vals;
+            var pf = (!) prop_flags;
+            pa[idx] = atom;
+            pv[idx] = val;
+            pf[idx] = (uint8) flags;
             prop_count++;
-            if (props != null) {
-                ((!) props).insert (atom, nslot);
+            if (prop_idx_map != null) {
+                ((!) prop_idx_map).insert (atom, idx);
             } else if (prop_count > 32) {
-                // Past the linear-scan fast path: build the index once. The
-                // threshold is high enough that most builtin objects (whose
-                // prototypes have many methods) still avoid a HashTable, which
-                // cuts per-realm HashTable churn significantly.
-                var ph = new HashTable<int, JSPropertySlot?> (int_hash, int_equal);
-                for (int i = 0; i < prop_count; i++) ph.insert (po[i], ps[i]);
-                props = ph;
+                var ph = new HashTable<int, int> (int_hash, int_equal);
+                for (int i = 0; i < prop_count; i++) ph.insert (pa[i], i);
+                prop_idx_map = ph;
             }
             shape_id = transition_shape (shape_id, atom);
         }
 
         public bool delete_own_property (int atom) {
-            var slot = get_own_slot (atom);
-            if (slot == null) return true;
-            if ((((!) slot).flags & (int) JSPropFlags.CONFIGURABLE) == 0) return false;
-            if (props != null) ((!) props).remove (atom);
-            var po = (!) prop_order;
-            var ps = (!) prop_slots;
-            for (int i = 0; i < prop_count; i++) {
-                if (po[i] == atom) {
-                    for (int j = i + 1; j < prop_count; j++) {
-                        po[j - 1] = po[j];
-                        ps[j - 1] = ps[j];
-                        ps[j - 1].slot_idx = j - 1;
-                    }
-                    prop_count--;
-                    break;
-                }
+            int idx = find_own_index (atom);
+            if (idx < 0) return true;
+            var pf = (!) prop_flags;
+            if ((pf[idx] & (uint8) JSPropFlags.CONFIGURABLE) == 0) return false;
+            if (accessors != null) ((!) accessors).remove (atom);
+            var pa = (!) prop_atoms;
+            var pv = (!) prop_vals;
+            for (int j = idx + 1; j < prop_count; j++) {
+                pa[j - 1] = pa[j];
+                pv[j - 1] = pv[j];
+                pf[j - 1] = pf[j];
+                if (prop_idx_map != null) ((!) prop_idx_map).insert (pa[j - 1], j - 1);
             }
+            if (prop_idx_map != null) ((!) prop_idx_map).remove (atom);
+            prop_count--;
             shape_id = next_shape_id++;
             return true;
         }
@@ -354,21 +423,22 @@ namespace PJS {
             if (class_id == JSClassId.ARRAY && atom == atoms.atom_length) {
                 return JSValue.from_int (elem_count);
             }
-            if (class_id == JSClassId.TYPED_ARRAY) {
-                if (atom == atoms.atom_length) return JSValue.from_int (ta_length);
+            if (class_id == JSClassId.TYPED_ARRAY && aux != null) {
+                var a = (!) aux;
+                if (atom == atoms.atom_length) return JSValue.from_int (a.ta_length);
                 if (atom == atoms.atom_byteLength) {
-                    int bpe = (ta_kind == 2) ? 8 : ((ta_kind == 1 || ta_kind == 5) ? 4 : ((ta_kind == 4) ? 2 : 1));
-                    return JSValue.from_int (ta_length * bpe);
+                    int bpe = (a.ta_kind == 2) ? 8 : ((a.ta_kind == 1 || a.ta_kind == 5) ? 4 : ((a.ta_kind == 4) ? 2 : 1));
+                    return JSValue.from_int (a.ta_length * bpe);
                 }
-                if (atom == atoms.atom_buffer && ta_buffer != null) {
-                    return JSValue.from_object ((!) ta_buffer);
+                if (atom == atoms.atom_buffer && a.ta_buffer != null) {
+                    return JSValue.from_object ((!) a.ta_buffer);
                 }
             }
-            if (class_id == JSClassId.ARRAY_BUFFER && atom == atoms.atom_byteLength && buf_data != null) {
-                return JSValue.from_int (((!) buf_data).length);
+            if (class_id == JSClassId.ARRAY_BUFFER && atom == atoms.atom_byteLength && aux != null && ((!) aux).buf_data != null) {
+                return JSValue.from_int (((!) ((!) aux).buf_data).length);
             }
             if ((class_id == JSClassId.MAP || class_id == JSClassId.SET) && atom == atoms.atom_size) {
-                return JSValue.from_int (map_count);
+                return JSValue.from_int (aux != null ? ((!) aux).map_count : 0);
             }
             JSObject? cur = this;
             while (cur != null) {
@@ -444,17 +514,17 @@ namespace PJS {
         }
 
         public int[] own_enumerable_atoms () {
-            if (prop_count == 0) return new int[0];
-            var po = (!) prop_order;
+            if (prop_count == 0 || prop_atoms == null) return new int[0];
+            var pa = (!) prop_atoms;
+            var pf = (!) prop_flags;
             var res = new int[prop_count];
             int n = 0;
             for (int i = 0; i < prop_count; i++) {
-                int atom = po[i];
-                var slot = get_own_slot (atom);
-                if (slot != null && (((!) slot).flags & (int) JSPropFlags.ENUMERABLE) != 0) {
-                    res[n++] = atom;
+                if ((pf[i] & (uint8) JSPropFlags.ENUMERABLE) != 0) {
+                    res[n++] = pa[i];
                 }
             }
+            if (n == prop_count) return res;
             var trimmed = new int[n];
             for (int i = 0; i < n; i++) {
                 trimmed[i] = res[i];
@@ -470,42 +540,39 @@ namespace PJS {
 
         public GenericArray<int> own_atoms () {
             var res = new GenericArray<int> ();
-            if (prop_order != null) {
-                var po = (!) prop_order;
-                for (int i = 0; i < prop_count; i++) res.add (po[i]);
+            if (prop_atoms != null) {
+                var pa = (!) prop_atoms;
+                for (int i = 0; i < prop_count; i++) res.add (pa[i]);
             }
             return res;
         }
 
         public void remove_own_prop (int atom) {
-            if (prop_order == null) return;
-            bool found = false;
-            if (props != null) {
-                if (((!) props).remove (atom)) found = true;
+            int idx = find_own_index (atom);
+            if (idx < 0) return;
+            if (accessors != null) ((!) accessors).remove (atom);
+            var pa = (!) prop_atoms;
+            var pv = (!) prop_vals;
+            var pf = (!) prop_flags;
+            for (int j = idx + 1; j < prop_count; j++) {
+                pa[j - 1] = pa[j];
+                pv[j - 1] = pv[j];
+                pf[j - 1] = pf[j];
+                if (prop_idx_map != null) ((!) prop_idx_map).insert (pa[j - 1], j - 1);
             }
-            var po = (!) prop_order;
-            var ps = (!) prop_slots;
-            for (int i = 0; i < prop_count; i++) {
-                if (po[i] == atom) {
-                    found = true;
-                    for (int j = i; j + 1 < prop_count; j++) {
-                        po[j] = po[j + 1];
-                        ps[j] = ps[j + 1];
-                    }
-                    break;
-                }
-            }
-            if (found && prop_count > 0) prop_count--;
+            if (prop_idx_map != null) ((!) prop_idx_map).remove (atom);
+            if (prop_count > 0) prop_count--;
         }
 
         public void clear_refs () {
             proto = null;
-            if (props != null) ((!) props).remove_all ();
-            // props and prop_slots both hold a ref to every slot; remove_all()
-            // drops the hash's ref, dropping the arrays releases the other,
-            // freeing the slots (and the getter/setter objects they pin).
-            prop_slots = null;
-            prop_order = null;
+            if (prop_idx_map != null) ((!) prop_idx_map).remove_all ();
+            prop_idx_map = null;
+            if (accessors != null) ((!) accessors).remove_all ();
+            accessors = null;
+            prop_atoms = null;
+            prop_vals = null;
+            prop_flags = null;
             prop_count = 0;
             prop_cap = 0;
             elements = null;
@@ -513,17 +580,10 @@ namespace PJS {
             native_fn = null;
             js_func = null;
             var_refs = null;
-            map_table = null;
-            map_keys = null;
-            map_raw_keys = null;
-            buf_data = null;
-            promise_thens = null;
-            promise_catches = null;
-            promise_targets = null;
-            ta_buffer = null;
-            proxy_target = null;
-            proxy_handler = null;
-            gen_state = null;
+            if (aux != null) {
+                ((!) aux).clear_refs ();
+                aux = null;
+            }
             native_data = null;
         }
     }
@@ -551,6 +611,18 @@ namespace PJS {
         public JSObject dv_proto;
         public JSObject bigint_proto;
         public JSObject buffer_proto;
+        public JSObject? event_proto = null;
+        public JSObject? usp_proto = null;
+        public int atom_to_string = 0;
+        public int atom_stop_prop = 0;
+        public int atom_stop_immed = 0;
+        public int atom_default_prevented = 0;
+        public int atom_cancelable = 0;
+        public int atom_bubbles = 0;
+        public int atom_ev_type = 0;
+        public int atom_ev_phase = 0;
+        public int atom_ev_target = 0;
+        public int atom_ev_current_target = 0;
         public HashTable<string, string> module_sources;
         public HashTable<string, JSObject?> module_cache;
         public HashTable<string, JSBox?> cjs_cache;
@@ -562,7 +634,7 @@ namespace PJS {
         public int64 steps_executed = 0;
         public int64 max_exec_ms = 0;
         public int64 exec_start_tick = 0;
-        public int max_call_depth = 256;
+        public int max_call_depth = 1024;
 
         public bool check_exec_budget () {
             int64 st = ++steps_executed;
@@ -596,6 +668,7 @@ namespace PJS {
         public GenericArray<JSTimerItem> timers;
         public GenericArray<string> call_stack;
         public string[] fast_call_stack;
+        public string last_err_loc = "";
         public int fast_call_depth = 0;
         public JSValue[] vm_stack;
         public int vm_sp = 0;
@@ -627,11 +700,21 @@ namespace PJS {
             dv_proto = new JSObject (JSClassId.OBJECT, object_proto);
             bigint_proto = new JSObject (JSClassId.OBJECT, object_proto);
             buffer_proto = new JSObject (JSClassId.OBJECT, u8_proto);
+            atom_to_string = atoms.intern ("toString");
+            atom_stop_prop = atoms.intern ("__stop_prop");
+            atom_stop_immed = atoms.intern ("__stop_immed");
+            atom_default_prevented = atoms.intern ("defaultPrevented");
+            atom_cancelable = atoms.intern ("cancelable");
+            atom_bubbles = atoms.intern ("bubbles");
+            atom_ev_type = atoms.intern ("type");
+            atom_ev_phase = atoms.intern ("eventPhase");
+            atom_ev_target = atoms.intern ("target");
+            atom_ev_current_target = atoms.intern ("currentTarget");
             global_obj = new JSObject (JSClassId.OBJECT, object_proto);
             job_queue = new GenericArray<JSJobItem> ();
             timers = new GenericArray<JSTimerItem> ();
             call_stack = new GenericArray<string> ();
-            fast_call_stack = new string[512];
+            fast_call_stack = new string[1024];
             fast_call_depth = 0;
             vm_stack = new JSValue[1024];
             vm_sp = 0;
@@ -751,6 +834,10 @@ namespace PJS {
         public string format_stack (string header) {
             var sb = new StringBuilder ();
             sb.append (header);
+            if (last_err_loc.length > 0) {
+                sb.append ("\n    [bc] ");
+                sb.append (last_err_loc);
+            }
             for (int i = fast_call_depth - 1; i >= 0; i--) {
                 sb.append ("\n    at ");
                 sb.append (fast_call_stack[i]);
@@ -767,6 +854,7 @@ namespace PJS {
             err.set_own_property (atoms.atom_name, JSValue.from_string (kind));
             err.set_own_property (atoms.atom_message, JSValue.from_string (msg));
             err.set_own_property (atoms.intern ("stack"), JSValue.from_string (format_stack (@"$(kind): $(msg)")));
+            last_err_loc = "";
             current_exception = JSValue.from_object (err);
             has_exception = true;
             return JSValue.exception ();

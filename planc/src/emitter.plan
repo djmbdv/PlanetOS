@@ -2604,10 +2604,10 @@ namespace Planc {
                     branch (BranchKind.JMP, l_init_header);
                 }
             } else if (target_planetos) {
-                // PlanetOS userland: allocate 4 KiB page via SYS_ALLOC_PAGE (3)
+                // PlanetOS userland: allocate 64 KiB slab (16 pages) via SYS_ALLOC_PAGE (3)
                 push_reg (Reg.RCX);
                 push_reg (Reg.RDX);
-                code.u8 (0xBF); code.u32le (1); // mov edi, 1
+                code.u8 (0xBF); code.u32le (16); // mov edi, 16
                 mov_eax (3);
                 int80 ();
                 pop_reg (Reg.RDX);
@@ -2619,7 +2619,7 @@ namespace Planc {
                 code.u8 (0x48); code.u8 (0x01); code.u8 (0xD0);
                 code.u8 (0x48); code.u8 (0x89); code.u8 (0x43); code.u8 (0x10); // arena_cur = r12 + rdx
                 code.u8 (0x4D); code.u8 (0x89); code.u8 (0xE1);
-                code.u8 (0x49); code.u8 (0x81); code.u8 (0xC1); code.u32le (0x1000); // 4 KiB
+                code.u8 (0x49); code.u8 (0x81); code.u8 (0xC1); code.u32le (0x10000); // 64 KiB
                 code.u8 (0x4C); code.u8 (0x89); code.u8 (0x4B); code.u8 (0x18); // arena_end
                 code.u8 (0xC7); code.u8 (0x43); code.u8 (0x60); code.u32le (0); // unlock
                 code.u8 (0x4C); code.u8 (0x89); code.u8 (0xE0);

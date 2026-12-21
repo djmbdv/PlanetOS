@@ -8,6 +8,29 @@ using Soup;
 
 namespace PJS {
 
+    internal sealed class UrlState : Object {
+        public string base_before_search = "";
+        public string search = "";
+        public string hash = "";
+        public string full_href () {
+            return base_before_search + search + hash;
+        }
+    }
+
+    internal sealed class UspData : Object {
+        public GenericArray<string> keys;
+        public GenericArray<string> vals;
+        public UrlState? url_state = null;
+        public JSObject? url_obj = null;
+
+        public UspData (GenericArray<string> keys, GenericArray<string> vals, UrlState? url_state = null, JSObject? url_obj = null) {
+            this.keys = keys;
+            this.vals = vals;
+            this.url_state = url_state;
+            this.url_obj = url_obj;
+        }
+    }
+
     internal sealed class BlobData : Object {
         public uint8[] bytes;
         public string mime_type;
@@ -19,14 +42,16 @@ namespace PJS {
     }
 
     internal sealed class EvListenerItem : Object {
-        public string ev_type;
+        public hstring ev_type;
         public JSValue fn;
         public bool once;
+        public bool passive;
 
-        public EvListenerItem (string ev_type, JSValue fn, bool once) {
+        public EvListenerItem (hstring ev_type, JSValue fn, bool once, bool passive = false) {
             this.ev_type = ev_type;
             this.fn = fn;
             this.once = once;
+            this.passive = passive;
         }
     }
 
@@ -109,18 +134,18 @@ namespace PJS {
             }
             if (!v.is_object () || v.obj_val == null) return null;
             var o = (!) v.obj_val;
-            if (o.class_id == JSClassId.ARRAY_BUFFER && o.buf_data != null) {
-                return (!) o.buf_data;
+            if (o.class_id == JSClassId.ARRAY_BUFFER && o.aux.buf_data != null) {
+                return (!) o.aux.buf_data;
             }
-            if (o.class_id == JSClassId.TYPED_ARRAY && o.ta_buffer != null) {
-                var ab = (!) o.ta_buffer;
-                if (ab.buf_data != null) {
-                    var raw = (!) ab.buf_data;
-                    int bpe = ta_elem_bytes (o.ta_kind);
-                    int blen = o.ta_length * bpe;
-                    if (o.ta_offset >= 0 && blen >= 0 && o.ta_offset + blen <= raw.length) {
+            if (o.class_id == JSClassId.TYPED_ARRAY && o.aux.ta_buffer != null) {
+                var ab = (!) o.aux.ta_buffer;
+                if (ab.aux.buf_data != null) {
+                    var raw = (!) ab.aux.buf_data;
+                    int bpe = ta_elem_bytes (o.aux.ta_kind);
+                    int blen = o.aux.ta_length * bpe;
+                    if (o.aux.ta_offset >= 0 && blen >= 0 && o.aux.ta_offset + blen <= raw.length) {
                         var slice = new uint8[blen];
-                        if (blen > 0) Memory.copy (Sys.byte_arr_addr (slice), Sys.byte_arr_addr (raw) + o.ta_offset, (size_t) blen);
+                        if (blen > 0) Memory.copy (Sys.byte_arr_addr (slice), Sys.byte_arr_addr (raw) + o.aux.ta_offset, (size_t) blen);
                         return slice;
                     }
                 }
@@ -133,17 +158,17 @@ namespace PJS {
 
         public static JSObject make_array_buffer (JSContext ctx, uint8[] data) {
             var ab = new JSObject (JSClassId.ARRAY_BUFFER, ctx.ab_proto);
-            ab.buf_data = data;
+            ab.aux.buf_data = data;
             return ab;
         }
 
         public static JSObject make_uint8_array (JSContext ctx, uint8[] data) {
             var ab = make_array_buffer (ctx, data);
             var u8 = new JSObject (JSClassId.TYPED_ARRAY, ctx.u8_proto);
-            u8.ta_kind = 0;
-            u8.ta_buffer = ab;
-            u8.ta_offset = 0;
-            u8.ta_length = data.length;
+            u8.aux.ta_kind = 0;
+            u8.aux.ta_buffer = ab;
+            u8.aux.ta_offset = 0;
+            u8.aux.ta_length = data.length;
             return u8;
         }
 
@@ -173,120 +198,252 @@ namespace PJS {
             return sb.str;
         }
 
-        private static JSObject make_url_search_params (JSContext ctx, string raw_q) {
-            var sp_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
-            var keys = new GenericArray<string> ();
-            var vals = new GenericArray<string> ();
-            string q = raw_q.strip ();
-            if (q.has_prefix ("?")) q = q.substring (1);
-            if (q.length > 0) {
-                string[] pairs = q.split ("&");
-                for (int i = 0; i < pairs.length; i++) {
-                    string p = pairs[i];
-                    if (p.length == 0) continue;
-                    int eq = p.index_of_char ('=');
-                    size_t ill_k = 0;
-                    size_t ill_v = 0;
-                    string k = (eq >= 0) ? Uri.unescape_string (p.substring (0, eq).replace ("+", " "), out ill_k) : Uri.unescape_string (p.replace ("+", " "), out ill_k);
-                    string v = (eq >= 0) ? Uri.unescape_string (p.substring (eq + 1).replace ("+", " "), out ill_v) : "";
-                    keys.add (k);
-                    vals.add (v);
+        private static string ascii_lower_str (string s) {
+            var sb = new StringBuilder ();
+            for (int i = 0; i < s.length; i++) {
+                uint8 c = (uint8) s[i];
+                if (c >= 'A' && c <= 'Z') sb.append_c ((char) (c + 32));
+                else sb.append_c ((char) c);
+            }
+            return sb.str;
+        }
+
+        private static string form_url_encode (string s) {
+            const string HEX = "0123456789ABCDEF";
+            var sb = new StringBuilder ();
+            for (int i = 0; i < s.length; i++) {
+                uint8 b = (uint8) s[i];
+                if (b == ' ') {
+                    sb.append_c ('+');
+                } else if ((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+                    || b == '*' || b == '-' || b == '.' || b == '_') {
+                    sb.append_c ((char) b);
+                } else {
+                    sb.append_c ('%');
+                    sb.append_c (HEX[(b >> 4) & 0xF]);
+                    sb.append_c (HEX[b & 0xF]);
                 }
             }
-            Builtins.def_fn (ctx, sp_obj, "get", (c, tv, a) => {
+            return sb.str;
+        }
+
+        private static void parse_query_into (string raw_q, GenericArray<string> keys, GenericArray<string> vals) {
+            string q = raw_q.strip ();
+            if (q.has_prefix ("?")) q = q.substring (1);
+            if (q.length == 0) return;
+            string[] pairs = q.split ("&");
+            for (int i = 0; i < pairs.length; i++) {
+                string p = pairs[i];
+                if (p.length == 0) continue;
+                int eq = p.index_of_char ('=');
+                size_t ill_k = 0;
+                size_t ill_v = 0;
+                string k = (eq >= 0) ? Uri.unescape_string (p.substring (0, eq).replace ("+", " "), out ill_k) : Uri.unescape_string (p.replace ("+", " "), out ill_k);
+                string v = (eq >= 0) ? Uri.unescape_string (p.substring (eq + 1).replace ("+", " "), out ill_v) : "";
+                keys.add (k);
+                vals.add (v);
+            }
+        }
+
+        private static string serialize_params (GenericArray<string> keys, GenericArray<string> vals) {
+            var sb = new StringBuilder ();
+            for (int i = 0; i < keys.length; i++) {
+                if (i > 0) sb.append_c ('&');
+                sb.append (form_url_encode (keys[i]));
+                sb.append_c ('=');
+                sb.append (form_url_encode (vals[i]));
+            }
+            return sb.str;
+        }
+
+        private static bool is_valid_scheme (string s) {
+            if (s.length == 0) return false;
+            uint8 f = (uint8) s[0];
+            if (!((f >= 'a' && f <= 'z') || (f >= 'A' && f <= 'Z'))) return false;
+            for (int i = 1; i < s.length; i++) {
+                uint8 c = (uint8) s[i];
+                if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                    || c == '+' || c == '-' || c == '.')) return false;
+            }
+            return true;
+        }
+
+        private static void sync_usp_to_url (JSContext ctx, UspData d) {
+            if (d.url_state != null && d.url_obj != null) {
+                string ser = WebApi.serialize_params (d.keys, d.vals);
+                ((!) d.url_state).search = (ser.length > 0) ? ("?" + ser) : "";
+                ((!) d.url_obj).set_own_property (ctx.atoms.intern ("href"), JSValue.from_string (((!) d.url_state).full_href ()));
+            }
+        }
+
+        private static JSObject ensure_usp_proto (JSContext ctx) {
+            if (ctx.usp_proto != null) return (!) ctx.usp_proto;
+            var p = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            Builtins.def_fn (ctx, p, "__reset_from_query", (c, tv, a) => {
+                if (!tv.is_object () || tv.obj_val == null || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var d = (UspData) ((!) ((!) tv.obj_val).native_data);
+                while (d.keys.length > 0) d.keys.remove_index (d.keys.length - 1);
+                while (d.vals.length > 0) d.vals.remove_index (d.vals.length - 1);
+                WebApi.parse_query_into (Builtins.arg_at (a, 0).to_js_string (), d.keys, d.vals);
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, p, "get", (c, tv, a) => {
+                if (!tv.is_object () || tv.obj_val == null || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                var d = (UspData) ((!) ((!) tv.obj_val).native_data);
                 string k = Builtins.arg_at (a, 0).to_js_string ();
-                for (int i = 0; i < keys.length; i++) {
-                    if (keys[i] == k) return JSValue.from_string (vals[i]);
+                for (int i = 0; i < d.keys.length; i++) {
+                    if (d.keys[i] == k) return JSValue.from_string (d.vals[i]);
                 }
                 return JSValue.null_val ();
             });
-            Builtins.def_fn (ctx, sp_obj, "getAll", (c, tv, a) => {
-                string k = Builtins.arg_at (a, 0).to_js_string ();
+            Builtins.def_fn (ctx, p, "getAll", (c, tv, a) => {
                 var arr = JSObject.new_array (c.array_proto);
-                for (int i = 0; i < keys.length; i++) {
-                    if (keys[i] == k) arr.set_element (arr.elem_count, JSValue.from_string (vals[i]));
+                if (!tv.is_object () || tv.obj_val == null || ((!) tv.obj_val).native_data == null) return JSValue.from_object (arr);
+                var d = (UspData) ((!) ((!) tv.obj_val).native_data);
+                string k = Builtins.arg_at (a, 0).to_js_string ();
+                for (int i = 0; i < d.keys.length; i++) {
+                    if (d.keys[i] == k) arr.set_element (arr.elem_count, JSValue.from_string (d.vals[i]));
                 }
                 return JSValue.from_object (arr);
             });
-            Builtins.def_fn (ctx, sp_obj, "has", (c, tv, a) => {
+            Builtins.def_fn (ctx, p, "has", (c, tv, a) => {
+                if (!tv.is_object () || tv.obj_val == null || ((!) tv.obj_val).native_data == null) return JSValue.from_bool (false);
+                var d = (UspData) ((!) ((!) tv.obj_val).native_data);
                 string k = Builtins.arg_at (a, 0).to_js_string ();
                 bool check_v = (a.length > 1 && !a[1].is_undefined ());
                 string v = check_v ? a[1].to_js_string () : "";
-                for (int i = 0; i < keys.length; i++) {
-                    if (keys[i] == k && (!check_v || vals[i] == v)) return JSValue.from_bool (true);
+                for (int i = 0; i < d.keys.length; i++) {
+                    if (d.keys[i] == k && (!check_v || d.vals[i] == v)) return JSValue.from_bool (true);
                 }
                 return JSValue.from_bool (false);
             });
-            Builtins.def_fn (ctx, sp_obj, "set", (c, tv, a) => {
+            Builtins.def_fn (ctx, p, "set", (c, tv, a) => {
+                if (!tv.is_object () || tv.obj_val == null || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var d = (UspData) ((!) ((!) tv.obj_val).native_data);
                 string k = Builtins.arg_at (a, 0).to_js_string ();
                 string v = Builtins.arg_at (a, 1).to_js_string ();
                 bool found = false;
-                for (int i = keys.length - 1; i >= 0; i--) {
-                    if (keys[i] == k) {
-                        if (!found) { vals[i] = v; found = true; }
-                        else { keys.remove_index (i); vals.remove_index (i); }
+                for (int i = 0; i < d.keys.length; i++) {
+                    if (d.keys[i] == k) {
+                        if (!found) {
+                            d.vals[i] = v;
+                            found = true;
+                        } else {
+                            d.keys.remove_index (i);
+                            d.vals.remove_index (i);
+                            i--;
+                        }
                     }
                 }
-                if (!found) { keys.add (k); vals.add (v); }
+                if (!found) { d.keys.add (k); d.vals.add (v); }
+                WebApi.sync_usp_to_url (c, d);
                 return JSValue.undefined ();
             });
-            Builtins.def_fn (ctx, sp_obj, "append", (c, tv, a) => {
-                keys.add (Builtins.arg_at (a, 0).to_js_string ());
-                vals.add (Builtins.arg_at (a, 1).to_js_string ());
+            Builtins.def_fn (ctx, p, "append", (c, tv, a) => {
+                if (!tv.is_object () || tv.obj_val == null || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var d = (UspData) ((!) ((!) tv.obj_val).native_data);
+                d.keys.add (Builtins.arg_at (a, 0).to_js_string ());
+                d.vals.add (Builtins.arg_at (a, 1).to_js_string ());
+                WebApi.sync_usp_to_url (c, d);
                 return JSValue.undefined ();
             });
-            Builtins.def_fn (ctx, sp_obj, "delete", (c, tv, a) => {
+            Builtins.def_fn (ctx, p, "delete", (c, tv, a) => {
+                if (!tv.is_object () || tv.obj_val == null || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var d = (UspData) ((!) ((!) tv.obj_val).native_data);
                 string k = Builtins.arg_at (a, 0).to_js_string ();
                 bool check_v = (a.length > 1 && !a[1].is_undefined ());
                 string v = check_v ? a[1].to_js_string () : "";
-                for (int i = keys.length - 1; i >= 0; i--) {
-                    if (keys[i] == k && (!check_v || vals[i] == v)) {
-                        keys.remove_index (i);
-                        vals.remove_index (i);
+                for (int i = d.keys.length - 1; i >= 0; i--) {
+                    if (d.keys[i] == k && (!check_v || d.vals[i] == v)) {
+                        d.keys.remove_index (i);
+                        d.vals.remove_index (i);
                     }
                 }
+                WebApi.sync_usp_to_url (c, d);
                 return JSValue.undefined ();
             });
-            Builtins.def_fn (ctx, sp_obj, "forEach", (c, tv, a) => {
+            Builtins.def_fn (ctx, p, "forEach", (c, tv, a) => {
+                if (!tv.is_object () || tv.obj_val == null || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var d = (UspData) ((!) ((!) tv.obj_val).native_data);
                 var cb = Builtins.arg_at (a, 0);
                 if (!cb.is_object ()) return JSValue.undefined ();
-                for (int i = 0; i < keys.length; i++) {
+                for (int i = 0; i < d.keys.length; i++) {
                     var args3 = new JSValue[3];
-                    args3[0] = JSValue.from_string (vals[i]);
-                    args3[1] = JSValue.from_string (keys[i]);
-                    args3[2] = JSValue.from_object (sp_obj);
+                    args3[0] = JSValue.from_string (d.vals[i]);
+                    args3[1] = JSValue.from_string (d.keys[i]);
+                    args3[2] = tv;
                     VM.call_value (c, cb, JSValue.undefined (), args3);
                 }
                 return JSValue.undefined ();
             });
-            Builtins.def_fn (ctx, sp_obj, "keys", (c, tv, a) => {
+            Builtins.def_fn (ctx, p, "keys", (c, tv, a) => {
                 var arr = JSObject.new_array (c.array_proto);
-                for (int i = 0; i < keys.length; i++) arr.set_element (i, JSValue.from_string (keys[i]));
+                if (!tv.is_object () || tv.obj_val == null || ((!) tv.obj_val).native_data == null) return JSValue.from_object (arr);
+                var d = (UspData) ((!) ((!) tv.obj_val).native_data);
+                for (int i = 0; i < d.keys.length; i++) arr.set_element (i, JSValue.from_string (d.keys[i]));
                 return JSValue.from_object (arr);
             });
-            Builtins.def_fn (ctx, sp_obj, "values", (c, tv, a) => {
+            Builtins.def_fn (ctx, p, "values", (c, tv, a) => {
                 var arr = JSObject.new_array (c.array_proto);
-                for (int i = 0; i < vals.length; i++) arr.set_element (i, JSValue.from_string (vals[i]));
+                if (!tv.is_object () || tv.obj_val == null || ((!) tv.obj_val).native_data == null) return JSValue.from_object (arr);
+                var d = (UspData) ((!) ((!) tv.obj_val).native_data);
+                for (int i = 0; i < d.vals.length; i++) arr.set_element (i, JSValue.from_string (d.vals[i]));
                 return JSValue.from_object (arr);
             });
-            Builtins.def_fn (ctx, sp_obj, "entries", (c, tv, a) => {
+            Builtins.def_fn (ctx, p, "entries", (c, tv, a) => {
                 var arr = JSObject.new_array (c.array_proto);
-                for (int i = 0; i < keys.length; i++) {
+                if (!tv.is_object () || tv.obj_val == null || ((!) tv.obj_val).native_data == null) return JSValue.from_object (arr);
+                var d = (UspData) ((!) ((!) tv.obj_val).native_data);
+                for (int i = 0; i < d.keys.length; i++) {
                     var pair = JSObject.new_array (c.array_proto);
-                    pair.set_element (0, JSValue.from_string (keys[i]));
-                    pair.set_element (1, JSValue.from_string (vals[i]));
+                    pair.set_element (0, JSValue.from_string (d.keys[i]));
+                    pair.set_element (1, JSValue.from_string (d.vals[i]));
                     arr.set_element (i, JSValue.from_object (pair));
                 }
                 return JSValue.from_object (arr);
             });
-            Builtins.def_fn (ctx, sp_obj, "sort", (c, tv, a) => {
-                // Stable insertion sort by key (UTF-16 / code-unit order)
-                for (int i = 1; i < keys.length; i++) {
-                    string ck = keys[i];
-                    string cv = vals[i];
+            int it_atom = ctx.atoms.intern (@"@@sym:$(ctx.sym_iterator_id)");
+            var it_fn = JSObject.new_native_func ("entries", (c, tv, a) => {
+                var it_o = new JSObject (JSClassId.OBJECT, c.object_proto);
+                if (!tv.is_object () || tv.obj_val == null || ((!) tv.obj_val).native_data == null) {
+                    Builtins.def_fn (c, it_o, "next", (c2, tv2, a2) => {
+                        var res = new JSObject (JSClassId.OBJECT, c2.object_proto);
+                        res.set_own_property (c2.atoms.intern ("value"), JSValue.undefined ());
+                        res.set_own_property (c2.atoms.intern ("done"), JSValue.from_bool (true));
+                        return JSValue.from_object (res);
+                    });
+                    return JSValue.from_object (it_o);
+                }
+                var d = (UspData) ((!) ((!) tv.obj_val).native_data);
+                int[] idx = new int[1];
+                idx[0] = 0;
+                Builtins.def_fn (c, it_o, "next", (c2, tv2, a2) => {
+                    var res = new JSObject (JSClassId.OBJECT, c2.object_proto);
+                    if (idx[0] < d.keys.length) {
+                        var pair = JSObject.new_array (c2.array_proto);
+                        pair.set_element (0, JSValue.from_string (d.keys[idx[0]]));
+                        pair.set_element (1, JSValue.from_string (d.vals[idx[0]]));
+                        idx[0]++;
+                        res.set_own_property (c2.atoms.intern ("value"), JSValue.from_object (pair));
+                        res.set_own_property (c2.atoms.intern ("done"), JSValue.from_bool (false));
+                    } else {
+                        res.set_own_property (c2.atoms.intern ("value"), JSValue.undefined ());
+                        res.set_own_property (c2.atoms.intern ("done"), JSValue.from_bool (true));
+                    }
+                    return JSValue.from_object (res);
+                });
+                return JSValue.from_object (it_o);
+            }, ctx.function_proto);
+            p.set_own_property (it_atom, JSValue.from_object (it_fn), (int) JSPropFlags.WRITABLE | (int) JSPropFlags.CONFIGURABLE);
+            Builtins.def_fn (ctx, p, "sort", (c, tv, a) => {
+                if (!tv.is_object () || tv.obj_val == null || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var d = (UspData) ((!) ((!) tv.obj_val).native_data);
+                for (int i = 1; i < d.keys.length; i++) {
+                    string ck = d.keys[i];
+                    string cv = d.vals[i];
                     int j = i - 1;
                     while (j >= 0) {
-                        string jk = keys[j];
+                        string jk = d.keys[j];
                         int mn = (jk.length < ck.length) ? jk.length : ck.length;
                         int cmp = 0;
                         for (int ci = 0; ci < mn; ci++) {
@@ -296,29 +453,40 @@ namespace PJS {
                         }
                         if (cmp == 0) cmp = jk.length - ck.length;
                         if (cmp <= 0) break;
-                        keys[j + 1] = jk;
-                        vals[j + 1] = vals[j];
+                        d.keys[j + 1] = jk;
+                        d.vals[j + 1] = d.vals[j];
                         j--;
                     }
-                    keys[j + 1] = ck;
-                    vals[j + 1] = cv;
+                    d.keys[j + 1] = ck;
+                    d.vals[j + 1] = cv;
                 }
+                WebApi.sync_usp_to_url (c, d);
                 return JSValue.undefined ();
             });
             var sz_get = JSObject.new_native_func ("get size", (c, tv, a) => {
-                return JSValue.from_int (keys.length);
+                if (!tv.is_object () || tv.obj_val == null || ((!) tv.obj_val).native_data == null) return JSValue.from_int (0);
+                var d = (UspData) ((!) ((!) tv.obj_val).native_data);
+                return JSValue.from_int (d.keys.length);
             }, ctx.function_proto);
-            sp_obj.define_accessor (ctx.atoms.intern ("size"), sz_get, null);
-            Builtins.def_fn (ctx, sp_obj, "toString", (c, tv, a) => {
-                var sb = new StringBuilder ();
-                for (int i = 0; i < keys.length; i++) {
-                    if (i > 0) sb.append_c ('&');
-                    sb.append (Soup.Session.url_encode (keys[i]));
-                    sb.append_c ('=');
-                    sb.append (Soup.Session.url_encode (vals[i]));
-                }
-                return JSValue.from_string (sb.str);
+            p.define_accessor (ctx.atoms.intern ("size"), sz_get, null);
+            Builtins.def_fn (ctx, p, "toString", (c, tv, a) => {
+                if (!tv.is_object () || tv.obj_val == null || ((!) tv.obj_val).native_data == null) return JSValue.from_string ("");
+                var d = (UspData) ((!) ((!) tv.obj_val).native_data);
+                return JSValue.from_string (WebApi.serialize_params (d.keys, d.vals));
             });
+            ctx.usp_proto = p;
+            return p;
+        }
+
+        private static JSObject make_url_search_params (JSContext ctx, string raw_q, UrlState? url_state = null, JSObject? url_obj = null, GenericArray<string>? init_keys = null, GenericArray<string>? init_vals = null) {
+            var sp_obj = new JSObject (JSClassId.OBJECT, ensure_usp_proto (ctx));
+            var keys = (init_keys != null) ? (!) init_keys : new GenericArray<string> ();
+            var vals = (init_vals != null) ? (!) init_vals : new GenericArray<string> ();
+            if (init_keys == null) {
+                parse_query_into (raw_q, keys, vals);
+            }
+            sp_obj.native_data = new UspData (keys, vals, url_state, url_obj);
+            sp_obj.set_own_property (ctx.atoms.intern ("__is_usp"), JSValue.from_bool (true), 0);
             return sp_obj;
         }
 
@@ -377,11 +545,54 @@ namespace PJS {
             string full = (base_u.length > 0) ? resolve_url_pair (base_u, raw) : raw;
             int sc = full.index_of ("://");
             if (sc <= 0) {
+                int colon = full.index_of_char (':');
+                if (colon > 0 && is_valid_scheme (full.substring (0, colon))) {
+                    string oproto = WebApi.ascii_lower_str (full.substring (0, colon + 1));
+                    string orest = full.substring (colon + 1);
+                    string ohash = "";
+                    int ohi = orest.index_of_char ('#');
+                    if (ohi >= 0) { ohash = orest.substring (ohi); orest = orest.substring (0, ohi); }
+                    string osearch = "";
+                    int oqi = orest.index_of_char ('?');
+                    if (oqi >= 0) { osearch = orest.substring (oqi); orest = orest.substring (0, oqi); }
+                    var ust = new UrlState ();
+                    ust.base_before_search = oproto + orest;
+                    ust.search = osearch;
+                    ust.hash = ohash;
+                    var ouo = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+                    ouo.set_own_property (ctx.atoms.intern ("href"), JSValue.from_string (ust.full_href ()));
+                    ouo.set_own_property (ctx.atoms.intern ("protocol"), JSValue.from_string (oproto));
+                    ouo.set_own_property (ctx.atoms.intern ("host"), JSValue.from_string (""));
+                    ouo.set_own_property (ctx.atoms.intern ("hostname"), JSValue.from_string (""));
+                    ouo.set_own_property (ctx.atoms.intern ("port"), JSValue.from_string (""));
+                    ouo.set_own_property (ctx.atoms.intern ("pathname"), JSValue.from_string (orest));
+                    ouo.set_own_property (ctx.atoms.intern ("hash"), JSValue.from_string (ohash));
+                    ouo.set_own_property (ctx.atoms.intern ("origin"), JSValue.from_string ("null"));
+                    var osp = make_url_search_params (ctx, osearch, ust, ouo);
+                    ouo.set_own_property (ctx.atoms.intern ("searchParams"), JSValue.from_object (osp));
+                    var os_get = JSObject.new_native_func ("get search", (c2, tv2, a2) => JSValue.from_string (ust.search), ctx.function_proto);
+                    var os_set = JSObject.new_native_func ("set search", (c2, tv2, a2) => {
+                        string ns = Builtins.arg_at (a2, 0).to_js_string ();
+                        if (ns.length == 0 || ns == "?") {
+                            ust.search = "";
+                        } else {
+                            ust.search = ns.has_prefix ("?") ? ns : ("?" + ns);
+                        }
+                        var rst = osp.get_property (c2.atoms, c2.atoms.intern ("__reset_from_query"));
+                        if (rst.is_object ()) VM.call_value (c2, rst, JSValue.from_object (osp), JSValue.arr1 (JSValue.from_string (ust.search)));
+                        ouo.set_own_property (c2.atoms.intern ("href"), JSValue.from_string (ust.full_href ()));
+                        return JSValue.undefined ();
+                    }, ctx.function_proto);
+                    ouo.define_accessor (ctx.atoms.intern ("search"), os_get, os_set);
+                    Builtins.def_fn (ctx, ouo, "toString", (c2, tv2, a2) => JSValue.from_string (ust.full_href ()));
+                    Builtins.def_fn (ctx, ouo, "toJSON", (c2, tv2, a2) => JSValue.from_string (ust.full_href ()));
+                    return ouo;
+                }
                 valid = false;
                 return new JSObject (JSClassId.OBJECT, ctx.object_proto);
             }
             var uo = new JSObject (JSClassId.OBJECT, ctx.object_proto);
-            string proto = full.substring (0, sc + 1);
+            string proto = WebApi.ascii_lower_str (full.substring (0, sc + 1));
             string rest = full.substring (sc + 3);
             string hash_s = "";
             int hi = rest.index_of_char ('#');
@@ -396,112 +607,185 @@ namespace PJS {
             string hostname_s = (ci >= 0) ? host_s.substring (0, ci) : host_s;
             string port_s = (ci >= 0) ? host_s.substring (ci + 1) : "";
             string origin_s = proto + "//" + host_s;
-            uo.set_own_property (ctx.atoms.intern ("href"), JSValue.from_string (full));
+            var ust = new UrlState ();
+            ust.base_before_search = proto + "//" + host_s + path_s;
+            ust.search = search_s;
+            ust.hash = hash_s;
+            uo.set_own_property (ctx.atoms.intern ("href"), JSValue.from_string (ust.full_href ()));
             uo.set_own_property (ctx.atoms.intern ("protocol"), JSValue.from_string (proto));
             uo.set_own_property (ctx.atoms.intern ("host"), JSValue.from_string (host_s));
             uo.set_own_property (ctx.atoms.intern ("hostname"), JSValue.from_string (hostname_s));
             uo.set_own_property (ctx.atoms.intern ("port"), JSValue.from_string (port_s));
             uo.set_own_property (ctx.atoms.intern ("pathname"), JSValue.from_string (path_s));
-            uo.set_own_property (ctx.atoms.intern ("search"), JSValue.from_string (search_s));
             uo.set_own_property (ctx.atoms.intern ("hash"), JSValue.from_string (hash_s));
             uo.set_own_property (ctx.atoms.intern ("origin"), JSValue.from_string (origin_s));
-            uo.set_own_property (ctx.atoms.intern ("searchParams"), JSValue.from_object (make_url_search_params (ctx, search_s)));
-            Builtins.def_fn (ctx, uo, "toString", (c2, tv2, a2) => JSValue.from_string (full));
-            Builtins.def_fn (ctx, uo, "toJSON", (c2, tv2, a2) => JSValue.from_string (full));
+            var sp = make_url_search_params (ctx, search_s, ust, uo);
+            uo.set_own_property (ctx.atoms.intern ("searchParams"), JSValue.from_object (sp));
+            var s_get = JSObject.new_native_func ("get search", (c2, tv2, a2) => JSValue.from_string (ust.search), ctx.function_proto);
+            var s_set = JSObject.new_native_func ("set search", (c2, tv2, a2) => {
+                string ns = Builtins.arg_at (a2, 0).to_js_string ();
+                if (ns.length == 0 || ns == "?") {
+                    ust.search = "";
+                } else {
+                    ust.search = ns.has_prefix ("?") ? ns : ("?" + ns);
+                }
+                var rst = sp.get_property (c2.atoms, c2.atoms.intern ("__reset_from_query"));
+                if (rst.is_object ()) VM.call_value (c2, rst, JSValue.from_object (sp), JSValue.arr1 (JSValue.from_string (ust.search)));
+                uo.set_own_property (c2.atoms.intern ("href"), JSValue.from_string (ust.full_href ()));
+                return JSValue.undefined ();
+            }, ctx.function_proto);
+            uo.define_accessor (ctx.atoms.intern ("search"), s_get, s_set);
+            Builtins.def_fn (ctx, uo, "toString", (c2, tv2, a2) => JSValue.from_string (ust.full_href ()));
+            Builtins.def_fn (ctx, uo, "toJSON", (c2, tv2, a2) => JSValue.from_string (ust.full_href ()));
             return uo;
         }
 
+        private static JSObject ensure_event_proto (JSContext ctx) {
+            if (ctx.event_proto != null) return (!) ctx.event_proto;
+            var p = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            int ev_priv = (int) JSPropFlags.WRITABLE | (int) JSPropFlags.CONFIGURABLE;
+            p.set_own_property (ctx.atoms.intern ("NONE"), JSValue.from_int (0), (int) JSPropFlags.ENUMERABLE);
+            p.set_own_property (ctx.atoms.intern ("CAPTURING_PHASE"), JSValue.from_int (1), (int) JSPropFlags.ENUMERABLE);
+            p.set_own_property (ctx.atoms.intern ("AT_TARGET"), JSValue.from_int (2), (int) JSPropFlags.ENUMERABLE);
+            p.set_own_property (ctx.atoms.intern ("BUBBLING_PHASE"), JSValue.from_int (3), (int) JSPropFlags.ENUMERABLE);
+            var cb_get = JSObject.new_native_func ("get cancelBubble", (c, tv, a) => {
+                if (!tv.is_object () || tv.obj_val == null) return JSValue.from_bool (false);
+                return ((!) tv.obj_val).get_property (c.atoms, c.atom_stop_prop);
+            }, ctx.function_proto);
+            var cb_set = JSObject.new_native_func ("set cancelBubble", (c, tv, a) => {
+                if (tv.is_object () && tv.obj_val != null && Builtins.arg_at (a, 0).to_boolean ()) {
+                    ((!) tv.obj_val).set_own_property (c.atom_stop_prop, JSValue.from_bool (true), ev_priv);
+                }
+                return JSValue.undefined ();
+            }, ctx.function_proto);
+            p.define_accessor (ctx.atoms.intern ("cancelBubble"), cb_get, cb_set);
+            var rv_get = JSObject.new_native_func ("get returnValue", (c, tv, a) => {
+                if (!tv.is_object () || tv.obj_val == null) return JSValue.from_bool (true);
+                return JSValue.from_bool (!((!) tv.obj_val).get_property (c.atoms, c.atom_default_prevented).to_boolean ());
+            }, ctx.function_proto);
+            var rv_set = JSObject.new_native_func ("set returnValue", (c, tv, a) => {
+                if (tv.is_object () && tv.obj_val != null && !Builtins.arg_at (a, 0).to_boolean ()
+                    && ((!) tv.obj_val).get_property (c.atoms, c.atom_cancelable).to_boolean ()
+                    && !((!) tv.obj_val).get_property (c.atoms, c.atoms.intern ("__passive")).to_boolean ()) {
+                    ((!) tv.obj_val).set_own_property (c.atom_default_prevented, JSValue.from_bool (true));
+                }
+                return JSValue.undefined ();
+            }, ctx.function_proto);
+            p.define_accessor (ctx.atoms.intern ("returnValue"), rv_get, rv_set);
+            Builtins.def_fn (ctx, p, "preventDefault", (c, tv, a) => {
+                if (tv.is_object () && tv.obj_val != null
+                    && ((!) tv.obj_val).get_property (c.atoms, c.atom_cancelable).to_boolean ()
+                    && !((!) tv.obj_val).get_property (c.atoms, c.atoms.intern ("__passive")).to_boolean ()) {
+                    ((!) tv.obj_val).set_own_property (c.atom_default_prevented, JSValue.from_bool (true));
+                }
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, p, "stopPropagation", (c, tv, a) => {
+                if (tv.is_object () && tv.obj_val != null) {
+                    ((!) tv.obj_val).set_own_property (c.atom_stop_prop, JSValue.from_bool (true), ev_priv);
+                }
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, p, "stopImmediatePropagation", (c, tv, a) => {
+                if (tv.is_object () && tv.obj_val != null) {
+                    ((!) tv.obj_val).set_own_property (c.atom_stop_prop, JSValue.from_bool (true), ev_priv);
+                    ((!) tv.obj_val).set_own_property (c.atom_stop_immed, JSValue.from_bool (true), ev_priv);
+                }
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, p, "initEvent", (c, tv, a) => {
+                if (!tv.is_object () || tv.obj_val == null) return JSValue.undefined ();
+                var eo = (!) tv.obj_val;
+                string t = Builtins.arg_at (a, 0).to_js_string ();
+                bool b = (a.length > 1) && a[1].to_boolean ();
+                bool cn = (a.length > 2) && a[2].to_boolean ();
+                eo.set_own_property (c.atom_ev_type, JSValue.from_string (t));
+                eo.set_own_property (c.atom_bubbles, JSValue.from_bool (b));
+                eo.set_own_property (c.atom_cancelable, JSValue.from_bool (cn));
+                eo.set_own_property (c.atom_default_prevented, JSValue.from_bool (false));
+                eo.set_own_property (c.atom_stop_prop, JSValue.from_bool (false), ev_priv);
+                eo.set_own_property (c.atom_stop_immed, JSValue.from_bool (false), ev_priv);
+                return JSValue.undefined ();
+            });
+            ctx.event_proto = p;
+            return p;
+        }
+
         public static JSObject make_event_obj (JSContext ctx, string ev_type, JSObject? init = null) {
-            var ev = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            var ev = new JSObject (JSClassId.OBJECT, ensure_event_proto (ctx));
             bool bubbles = false;
             bool cancelable = false;
             if (init != null) {
                 var io = (!) init;
-                bubbles = io.get_property (ctx.atoms, ctx.atoms.intern ("bubbles")).to_boolean ();
-                cancelable = io.get_property (ctx.atoms, ctx.atoms.intern ("cancelable")).to_boolean ();
+                bubbles = io.get_property (ctx.atoms, ctx.atom_bubbles).to_boolean ();
+                cancelable = io.get_property (ctx.atoms, ctx.atom_cancelable).to_boolean ();
             }
-            ev.set_own_property (ctx.atoms.intern ("type"), JSValue.from_string (ev_type));
-            ev.set_own_property (ctx.atoms.intern ("bubbles"), JSValue.from_bool (bubbles));
-            ev.set_own_property (ctx.atoms.intern ("cancelable"), JSValue.from_bool (cancelable));
-            ev.set_own_property (ctx.atoms.intern ("defaultPrevented"), JSValue.from_bool (false));
-            ev.set_own_property (ctx.atoms.intern ("target"), JSValue.null_val ());
-            ev.set_own_property (ctx.atoms.intern ("currentTarget"), JSValue.null_val ());
-            ev.set_own_property (ctx.atoms.intern ("eventPhase"), JSValue.from_int (0));
-            ev.set_own_property (ctx.atoms.intern ("NONE"), JSValue.from_int (0));
-            ev.set_own_property (ctx.atoms.intern ("CAPTURING_PHASE"), JSValue.from_int (1));
-            ev.set_own_property (ctx.atoms.intern ("AT_TARGET"), JSValue.from_int (2));
-            ev.set_own_property (ctx.atoms.intern ("BUBBLING_PHASE"), JSValue.from_int (3));
+            int ev_priv = (int) JSPropFlags.WRITABLE | (int) JSPropFlags.CONFIGURABLE;
+            ev.set_own_property (ctx.atom_ev_type, JSValue.from_string (ev_type));
+            ev.set_own_property (ctx.atom_bubbles, JSValue.from_bool (bubbles));
+            ev.set_own_property (ctx.atom_cancelable, JSValue.from_bool (cancelable));
+            ev.set_own_property (ctx.atom_default_prevented, JSValue.from_bool (false));
+            ev.set_own_property (ctx.atom_ev_target, JSValue.null_val ());
+            ev.set_own_property (ctx.atom_ev_current_target, JSValue.null_val ());
+            ev.set_own_property (ctx.atom_ev_phase, JSValue.from_int (0));
             ev.set_own_property (ctx.atoms.intern ("isTrusted"), JSValue.from_bool (false));
             ev.set_own_property (ctx.atoms.intern ("timeStamp"), JSValue.from_double ((double) Sys.ticks () * 10.0));
-            int ev_priv = (int) JSPropFlags.WRITABLE | (int) JSPropFlags.CONFIGURABLE;
-            ev.set_own_property (ctx.atoms.intern ("__stop_prop"), JSValue.from_bool (false), ev_priv);
-            ev.set_own_property (ctx.atoms.intern ("__stop_immed"), JSValue.from_bool (false), ev_priv);
-            var cb_get = JSObject.new_native_func ("get cancelBubble", (c, tv, a) => {
-                return ev.get_property (c.atoms, c.atoms.intern ("__stop_prop"));
-            }, ctx.function_proto);
-            var cb_set = JSObject.new_native_func ("set cancelBubble", (c, tv, a) => {
-                if (Builtins.arg_at (a, 0).to_boolean ()) {
-                    ev.set_own_property (c.atoms.intern ("__stop_prop"), JSValue.from_bool (true), ev_priv);
-                }
-                return JSValue.undefined ();
-            }, ctx.function_proto);
-            ev.define_accessor (ctx.atoms.intern ("cancelBubble"), cb_get, cb_set);
-            var rv_get = JSObject.new_native_func ("get returnValue", (c, tv, a) => {
-                return JSValue.from_bool (!ev.get_property (c.atoms, c.atoms.intern ("defaultPrevented")).to_boolean ());
-            }, ctx.function_proto);
-            var rv_set = JSObject.new_native_func ("set returnValue", (c, tv, a) => {
-                if (!Builtins.arg_at (a, 0).to_boolean () && ev.get_property (c.atoms, c.atoms.intern ("cancelable")).to_boolean ()) {
-                    ev.set_own_property (c.atoms.intern ("defaultPrevented"), JSValue.from_bool (true));
-                }
-                return JSValue.undefined ();
-            }, ctx.function_proto);
-            ev.define_accessor (ctx.atoms.intern ("returnValue"), rv_get, rv_set);
-            Builtins.def_fn (ctx, ev, "preventDefault", (c, tv, a) => {
-                if (ev.get_property (c.atoms, c.atoms.intern ("cancelable")).to_boolean ()) {
-                    ev.set_own_property (c.atoms.intern ("defaultPrevented"), JSValue.from_bool (true));
-                }
-                return JSValue.undefined ();
-            });
-            Builtins.def_fn (ctx, ev, "stopPropagation", (c, tv, a) => {
-                ev.set_own_property (c.atoms.intern ("__stop_prop"), JSValue.from_bool (true), ev_priv);
-                return JSValue.undefined ();
-            });
-            Builtins.def_fn (ctx, ev, "stopImmediatePropagation", (c, tv, a) => {
-                ev.set_own_property (c.atoms.intern ("__stop_prop"), JSValue.from_bool (true), ev_priv);
-                ev.set_own_property (c.atoms.intern ("__stop_immed"), JSValue.from_bool (true), ev_priv);
-                return JSValue.undefined ();
-            });
-            Builtins.def_fn (ctx, ev, "initEvent", (c, tv, a) => {
-                string t = Builtins.arg_at (a, 0).to_js_string ();
-                bool b = (a.length > 1) && a[1].to_boolean ();
-                bool cn = (a.length > 2) && a[2].to_boolean ();
-                ev.set_own_property (c.atoms.intern ("type"), JSValue.from_string (t));
-                ev.set_own_property (c.atoms.intern ("bubbles"), JSValue.from_bool (b));
-                ev.set_own_property (c.atoms.intern ("cancelable"), JSValue.from_bool (cn));
-                ev.set_own_property (c.atoms.intern ("defaultPrevented"), JSValue.from_bool (false));
-                ev.set_own_property (c.atoms.intern ("__stop_prop"), JSValue.from_bool (false), ev_priv);
-                ev.set_own_property (c.atoms.intern ("__stop_immed"), JSValue.from_bool (false), ev_priv);
-                return JSValue.undefined ();
-            });
+            ev.set_own_property (ctx.atom_stop_prop, JSValue.from_bool (false), ev_priv);
+            ev.set_own_property (ctx.atom_stop_immed, JSValue.from_bool (false), ev_priv);
             return ev;
         }
 
         private static void init_event_target (JSContext ctx, JSObject obj) {
             var td = new EvTargetData ();
             obj.native_data = td;
+            int[] dispatch_depth = new int[1];
+            dispatch_depth[0] = 0;
             Builtins.def_fn (ctx, obj, "addEventListener", (c, tv, a) => {
                 string et = Builtins.arg_at (a, 0).to_js_string ();
                 var fn = Builtins.arg_at (a, 1);
-                if (!fn.is_object ()) return JSValue.undefined ();
                 bool once = false;
-                if (a.length > 2 && a[2].is_object ()) {
-                    once = ((!) a[2].obj_val).get_property (c.atoms, c.atoms.intern ("once")).to_boolean ();
+                bool passive = false;
+                JSObject? sig_obj = null;
+                if (a.length > 2 && a[2].is_object () && a[2].obj_val != null) {
+                    var opts = (!) a[2].obj_val;
+                    // Read passive/once/signal per DOM spec even when callback is null
+                    passive = opts.get_property (c.atoms, c.atoms.intern ("passive")).to_boolean ();
+                    once = opts.get_property (c.atoms, c.atoms.intern ("once")).to_boolean ();
+                    var sv = opts.get_property (c.atoms, c.atoms.intern ("signal"));
+                    if (sv.is_object () && sv.obj_val != null) sig_obj = (!) sv.obj_val;
                 }
-                td.listeners.add (new EvListenerItem (et, fn, once));
+                if (!fn.is_object () || fn.obj_val == null) return JSValue.undefined ();
+                if (sig_obj != null && ((!) sig_obj).get_property (c.atoms, c.atoms.intern ("aborted")).to_boolean ()) {
+                    return JSValue.undefined ();
+                }
+                hstring het = et;
+                for (int i = 0; i < td.listeners.length; i++) {
+                    var cur = td.listeners[i];
+                    if (cur.ev_type == het && cur.fn.is_object () && cur.fn.obj_val == fn.obj_val) {
+                        return JSValue.undefined ();
+                    }
+                }
+                var item = new EvListenerItem (het, fn, once, passive);
+                td.listeners.add (item);
+                if (sig_obj != null) {
+                    var add_fn = ((!) sig_obj).get_property (c.atoms, c.atoms.intern ("addEventListener"));
+                    if (add_fn.is_object ()) {
+                        var rem_cb = JSObject.new_native_func ("onabort_remove", (c2, tv2, a2) => {
+                            for (int k = td.listeners.length - 1; k >= 0; k--) {
+                                if (td.listeners[k] == item) { td.listeners.remove_index (k); break; }
+                            }
+                            return JSValue.undefined ();
+                        }, c.function_proto);
+                        var args2 = new JSValue[2];
+                        args2[0] = JSValue.from_string ("abort");
+                        args2[1] = JSValue.from_object (rem_cb);
+                        VM.call_value (c, add_fn, JSValue.from_object ((!) sig_obj), args2);
+                    }
+                }
                 return JSValue.undefined ();
             });
             Builtins.def_fn (ctx, obj, "removeEventListener", (c, tv, a) => {
-                string et = Builtins.arg_at (a, 0).to_js_string ();
+                hstring et = Builtins.arg_at (a, 0).to_js_string ();
                 var fn = Builtins.arg_at (a, 1);
                 if (!fn.is_object ()) return JSValue.undefined ();
                 for (int i = td.listeners.length - 1; i >= 0; i--) {
@@ -513,16 +797,19 @@ namespace PJS {
                 return JSValue.undefined ();
             });
             Builtins.def_fn (ctx, obj, "dispatchEvent", (c, tv, a) => {
+                if (dispatch_depth[0] >= 16) return JSValue.from_bool (true);
                 var ev_v = Builtins.arg_at (a, 0);
                 if (!ev_v.is_object () || ev_v.obj_val == null) return JSValue.from_bool (true);
                 var ev = (!) ev_v.obj_val;
-                string et = ev.get_property (c.atoms, c.atoms.intern ("type")).to_js_string ();
-                ev.set_own_property (c.atoms.intern ("target"), JSValue.from_object (obj));
-                ev.set_own_property (c.atoms.intern ("currentTarget"), JSValue.from_object (obj));
+                hstring et = ev.get_property (c.atoms, c.atom_ev_type).to_js_string ();
+                ev.set_own_property (c.atom_ev_target, JSValue.from_object (obj));
+                ev.set_own_property (c.atom_ev_current_target, JSValue.from_object (obj));
+                int ev_priv = (int) JSPropFlags.WRITABLE | (int) JSPropFlags.CONFIGURABLE;
                 var snap = new GenericArray<EvListenerItem> ();
                 for (int i = 0; i < td.listeners.length; i++) {
                     if (td.listeners[i].ev_type == et) snap.add (td.listeners[i]);
                 }
+                dispatch_depth[0]++;
                 for (int i = 0; i < snap.length; i++) {
                     var li = snap[i];
                     if (li.once) {
@@ -530,10 +817,13 @@ namespace PJS {
                             if (td.listeners[k] == li) { td.listeners.remove_index (k); break; }
                         }
                     }
+                    ev.set_own_property (c.atoms.intern ("__passive"), JSValue.from_bool (li.passive), ev_priv);
                     VM.call_value (c, li.fn, JSValue.from_object (obj), JSValue.arr1 (ev_v));
-                    if (ev.get_property (c.atoms, c.atoms.intern ("__stop_immed")).to_boolean ()) break;
+                    ev.set_own_property (c.atoms.intern ("__passive"), JSValue.from_bool (false), ev_priv);
+                    if (ev.get_property (c.atoms, c.atom_stop_immed).to_boolean ()) break;
                 }
-                return JSValue.from_bool (!ev.get_property (c.atoms, c.atoms.intern ("defaultPrevented")).to_boolean ());
+                dispatch_depth[0]--;
+                return JSValue.from_bool (!ev.get_property (c.atoms, c.atom_default_prevented).to_boolean ());
             });
         }
 
@@ -785,8 +1075,44 @@ namespace PJS {
 
             // 5. URL & URLSearchParams
             var usp_ctor = JSObject.new_native_func ("URLSearchParams", (c, tv, a) => {
-                string raw = (a.length > 0 && !a[0].is_undefined ()) ? a[0].to_js_string () : "";
-                return JSValue.from_object (WebApi.make_url_search_params (c, raw));
+                if (a.length == 0 || a[0].is_undefined ()) {
+                    return JSValue.from_object (WebApi.make_url_search_params (c, ""));
+                }
+                var arg = a[0];
+                if (arg.is_object () && arg.obj_val != null) {
+                    var ao = (!) arg.obj_val;
+                    if (ao.class_id == JSClassId.ARRAY) {
+                        var ik = new GenericArray<string> ();
+                        var iv = new GenericArray<string> ();
+                        for (int i = 0; i < ao.elem_count; i++) {
+                            var entry = ao.get_element (i);
+                            if (!entry.is_object () || entry.obj_val == null || ((!) entry.obj_val).class_id != JSClassId.ARRAY || ((!) entry.obj_val).elem_count != 2) {
+                                return c.throw_error ("TypeError", "Failed to construct 'URLSearchParams': Sequence initializer must only contain pair elements");
+                            }
+                            var eo = (!) entry.obj_val;
+                            ik.add (eo.get_element (0).to_js_string ());
+                            iv.add (eo.get_element (1).to_js_string ());
+                        }
+                        return JSValue.from_object (WebApi.make_url_search_params (c, "", null, null, ik, iv));
+                    }
+                    if (ao.get_property (c.atoms, c.atoms.intern ("__is_usp")).to_boolean ()) {
+                        var ts = ao.get_property (c.atoms, c.atoms.intern ("toString"));
+                        string qs = ts.is_object () ? VM.call_value (c, ts, arg, new JSValue[0]).to_js_string () : "";
+                        return JSValue.from_object (WebApi.make_url_search_params (c, qs));
+                    }
+                    var ik = new GenericArray<string> ();
+                    var iv = new GenericArray<string> ();
+                    var atoms_list = ao.own_atoms ();
+                    for (int i = 0; i < atoms_list.length; i++) {
+                        int at = atoms_list[i];
+                        string kname = c.atoms.get_name (at);
+                        JSValue vv = ao.get_property (c.atoms, at);
+                        ik.add (kname);
+                        iv.add (vv.to_js_string ());
+                    }
+                    return JSValue.from_object (WebApi.make_url_search_params (c, "", null, null, ik, iv));
+                }
+                return JSValue.from_object (WebApi.make_url_search_params (c, arg.to_js_string ()));
             }, ctx.function_proto);
             usp_ctor.is_constructor = true;
             ctx.global_obj.set_own_property (ctx.atoms.intern ("URLSearchParams"), JSValue.from_object (usp_ctor));
@@ -862,23 +1188,23 @@ namespace PJS {
                     return c.throw_error ("TypeError", "crypto.getRandomValues requires a TypedArray");
                 }
                 var ta = (!) v.obj_val;
-                if (ta.ta_kind == 2 || ta.ta_kind == 3 || ta.ta_buffer == null || ((!) ta.ta_buffer).buf_data == null) {
+                if (ta.aux.ta_kind == 2 || ta.aux.ta_kind == 3 || ta.aux.ta_buffer == null || ((!) ta.aux.ta_buffer).aux.buf_data == null) {
                     return c.throw_error ("TypeError", "crypto.getRandomValues requires an integer TypedArray");
                 }
-                int bpe = WebApi.ta_elem_bytes (ta.ta_kind);
-                int blen = ta.ta_length * bpe;
+                int bpe = WebApi.ta_elem_bytes (ta.aux.ta_kind);
+                int blen = ta.aux.ta_length * bpe;
                 if (blen > 65536) {
                     c.current_exception = JSValue.from_object (WebApi.make_dom_exception (c, "Quota exceeded (>65536 bytes)", "QuotaExceededError"));
                     c.has_exception = true;
                     return JSValue.exception ();
                 }
-                var buf = (!) ((!) ta.ta_buffer).buf_data;
+                var buf = (!) ((!) ta.aux.ta_buffer).aux.buf_data;
                 uint64 seed = ((uint64) get_real_time ()) ^ ((uint64) Sys.ticks () * 0x9e3779b97f4a7c15UL);
-                for (int i = 0; i < blen && ta.ta_offset + i < buf.length; i++) {
+                for (int i = 0; i < blen && ta.aux.ta_offset + i < buf.length; i++) {
                     seed ^= seed << 13;
                     seed ^= seed >> 7;
                     seed ^= seed << 17;
-                    buf[ta.ta_offset + i] = (uint8) ((seed >> 24) & 0xFF);
+                    buf[ta.aux.ta_offset + i] = (uint8) ((seed >> 24) & 0xFF);
                 }
                 return v;
             });

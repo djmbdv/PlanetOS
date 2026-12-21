@@ -405,8 +405,8 @@ namespace PJS {
                 return JSValue.from_bool (Environment.get_variable (key) != null);
             });
             var env_proxy = new JSObject (JSClassId.PROXY, ctx.object_proto);
-            env_proxy.proxy_target = env_target;
-            env_proxy.proxy_handler = env_handler;
+            env_proxy.aux.proxy_target = env_target;
+            env_proxy.aux.proxy_handler = env_handler;
             proc.set_own_property (ctx.atoms.intern ("env"), JSValue.from_object (env_proxy));
 
             Builtins.def_fn (ctx, proc, "cwd", (c, tv, a) => {
@@ -528,26 +528,26 @@ namespace PJS {
 
         private static JSObject make_buffer (JSContext ctx, uint8[] data) {
             var ab = new JSObject (JSClassId.ARRAY_BUFFER, ctx.ab_proto);
-            ab.buf_data = data;
+            ab.aux.buf_data = data;
             var buf = new JSObject (JSClassId.TYPED_ARRAY, ctx.buffer_proto);
-            buf.ta_kind = 0;
-            buf.ta_buffer = ab;
-            buf.ta_offset = 0;
-            buf.ta_length = data.length;
+            buf.aux.ta_kind = 0;
+            buf.aux.ta_buffer = ab;
+            buf.aux.ta_offset = 0;
+            buf.aux.ta_length = data.length;
             return buf;
         }
 
         private static uint8[]? get_u8_bytes (JSValue v) {
             if (!v.is_object ()) return null;
             var o = (!) v.obj_val;
-            if (o.class_id != JSClassId.TYPED_ARRAY || o.ta_buffer == null) return null;
-            var ab = (!) o.ta_buffer;
-            if (ab.buf_data == null) return null;
-            var raw = (!) ab.buf_data;
-            int n = o.ta_length;
+            if (o.class_id != JSClassId.TYPED_ARRAY || o.aux.ta_buffer == null) return null;
+            var ab = (!) o.aux.ta_buffer;
+            if (ab.aux.buf_data == null) return null;
+            var raw = (!) ab.aux.buf_data;
+            int n = o.aux.ta_length;
             var res = new uint8[n];
             for (int i = 0; i < n; i++) {
-                int idx = o.ta_offset + i;
+                int idx = o.aux.ta_offset + i;
                 res[i] = (idx >= 0 && idx < raw.length) ? raw[idx] : 0;
             }
             return res;
@@ -1136,7 +1136,7 @@ namespace PJS {
                     var ab = new JSObject (JSClassId.ARRAY_BUFFER, c.ab_proto);
                     var cp = new uint8[raw.length];
                     for (int i = 0; i < raw.length; i++) cp[i] = raw[i];
-                    ab.buf_data = cp;
+                    ab.aux.buf_data = cp;
                     Builtins.promise_resolve (c, ap, JSValue.from_object (ab));
                     return JSValue.from_object (ap);
                 });

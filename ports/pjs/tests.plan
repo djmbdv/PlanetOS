@@ -329,6 +329,9 @@ namespace PJS {
             // 64. InputElementRegExp vs InputElementDiv after ) and }
             check ("ecma262_regex_after_rparen_rbrace", "let ok1 = false; if (true) ok1 = /\\d+/.test('42'); let ok2 = false; if (true) { ok2 = /a\\/b/.test('a/b'); } let ok3 = false; { let z = 1; } ok3 = /=foo/.test('=foo'); let d = (10) / 2; ok1 + '|' + ok2 + '|' + ok3 + '|' + d", "true|true|true|5");
 
+            // 65. ECMA-262 var redeclaration of function parameters (EarleyBoyer / scheme2js)
+            check ("ecma262_var_redecl_param", "function f(a, b, c) { var a; var b; var c = c + 1; return a + ',' + b + ',' + c; } f(10, 20, 30)", "10,20,31");
+
             print (@"PJS Regression Suite: $(passed) passed, $(failed) failed\n");
             if (failed == 0) {
                 print ("ALL TESTS PASSED\n");

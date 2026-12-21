@@ -535,7 +535,7 @@ namespace PJS {
                 var dv = Builtins.arg_at (a, 0);
                 if (!dv.is_undefined ()) {
                     if (dv.is_object () && ((!) dv.obj_val).class_id == JSClassId.DATE) {
-                        ms = ((!) dv.obj_val).date_ms;
+                        ms = ((!) dv.obj_val).aux.date_ms;
                     } else {
                         ms = dv.to_number ();
                     }
@@ -634,7 +634,7 @@ namespace PJS {
             if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.DATE) {
                 return ctx.throw_error ("TypeError", "Not a Date object");
             }
-            double ms = ((!) this_val.obj_val).date_ms;
+            double ms = ((!) this_val.obj_val).aux.date_ms;
             if (Math.isnan (ms)) return JSValue.from_string ("Invalid Date");
             bool ok = false;
             string loc = resolve_locale (ctx, Builtins.arg_at (args, 0), out ok);

@@ -146,6 +146,24 @@ namespace PJS {
             return -1;
         }
 
+        public int find_param (int atom) {
+            for (int i = var_count - 1; i >= 0; i--) {
+                if (vars[i].is_arg && vars[i].atom == atom) {
+                    return vars[i].idx;
+                }
+            }
+            return -1;
+        }
+
+        public bool has_func_param_or_var (int atom) {
+            for (int i = var_count - 1; i >= 0; i--) {
+                if (vars[i].scope_depth == 0 && vars[i].atom == atom) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         public int find_block_var (int atom, int depth) {
             for (int i = var_count - 1; i >= 0; i--) {
                 if (vars[i].scope_depth == depth && !vars[i].is_arg && vars[i].atom == atom) {
@@ -223,6 +241,7 @@ namespace PJS {
         private string pending_label = "";
         private int parse_depth = 0;
         private const int MAX_PARSE_DEPTH = 256;
+        private HashTable<int, bool>? hoisted_fns = null;
         public string error_msg = "";
         public bool has_error = false;
 
@@ -238,6 +257,8 @@ namespace PJS {
         private void advance () {
             cur = next_tok;
             next_tok = lex.next_token ();
+            fc.bc.cur_line = cur.line;
+            fc.bc.cur_col = cur.col;
             if (cur.kind == TokKind.ERROR && !has_error) {
                 fail (lex.error_msg);
             }
@@ -425,7 +446,7 @@ namespace PJS {
                     while (cur.kind != TokKind.EOF) {
                         if (cur.kind == TokKind.IDENT) {
                             int atom = ctx.atoms.intern (cur.text);
-                            if (fc.find_func_var (atom) < 0) {
+                            if (!fc.has_func_param_or_var (atom)) {
                                 fc.declare_var_at_depth (atom, false, 0);
                             }
                             advance ();
@@ -513,10 +534,140 @@ namespace PJS {
             lex.pos = s_pos; lex.line = s_line; lex.col = s_col;
             lex.can_regex = s_cr;
             cur = s_cur; next_tok = s_next;
+            fc.bc.cur_line = cur.line; fc.bc.cur_col = cur.col;
+        }
+
+        private void skip_function_decl () {
+            advance (); // 'function'
+            match (TokKind.STAR);
+            if (cur.kind == TokKind.IDENT) advance ();
+            // Skip parameter list (...)
+            if (cur.kind == TokKind.LPAREN) {
+                int pd = 1;
+                advance ();
+                while (cur.kind != TokKind.EOF && pd > 0) {
+                    if (cur.kind == TokKind.TEMPLATE_HEAD) { skip_template_scan (); continue; }
+                    if (cur.kind == TokKind.LPAREN) pd++;
+                    else if (cur.kind == TokKind.RPAREN) pd--;
+                    advance ();
+                }
+            }
+            // Skip function body {...}
+            if (cur.kind == TokKind.LBRACE) {
+                int fd = 1;
+                advance ();
+                while (cur.kind != TokKind.EOF && fd > 0) {
+                    if (cur.kind == TokKind.TEMPLATE_HEAD) { skip_template_scan (); continue; }
+                    if (cur.kind == TokKind.LBRACE) fd++;
+                    else if (cur.kind == TokKind.RBRACE) fd--;
+                    advance ();
+                }
+            }
+        }
+
+        private void hoist_top_level_functions () {
+            int s_pos = lex.pos; int s_line = lex.line; int s_col = lex.col;
+            bool s_cr = lex.can_regex;
+            var s_cur = cur; var s_next = next_tok;
+            int brace_depth = 0;
+            int paren_depth = 0;
+            int bracket_depth = 0;
+            bool stmt_start = true;
+            TokKind prev_kind = TokKind.EOF;
+            while (cur.kind != TokKind.EOF && !has_error) {
+                if (cur.kind == TokKind.RBRACE && brace_depth == 0 && paren_depth == 0 && bracket_depth == 0) {
+                    break;
+                }
+                if (cur.kind == TokKind.TEMPLATE_HEAD) {
+                    skip_template_scan ();
+                    stmt_start = false;
+                    prev_kind = TokKind.TEMPLATE_TAIL;
+                    continue;
+                }
+                if (brace_depth == 0 && paren_depth == 0 && bracket_depth == 0 && cur.kind == TokKind.KW_FUNCTION) {
+                    bool is_asi_start = cur.had_newline_before && (
+                        prev_kind == TokKind.IDENT || prev_kind == TokKind.NUMBER ||
+                        prev_kind == TokKind.STRING || prev_kind == TokKind.REGEXP_LIT ||
+                        prev_kind == TokKind.RPAREN || prev_kind == TokKind.RBRACKET ||
+                        prev_kind == TokKind.KW_TRUE || prev_kind == TokKind.KW_FALSE ||
+                        prev_kind == TokKind.KW_NULL || prev_kind == TokKind.KW_THIS ||
+                        prev_kind == TokKind.PLUSPLUS || prev_kind == TokKind.MINUSMINUS ||
+                        prev_kind == TokKind.TEMPLATE_TAIL
+                    );
+                    if (stmt_start || is_asi_start) {
+                        int fn_key = cur.end_pos;
+                        advance (); // 'function'
+                        bool is_gen = match (TokKind.STAR);
+                        if (cur.kind == TokKind.IDENT) {
+                            string name = cur.text;
+                            int atom = ctx.atoms.intern (name);
+                            advance ();
+                            if (hoisted_fns == null) {
+                                hoisted_fns = new HashTable<int, bool> (int_hash, int_equal);
+                            }
+                            ((!) hoisted_fns).insert (fn_key, true);
+                            if (fc.parent != null) {
+                                int slot_idx = fc.find_func_var (atom);
+                                if (slot_idx < 0) slot_idx = fc.declare_var_at_depth (atom, false, 0);
+                                compile_function_body (name, false, true, is_gen, false);
+                                fc.bc.emit_op (OpCode.SET_LOCAL);
+                                fc.bc.emit_u16 ((uint16) slot_idx);
+                                fc.bc.emit_op (OpCode.POP);
+                            } else {
+                                compile_function_body (name, false, true, is_gen, false);
+                                fc.bc.emit_op (OpCode.SET_GLOBAL);
+                                fc.bc.emit_i32 ((int32) atom);
+                                fc.bc.emit_op (OpCode.POP);
+                            }
+                            stmt_start = true;
+                            prev_kind = TokKind.RBRACE;
+                            continue;
+                        }
+                        // Anonymous function expression: skip body safely
+                        while (cur.kind != TokKind.EOF && cur.kind != TokKind.LBRACE) {
+                            if (cur.kind == TokKind.TEMPLATE_HEAD) { skip_template_scan (); continue; }
+                            advance ();
+                        }
+                        if (cur.kind == TokKind.LBRACE) {
+                            int fd = 1;
+                            advance ();
+                            while (cur.kind != TokKind.EOF && fd > 0) {
+                                if (cur.kind == TokKind.TEMPLATE_HEAD) { skip_template_scan (); continue; }
+                                if (cur.kind == TokKind.LBRACE) fd++;
+                                else if (cur.kind == TokKind.RBRACE) fd--;
+                                advance ();
+                            }
+                        }
+                        stmt_start = false;
+                        prev_kind = TokKind.RBRACE;
+                        continue;
+                    }
+                }
+                prev_kind = cur.kind;
+                if (cur.kind == TokKind.LBRACE) { brace_depth++; stmt_start = false; }
+                else if (cur.kind == TokKind.RBRACE) {
+                    if (brace_depth > 0) brace_depth--;
+                    stmt_start = (brace_depth == 0 && paren_depth == 0 && bracket_depth == 0);
+                } else if (cur.kind == TokKind.LPAREN) { paren_depth++; stmt_start = false; }
+                else if (cur.kind == TokKind.RPAREN) { if (paren_depth > 0) paren_depth--; stmt_start = false; }
+                else if (cur.kind == TokKind.LBRACKET) { bracket_depth++; stmt_start = false; }
+                else if (cur.kind == TokKind.RBRACKET) { if (bracket_depth > 0) bracket_depth--; stmt_start = false; }
+                else if (cur.kind == TokKind.SEMI && brace_depth == 0 && paren_depth == 0 && bracket_depth == 0) {
+                    stmt_start = true;
+                } else {
+                    stmt_start = false;
+                }
+                advance ();
+            }
+            lex.pos = s_pos; lex.line = s_line; lex.col = s_col;
+            lex.can_regex = s_cr;
+            cur = s_cur; next_tok = s_next;
+            fc.bc.cur_line = cur.line; fc.bc.cur_col = cur.col;
         }
 
         public JSFunctionBytecode? compile_program () {
             hoist_decls (true);
+            hoist_top_level_functions ();
             // Top-level script evaluates and leaves the last expression value on the stack
             bool has_last_expr = false;
             while (cur.kind != TokKind.EOF && !has_error) {
@@ -765,6 +916,7 @@ namespace PJS {
             bool found = false;
             while (cur.kind != TokKind.EOF) {
                 if (cur.kind == TokKind.TEMPLATE_HEAD) { skip_template_scan (); continue; }
+                if (cur.kind == TokKind.SEMI && pd == 0) break;
                 if (cur.kind == TokKind.ELLIPSIS && pd == 0) { found = true; break; }
                 if (cur.kind == TokKind.LPAREN || cur.kind == TokKind.LBRACKET || cur.kind == TokKind.LBRACE) pd++;
                 else if (cur.kind == TokKind.RPAREN || cur.kind == TokKind.RBRACKET || cur.kind == TokKind.RBRACE) {
@@ -776,6 +928,7 @@ namespace PJS {
             lex.pos = s_pos; lex.line = s_line; lex.col = s_col;
             lex.can_regex = s_cr;
             cur = s_cur; next_tok = s_next;
+            fc.bc.cur_line = cur.line; fc.bc.cur_col = cur.col;
             return found;
         }
 
@@ -1070,17 +1223,26 @@ namespace PJS {
                     int atom = ctx.atoms.intern (cur.text);
                     advance ();
                     int slot_idx = -1;
+                    int param_idx = -1;
                     if (is_var) {
                         slot_idx = fc.find_func_var (atom);
-                        if (slot_idx < 0) slot_idx = fc.declare_var_at_depth (atom, false, 0);
+                        if (slot_idx < 0) {
+                            param_idx = fc.find_param (atom);
+                            if (param_idx < 0) slot_idx = fc.declare_var_at_depth (atom, false, 0);
+                        }
                     } else {
                         slot_idx = fc.find_block_var (atom, fc.scope_depth);
                         if (slot_idx < 0) slot_idx = fc.declare_var (atom, false, is_const);
                     }
                     if (match (TokKind.ASSIGN)) {
                         parse_assign ();
-                        fc.bc.emit_op (OpCode.INIT_LOCAL);
-                        fc.bc.emit_u16 ((uint16) slot_idx);
+                        if (param_idx >= 0) {
+                            fc.bc.emit_op (OpCode.SET_ARG);
+                            fc.bc.emit_u16 ((uint16) param_idx);
+                        } else {
+                            fc.bc.emit_op (OpCode.INIT_LOCAL);
+                            fc.bc.emit_u16 ((uint16) slot_idx);
+                        }
                         fc.bc.emit_op (OpCode.POP);
                     } else if (!is_var) {
                         fc.bc.emit_op (OpCode.PUSH_UNDEF);
@@ -1290,6 +1452,11 @@ namespace PJS {
         }
 
         private void parse_function_decl (bool is_async = false) {
+            int fn_key = cur.end_pos;
+            if (!is_async && fc.scope_depth == 0 && hoisted_fns != null && ((!) hoisted_fns).contains (fn_key)) {
+                skip_function_decl ();
+                return;
+            }
             advance (); // 'function'
             bool is_gen = match (TokKind.STAR);
             if (cur.kind != TokKind.IDENT) {
@@ -1301,7 +1468,8 @@ namespace PJS {
             advance ();
             int slot_idx = -1;
             if (fc.parent != null || fc.scope_depth > 0) {
-                slot_idx = fc.declare_var (atom, false, false);
+                slot_idx = fc.find_block_var (atom, fc.scope_depth);
+                if (slot_idx < 0) slot_idx = fc.declare_var (atom, false, false);
             }
             compile_function_body (name, false, true, is_gen, is_async);
             if (slot_idx >= 0) {
@@ -1410,6 +1578,7 @@ namespace PJS {
             } else {
                 expect (TokKind.LBRACE, "Expected '{'");
                 hoist_decls (true);
+                hoist_top_level_functions ();
                 while (cur.kind != TokKind.RBRACE && cur.kind != TokKind.EOF && !has_error) {
                     parse_statement (false);
                 }
@@ -1900,6 +2069,7 @@ namespace PJS {
                     lex.pos = e_pos; lex.line = e_line; lex.col = e_col;
                     lex.can_regex = e_cr;
                     cur = e_cur; next_tok = e_next;
+                    fc.bc.cur_line = cur.line; fc.bc.cur_col = cur.col;
 
                     parse_statement (false);
 
@@ -1925,6 +2095,7 @@ namespace PJS {
                 lex.pos = s_pos; lex.line = s_line; lex.col = s_col;
                 lex.can_regex = s_cr;
                 cur = s_cur; next_tok = s_next;
+                fc.bc.cur_line = cur.line; fc.bc.cur_col = cur.col;
             } else if (cur.kind == TokKind.IDENT && (next_tok.kind == TokKind.KW_IN || (next_tok.kind == TokKind.IDENT && next_tok.text == "of"))) {
                 int vatom = ctx.atoms.intern (cur.text);
                 advance (); // ident
@@ -2282,6 +2453,7 @@ namespace PJS {
             lex.pos = s_pos; lex.line = s_line; lex.col = s_col;
             lex.can_regex = s_cr;
             cur = s_cur; next_tok = s_next;
+            fc.bc.cur_line = cur.line; fc.bc.cur_col = cur.col;
             return result;
         }
 
@@ -2352,6 +2524,7 @@ namespace PJS {
                     lex.pos = e_pos; lex.line = e_line; lex.col = e_col;
                     lex.can_regex = e_cr;
                     cur = e_cur; next_tok = e_next;
+                    fc.bc.cur_line = cur.line; fc.bc.cur_col = cur.col;
                     fc.bc.emit_op (OpCode.GET_LOCAL);
                     fc.bc.emit_u16 ((uint16) fin_err_slot);
                     fc.bc.emit_op (OpCode.THROW);
@@ -2421,6 +2594,7 @@ namespace PJS {
                 lex.pos = s_pos; lex.line = s_line; lex.col = s_col;
                 lex.can_regex = s_cr;
                 cur = s_cur; next_tok = s_next;
+                fc.bc.cur_line = cur.line; fc.bc.cur_col = cur.col;
             }
             // Yield / yield* expression (ES7 §14.4)
             if (match (TokKind.KW_YIELD)) {
@@ -2512,6 +2686,7 @@ namespace PJS {
                     lex.pos = e_pos; lex.line = e_line; lex.col = e_col;
                     lex.can_regex = e_cr;
                     cur = e_cur; next_tok = e_next;
+                    fc.bc.cur_line = cur.line; fc.bc.cur_col = cur.col;
                     fc.bc.emit_op (OpCode.GET_LOCAL);
                     fc.bc.emit_u16 ((uint16) tmp_slot);
                     return;
@@ -2519,6 +2694,7 @@ namespace PJS {
                 lex.pos = s_pos; lex.line = s_line; lex.col = s_col;
                 lex.can_regex = s_cr;
                 cur = s_cur; next_tok = s_next;
+                fc.bc.cur_line = cur.line; fc.bc.cur_col = cur.col;
             }
             // Arrow function with single identifier: x => expr
             if (cur.kind == TokKind.IDENT && next_tok.kind == TokKind.ARROW) {

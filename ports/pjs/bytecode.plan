@@ -178,6 +178,67 @@ namespace PJS {
         public int[]? ic_shape = null;
         public int[]? ic_slot_idx = null;
 
+        // Compact source location table (recorded for GET_PROP / GET_ELEM)
+        public int cur_line = 0;
+        public int cur_col = 0;
+        public int[]? loc_pcs = null;
+        public int[]? loc_lines = null;
+        public int[]? loc_cols = null;
+        public int loc_len = 0;
+        private int loc_cap = 0;
+
+        public void record_loc (int pc, int line, int col) {
+            if (line <= 0) return;
+            if (loc_len > 0 && loc_lines != null && loc_cols != null
+                && ((!) loc_lines)[loc_len - 1] == line && ((!) loc_cols)[loc_len - 1] == col) {
+                return;
+            }
+            if (loc_pcs == null || loc_len >= loc_cap) {
+                int next_cap = (loc_cap == 0) ? 16 : (loc_cap * 2);
+                var np = new int[next_cap];
+                var nl = new int[next_cap];
+                var nc = new int[next_cap];
+                if (loc_pcs != null && loc_lines != null && loc_cols != null) {
+                    for (int i = 0; i < loc_len; i++) {
+                        np[i] = ((!) loc_pcs)[i];
+                        nl[i] = ((!) loc_lines)[i];
+                        nc[i] = ((!) loc_cols)[i];
+                    }
+                }
+                loc_pcs = np;
+                loc_lines = nl;
+                loc_cols = nc;
+                loc_cap = next_cap;
+            }
+            ((!) loc_pcs)[loc_len] = pc;
+            ((!) loc_lines)[loc_len] = line;
+            ((!) loc_cols)[loc_len] = col;
+            loc_len++;
+        }
+
+        public bool lookup_loc (int pc, out int line, out int col) {
+            line = 0;
+            col = 0;
+            if (loc_len <= 0 || loc_pcs == null || loc_lines == null || loc_cols == null) return false;
+            var pcs = (!) loc_pcs;
+            int lo = 0;
+            int hi = loc_len - 1;
+            int best = -1;
+            while (lo <= hi) {
+                int mid = (lo + hi) >> 1;
+                if (pcs[mid] <= pc) {
+                    best = mid;
+                    lo = mid + 1;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            if (best < 0) return false;
+            line = ((!) loc_lines)[best];
+            col = ((!) loc_cols)[best];
+            return true;
+        }
+
         public void ensure_ic () {
             if (ic_shape == null) {
                 ic_shape = new int[code_len];
@@ -207,6 +268,9 @@ namespace PJS {
 
         public void emit_op (OpCode op) {
             last_op_pc = code_len;
+            if (cur_line > 0 && (op == OpCode.GET_PROP || op == OpCode.GET_ELEM)) {
+                record_loc (code_len, cur_line, cur_col);
+            }
             emit_u8 ((uint8) op);
         }
 

@@ -753,8 +753,8 @@ namespace PJS {
             bool is_fn = (repl_v.is_object () && ((!) repl_v.obj_val).class_id == JSClassId.FUNCTION);
             if (search_v.is_object () && ((!) search_v.obj_val).class_id == JSClassId.REGEXP) {
                 var re_obj = (!) search_v.obj_val;
-                var re = (!) re_obj.regex_val;
-                bool is_global = (re_obj.regex_flags.index_of_char ('g') >= 0);
+                var re = (!) re_obj.aux.regex_val;
+                bool is_global = (re_obj.aux.regex_flags.index_of_char ('g') >= 0);
                 MatchInfo? mi = null;
                 if (!re.match (s, out mi) || mi == null) return JSValue.from_string (s);
                 var info = (!) mi;
@@ -806,7 +806,7 @@ namespace PJS {
             var search_v = arg_at (args, 0);
             if (search_v.is_object () && ((!) search_v.obj_val).class_id == JSClassId.REGEXP) {
                 var re_obj = (!) search_v.obj_val;
-                if (re_obj.regex_flags.index_of_char ('g') < 0) {
+                if (re_obj.aux.regex_flags.index_of_char ('g') < 0) {
                     return ctx.throw_error ("TypeError", "String.prototype.replaceAll called with a non-global RegExp");
                 }
                 return js_str_replace (ctx, this_val, args);
@@ -926,12 +926,12 @@ namespace PJS {
                     }
                     return JSValue.from_object (out_arr);
                 }
-                if ((sobj.class_id == JSClassId.SET || sobj.class_id == JSClassId.MAP) && sobj.map_keys != null) {
-                    var ks = (!) sobj.map_keys;
-                    var rks = (!) sobj.map_raw_keys;
-                    var tbl = (!) sobj.map_table;
+                if ((sobj.class_id == JSClassId.SET || sobj.class_id == JSClassId.MAP) && sobj.aux.map_keys != null) {
+                    var ks = (!) sobj.aux.map_keys;
+                    var rks = (!) sobj.aux.map_raw_keys;
+                    var tbl = (!) sobj.aux.map_table;
                     int idx = 0;
-                    for (int i = 0; i < sobj.map_count; i++) {
+                    for (int i = 0; i < sobj.aux.map_count; i++) {
                         if (!tbl.contains (ks[i])) continue;
                         JSValue item;
                         if (sobj.class_id == JSClassId.SET) {
@@ -2074,12 +2074,12 @@ namespace PJS {
                 string s = (a.length > 0 && !a[0].is_undefined ()) ? a[0].to_js_string () : "";
                 uint8[] bytes = TextCodec.encode_utf8 (s);
                 var ab = new JSObject (JSClassId.ARRAY_BUFFER, c.ab_proto);
-                ab.buf_data = bytes;
+                ab.aux.buf_data = bytes;
                 var u8 = new JSObject (JSClassId.TYPED_ARRAY, c.u8_proto);
-                u8.ta_kind = 0;
-                u8.ta_buffer = ab;
-                u8.ta_offset = 0;
-                u8.ta_length = bytes.length;
+                u8.aux.ta_kind = 0;
+                u8.aux.ta_buffer = ab;
+                u8.aux.ta_offset = 0;
+                u8.aux.ta_length = bytes.length;
                 return JSValue.from_object (u8);
             });
             var te_ctor = JSObject.new_native_func ("TextEncoder", (c, tv, a) => {
@@ -2100,17 +2100,17 @@ namespace PJS {
                 if (v.is_undefined () || v.is_null ()) return JSValue.from_string ("");
                 if (v.is_object ()) {
                     var o = (!) v.obj_val;
-                    if (o.class_id == JSClassId.ARRAY_BUFFER && o.buf_data != null) {
-                        return JSValue.from_string (TextCodec.decode ((!) o.buf_data, enc));
+                    if (o.class_id == JSClassId.ARRAY_BUFFER && o.aux.buf_data != null) {
+                        return JSValue.from_string (TextCodec.decode ((!) o.aux.buf_data, enc));
                     }
-                    if (o.class_id == JSClassId.TYPED_ARRAY && o.ta_buffer != null) {
-                        var ab = (!) o.ta_buffer;
-                        if (ab.buf_data != null) {
-                            var raw = (!) ab.buf_data;
-                            int n = o.ta_length;
+                    if (o.class_id == JSClassId.TYPED_ARRAY && o.aux.ta_buffer != null) {
+                        var ab = (!) o.aux.ta_buffer;
+                        if (ab.aux.buf_data != null) {
+                            var raw = (!) ab.aux.buf_data;
+                            int n = o.aux.ta_length;
                             var sl = new uint8[n];
                             for (int i = 0; i < n; i++) {
-                                int idx = o.ta_offset + i;
+                                int idx = o.aux.ta_offset + i;
                                 sl[i] = (idx >= 0 && idx < raw.length) ? raw[idx] : 0;
                             }
                             return JSValue.from_string (TextCodec.decode (sl, enc));
@@ -2303,7 +2303,7 @@ namespace PJS {
             var map_size_get = JSObject.new_native_func ("get size", (c, tv, a) => {
                 if (!tv.is_object ()) return JSValue.from_int (0);
                 var mo = (!) tv.obj_val;
-                return JSValue.from_int ((mo.map_table != null) ? (int) ((!) mo.map_table).size () : 0);
+                return JSValue.from_int ((mo.aux.map_table != null) ? (int) ((!) mo.aux.map_table).size () : 0);
             }, ctx.function_proto);
             ctx.map_proto.define_accessor (ctx.atoms.intern ("size"), map_size_get, null);
             def_fn (ctx, ctx.map_proto, "set", js_map_set);
@@ -2341,8 +2341,8 @@ namespace PJS {
                     return c.throw_error ("TypeError", "RegExp.prototype.flags getter called on non-object");
                 }
                 var o = (!) tv.obj_val;
-                if (o.class_id == JSClassId.REGEXP && o.regex_flags.length > 0) {
-                    return JSValue.from_string (o.regex_flags);
+                if (o.class_id == JSClassId.REGEXP && o.aux.regex_flags.length > 0) {
+                    return JSValue.from_string (o.aux.regex_flags);
                 }
                 var sb = new StringBuilder ();
                 if (o.get_property (c.atoms, c.atoms.intern ("hasIndices")).to_boolean ()) sb.append_c ('d');
@@ -2436,7 +2436,7 @@ namespace PJS {
                 int len = (a.length > 0) ? a[0].to_int32 () : 0;
                 if (len < 0 || len > 67108864) return c.throw_error ("RangeError", "Invalid SharedArrayBuffer length");
                 var sab = new JSObject (JSClassId.ARRAY_BUFFER, sab_proto);
-                sab.buf_data = new uint8[len];
+                sab.aux.buf_data = new uint8[len];
                 return JSValue.from_object (sab);
             }, ctx.function_proto);
             sab_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (sab_proto), 0);
@@ -2556,45 +2556,45 @@ namespace PJS {
         }
 
         public static void map_init_storage (JSObject obj) {
-            obj.map_table = new HashTable<string, JSBox?> (str_hash, str_equal);
-            obj.map_keys = new string[8];
-            obj.map_raw_keys = new JSValue[8];
-            obj.map_count = 0;
+            obj.aux.map_table = new HashTable<string, JSBox?> (str_hash, str_equal);
+            obj.aux.map_keys = new string[8];
+            obj.aux.map_raw_keys = new JSValue[8];
+            obj.aux.map_count = 0;
         }
 
         public static JSValue map_get_val (JSObject m, JSValue key) {
             string k = map_key_of (key);
-            var tbl = (!) m.map_table;
+            var tbl = (!) m.aux.map_table;
             var v = tbl.lookup (k);
             return (v != null) ? ((!) v).val : JSValue.undefined ();
         }
 
         public static void map_put (JSObject obj, JSValue key, JSValue val) {
             string k = map_key_of (key);
-            var tbl = (!) obj.map_table;
+            var tbl = (!) obj.aux.map_table;
             var existing = tbl.lookup (k);
             if (existing != null) {
                 ((!) existing).val = val;
                 return;
             }
-            var keys = (!) obj.map_keys;
-            var raw = (!) obj.map_raw_keys;
-            if (obj.map_count >= keys.length) {
+            var keys = (!) obj.aux.map_keys;
+            var raw = (!) obj.aux.map_raw_keys;
+            if (obj.aux.map_count >= keys.length) {
                 int new_cap = keys.length * 2;
                 var nkeys = new string[new_cap];
                 var nraw = new JSValue[new_cap];
-                for (int i = 0; i < obj.map_count; i++) {
+                for (int i = 0; i < obj.aux.map_count; i++) {
                     nkeys[i] = keys[i];
                     nraw[i] = raw[i];
                 }
-                obj.map_keys = nkeys;
-                obj.map_raw_keys = nraw;
+                obj.aux.map_keys = nkeys;
+                obj.aux.map_raw_keys = nraw;
                 keys = nkeys;
                 raw = nraw;
             }
-            keys[obj.map_count] = k;
-            raw[obj.map_count] = key;
-            obj.map_count++;
+            keys[obj.aux.map_count] = k;
+            raw[obj.aux.map_count] = key;
+            obj.aux.map_count++;
             tbl.insert (k, new JSBox (val));
         }
 
@@ -2628,7 +2628,7 @@ namespace PJS {
             }
             var m = (!) this_val.obj_val;
             string k = map_key_of (arg_at (args, 0));
-            var tbl = (!) m.map_table;
+            var tbl = (!) m.aux.map_table;
             if (!tbl.contains (k)) return JSValue.undefined ();
             var v = tbl.lookup (k);
             return (v != null) ? ((!) v).val : JSValue.undefined ();
@@ -2639,7 +2639,7 @@ namespace PJS {
                 return ctx.throw_error ("TypeError", "Map.prototype.has called on non-Map");
             }
             var m = (!) this_val.obj_val;
-            return JSValue.from_bool (((!) m.map_table).contains (map_key_of (arg_at (args, 0))));
+            return JSValue.from_bool (((!) m.aux.map_table).contains (map_key_of (arg_at (args, 0))));
         }
 
         private static JSValue js_map_delete (JSContext ctx, JSValue this_val, JSValue[] args) {
@@ -2647,20 +2647,20 @@ namespace PJS {
             var m = (!) this_val.obj_val;
             if (m.class_id != JSClassId.MAP && m.class_id != JSClassId.SET) return JSValue.from_bool (false);
             string k = map_key_of (arg_at (args, 0));
-            var tbl = (!) m.map_table;
+            var tbl = (!) m.aux.map_table;
             if (!tbl.contains (k)) return JSValue.from_bool (false);
             tbl.remove (k);
-            var keys = (!) m.map_keys;
-            var raw = (!) m.map_raw_keys;
-            for (int i = 0; i < m.map_count; i++) {
+            var keys = (!) m.aux.map_keys;
+            var raw = (!) m.aux.map_raw_keys;
+            for (int i = 0; i < m.aux.map_count; i++) {
                 if (keys[i] == k) {
-                    for (int j = i + 1; j < m.map_count; j++) {
+                    for (int j = i + 1; j < m.aux.map_count; j++) {
                         keys[j - 1] = keys[j];
                         raw[j - 1] = raw[j];
                     }
-                    m.map_count--;
-                    keys[m.map_count] = "";
-                    raw[m.map_count] = JSValue.undefined ();
+                    m.aux.map_count--;
+                    keys[m.aux.map_count] = "";
+                    raw[m.aux.map_count] = JSValue.undefined ();
                     break;
                 }
             }
@@ -2682,10 +2682,10 @@ namespace PJS {
             }
             var m = (!) this_val.obj_val;
             var cb = arg_at (args, 0);
-            var keys = (!) m.map_keys;
-            var raw = (!) m.map_raw_keys;
-            var tbl = (!) m.map_table;
-            for (int i = 0; i < m.map_count; i++) {
+            var keys = (!) m.aux.map_keys;
+            var raw = (!) m.aux.map_raw_keys;
+            var tbl = (!) m.aux.map_table;
+            for (int i = 0; i < m.aux.map_count; i++) {
                 var v = tbl.lookup (keys[i]);
                 var argv = new JSValue[3];
                 argv[0] = (v != null) ? ((!) v).val : JSValue.undefined ();
@@ -2701,8 +2701,8 @@ namespace PJS {
             if (!this_val.is_object ()) return JSValue.from_object (JSObject.new_array (ctx.array_proto));
             var m = (!) this_val.obj_val;
             var out_arr = JSObject.new_array (ctx.array_proto);
-            var raw = (!) m.map_raw_keys;
-            for (int i = 0; i < m.map_count; i++) {
+            var raw = (!) m.aux.map_raw_keys;
+            for (int i = 0; i < m.aux.map_count; i++) {
                 out_arr.set_element (i, raw[i]);
             }
             return JSValue.from_object (out_arr);
@@ -2712,9 +2712,9 @@ namespace PJS {
             if (!this_val.is_object ()) return JSValue.from_object (JSObject.new_array (ctx.array_proto));
             var m = (!) this_val.obj_val;
             var out_arr = JSObject.new_array (ctx.array_proto);
-            var keys = (!) m.map_keys;
-            var tbl = (!) m.map_table;
-            for (int i = 0; i < m.map_count; i++) {
+            var keys = (!) m.aux.map_keys;
+            var tbl = (!) m.aux.map_table;
+            for (int i = 0; i < m.aux.map_count; i++) {
                 var v = tbl.lookup (keys[i]);
                 out_arr.set_element (i, (v != null) ? ((!) v).val : JSValue.undefined ());
             }
@@ -2748,7 +2748,7 @@ namespace PJS {
                 return ctx.throw_error ("TypeError", "Set.prototype.has called on non-Set");
             }
             var s = (!) this_val.obj_val;
-            return JSValue.from_bool (((!) s.map_table).contains (map_key_of (arg_at (args, 0))));
+            return JSValue.from_bool (((!) s.aux.map_table).contains (map_key_of (arg_at (args, 0))));
         }
 
         private static JSValue js_set_for_each (JSContext ctx, JSValue this_val, JSValue[] args) {
@@ -2757,8 +2757,8 @@ namespace PJS {
             }
             var s = (!) this_val.obj_val;
             var cb = arg_at (args, 0);
-            var raw = (!) s.map_raw_keys;
-            for (int i = 0; i < s.map_count; i++) {
+            var raw = (!) s.aux.map_raw_keys;
+            for (int i = 0; i < s.aux.map_count; i++) {
                 var argv = new JSValue[3];
                 argv[0] = raw[i];
                 argv[1] = raw[i];
@@ -2791,9 +2791,9 @@ namespace PJS {
                 return ctx.throw_error ("SyntaxError", e.message);
             }
             var obj = new JSObject (JSClassId.REGEXP, ctx.regexp_proto);
-            obj.regex_val = re;
-            obj.regex_pattern = pattern;
-            obj.regex_flags = flags;
+            obj.aux.regex_val = re;
+            obj.aux.regex_pattern = pattern;
+            obj.aux.regex_flags = flags;
             obj.set_own_property (ctx.atoms.intern ("source"), JSValue.from_string (pattern), 0);
             obj.set_own_property (ctx.atoms.intern ("flags"), JSValue.from_string (flags), 0);
             obj.set_own_property (ctx.atoms.intern ("global"), JSValue.from_bool (is_global), 0);
@@ -2814,9 +2814,9 @@ namespace PJS {
                 return ctx.throw_error ("TypeError", "RegExp.prototype.exec called on non-RegExp");
             }
             var obj = (!) this_val.obj_val;
-            var re = (!) obj.regex_val;
+            var re = (!) obj.aux.regex_val;
             string input = arg_at (args, 0).to_js_string ();
-            bool is_global = (obj.regex_flags.index_of_char ('g') >= 0 || obj.regex_flags.index_of_char ('y') >= 0);
+            bool is_global = (obj.aux.regex_flags.index_of_char ('g') >= 0 || obj.aux.regex_flags.index_of_char ('y') >= 0);
             int li_atom = ctx.atoms.intern ("lastIndex");
             int start_pos = 0;
             if (is_global) {
@@ -2837,7 +2837,7 @@ namespace PJS {
             int spos = 0;
             int epos = 0;
             info.fetch_pos (0, out spos, out epos);
-            if (obj.regex_flags.index_of_char ('y') >= 0 && spos != 0) {
+            if (obj.aux.regex_flags.index_of_char ('y') >= 0 && spos != 0) {
                 obj.set_own_property (li_atom, JSValue.from_int (0));
                 return JSValue.null_val ();
             }
@@ -2876,7 +2876,7 @@ namespace PJS {
                 return JSValue.from_string ("/(?:)/");
             }
             var obj = (!) this_val.obj_val;
-            return JSValue.from_string (@"/$(obj.regex_pattern)/$(obj.regex_flags)");
+            return JSValue.from_string (@"/$(obj.aux.regex_pattern)/$(obj.aux.regex_flags)");
         }
 
         private static JSValue js_str_match (JSContext ctx, JSValue this_val, JSValue[] args) {
@@ -2884,12 +2884,12 @@ namespace PJS {
             var arg0 = arg_at (args, 0);
             if (arg0.is_object () && ((!) arg0.obj_val).class_id == JSClassId.REGEXP) {
                 var re_obj = (!) arg0.obj_val;
-                if (re_obj.regex_flags.index_of_char ('g') >= 0) {
+                if (re_obj.aux.regex_flags.index_of_char ('g') >= 0) {
                     re_obj.set_own_property (ctx.atoms.intern ("lastIndex"), JSValue.from_int (0));
                     var out_arr = JSObject.new_array (ctx.array_proto);
                     int idx = 0;
                     int pos = 0;
-                    var re = (!) re_obj.regex_val;
+                    var re = (!) re_obj.aux.regex_val;
                     while (pos <= s.length) {
                         string sub = (pos > 0) ? s.substring (pos) : s;
                         MatchInfo? mi = null;
@@ -2912,10 +2912,10 @@ namespace PJS {
 
         public static JSObject new_promise (JSContext ctx) {
             var p = new JSObject (JSClassId.PROMISE, ctx.promise_proto);
-            p.promise_state = 0;
-            p.promise_thens = new GenericArray<JSObject> ();
-            p.promise_catches = new GenericArray<JSObject> ();
-            p.promise_targets = new GenericArray<JSObject> ();
+            p.aux.promise_state = 0;
+            p.aux.promise_thens = new GenericArray<JSObject> ();
+            p.aux.promise_catches = new GenericArray<JSObject> ();
+            p.aux.promise_targets = new GenericArray<JSObject> ();
             return p;
         }
 
@@ -2940,14 +2940,14 @@ namespace PJS {
         }
 
         public static void promise_resolve (JSContext ctx, JSObject p, JSValue val) {
-            if (p.promise_state != 0) return;
+            if (p.aux.promise_state != 0) return;
             if (val.is_object () && ((!) val.obj_val).class_id == JSClassId.PROMISE) {
                 var inner = (!) val.obj_val;
                 if (inner == p) {
                     promise_reject (ctx, p, JSValue.from_string ("TypeError: Chaining cycle detected"));
                     return;
                 }
-                if (inner.promise_state == 0) {
+                if (inner.aux.promise_state == 0) {
                     var on_ok = JSObject.new_native_func ("resolve", (c, tv, a) => {
                         Builtins.promise_resolve (c, p, Builtins.arg_at (a, 0));
                         return JSValue.undefined ();
@@ -2956,46 +2956,46 @@ namespace PJS {
                         Builtins.promise_reject (c, p, Builtins.arg_at (a, 0));
                         return JSValue.undefined ();
                     }, ctx.function_proto);
-                    inner.promise_thens.add (on_ok);
-                    inner.promise_catches.add (on_err);
-                    inner.promise_targets.add (new_promise (ctx));
+                    inner.aux.promise_thens.add (on_ok);
+                    inner.aux.promise_catches.add (on_err);
+                    inner.aux.promise_targets.add (new_promise (ctx));
                     return;
-                } else if (inner.promise_state == 1) {
-                    val = inner.promise_result;
+                } else if (inner.aux.promise_state == 1) {
+                    val = inner.aux.promise_result;
                 } else {
-                    promise_reject (ctx, p, inner.promise_result);
+                    promise_reject (ctx, p, inner.aux.promise_result);
                     return;
                 }
             }
-            p.promise_state = 1;
-            p.promise_result = val;
-            if (p.promise_thens != null && p.promise_targets != null) {
-                var thens = (!) p.promise_thens;
-                var targets = (!) p.promise_targets;
+            p.aux.promise_state = 1;
+            p.aux.promise_result = val;
+            if (p.aux.promise_thens != null && p.aux.promise_targets != null) {
+                var thens = (!) p.aux.promise_thens;
+                var targets = (!) p.aux.promise_targets;
                 for (int i = 0; i < targets.length; i++) {
                     var h = thens[i];
                     schedule_reaction (ctx, (h.class_id == JSClassId.FUNCTION) ? h : null, targets[i], false, val);
                 }
-                p.promise_thens = null;
-                p.promise_catches = null;
-                p.promise_targets = null;
+                p.aux.promise_thens = null;
+                p.aux.promise_catches = null;
+                p.aux.promise_targets = null;
             }
         }
 
         public static void promise_reject (JSContext ctx, JSObject p, JSValue reason) {
-            if (p.promise_state != 0) return;
-            p.promise_state = 2;
-            p.promise_result = reason;
-            if (p.promise_catches != null && p.promise_targets != null) {
-                var catches = (!) p.promise_catches;
-                var targets = (!) p.promise_targets;
+            if (p.aux.promise_state != 0) return;
+            p.aux.promise_state = 2;
+            p.aux.promise_result = reason;
+            if (p.aux.promise_catches != null && p.aux.promise_targets != null) {
+                var catches = (!) p.aux.promise_catches;
+                var targets = (!) p.aux.promise_targets;
                 for (int i = 0; i < targets.length; i++) {
                     var h = catches[i];
                     schedule_reaction (ctx, (h.class_id == JSClassId.FUNCTION) ? h : null, targets[i], true, reason);
                 }
-                p.promise_thens = null;
-                p.promise_catches = null;
-                p.promise_targets = null;
+                p.aux.promise_thens = null;
+                p.aux.promise_catches = null;
+                p.aux.promise_targets = null;
             }
         }
 
@@ -3033,15 +3033,15 @@ namespace PJS {
             JSObject? on_ok = (on_ok_v.is_object () && ((!) on_ok_v.obj_val).class_id == JSClassId.FUNCTION) ? on_ok_v.obj_val : null;
             JSObject? on_err = (on_err_v.is_object () && ((!) on_err_v.obj_val).class_id == JSClassId.FUNCTION) ? on_err_v.obj_val : null;
             var next_p = new_promise (ctx);
-            if (p.promise_state == 0) {
+            if (p.aux.promise_state == 0) {
                 var dummy = new JSObject (JSClassId.OBJECT, null);
-                ((!) p.promise_thens).add ((on_ok != null) ? (!) on_ok : dummy);
-                ((!) p.promise_catches).add ((on_err != null) ? (!) on_err : dummy);
-                ((!) p.promise_targets).add (next_p);
-            } else if (p.promise_state == 1) {
-                schedule_reaction (ctx, on_ok, next_p, false, p.promise_result);
+                ((!) p.aux.promise_thens).add ((on_ok != null) ? (!) on_ok : dummy);
+                ((!) p.aux.promise_catches).add ((on_err != null) ? (!) on_err : dummy);
+                ((!) p.aux.promise_targets).add (next_p);
+            } else if (p.aux.promise_state == 1) {
+                schedule_reaction (ctx, on_ok, next_p, false, p.aux.promise_result);
             } else {
-                schedule_reaction (ctx, on_err, next_p, true, p.promise_result);
+                schedule_reaction (ctx, on_err, next_p, true, p.aux.promise_result);
             }
             return JSValue.from_object (next_p);
         }
@@ -3204,14 +3204,14 @@ namespace PJS {
             var o = (!) v.obj_val;
             if (o.class_id == JSClassId.DATE) {
                 var d = new JSObject (JSClassId.DATE, ctx.date_proto);
-                d.date_ms = o.date_ms;
+                d.aux.date_ms = o.aux.date_ms;
                 return JSValue.from_object (d);
             }
             if (o.class_id == JSClassId.REGEXP) {
                 var r = new JSObject (JSClassId.REGEXP, ctx.regexp_proto);
-                r.regex_pattern = o.regex_pattern;
-                r.regex_flags = o.regex_flags;
-                r.regex_val = o.regex_val;
+                r.aux.regex_pattern = o.aux.regex_pattern;
+                r.aux.regex_flags = o.aux.regex_flags;
+                r.aux.regex_val = o.aux.regex_val;
                 return JSValue.from_object (r);
             }
             if (o.class_id == JSClassId.ARRAY) {
@@ -3223,12 +3223,12 @@ namespace PJS {
                 }
                 return JSValue.from_object (arr);
             }
-            if (o.class_id == JSClassId.ARRAY_BUFFER && o.buf_data != null) {
+            if (o.class_id == JSClassId.ARRAY_BUFFER && o.aux.buf_data != null) {
                 var ab = new JSObject (JSClassId.ARRAY_BUFFER, ctx.ab_proto);
-                var src = (!) o.buf_data;
+                var src = (!) o.aux.buf_data;
                 var dst = new uint8[src.length];
                 if (src.length > 0) Memory.copy (Sys.byte_arr_addr (dst), Sys.byte_arr_addr (src), (size_t) src.length);
-                ab.buf_data = dst;
+                ab.aux.buf_data = dst;
                 return JSValue.from_object (ab);
             }
             if (o.class_id == JSClassId.FUNCTION || o.class_id == JSClassId.PROMISE) {
@@ -3375,15 +3375,15 @@ namespace PJS {
         private static JSValue js_date_ctor (JSContext ctx, JSValue this_val, JSValue[] args) {
             var d = new JSObject (JSClassId.DATE, ctx.date_proto);
             if (args.length == 0) {
-                d.date_ms = (double) (get_real_time () / 1000);
+                d.aux.date_ms = (double) (get_real_time () / 1000);
             } else if (args.length == 1) {
                 if (args[0].is_string ()) {
-                    d.date_ms = date_parse_iso (args[0].str_val);
+                    d.aux.date_ms = date_parse_iso (args[0].str_val);
                 } else {
-                    d.date_ms = args[0].to_number ();
+                    d.aux.date_ms = args[0].to_number ();
                 }
             } else {
-                d.date_ms = js_date_utc (ctx, this_val, args).to_number ();
+                d.aux.date_ms = js_date_utc (ctx, this_val, args).to_number ();
             }
             return JSValue.from_object (d);
         }
@@ -3412,40 +3412,40 @@ namespace PJS {
             if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.DATE) {
                 return ctx.throw_error ("TypeError", "Date method called on non-Date");
             }
-            return JSValue.from_double (((!) this_val.obj_val).date_ms);
+            return JSValue.from_double (((!) this_val.obj_val).aux.date_ms);
         }
 
         private static JSValue js_date_local_year (JSContext ctx, JSValue this_val, JSValue[] args) {
             if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.DATE) return JSValue.from_double (double.NAN);
-            return JSValue.from_int (date_to_local_dt (((!) this_val.obj_val).date_ms).get_year ());
+            return JSValue.from_int (date_to_local_dt (((!) this_val.obj_val).aux.date_ms).get_year ());
         }
         private static JSValue js_date_local_month (JSContext ctx, JSValue this_val, JSValue[] args) {
             if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.DATE) return JSValue.from_double (double.NAN);
-            return JSValue.from_int (date_to_local_dt (((!) this_val.obj_val).date_ms).get_month () - 1);
+            return JSValue.from_int (date_to_local_dt (((!) this_val.obj_val).aux.date_ms).get_month () - 1);
         }
         private static JSValue js_date_local_date (JSContext ctx, JSValue this_val, JSValue[] args) {
             if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.DATE) return JSValue.from_double (double.NAN);
-            return JSValue.from_int (date_to_local_dt (((!) this_val.obj_val).date_ms).get_day_of_month ());
+            return JSValue.from_int (date_to_local_dt (((!) this_val.obj_val).aux.date_ms).get_day_of_month ());
         }
         private static JSValue js_date_local_day (JSContext ctx, JSValue this_val, JSValue[] args) {
             if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.DATE) return JSValue.from_double (double.NAN);
-            return JSValue.from_int (date_to_local_dt (((!) this_val.obj_val).date_ms).get_day_of_week () % 7);
+            return JSValue.from_int (date_to_local_dt (((!) this_val.obj_val).aux.date_ms).get_day_of_week () % 7);
         }
         private static JSValue js_date_local_hours (JSContext ctx, JSValue this_val, JSValue[] args) {
             if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.DATE) return JSValue.from_double (double.NAN);
-            return JSValue.from_int (date_to_local_dt (((!) this_val.obj_val).date_ms).get_hour ());
+            return JSValue.from_int (date_to_local_dt (((!) this_val.obj_val).aux.date_ms).get_hour ());
         }
         private static JSValue js_date_local_minutes (JSContext ctx, JSValue this_val, JSValue[] args) {
             if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.DATE) return JSValue.from_double (double.NAN);
-            return JSValue.from_int (date_to_local_dt (((!) this_val.obj_val).date_ms).get_minute ());
+            return JSValue.from_int (date_to_local_dt (((!) this_val.obj_val).aux.date_ms).get_minute ());
         }
         private static JSValue js_date_local_seconds (JSContext ctx, JSValue this_val, JSValue[] args) {
             if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.DATE) return JSValue.from_double (double.NAN);
-            return JSValue.from_int (date_to_local_dt (((!) this_val.obj_val).date_ms).get_second ());
+            return JSValue.from_int (date_to_local_dt (((!) this_val.obj_val).aux.date_ms).get_second ());
         }
         private static JSValue js_date_tz_offset (JSContext ctx, JSValue this_val, JSValue[] args) {
             if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.DATE) return JSValue.from_double (double.NAN);
-            double ms = ((!) this_val.obj_val).date_ms;
+            double ms = ((!) this_val.obj_val).aux.date_ms;
             var u = date_to_dt (ms);
             var l = date_to_local_dt (ms);
             double ums = civil_to_ms (u.get_year (), u.get_month (), u.get_day_of_month (), u.get_hour (), u.get_minute (), u.get_second (), 0);
@@ -3455,35 +3455,35 @@ namespace PJS {
 
         private static JSValue js_date_utc_year (JSContext ctx, JSValue this_val, JSValue[] args) {
             if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.DATE) return JSValue.from_double (double.NAN);
-            return JSValue.from_int (date_to_dt (((!) this_val.obj_val).date_ms).get_year ());
+            return JSValue.from_int (date_to_dt (((!) this_val.obj_val).aux.date_ms).get_year ());
         }
         private static JSValue js_date_utc_month (JSContext ctx, JSValue this_val, JSValue[] args) {
             if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.DATE) return JSValue.from_double (double.NAN);
-            return JSValue.from_int (date_to_dt (((!) this_val.obj_val).date_ms).get_month () - 1);
+            return JSValue.from_int (date_to_dt (((!) this_val.obj_val).aux.date_ms).get_month () - 1);
         }
         private static JSValue js_date_utc_date (JSContext ctx, JSValue this_val, JSValue[] args) {
             if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.DATE) return JSValue.from_double (double.NAN);
-            return JSValue.from_int (date_to_dt (((!) this_val.obj_val).date_ms).get_day_of_month ());
+            return JSValue.from_int (date_to_dt (((!) this_val.obj_val).aux.date_ms).get_day_of_month ());
         }
         private static JSValue js_date_utc_day (JSContext ctx, JSValue this_val, JSValue[] args) {
             if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.DATE) return JSValue.from_double (double.NAN);
-            return JSValue.from_int (date_to_dt (((!) this_val.obj_val).date_ms).get_day_of_week () % 7);
+            return JSValue.from_int (date_to_dt (((!) this_val.obj_val).aux.date_ms).get_day_of_week () % 7);
         }
         private static JSValue js_date_utc_hours (JSContext ctx, JSValue this_val, JSValue[] args) {
             if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.DATE) return JSValue.from_double (double.NAN);
-            return JSValue.from_int (date_to_dt (((!) this_val.obj_val).date_ms).get_hour ());
+            return JSValue.from_int (date_to_dt (((!) this_val.obj_val).aux.date_ms).get_hour ());
         }
         private static JSValue js_date_utc_minutes (JSContext ctx, JSValue this_val, JSValue[] args) {
             if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.DATE) return JSValue.from_double (double.NAN);
-            return JSValue.from_int (date_to_dt (((!) this_val.obj_val).date_ms).get_minute ());
+            return JSValue.from_int (date_to_dt (((!) this_val.obj_val).aux.date_ms).get_minute ());
         }
         private static JSValue js_date_utc_seconds (JSContext ctx, JSValue this_val, JSValue[] args) {
             if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.DATE) return JSValue.from_double (double.NAN);
-            return JSValue.from_int (date_to_dt (((!) this_val.obj_val).date_ms).get_second ());
+            return JSValue.from_int (date_to_dt (((!) this_val.obj_val).aux.date_ms).get_second ());
         }
         private static JSValue js_date_utc_ms (JSContext ctx, JSValue this_val, JSValue[] args) {
             if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.DATE) return JSValue.from_double (double.NAN);
-            double ms = ((!) this_val.obj_val).date_ms;
+            double ms = ((!) this_val.obj_val).aux.date_ms;
             int rem = (int) (Math.fmod (ms, 1000.0));
             if (rem < 0) rem += 1000;
             return JSValue.from_int (rem);
@@ -3493,7 +3493,7 @@ namespace PJS {
             if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.DATE) {
                 return ctx.throw_error ("TypeError", "Date method called on non-Date");
             }
-            double ms = ((!) this_val.obj_val).date_ms;
+            double ms = ((!) this_val.obj_val).aux.date_ms;
             var dt = date_to_dt (ms);
             int rem = (int) (Math.fmod (ms, 1000.0));
             if (rem < 0) rem += 1000;
@@ -3506,7 +3506,7 @@ namespace PJS {
             int len = (args.length > 0) ? args[0].to_int32 () : 0;
             if (len < 0 || len > 67108864) return ctx.throw_error ("RangeError", "Invalid ArrayBuffer length");
             var ab = new JSObject (JSClassId.ARRAY_BUFFER, ctx.ab_proto);
-            ab.buf_data = new uint8[len];
+            ab.aux.buf_data = new uint8[len];
             return JSValue.from_object (ab);
         }
 
@@ -3519,7 +3519,7 @@ namespace PJS {
             if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.ARRAY_BUFFER) {
                 return ctx.throw_error ("TypeError", "ArrayBuffer.prototype.slice called on non-ArrayBuffer");
             }
-            var src = (!) ((!) this_val.obj_val).buf_data;
+            var src = (!) ((!) this_val.obj_val).aux.buf_data;
             int len = src.length;
             int start = (args.length > 0 && !args[0].is_undefined ()) ? args[0].to_int32 () : 0;
             int end = (args.length > 1 && !args[1].is_undefined ()) ? args[1].to_int32 () : len;
@@ -3529,8 +3529,8 @@ namespace PJS {
             if (end > len) end = len;
             int new_len = (end > start) ? (end - start) : 0;
             var out_ab = new JSObject (JSClassId.ARRAY_BUFFER, ctx.ab_proto);
-            out_ab.buf_data = new uint8[new_len];
-            var dst = (!) out_ab.buf_data;
+            out_ab.aux.buf_data = new uint8[new_len];
+            var dst = (!) out_ab.aux.buf_data;
             if (new_len > 0) Memory.copy_bytes (dst, 0, src, (size_t) start, (size_t) new_len);
             return JSValue.from_object (out_ab);
         }
@@ -3541,7 +3541,7 @@ namespace PJS {
             def_fn (ctx, proto, "subarray", (c, tv, a) => {
                 if (!tv.is_object () || ((!) tv.obj_val).class_id != JSClassId.TYPED_ARRAY) return JSValue.undefined ();
                 var obj = (!) tv.obj_val;
-                int len = obj.ta_length;
+                int len = obj.aux.ta_length;
                 int s = (a.length > 0 && !a[0].is_undefined ()) ? a[0].to_int32 () : 0;
                 int e = (a.length > 1 && !a[1].is_undefined ()) ? a[1].to_int32 () : len;
                 if (s < 0) s = (len + s < 0) ? 0 : len + s;
@@ -3550,10 +3550,10 @@ namespace PJS {
                 if (e > len) e = len;
                 int nl = (e > s) ? (e - s) : 0;
                 var sub = new JSObject (JSClassId.TYPED_ARRAY, proto);
-                sub.ta_kind = kind;
-                sub.ta_buffer = obj.ta_buffer;
-                sub.ta_offset = obj.ta_offset + s * bpe;
-                sub.ta_length = nl;
+                sub.aux.ta_kind = kind;
+                sub.aux.ta_buffer = obj.aux.ta_buffer;
+                sub.aux.ta_offset = obj.aux.ta_offset + s * bpe;
+                sub.aux.ta_length = nl;
                 return JSValue.from_object (sub);
             });
             def_fn (ctx, proto, "set", (c, tv, a) => {
@@ -3566,12 +3566,12 @@ namespace PJS {
                     if (src.class_id == JSClassId.ARRAY) {
                         for (int i = 0; i < src.elem_count; i++) VM.ta_set_elem (dst, off + i, src.get_element (i));
                     } else if (src.class_id == JSClassId.TYPED_ARRAY) {
-                        if (src.ta_kind == dst.ta_kind && src.ta_buffer != null && dst.ta_buffer != null && off >= 0 && off + src.ta_length <= dst.ta_length) {
-                            Memory.copy_bytes (((!) dst.ta_buffer).buf_data, (size_t) (dst.ta_offset + off * bpe),
-                                               ((!) src.ta_buffer).buf_data, (size_t) src.ta_offset,
-                                               (size_t) (src.ta_length * bpe));
+                        if (src.aux.ta_kind == dst.aux.ta_kind && src.aux.ta_buffer != null && dst.aux.ta_buffer != null && off >= 0 && off + src.aux.ta_length <= dst.aux.ta_length) {
+                            Memory.copy_bytes (((!) dst.aux.ta_buffer).aux.buf_data, (size_t) (dst.aux.ta_offset + off * bpe),
+                                               ((!) src.aux.ta_buffer).aux.buf_data, (size_t) src.aux.ta_offset,
+                                               (size_t) (src.aux.ta_length * bpe));
                         } else {
-                            for (int i = 0; i < src.ta_length; i++) VM.ta_set_elem (dst, off + i, VM.ta_get_elem (src, i));
+                            for (int i = 0; i < src.aux.ta_length; i++) VM.ta_set_elem (dst, off + i, VM.ta_get_elem (src, i));
                         }
                     }
                 }
@@ -3579,11 +3579,11 @@ namespace PJS {
             });
             var ctor = JSObject.new_native_func (name, (c, tv, a) => {
                 var ta = new JSObject (JSClassId.TYPED_ARRAY, proto);
-                ta.ta_kind = kind;
+                ta.aux.ta_kind = kind;
                 if (a.length > 0 && a[0].is_object ()) {
                     var arg0 = (!) a[0].obj_val;
                     if (arg0.class_id == JSClassId.ARRAY_BUFFER) {
-                        int buf_len = (arg0.buf_data != null) ? ((!) arg0.buf_data).length : 0;
+                        int buf_len = (arg0.aux.buf_data != null) ? ((!) arg0.aux.buf_data).length : 0;
                         int byte_off = (a.length > 1) ? a[1].to_int32 () : 0;
                         if (byte_off < 0 || byte_off > buf_len || (byte_off % bpe) != 0) {
                             return c.throw_error ("RangeError", "Invalid TypedArray byteOffset");
@@ -3593,18 +3593,18 @@ namespace PJS {
                         if (count < 0 || (int64) count * (int64) bpe > (int64) avail) {
                             return c.throw_error ("RangeError", "Invalid TypedArray length");
                         }
-                        ta.ta_buffer = arg0;
-                        ta.ta_offset = byte_off;
-                        ta.ta_length = count;
+                        ta.aux.ta_buffer = arg0;
+                        ta.aux.ta_offset = byte_off;
+                        ta.aux.ta_length = count;
                         return JSValue.from_object (ta);
                     }
                     if (arg0.class_id == JSClassId.ARRAY) {
                         int n = arg0.elem_count;
                         var ab = new JSObject (JSClassId.ARRAY_BUFFER, c.ab_proto);
-                        ab.buf_data = new uint8[n * bpe];
-                        ta.ta_buffer = ab;
-                        ta.ta_offset = 0;
-                        ta.ta_length = n;
+                        ab.aux.buf_data = new uint8[n * bpe];
+                        ta.aux.ta_buffer = ab;
+                        ta.aux.ta_offset = 0;
+                        ta.aux.ta_length = n;
                         for (int i = 0; i < n; i++) VM.ta_set_elem (ta, i, arg0.get_element (i));
                         return JSValue.from_object (ta);
                     }
@@ -3612,10 +3612,10 @@ namespace PJS {
                 int count = (a.length > 0) ? a[0].to_int32 () : 0;
                 if (count < 0 || (int64) count * (int64) bpe > 67108864) return c.throw_error ("RangeError", "Invalid TypedArray length");
                 var ab = new JSObject (JSClassId.ARRAY_BUFFER, c.ab_proto);
-                ab.buf_data = new uint8[count * bpe];
-                ta.ta_buffer = ab;
-                ta.ta_offset = 0;
-                ta.ta_length = count;
+                ab.aux.buf_data = new uint8[count * bpe];
+                ta.aux.ta_buffer = ab;
+                ta.aux.ta_offset = 0;
+                ta.aux.ta_length = count;
                 return JSValue.from_object (ta);
             }, ctx.function_proto);
             ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (proto), 0);
@@ -3674,8 +3674,8 @@ namespace PJS {
                 return ctx.throw_error ("TypeError", "Cannot create proxy with a non-object as target or handler");
             }
             var p = new JSObject (JSClassId.PROXY, ((!) target.obj_val).proto);
-            p.proxy_target = target.obj_val;
-            p.proxy_handler = handler.obj_val;
+            p.aux.proxy_target = target.obj_val;
+            p.aux.proxy_handler = handler.obj_val;
             return JSValue.from_object (p);
         }
 
@@ -3699,7 +3699,7 @@ namespace PJS {
                 return ctx.throw_error ("TypeError", "Generator.prototype.return called on non-Generator");
             }
             var go = (!) this_val.obj_val;
-            if (go.gen_state != null) ((!) go.gen_state).done = true;
+            if (go.aux.gen_state != null) ((!) go.aux.gen_state).done = true;
             var res = new JSObject (JSClassId.OBJECT, ctx.object_proto);
             res.set_own_property (ctx.atoms.atom_value, arg_at (args, 0));
             res.set_own_property (ctx.atoms.atom_done, JSValue.from_bool (true));
@@ -3825,13 +3825,14 @@ namespace PJS {
                 return ctx.throw_error ("TypeError", "First argument to DataView must be an ArrayBuffer");
             }
             var ab = (!) buf_v.obj_val;
-            int total = ((!) ab.buf_data).length;
+            int total = ((!) ab.aux.buf_data).length;
             int off = (args.length > 1) ? args[1].to_int32 () : 0;
             int len = (args.length > 2) ? args[2].to_int32 () : (total - off);
             var dv = new JSObject (JSClassId.OBJECT, ctx.dv_proto);
-            dv.ta_buffer = ab;
-            dv.ta_offset = off;
-            dv.ta_length = len;
+            dv.ensure_aux ();
+            dv.aux.ta_buffer = ab;
+            dv.aux.ta_offset = off;
+            dv.aux.ta_length = len;
             dv.set_own_property (ctx.atoms.intern ("byteLength"), JSValue.from_int (len), 0);
             dv.set_own_property (ctx.atoms.intern ("buffer"), buf_v, 0);
             return JSValue.from_object (dv);
@@ -3841,11 +3842,11 @@ namespace PJS {
             abs_off = 0;
             if (!tv.is_object ()) return null;
             var dv = (!) tv.obj_val;
-            if (dv.ta_buffer == null) return null;
-            var ab = (!) dv.ta_buffer;
-            if (ab.buf_data == null) return null;
-            abs_off = dv.ta_offset + off;
-            var b = (!) ab.buf_data;
+            if (dv.aux.ta_buffer == null) return null;
+            var ab = (!) dv.aux.ta_buffer;
+            if (ab.aux.buf_data == null) return null;
+            abs_off = dv.aux.ta_offset + off;
+            var b = (!) ab.aux.buf_data;
             if (abs_off < 0 || abs_off + sz > b.length) return null;
             return b;
         }
@@ -4049,7 +4050,7 @@ namespace PJS {
             if (!re_v.is_object () || ((!) re_v.obj_val).class_id != JSClassId.REGEXP) {
                 re_v = js_regexp_ctor (ctx, JSValue.undefined (), JSValue.arr2 (re_v, JSValue.from_string ("g")));
             }
-            var re = (!) ((!) re_v.obj_val).regex_val;
+            var re = (!) ((!) re_v.obj_val).aux.regex_val;
             var out_arr = JSObject.new_array (ctx.array_proto);
             MatchInfo? mi = null;
             if (re.match (s, out mi) && mi != null) {
@@ -4259,12 +4260,12 @@ namespace PJS {
                 return null;
             }
             var ta = (!) ta_v.obj_val;
-            if (ta.ta_kind == 2 || ta.ta_kind == 6) {
+            if (ta.aux.ta_kind == 2 || ta.aux.ta_kind == 6) {
                 ctx.throw_error ("TypeError", "Atomics does not support float TypedArrays");
                 return null;
             }
             int i = arg_at (args, 1).to_int32 ();
-            if (i < 0 || i >= ta.ta_length) {
+            if (i < 0 || i >= ta.aux.ta_length) {
                 ctx.throw_error ("RangeError", "Atomics index out of bounds");
                 return null;
             }
@@ -4291,7 +4292,7 @@ namespace PJS {
             if (ta_opt == null) return JSValue.exception ();
             var ta = (!) ta_opt;
             var old_v = VM.ta_get_elem (ta, idx);
-            int64 old_i = (ta.ta_kind == 5) ? (int64) ((uint32) old_v.to_number ()) : (int64) old_v.to_int32 ();
+            int64 old_i = (ta.aux.ta_kind == 5) ? (int64) ((uint32) old_v.to_number ()) : (int64) old_v.to_int32 ();
             int64 val = (int64) arg_at (args, 2).to_int32 ();
             int64 next_i = old_i;
             switch (op) {
@@ -4302,9 +4303,9 @@ namespace PJS {
                 case 4: next_i = old_i ^ val; break;
                 case 5: next_i = val; break;
             }
-            var next_js = atomics_mask_val (ta.ta_kind, next_i);
+            var next_js = atomics_mask_val (ta.aux.ta_kind, next_i);
             VM.ta_set_elem (ta, idx, next_js);
-            return atomics_mask_val (ta.ta_kind, old_i);
+            return atomics_mask_val (ta.aux.ta_kind, old_i);
         }
 
         private static JSValue js_atomics_load (JSContext ctx, JSValue this_val, JSValue[] args) {
@@ -4320,7 +4321,7 @@ namespace PJS {
             if (ta_opt == null) return JSValue.exception ();
             var ta = (!) ta_opt;
             int64 val = (int64) arg_at (args, 2).to_int32 ();
-            var masked = atomics_mask_val (ta.ta_kind, val);
+            var masked = atomics_mask_val (ta.aux.ta_kind, val);
             VM.ta_set_elem (ta, idx, masked);
             return masked;
         }
@@ -4338,15 +4339,15 @@ namespace PJS {
             if (ta_opt == null) return JSValue.exception ();
             var ta = (!) ta_opt;
             var old_v = VM.ta_get_elem (ta, idx);
-            int64 old_i = (ta.ta_kind == 5) ? (int64) ((uint32) old_v.to_number ()) : (int64) old_v.to_int32 ();
+            int64 old_i = (ta.aux.ta_kind == 5) ? (int64) ((uint32) old_v.to_number ()) : (int64) old_v.to_int32 ();
             int64 expected = (int64) arg_at (args, 2).to_int32 ();
             int64 replacement = (int64) arg_at (args, 3).to_int32 ();
-            var masked_exp = atomics_mask_val (ta.ta_kind, expected);
-            int64 exp_i = (ta.ta_kind == 5) ? (int64) ((uint32) masked_exp.to_number ()) : (int64) masked_exp.to_int32 ();
+            var masked_exp = atomics_mask_val (ta.aux.ta_kind, expected);
+            int64 exp_i = (ta.aux.ta_kind == 5) ? (int64) ((uint32) masked_exp.to_number ()) : (int64) masked_exp.to_int32 ();
             if (old_i == exp_i) {
-                VM.ta_set_elem (ta, idx, atomics_mask_val (ta.ta_kind, replacement));
+                VM.ta_set_elem (ta, idx, atomics_mask_val (ta.aux.ta_kind, replacement));
             }
-            return atomics_mask_val (ta.ta_kind, old_i);
+            return atomics_mask_val (ta.aux.ta_kind, old_i);
         }
 
         private static JSValue js_atomics_is_lock_free (JSContext ctx, JSValue this_val, JSValue[] args) {
@@ -4359,7 +4360,7 @@ namespace PJS {
             var ta_opt = atomics_check_ta (ctx, args, out idx);
             if (ta_opt == null) return JSValue.exception ();
             var ta = (!) ta_opt;
-            if (ta.ta_kind != 1) return ctx.throw_error ("TypeError", "Atomics.wait requires an Int32Array");
+            if (ta.aux.ta_kind != 1) return ctx.throw_error ("TypeError", "Atomics.wait requires an Int32Array");
             int cur = VM.ta_get_elem (ta, idx).to_int32 ();
             int expected = arg_at (args, 2).to_int32 ();
             if (cur != expected) return JSValue.from_string ("not-equal");
@@ -4370,7 +4371,7 @@ namespace PJS {
             int idx = 0;
             var ta_opt = atomics_check_ta (ctx, args, out idx);
             if (ta_opt == null) return JSValue.exception ();
-            if (((!) ta_opt).ta_kind != 1) return ctx.throw_error ("TypeError", "Atomics.notify requires an Int32Array");
+            if (((!) ta_opt).aux.ta_kind != 1) return ctx.throw_error ("TypeError", "Atomics.notify requires an Int32Array");
             return JSValue.from_int (0);
         }
     }

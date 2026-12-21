@@ -9,8 +9,74 @@ using PWeb;
 
 namespace PWebApp {
 
+    private const int SB_WIDTH = 12;
+
+    private static bool compute_scrollbar (WebView wv, int vh, out double doc_h, out double max_scroll, out double thumb_y, out double thumb_h) {
+        doc_h = (wv.layout_root != null) ? ((!) wv.layout_root).height : (double) vh;
+        max_scroll = doc_h - (double) vh;
+        if (max_scroll <= 0.5 || vh <= 0) {
+            max_scroll = 0.0;
+            thumb_y = 0.0;
+            thumb_h = (double) vh;
+            return false;
+        }
+        thumb_h = (double) vh * ((double) vh / doc_h);
+        if (thumb_h < 28.0) thumb_h = 28.0;
+        if (thumb_h > (double) vh) thumb_h = (double) vh;
+        double ratio = wv.scroll_y / max_scroll;
+        if (ratio < 0.0) ratio = 0.0;
+        if (ratio > 1.0) ratio = 1.0;
+        thumb_y = ratio * ((double) vh - thumb_h);
+        return true;
+    }
+
     private class WebCanvas : DrawingArea {
         public BrowserState? bs = null;
+        public bool sb_dragging = false;
+        public bool sb_hover = false;
+        public double sb_drag_offset = 0.0;
+
+        public void scroll_to_thumb_y (double want_ty) {
+            if (bs == null) return;
+            var st = (!) bs;
+            double doc_h = 0.0;
+            double max_scroll = 0.0;
+            double thumb_y = 0.0;
+            double thumb_h = 0.0;
+            if (!PWebApp.compute_scrollbar (st.wv, height, out doc_h, out max_scroll, out thumb_y, out thumb_h)) return;
+            double track_span = (double) height - thumb_h;
+            if (track_span <= 0.0) return;
+            double ratio = want_ty / track_span;
+            if (ratio < 0.0) ratio = 0.0;
+            if (ratio > 1.0) ratio = 1.0;
+            st.wv.scroll_y = ratio * max_scroll;
+            queue_draw ();
+        }
+
+        public override bool on_pointer_motion (int mx, int my) {
+            if (bs == null) return false;
+            int rx = mx - x;
+            int ry = my - y;
+            if (sb_dragging) {
+                scroll_to_thumb_y ((double) ry - sb_drag_offset);
+                return true;
+            }
+            bool now_hover = (rx >= width - PWebApp.SB_WIDTH && rx <= width && ry >= 0 && ry <= height);
+            if (now_hover != sb_hover) {
+                sb_hover = now_hover;
+                queue_draw ();
+            }
+            return false;
+        }
+
+        public override bool on_pointer_release (int mx, int my, int button) {
+            if (sb_dragging) {
+                sb_dragging = false;
+                queue_draw ();
+                return true;
+            }
+            return false;
+        }
 
         public override bool on_key_press (int key) {
             if (bs != null) {
@@ -22,6 +88,28 @@ namespace PWebApp {
                         st.start_async_navigate (nu);
                     } else {
                         st.cache_dirty = true;
+                        queue_draw ();
+                    }
+                    return true;
+                }
+                // Keyboard scrolling (Epiphany-style) when no input consumed the key
+                double delta = 0.0;
+                bool jump = false;
+                double jump_y = 0.0;
+                double max_s = (st.wv.layout_root != null) ? (((!) st.wv.layout_root).height - st.wv.viewport_height) : 0.0;
+                if (max_s < 0.0) max_s = 0.0;
+                if (key == 0xff54) delta = 48.0;                                // Down
+                else if (key == 0xff52) delta = -48.0;                          // Up
+                else if (key == 0xff56) delta = st.wv.viewport_height * 0.85;   // PageDown
+                else if (key == 0xff55) delta = -st.wv.viewport_height * 0.85;  // PageUp
+                else if (key == 0xff50) { jump = true; jump_y = 0.0; }          // Home
+                else if (key == 0xff57) { jump = true; jump_y = max_s; }        // End
+                if (jump || delta != 0.0) {
+                    double ny = jump ? jump_y : (st.wv.scroll_y + delta);
+                    if (ny < 0.0) ny = 0.0;
+                    if (ny > max_s) ny = max_s;
+                    if (ny != st.wv.scroll_y) {
+                        st.wv.scroll_y = ny;
                         queue_draw ();
                     }
                     return true;
@@ -891,6 +979,29 @@ namespace PWebApp {
                 bs.cache_dirty = false;
                 bs.cache_scroll_y = wv.scroll_y;
             }
+            // Interactive vertical scrollbar overlay when content overflows viewport
+            double sb_doc_h = 0.0;
+            double sb_max = 0.0;
+            double sb_ty = 0.0;
+            double sb_th = 0.0;
+            if (PWebApp.compute_scrollbar (wv, h, out sb_doc_h, out sb_max, out sb_ty, out sb_th)) {
+                double sx = (double) (ox + w - PWebApp.SB_WIDTH);
+                cr.set_source_rgba (0.93, 0.94, 0.96, 0.92);
+                cr.rectangle (sx, (double) oy, (double) PWebApp.SB_WIDTH, (double) h);
+                cr.fill ();
+                cr.set_source_rgba (0.81, 0.84, 0.87, 1.0);
+                cr.rectangle (sx, (double) oy, 1.0, (double) h);
+                cr.fill ();
+                if (canvas.sb_dragging) {
+                    cr.set_source_rgba (0.34, 0.39, 0.45, 0.98);
+                } else if (canvas.sb_hover) {
+                    cr.set_source_rgba (0.45, 0.50, 0.56, 0.95);
+                } else {
+                    cr.set_source_rgba (0.58, 0.62, 0.67, 0.88);
+                }
+                cr.rectangle (sx + 2.0, (double) oy + sb_ty, (double) (PWebApp.SB_WIDTH - 4), sb_th);
+                cr.fill ();
+            }
             if (bs.is_loading) {
                 // Animated loading progress bar at top of viewport
                 cr.set_source_rgba (0.90, 0.93, 0.96, 1.0);
@@ -912,6 +1023,21 @@ namespace PWebApp {
         });
         canvas.pressed.connect ((sender, rx, ry, btn) => {
             canvas.grab_focus ();
+            double sb_doc_h = 0.0;
+            double sb_max = 0.0;
+            double sb_ty = 0.0;
+            double sb_th = 0.0;
+            if (rx >= canvas.width - PWebApp.SB_WIDTH && PWebApp.compute_scrollbar (wv, canvas.height, out sb_doc_h, out sb_max, out sb_ty, out sb_th)) {
+                canvas.sb_dragging = true;
+                if ((double) ry >= sb_ty && (double) ry <= sb_ty + sb_th) {
+                    canvas.sb_drag_offset = (double) ry - sb_ty;
+                } else {
+                    canvas.sb_drag_offset = sb_th * 0.5;
+                    canvas.scroll_to_thumb_y ((double) ry - canvas.sb_drag_offset);
+                }
+                canvas.queue_draw ();
+                return;
+            }
             if (wv.click_at ((double) rx, (double) ry, false)) {
                 string? nav = wv.last_clicked_href ?? wv.pending_nav_url;
                 wv.pending_nav_url = null;

@@ -41,14 +41,14 @@ namespace PWeb {
 
     private sealed class EventBinding : Object {
         public weak DomNode? node;
-        public string event_type;
+        public hstring event_type;
         public JSValue handler;
         public bool is_window;
         public bool is_document;
         public bool capture;
         public bool once;
 
-        public EventBinding (DomNode? n, string ev, JSValue h, bool is_win = false, bool is_doc = false, bool cap = false, bool once_opt = false) {
+        public EventBinding (DomNode? n, hstring ev, JSValue h, bool is_win = false, bool is_doc = false, bool cap = false, bool once_opt = false) {
             this.node = n;
             this.event_type = ev;
             this.handler = h;
@@ -245,6 +245,7 @@ namespace PWeb {
         private GenericArray<EventBinding> event_listeners;
         private HashTable<string, string> local_storage;
         private HashTable<string, string> session_storage;
+        private HashTable<string, string> cookie_store;
         private TextResourceCache text_cache;
         private int64 page_start_us = 0;
         public string? pending_js_nav_url = null;
@@ -270,6 +271,8 @@ namespace PWeb {
         private JSObject? doctype_proto_obj = null;
         private JSObject? classlist_proto = null;
         private JSObject? style_proto = null;
+        private JSObject? selection_proto = null;
+        private const int MAX_COOKIE_ENTRIES = 256;
         private CssRuleIndex? cached_css_index = null;
         private string cached_css_text = "";
         private double cached_css_vw = -1.0;
@@ -286,6 +289,7 @@ namespace PWeb {
             event_listeners = new GenericArray<EventBinding> ();
             local_storage = new HashTable<string, string> (str_hash, str_equal);
             session_storage = new HashTable<string, string> (str_hash, str_equal);
+            cookie_store = new HashTable<string, string> (str_hash, str_equal);
             text_cache = new TextResourceCache ();
             img_cache = new HashTable<hstring, ImageSurface?> (hstr_hash, hstr_equal);
             loaded_font_urls = new HashTable<hstring, bool> (hstr_hash, hstr_equal);
@@ -868,6 +872,7 @@ namespace PWeb {
             var node_proto = new JSObject (JSClassId.OBJECT, ctx.object_proto);
             this.node_proto_obj = node_proto;
             var doc_proto = new JSObject (JSClassId.OBJECT, node_proto);
+            var xml_doc_proto = new JSObject (JSClassId.OBJECT, doc_proto);
             var doctype_proto = new JSObject (JSClassId.OBJECT, node_proto);
             this.doctype_proto_obj = doctype_proto;
             var char_data_proto = new JSObject (JSClassId.OBJECT, node_proto);
@@ -983,25 +988,51 @@ namespace PWeb {
                 return JSValue.from_object (ndoc);
             });
             Builtins.def_fn (ctx, impl_obj, "createDocument", (c, tv, a) => {
+                string? ns_uri = (a.length > 0 && !a[0].is_null () && !a[0].is_undefined ()) ? a[0].to_js_string () : null;
+                if (ns_uri != null && ((!) ns_uri).length == 0) ns_uri = null;
                 string qn = (a.length > 1 && !a[1].is_null () && !a[1].is_undefined ()) ? a[1].to_js_string () : "";
-                var ndoc = new JSObject (JSClassId.OBJECT, doc_proto);
+                var ndoc = new JSObject (JSClassId.OBJECT, xml_doc_proto);
+                string ctype = "application/xml";
+                if (ns_uri == "http://www.w3.org/1999/xhtml") ctype = "application/xhtml+xml";
+                else if (ns_uri == "http://www.w3.org/2000/svg") ctype = "image/svg+xml";
                 ndoc.set_own_property (c.atoms.intern ("defaultView"), JSValue.null_val ());
+                ndoc.set_own_property (c.atoms.intern ("location"), JSValue.null_val ());
                 ndoc.set_own_property (c.atoms.intern ("nodeType"), JSValue.from_int (9));
+                ndoc.set_own_property (c.atoms.intern ("nodeName"), JSValue.from_string ("#document"));
+                ndoc.set_own_property (c.atoms.intern ("nodeValue"), JSValue.null_val ());
+                ndoc.set_own_property (c.atoms.intern ("URL"), JSValue.from_string ("about:blank"));
+                ndoc.set_own_property (c.atoms.intern ("documentURI"), JSValue.from_string ("about:blank"));
+                ndoc.set_own_property (c.atoms.intern ("compatMode"), JSValue.from_string ("CSS1Compat"));
+                ndoc.set_own_property (c.atoms.intern ("contentType"), JSValue.from_string (ctype));
+                ndoc.set_own_property (c.atoms.intern ("characterSet"), JSValue.from_string ("UTF-8"));
+                ndoc.set_own_property (c.atoms.intern ("charset"), JSValue.from_string ("UTF-8"));
+                ndoc.set_own_property (c.atoms.intern ("inputEncoding"), JSValue.from_string ("UTF-8"));
                 var nimpl2 = new JSObject (JSClassId.OBJECT, impl_obj);
                 nimpl2.set_own_property (c.atoms.intern ("__owner_doc"), JSValue.from_object (ndoc), 0);
                 ndoc.set_own_property (c.atoms.intern ("implementation"), JSValue.from_object (nimpl2));
-                if (qn.length > 0) {
-                    ndoc.set_own_property (c.atoms.intern ("documentElement"), JSValue.from_object (this.wrap_element (new DomNode (NodeType.ELEMENT, qn))));
-                } else {
-                    ndoc.set_own_property (c.atoms.intern ("documentElement"), JSValue.null_val ());
-                }
+                var xd_cn = JSObject.new_array (c.array_proto);
                 if (a.length > 2 && !a[2].is_null () && !a[2].is_undefined ()) {
                     ndoc.set_own_property (c.atoms.intern ("doctype"), a[2]);
+                    xd_cn.set_element (xd_cn.elem_count, a[2]);
                 } else {
                     ndoc.set_own_property (c.atoms.intern ("doctype"), JSValue.null_val ());
                 }
+                if (qn.length > 0) {
+                    var root_el = this.wrap_element (new DomNode (NodeType.ELEMENT, qn));
+                    string rns_str = (ns_uri != null) ? (!) ns_uri : "";
+                    bool rns_null = (ns_uri == null);
+                    root_el.define_accessor (c.atoms.intern ("namespaceURI"), JSObject.new_native_func ("get namespaceURI", (c3, tv3, a3) => rns_null ? JSValue.null_val () : JSValue.from_string (rns_str), c.function_proto), null);
+                    ndoc.set_own_property (c.atoms.intern ("documentElement"), JSValue.from_object (root_el));
+                    xd_cn.set_element (xd_cn.elem_count, JSValue.from_object (root_el));
+                } else {
+                    ndoc.set_own_property (c.atoms.intern ("documentElement"), JSValue.null_val ());
+                }
+                ndoc.set_own_property (c.atoms.intern ("childNodes"), JSValue.from_object (xd_cn));
                 Builtins.def_fn (c, ndoc, "createElement", (c2, tv2, a2) => {
-                    return JSValue.from_object (this.wrap_element (new DomNode (NodeType.ELEMENT, Builtins.arg_at (a2, 0).to_js_string ())));
+                    var el_o = this.wrap_element (new DomNode (NodeType.ELEMENT, Builtins.arg_at (a2, 0).to_js_string ()));
+                    bool is_xhtml = (ctype == "application/xhtml+xml");
+                    el_o.define_accessor (c2.atoms.intern ("namespaceURI"), JSObject.new_native_func ("get namespaceURI", (c3, tv3, a3) => is_xhtml ? JSValue.from_string ("http://www.w3.org/1999/xhtml") : JSValue.null_val (), c2.function_proto), null);
+                    return JSValue.from_object (el_o);
                 });
                 Builtins.def_fn (c, ndoc, "createTextNode", (c2, tv2, a2) => {
                     var tn = new DomNode (NodeType.TEXT);
@@ -1019,6 +1050,14 @@ namespace PWeb {
             doc_obj.set_own_property (ctx.atoms.intern ("characterSet"), JSValue.from_string ("UTF-8"));
             doc_obj.set_own_property (ctx.atoms.intern ("charset"), JSValue.from_string ("UTF-8"));
             doc_obj.set_own_property (ctx.atoms.intern ("inputEncoding"), JSValue.from_string ("UTF-8"));
+            doc_obj.set_own_property (ctx.atoms.intern ("compatMode"), JSValue.from_string ("CSS1Compat"));
+            doc_obj.set_own_property (ctx.atoms.intern ("referrer"), JSValue.from_string (""));
+            var d_url_get = JSObject.new_native_func ("get URL", (c, tv, a) => {
+                return JSValue.from_string (this.current_url);
+            }, ctx.function_proto);
+            doc_obj.define_accessor (ctx.atoms.intern ("URL"), d_url_get, null);
+            doc_obj.define_accessor (ctx.atoms.intern ("documentURI"), d_url_get, null);
+            doc_obj.define_accessor (ctx.atoms.intern ("baseURI"), d_url_get, null);
             var main_dt = new JSObject (JSClassId.OBJECT, doctype_proto);
             main_dt.set_own_property (ctx.atoms.intern ("name"), JSValue.from_string ("html"));
             main_dt.set_own_property (ctx.atoms.intern ("publicId"), JSValue.from_string (""));
@@ -1027,6 +1066,16 @@ namespace PWeb {
             main_dt.set_own_property (ctx.atoms.intern ("nodeName"), JSValue.from_string ("html"));
             main_dt.set_own_property (ctx.atoms.intern ("ownerDocument"), JSValue.from_object (doc_obj));
             doc_obj.set_own_property (ctx.atoms.intern ("doctype"), JSValue.from_object (main_dt));
+            var doc_cn_get = JSObject.new_native_func ("get childNodes", (c, tv, a) => {
+                var arr = JSObject.new_array (c.array_proto);
+                arr.set_element (0, JSValue.from_object (main_dt));
+                if (this.document != null) {
+                    var h = ((!) this.document).find_first_tag ("html");
+                    if (h != null) arr.set_element (1, JSValue.from_object (this.wrap_element ((!) h)));
+                }
+                return JSValue.from_object (arr);
+            }, ctx.function_proto);
+            doc_obj.define_accessor (ctx.atoms.intern ("childNodes"), doc_cn_get, null);
 
             Builtins.def_fn (ctx, doc_obj, "write", (c, tv, a) => {
                 if (this.document == null) return JSValue.undefined ();
@@ -1086,6 +1135,41 @@ namespace PWeb {
                 return JSValue.undefined ();
             }, ctx.function_proto);
             doc_obj.define_accessor (ctx.atoms.intern ("title"), title_get, title_set);
+            var ck_get = JSObject.new_native_func ("get cookie", (c, tv, a) => {
+                var sb = new StringBuilder ();
+                bool first = true;
+                var ckeys = this.cookie_store.get_keys ();
+                for (int ci = 0; ci < ckeys.length; ci++) {
+                    string k = ckeys[ci];
+                    string? v = this.cookie_store.lookup (k);
+                    if (v == null) continue;
+                    if (!first) sb.append ("; ");
+                    sb.append (k);
+                    sb.append_c ('=');
+                    sb.append ((!) v);
+                    first = false;
+                }
+                return JSValue.from_string (sb.str);
+            }, ctx.function_proto);
+            var ck_set = JSObject.new_native_func ("set cookie", (c, tv, a) => {
+                string raw = Builtins.arg_at (a, 0).to_js_string ();
+                int semi = raw.index_of_char (';');
+                string pair = (semi >= 0) ? raw.substring (0, semi) : raw;
+                int eq = pair.index_of_char ('=');
+                if (eq > 0) {
+                    string k = pair.substring (0, eq).strip ();
+                    string v = pair.substring (eq + 1).strip ();
+                    if (k.length > 0) {
+                        if (raw.index_of ("max-age=0") >= 0 || raw.index_of ("Max-Age=0") >= 0) {
+                            this.cookie_store.remove (k);
+                        } else if (this.cookie_store.size () < WebView.MAX_COOKIE_ENTRIES || this.cookie_store.contains (k)) {
+                            this.cookie_store.insert (k, v);
+                        }
+                    }
+                }
+                return JSValue.undefined ();
+            }, ctx.function_proto);
+            doc_obj.define_accessor (ctx.atoms.intern ("cookie"), ck_get, ck_set);
             Builtins.def_fn (ctx, doc_obj, "addEventListener", (c, tv, a) => {
                 string ev = Builtins.arg_at (a, 0).to_js_string ();
                 var fn = Builtins.arg_at (a, 1);
@@ -1163,8 +1247,116 @@ namespace PWeb {
                 return JSValue.from_object (this.wrap_element (new DomNode (NodeType.ELEMENT, "#fragment")));
             });
             doc_obj.set_own_property (ctx.atoms.intern ("readyState"), JSValue.from_string ("complete"));
+            doc_obj.set_own_property (ctx.atoms.intern ("visibilityState"), JSValue.from_string ("visible"));
+            doc_obj.set_own_property (ctx.atoms.intern ("hidden"), JSValue.from_bool (false));
+            doc_obj.set_own_property (ctx.atoms.intern ("dir"), JSValue.from_string (""));
+            doc_obj.set_own_property (ctx.atoms.intern ("designMode"), JSValue.from_string ("off"));
+            doc_obj.set_own_property (ctx.atoms.intern ("contentType"), JSValue.from_string ("text/html"));
+            doc_obj.set_own_property (ctx.atoms.intern ("lastModified"), JSValue.from_string (""));
             doc_obj.set_own_property (ctx.atoms.intern ("defaultView"), JSValue.from_object (ctx.global_obj));
-            doc_obj.set_own_property (ctx.atoms.intern ("URL"), JSValue.from_string (current_url));
+            var d_dom_get = JSObject.new_native_func ("get domain", (c, tv, a) => {
+                string u = this.current_url;
+                int sc = u.index_of ("://");
+                if (sc < 0) return JSValue.from_string ("");
+                string r = u.substring (sc + 3);
+                int sl = r.index_of_char ('/');
+                if (sl >= 0) r = r.substring (0, sl);
+                int cl = r.index_of_char (':');
+                if (cl >= 0) r = r.substring (0, cl);
+                return JSValue.from_string (r);
+            }, ctx.function_proto);
+            doc_obj.define_accessor (ctx.atoms.intern ("domain"), d_dom_get, null);
+            var d_orig_get = JSObject.new_native_func ("get origin", (c, tv, a) => {
+                string u = this.current_url;
+                int sc = u.index_of ("://");
+                if (sc < 0) return JSValue.from_string ("null");
+                int sl = u.index_of_char ('/', sc + 3);
+                return JSValue.from_string ((sl >= 0) ? u.substring (0, sl) : u);
+            }, ctx.function_proto);
+            doc_obj.define_accessor (ctx.atoms.intern ("origin"), d_orig_get, null);
+            var d_forms_get = JSObject.new_native_func ("get forms", (c, tv, a) => {
+                var arr = JSObject.new_array (c.array_proto);
+                if (this.document != null) {
+                    var list = new GenericArray<DomNode> ();
+                    ((!) this.document).collect_by_tag ("form", list);
+                    for (int i = 0; i < list.length; i++) arr.set_element (i, JSValue.from_object (this.wrap_element (list[i])));
+                }
+                return JSValue.from_object (arr);
+            }, ctx.function_proto);
+            doc_obj.define_accessor (ctx.atoms.intern ("forms"), d_forms_get, null);
+            var d_imgs_get = JSObject.new_native_func ("get images", (c, tv, a) => {
+                var arr = JSObject.new_array (c.array_proto);
+                if (this.document != null) {
+                    var list = new GenericArray<DomNode> ();
+                    ((!) this.document).collect_by_tag ("img", list);
+                    for (int i = 0; i < list.length; i++) arr.set_element (i, JSValue.from_object (this.wrap_element (list[i])));
+                }
+                return JSValue.from_object (arr);
+            }, ctx.function_proto);
+            doc_obj.define_accessor (ctx.atoms.intern ("images"), d_imgs_get, null);
+            var d_links_get = JSObject.new_native_func ("get links", (c, tv, a) => {
+                var arr = JSObject.new_array (c.array_proto);
+                if (this.document != null) {
+                    var list = ((!) this.document).query_selector_all ("a[href]");
+                    for (int i = 0; i < list.length; i++) arr.set_element (i, JSValue.from_object (this.wrap_element (list[i])));
+                }
+                return JSValue.from_object (arr);
+            }, ctx.function_proto);
+            doc_obj.define_accessor (ctx.atoms.intern ("links"), d_links_get, null);
+            var d_scripts_get = JSObject.new_native_func ("get scripts", (c, tv, a) => {
+                var arr = JSObject.new_array (c.array_proto);
+                if (this.document != null) {
+                    var list = new GenericArray<DomNode> ();
+                    ((!) this.document).collect_by_tag ("script", list);
+                    for (int i = 0; i < list.length; i++) arr.set_element (i, JSValue.from_object (this.wrap_element (list[i])));
+                }
+                return JSValue.from_object (arr);
+            }, ctx.function_proto);
+            doc_obj.define_accessor (ctx.atoms.intern ("scripts"), d_scripts_get, null);
+            var d_ss_get = JSObject.new_native_func ("get styleSheets", (c, tv, a) => {
+                return JSValue.from_object (JSObject.new_array (c.array_proto));
+            }, ctx.function_proto);
+            doc_obj.define_accessor (ctx.atoms.intern ("styleSheets"), d_ss_get, null);
+            var fonts_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            fonts_obj.set_own_property (ctx.atoms.intern ("status"), JSValue.from_string ("loaded"));
+            fonts_obj.set_own_property (ctx.atoms.intern ("size"), JSValue.from_int (0));
+            var pr_ctor = ctx.global_obj.get_property (ctx.atoms, ctx.atoms.intern ("Promise"));
+            if (pr_ctor.is_object () && pr_ctor.obj_val != null) {
+                var pr_res = ((!) pr_ctor.obj_val).get_property (ctx.atoms, ctx.atoms.intern ("resolve"));
+                if (pr_res.is_object ()) {
+                    fonts_obj.set_own_property (ctx.atoms.intern ("ready"), VM.call_value (ctx, pr_res, pr_ctor, JSValue.arr1 (JSValue.from_object (fonts_obj))));
+                }
+            }
+            Builtins.def_fn (ctx, fonts_obj, "add", (c, tv, a) => JSValue.from_object (fonts_obj));
+            Builtins.def_fn (ctx, fonts_obj, "delete", (c, tv, a) => JSValue.from_bool (false));
+            Builtins.def_fn (ctx, fonts_obj, "clear", (c, tv, a) => JSValue.undefined ());
+            Builtins.def_fn (ctx, fonts_obj, "check", (c, tv, a) => JSValue.from_bool (true));
+            Builtins.def_fn (ctx, fonts_obj, "forEach", (c, tv, a) => JSValue.undefined ());
+            Builtins.def_fn (ctx, fonts_obj, "load", (c, tv, a) => {
+                var pc = c.global_obj.get_property (c.atoms, c.atoms.intern ("Promise"));
+                if (pc.is_object () && pc.obj_val != null) {
+                    var res_fn = ((!) pc.obj_val).get_property (c.atoms, c.atoms.intern ("resolve"));
+                    if (res_fn.is_object ()) {
+                        return VM.call_value (c, res_fn, pc, JSValue.arr1 (JSValue.from_object (JSObject.new_array (c.array_proto))));
+                    }
+                }
+                return JSValue.from_object (JSObject.new_array (c.array_proto));
+            });
+            doc_obj.set_own_property (ctx.atoms.intern ("fonts"), JSValue.from_object (fonts_obj));
+            Builtins.def_fn (ctx, doc_obj, "hasFocus", (c, tv, a) => JSValue.from_bool (true));
+            var sel_proto = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            Builtins.def_fn (ctx, sel_proto, "toString", (c2, tv2, a2) => JSValue.from_string (""));
+            Builtins.def_fn (ctx, sel_proto, "removeAllRanges", (c2, tv2, a2) => JSValue.undefined ());
+            Builtins.def_fn (ctx, sel_proto, "addRange", (c2, tv2, a2) => JSValue.undefined ());
+            this.selection_proto = sel_proto;
+            Builtins.def_fn (ctx, doc_obj, "getSelection", (c, tv, a) => {
+                var sel = new JSObject (JSClassId.OBJECT, this.selection_proto ?? c.object_proto);
+                sel.set_own_property (c.atoms.intern ("rangeCount"), JSValue.from_int (0));
+                sel.set_own_property (c.atoms.intern ("isCollapsed"), JSValue.from_bool (true));
+                sel.set_own_property (c.atoms.intern ("anchorNode"), JSValue.null_val ());
+                sel.set_own_property (c.atoms.intern ("focusNode"), JSValue.null_val ());
+                return JSValue.from_object (sel);
+            });
             var ae_get = JSObject.new_native_func ("get activeElement", (c, tv, a) => {
                 if (this.focused_node != null)
                     return JSValue.from_object (this.wrap_element ((!) this.focused_node));
@@ -1221,9 +1413,53 @@ namespace PWeb {
             }, ctx.function_proto);
             win_obj.define_accessor (ctx.atoms.intern ("scrollY"), sy_get, null);
             win_obj.define_accessor (ctx.atoms.intern ("pageYOffset"), sy_get, null);
+            var zero_get = JSObject.new_native_func ("get zero", (c, tv, a) => JSValue.from_int (0), ctx.function_proto);
+            win_obj.define_accessor (ctx.atoms.intern ("scrollX"), zero_get, null);
+            win_obj.define_accessor (ctx.atoms.intern ("pageXOffset"), zero_get, null);
+            win_obj.set_own_property (ctx.atoms.intern ("devicePixelRatio"), JSValue.from_int (1));
+            win_obj.set_own_property (ctx.atoms.intern ("screenX"), JSValue.from_int (0));
+            win_obj.set_own_property (ctx.atoms.intern ("screenY"), JSValue.from_int (0));
+            win_obj.set_own_property (ctx.atoms.intern ("screenLeft"), JSValue.from_int (0));
+            win_obj.set_own_property (ctx.atoms.intern ("screenTop"), JSValue.from_int (0));
+            var scr_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            scr_obj.set_own_property (ctx.atoms.intern ("width"), JSValue.from_int (1280));
+            scr_obj.set_own_property (ctx.atoms.intern ("height"), JSValue.from_int (720));
+            scr_obj.set_own_property (ctx.atoms.intern ("availWidth"), JSValue.from_int (1280));
+            scr_obj.set_own_property (ctx.atoms.intern ("availHeight"), JSValue.from_int (720));
+            scr_obj.set_own_property (ctx.atoms.intern ("colorDepth"), JSValue.from_int (24));
+            scr_obj.set_own_property (ctx.atoms.intern ("pixelDepth"), JSValue.from_int (24));
+            var scr_ori = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            scr_ori.set_own_property (ctx.atoms.intern ("type"), JSValue.from_string ("landscape-primary"));
+            scr_ori.set_own_property (ctx.atoms.intern ("angle"), JSValue.from_int (0));
+            scr_obj.set_own_property (ctx.atoms.intern ("orientation"), JSValue.from_object (scr_ori));
+            win_obj.set_own_property (ctx.atoms.intern ("screen"), JSValue.from_object (scr_obj));
+            Builtins.def_fn (ctx, win_obj, "getSelection", (c, tv, a) => {
+                var sel = new JSObject (JSClassId.OBJECT, this.selection_proto ?? c.object_proto);
+                sel.set_own_property (c.atoms.intern ("rangeCount"), JSValue.from_int (0));
+                sel.set_own_property (c.atoms.intern ("isCollapsed"), JSValue.from_bool (true));
+                sel.set_own_property (c.atoms.intern ("anchorNode"), JSValue.null_val ());
+                sel.set_own_property (c.atoms.intern ("focusNode"), JSValue.null_val ());
+                return JSValue.from_object (sel);
+            });
             Builtins.def_fn (ctx, win_obj, "scrollTo", (c, tv, a) => {
                 double ny = (a.length >= 2) ? a[1].to_number () : 0.0;
+                if (a.length == 1 && a[0].is_object () && a[0].obj_val != null) {
+                    var top_v = ((!) a[0].obj_val).get_property (c.atoms, c.atoms.intern ("top"));
+                    if (!top_v.is_undefined ()) ny = top_v.to_number ();
+                }
                 if (ny.is_finite ()) {
+                    this.scroll_y = (ny < 0.0) ? 0.0 : ny;
+                }
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, win_obj, "scrollBy", (c, tv, a) => {
+                double dy = (a.length >= 2) ? a[1].to_number () : 0.0;
+                if (a.length == 1 && a[0].is_object () && a[0].obj_val != null) {
+                    var top_v = ((!) a[0].obj_val).get_property (c.atoms, c.atoms.intern ("top"));
+                    if (!top_v.is_undefined ()) dy = top_v.to_number ();
+                }
+                if (dy.is_finite ()) {
+                    double ny = this.scroll_y + dy;
                     this.scroll_y = (ny < 0.0) ? 0.0 : ny;
                 }
                 return JSValue.undefined ();
@@ -1307,6 +1543,48 @@ namespace PWeb {
             nav_obj.set_own_property (ctx.atoms.intern ("cookieEnabled"), JSValue.from_bool (true));
             nav_obj.set_own_property (ctx.atoms.intern ("onLine"), JSValue.from_bool (true));
             nav_obj.set_own_property (ctx.atoms.intern ("hardwareConcurrency"), JSValue.from_int (1));
+            var creds_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            Builtins.def_fn (ctx, creds_obj, "create", (c, tv, a) => {
+                var pc = c.global_obj.get_property (c.atoms, c.atoms.intern ("Promise"));
+                if (pc.is_object () && pc.obj_val != null) {
+                    var rej = ((!) pc.obj_val).get_property (c.atoms, c.atoms.intern ("reject"));
+                    if (rej.is_object ()) {
+                        return VM.call_value (c, rej, pc, JSValue.arr1 (JSValue.from_string ("NotSupportedError: Credentials API is not supported")));
+                    }
+                }
+                return JSValue.null_val ();
+            });
+            Builtins.def_fn (ctx, creds_obj, "get", (c, tv, a) => {
+                var pc = c.global_obj.get_property (c.atoms, c.atoms.intern ("Promise"));
+                if (pc.is_object () && pc.obj_val != null) {
+                    var res = ((!) pc.obj_val).get_property (c.atoms, c.atoms.intern ("resolve"));
+                    if (res.is_object ()) {
+                        return VM.call_value (c, res, pc, JSValue.arr1 (JSValue.null_val ()));
+                    }
+                }
+                return JSValue.null_val ();
+            });
+            Builtins.def_fn (ctx, creds_obj, "store", (c, tv, a) => {
+                var pc = c.global_obj.get_property (c.atoms, c.atoms.intern ("Promise"));
+                if (pc.is_object () && pc.obj_val != null) {
+                    var res = ((!) pc.obj_val).get_property (c.atoms, c.atoms.intern ("resolve"));
+                    if (res.is_object ()) {
+                        return VM.call_value (c, res, pc, JSValue.arr1 (JSValue.undefined ()));
+                    }
+                }
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, creds_obj, "preventSilentAccess", (c, tv, a) => {
+                var pc = c.global_obj.get_property (c.atoms, c.atoms.intern ("Promise"));
+                if (pc.is_object () && pc.obj_val != null) {
+                    var res = ((!) pc.obj_val).get_property (c.atoms, c.atoms.intern ("resolve"));
+                    if (res.is_object ()) {
+                        return VM.call_value (c, res, pc, JSValue.arr1 (JSValue.undefined ()));
+                    }
+                }
+                return JSValue.undefined ();
+            });
+            nav_obj.set_own_property (ctx.atoms.intern ("credentials"), JSValue.from_object (creds_obj));
             win_obj.set_own_property (ctx.atoms.intern ("navigator"), JSValue.from_object (nav_obj));
 
             var perf_v = win_obj.get_property (ctx.atoms, ctx.atoms.intern ("performance"));
@@ -1585,17 +1863,112 @@ namespace PWeb {
                 var nd = new JSObject (JSClassId.OBJECT, doc_proto);
                 nd.set_own_property (c.atoms.intern ("nodeType"), JSValue.from_int (9));
                 nd.set_own_property (c.atoms.intern ("nodeName"), JSValue.from_string ("#document"));
+                nd.set_own_property (c.atoms.intern ("nodeValue"), JSValue.null_val ());
+                nd.set_own_property (c.atoms.intern ("documentElement"), JSValue.null_val ());
+                nd.set_own_property (c.atoms.intern ("doctype"), JSValue.null_val ());
+                nd.set_own_property (c.atoms.intern ("firstChild"), JSValue.null_val ());
+                nd.set_own_property (c.atoms.intern ("lastChild"), JSValue.null_val ());
+                nd.set_own_property (c.atoms.intern ("childNodes"), JSValue.from_object (JSObject.new_array (c.array_proto)));
+                nd.set_own_property (c.atoms.intern ("URL"), JSValue.from_string ("about:blank"));
+                nd.set_own_property (c.atoms.intern ("documentURI"), JSValue.from_string ("about:blank"));
+                nd.set_own_property (c.atoms.intern ("contentType"), JSValue.from_string ("application/xml"));
+                nd.set_own_property (c.atoms.intern ("characterSet"), JSValue.from_string ("UTF-8"));
+                nd.set_own_property (c.atoms.intern ("charset"), JSValue.from_string ("UTF-8"));
+                nd.set_own_property (c.atoms.intern ("inputEncoding"), JSValue.from_string ("UTF-8"));
+                nd.set_own_property (c.atoms.intern ("compatMode"), JSValue.from_string ("CSS1Compat"));
+                nd.set_own_property (c.atoms.intern ("defaultView"), JSValue.null_val ());
+                nd.set_own_property (c.atoms.intern ("location"), JSValue.null_val ());
+                nd.set_own_property (c.atoms.intern ("implementation"), JSValue.from_object (new JSObject (JSClassId.OBJECT, impl_obj)));
                 return JSValue.from_object (nd);
             }, ctx.function_proto);
             document_ctor.is_constructor = true;
             document_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (doc_proto), 0);
             win_obj.set_own_property (ctx.atoms.intern ("Document"), JSValue.from_object (document_ctor));
 
+            var dp_ctor = JSObject.new_native_func ("DOMParser", (c, tv, a) => {
+                var dp = new JSObject (JSClassId.OBJECT, c.object_proto);
+                Builtins.def_fn (c, dp, "parseFromString", (c2, tv2, a2) => {
+                    if (a2.length < 2) return c2.throw_error ("TypeError", "DOMParser.parseFromString requires 2 arguments");
+                    string raw_src = a2[0].to_js_string ();
+                    string mime = a2[1].to_js_string ().strip ();
+                    bool is_html = (mime == "text/html");
+                    bool is_xml_valid = is_html || mime == "text/xml" || mime == "application/xml"
+                        || mime == "application/xhtml+xml" || mime == "image/svg+xml";
+                    if (!is_xml_valid) {
+                        return c2.throw_error ("TypeError", "Unsupported MIME type in DOMParser.parseFromString: " + mime);
+                    }
+                    bool is_xhtml = is_html || mime == "application/xhtml+xml";
+                    var pdoc = new JSObject (JSClassId.OBJECT, is_html ? doc_proto : xml_doc_proto);
+                    var parsed_root = HtmlParser.parse (raw_src);
+                    pdoc.set_own_property (c2.atoms.intern ("nodeType"), JSValue.from_int (9));
+                    pdoc.set_own_property (c2.atoms.intern ("nodeName"), JSValue.from_string ("#document"));
+                    pdoc.set_own_property (c2.atoms.intern ("nodeValue"), JSValue.null_val ());
+                    pdoc.set_own_property (c2.atoms.intern ("contentType"), JSValue.from_string (mime));
+                    pdoc.set_own_property (c2.atoms.intern ("URL"), JSValue.from_string ("about:blank"));
+                    pdoc.set_own_property (c2.atoms.intern ("documentURI"), JSValue.from_string ("about:blank"));
+                    pdoc.set_own_property (c2.atoms.intern ("characterSet"), JSValue.from_string ("UTF-8"));
+                    pdoc.set_own_property (c2.atoms.intern ("charset"), JSValue.from_string ("UTF-8"));
+                    pdoc.set_own_property (c2.atoms.intern ("inputEncoding"), JSValue.from_string ("UTF-8"));
+                    pdoc.set_own_property (c2.atoms.intern ("compatMode"), JSValue.from_string ("CSS1Compat"));
+                    pdoc.set_own_property (c2.atoms.intern ("defaultView"), JSValue.null_val ());
+                    pdoc.set_own_property (c2.atoms.intern ("location"), JSValue.null_val ());
+                    DomNode? doc_el = is_html ? parsed_root.find_first_tag ("html") : parsed_root.first_element_child ();
+                    if (doc_el == null && is_html) doc_el = parsed_root;
+                    if (doc_el != null) {
+                        var de_w = this.wrap_element ((!) doc_el);
+                        pdoc.set_own_property (c2.atoms.intern ("documentElement"), JSValue.from_object (de_w));
+                    } else {
+                        pdoc.set_own_property (c2.atoms.intern ("documentElement"), JSValue.null_val ());
+                    }
+                    if (is_html) {
+                        var h_el = parsed_root.find_first_tag ("head");
+                        var b_el = parsed_root.find_first_tag ("body");
+                        pdoc.set_own_property (c2.atoms.intern ("head"), (h_el != null) ? JSValue.from_object (this.wrap_element ((!) h_el)) : JSValue.null_val ());
+                        pdoc.set_own_property (c2.atoms.intern ("body"), (b_el != null) ? JSValue.from_object (this.wrap_element ((!) b_el)) : JSValue.null_val ());
+                    }
+                    Builtins.def_fn (c2, pdoc, "createElement", (c3, tv3, a3) => {
+                        string tname = Builtins.arg_at (a3, 0).to_js_string ();
+                        if (is_html) tname = DomNode.ascii_lower (tname);
+                        var el_o = this.wrap_element (new DomNode (NodeType.ELEMENT, tname));
+                        el_o.define_accessor (c3.atoms.intern ("namespaceURI"), JSObject.new_native_func ("get namespaceURI", (c4, tv4, a4) => is_xhtml ? JSValue.from_string ("http://www.w3.org/1999/xhtml") : JSValue.null_val (), c3.function_proto), null);
+                        return JSValue.from_object (el_o);
+                    });
+                    Builtins.def_fn (c2, pdoc, "createTextNode", (c3, tv3, a3) => {
+                        var tn = new DomNode (NodeType.TEXT);
+                        tn.text_content = Builtins.arg_at (a3, 0).to_js_string ();
+                        return JSValue.from_object (this.wrap_element (tn));
+                    });
+                    Builtins.def_fn (c2, pdoc, "createComment", (c3, tv3, a3) => {
+                        var cn = new DomNode (NodeType.COMMENT);
+                        cn.text_content = Builtins.arg_at (a3, 0).to_js_string ();
+                        return JSValue.from_object (this.wrap_element (cn));
+                    });
+                    Builtins.def_fn (c2, pdoc, "querySelector", (c3, tv3, a3) => {
+                        var f = parsed_root.query_selector (Builtins.arg_at (a3, 0).to_js_string ());
+                        return (f != null) ? JSValue.from_object (this.wrap_element ((!) f)) : JSValue.null_val ();
+                    });
+                    Builtins.def_fn (c2, pdoc, "querySelectorAll", (c3, tv3, a3) => {
+                        var arr = JSObject.new_array (c3.array_proto);
+                        var list = parsed_root.query_selector_all (Builtins.arg_at (a3, 0).to_js_string ());
+                        for (int i = 0; i < list.length; i++) arr.set_element (i, JSValue.from_object (this.wrap_element (list[i])));
+                        return JSValue.from_object (arr);
+                    });
+                    Builtins.def_fn (c2, pdoc, "getElementById", (c3, tv3, a3) => {
+                        var f = parsed_root.get_element_by_id (Builtins.arg_at (a3, 0).to_js_string ());
+                        return (f != null) ? JSValue.from_object (this.wrap_element ((!) f)) : JSValue.null_val ();
+                    });
+                    return JSValue.from_object (pdoc);
+                });
+                return JSValue.from_object (dp);
+            }, ctx.function_proto);
+            dp_ctor.is_constructor = true;
+            win_obj.set_own_property (ctx.atoms.intern ("DOMParser"), JSValue.from_object (dp_ctor));
+
             var xml_doc_ctor = JSObject.new_native_func ("XMLDocument", (c, tv, a) => {
                 return c.throw_error ("TypeError", "Illegal constructor");
             }, ctx.function_proto);
             xml_doc_ctor.is_constructor = true;
-            xml_doc_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (doc_proto), 0);
+            xml_doc_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (xml_doc_proto), 0);
             win_obj.set_own_property (ctx.atoms.intern ("XMLDocument"), JSValue.from_object (xml_doc_ctor));
 
             var node_ctor = JSObject.new_native_func ("Node", (c, tv, a) => {
@@ -1797,7 +2170,7 @@ namespace PWeb {
             var tn_get = JSObject.new_native_func ("get tagName", (c, tv, a) => {
                 if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_string ("");
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
-                return JSValue.from_string (Str.ascii_up (dn.tag_name));
+                return JSValue.from_string (dn.tag_name_upper);
             }, ctx.function_proto);
             obj.define_accessor (ctx.atoms.intern ("tagName"), tn_get, null);
 
@@ -1834,7 +2207,7 @@ namespace PWeb {
                 if (dn.node_type == NodeType.COMMENT) return JSValue.from_string ("#comment");
                 if (dn.node_type == NodeType.DOCUMENT) return JSValue.from_string ("#document");
                 if (dn.tag_name == "#fragment") return JSValue.from_string ("#document-fragment");
-                return JSValue.from_string (Str.ascii_up (dn.tag_name));
+                return JSValue.from_string (dn.tag_name_upper);
             }, ctx.function_proto);
             obj.define_accessor (ctx.atoms.intern ("nodeName"), nn_get, null);
 
@@ -2648,6 +3021,92 @@ namespace PWeb {
                 var found = dn.closest (Builtins.arg_at (a, 0).to_js_string ());
                 return (found != null) ? JSValue.from_object (((!) wv_weak).wrap_element ((!) found)) : JSValue.null_val ();
             });
+            var cw_el_get = JSObject.new_native_func ("get clientWidth", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_int (0);
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                if (dn.layout_box != null) return JSValue.from_int ((int) ((!) dn.layout_box).width);
+                if (wv_weak != null && (dn.tag_name == "html" || dn.tag_name == "body")) {
+                    return JSValue.from_int ((int) ((!) wv_weak).viewport_width);
+                }
+                return JSValue.from_int (0);
+            }, ctx.function_proto);
+            var ch_el_get = JSObject.new_native_func ("get clientHeight", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_int (0);
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                if (dn.layout_box != null) return JSValue.from_int ((int) ((!) dn.layout_box).height);
+                if (wv_weak != null && (dn.tag_name == "html" || dn.tag_name == "body")) {
+                    return JSValue.from_int ((int) ((!) wv_weak).viewport_height);
+                }
+                return JSValue.from_int (0);
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("clientWidth"), cw_el_get, null);
+            obj.define_accessor (ctx.atoms.intern ("clientHeight"), ch_el_get, null);
+            obj.define_accessor (ctx.atoms.intern ("offsetWidth"), cw_el_get, null);
+            obj.define_accessor (ctx.atoms.intern ("offsetHeight"), ch_el_get, null);
+            obj.define_accessor (ctx.atoms.intern ("scrollWidth"), cw_el_get, null);
+            var sh_el_get = JSObject.new_native_func ("get scrollHeight", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_int (0);
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                if (wv_weak != null && (dn.tag_name == "html" || dn.tag_name == "body") && ((!) wv_weak).layout_root != null) {
+                    return JSValue.from_int ((int) ((!) ((!) wv_weak).layout_root).height);
+                }
+                if (dn.layout_box != null) return JSValue.from_int ((int) ((!) dn.layout_box).height);
+                return JSValue.from_int (0);
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("scrollHeight"), sh_el_get, null);
+            var st_el_get = JSObject.new_native_func ("get scrollTop", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_int (0);
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                if (wv_weak != null && (dn.tag_name == "html" || dn.tag_name == "body")) {
+                    return JSValue.from_double (((!) wv_weak).scroll_y);
+                }
+                return JSValue.from_int (0);
+            }, ctx.function_proto);
+            var st_el_set = JSObject.new_native_func ("set scrollTop", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                if (wv_weak != null && (dn.tag_name == "html" || dn.tag_name == "body")) {
+                    double sy = Builtins.arg_at (a, 0).to_number ();
+                    if (sy < 0.0) sy = 0.0;
+                    ((!) wv_weak).scroll_y = sy;
+                }
+                return JSValue.undefined ();
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("scrollTop"), st_el_get, st_el_set);
+            var el_zero_get = JSObject.new_native_func ("get zero", (c, tv, a) => JSValue.from_int (0), ctx.function_proto);
+            var el_noop_set = JSObject.new_native_func ("set noop", (c, tv, a) => JSValue.undefined (), ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("scrollLeft"), el_zero_get, el_noop_set);
+            obj.define_accessor (ctx.atoms.intern ("clientLeft"), el_zero_get, null);
+            obj.define_accessor (ctx.atoms.intern ("clientTop"), el_zero_get, null);
+            var ol_el_get = JSObject.new_native_func ("get offsetLeft", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_int (0);
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                return (dn.layout_box != null) ? JSValue.from_int ((int) ((!) dn.layout_box).x) : JSValue.from_int (0);
+            }, ctx.function_proto);
+            var ot_el_get = JSObject.new_native_func ("get offsetTop", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_int (0);
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                return (dn.layout_box != null) ? JSValue.from_int ((int) ((!) dn.layout_box).y) : JSValue.from_int (0);
+            }, ctx.function_proto);
+            var op_el_get = JSObject.new_native_func ("get offsetParent", (c, tv, a) => {
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                return (dn.parent != null) ? JSValue.from_object (((!) wv_weak).wrap_element ((!) dn.parent)) : JSValue.null_val ();
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("offsetLeft"), ol_el_get, null);
+            obj.define_accessor (ctx.atoms.intern ("offsetTop"), ot_el_get, null);
+            obj.define_accessor (ctx.atoms.intern ("offsetParent"), op_el_get, null);
+            Builtins.def_fn (ctx, obj, "scrollIntoView", (c, tv, a) => {
+                if (wv_weak != null && tv.is_object () && ((!) tv.obj_val).native_data != null) {
+                    var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                    if (dn.layout_box != null) {
+                        double ny = ((!) dn.layout_box).y;
+                        if (ny < 0.0) ny = 0.0;
+                        ((!) wv_weak).scroll_y = ny;
+                    }
+                }
+                return JSValue.undefined ();
+            });
             Builtins.def_fn (ctx, obj, "getBoundingClientRect", (c, tv, a) => {
                 var rect = new JSObject (JSClassId.OBJECT, ctx.object_proto);
                 double rx = 0.0; double ry = 0.0; double rw = 0.0; double rh = 0.0;
@@ -2900,9 +3359,9 @@ namespace PWeb {
                 });
                 return JSValue.from_object (c2d);
             });
-            if (this.char_data_proto_obj != null && obj.prop_slots != null) {
+            if (this.char_data_proto_obj != null && obj.prop_atoms != null) {
                 var cd_p = (!) this.char_data_proto_obj;
-                var slots = (!) obj.prop_slots;
+                var patoms = (!) obj.prop_atoms;
                 int nslots = obj.own_prop_count ();
                 string[] cd_names = {
                     "nodeType", "nodeName", "nodeValue", "textContent", "ownerDocument",
@@ -2913,14 +3372,14 @@ namespace PWeb {
                     "deleteData", "replaceData", "remove", "before", "after", "replaceWith"
                 };
                 for (int si = 0; si < nslots; si++) {
-                    var sl = slots[si];
-                    if (sl == null) continue;
-                    string sname = ctx.atoms.get_name (sl.atom);
+                    string sname = ctx.atoms.get_name (patoms[si]);
                     bool match = false;
                     for (int ni = 0; ni < cd_names.length; ni++) {
                         if (cd_names[ni] == sname) { match = true; break; }
                     }
                     if (!match) continue;
+                    var sl = obj.get_own_slot (patoms[si]);
+                    if (sl == null) continue;
                     if ((sl.flags & (int) JSPropFlags.GETSET) != 0) {
                         cd_p.define_accessor (sl.atom, sl.getter, sl.setter, sl.flags);
                     } else {
