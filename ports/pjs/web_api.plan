@@ -210,8 +210,10 @@ namespace PJS {
             });
             Builtins.def_fn (ctx, sp_obj, "has", (c, tv, a) => {
                 string k = Builtins.arg_at (a, 0).to_js_string ();
+                bool check_v = (a.length > 1 && !a[1].is_undefined ());
+                string v = check_v ? a[1].to_js_string () : "";
                 for (int i = 0; i < keys.length; i++) {
-                    if (keys[i] == k) return JSValue.from_bool (true);
+                    if (keys[i] == k && (!check_v || vals[i] == v)) return JSValue.from_bool (true);
                 }
                 return JSValue.from_bool (false);
             });
@@ -235,8 +237,13 @@ namespace PJS {
             });
             Builtins.def_fn (ctx, sp_obj, "delete", (c, tv, a) => {
                 string k = Builtins.arg_at (a, 0).to_js_string ();
+                bool check_v = (a.length > 1 && !a[1].is_undefined ());
+                string v = check_v ? a[1].to_js_string () : "";
                 for (int i = keys.length - 1; i >= 0; i--) {
-                    if (keys[i] == k) { keys.remove_index (i); vals.remove_index (i); }
+                    if (keys[i] == k && (!check_v || vals[i] == v)) {
+                        keys.remove_index (i);
+                        vals.remove_index (i);
+                    }
                 }
                 return JSValue.undefined ();
             });
@@ -271,6 +278,32 @@ namespace PJS {
                     arr.set_element (i, JSValue.from_object (pair));
                 }
                 return JSValue.from_object (arr);
+            });
+            Builtins.def_fn (ctx, sp_obj, "sort", (c, tv, a) => {
+                // Stable insertion sort by key (UTF-16 / code-unit order)
+                for (int i = 1; i < keys.length; i++) {
+                    string ck = keys[i];
+                    string cv = vals[i];
+                    int j = i - 1;
+                    while (j >= 0) {
+                        string jk = keys[j];
+                        int mn = (jk.length < ck.length) ? jk.length : ck.length;
+                        int cmp = 0;
+                        for (int ci = 0; ci < mn; ci++) {
+                            uint8 a_b = (uint8) jk[ci];
+                            uint8 b_b = (uint8) ck[ci];
+                            if (a_b != b_b) { cmp = (int) a_b - (int) b_b; break; }
+                        }
+                        if (cmp == 0) cmp = jk.length - ck.length;
+                        if (cmp <= 0) break;
+                        keys[j + 1] = jk;
+                        vals[j + 1] = vals[j];
+                        j--;
+                    }
+                    keys[j + 1] = ck;
+                    vals[j + 1] = cv;
+                }
+                return JSValue.undefined ();
             });
             var sz_get = JSObject.new_native_func ("get size", (c, tv, a) => {
                 return JSValue.from_int (keys.length);
@@ -393,15 +426,61 @@ namespace PJS {
             ev.set_own_property (ctx.atoms.intern ("defaultPrevented"), JSValue.from_bool (false));
             ev.set_own_property (ctx.atoms.intern ("target"), JSValue.null_val ());
             ev.set_own_property (ctx.atoms.intern ("currentTarget"), JSValue.null_val ());
+            ev.set_own_property (ctx.atoms.intern ("eventPhase"), JSValue.from_int (0));
+            ev.set_own_property (ctx.atoms.intern ("NONE"), JSValue.from_int (0));
+            ev.set_own_property (ctx.atoms.intern ("CAPTURING_PHASE"), JSValue.from_int (1));
+            ev.set_own_property (ctx.atoms.intern ("AT_TARGET"), JSValue.from_int (2));
+            ev.set_own_property (ctx.atoms.intern ("BUBBLING_PHASE"), JSValue.from_int (3));
+            ev.set_own_property (ctx.atoms.intern ("isTrusted"), JSValue.from_bool (false));
             ev.set_own_property (ctx.atoms.intern ("timeStamp"), JSValue.from_double ((double) Sys.ticks () * 10.0));
-            ev.set_own_property (ctx.atoms.intern ("__stop_immed"), JSValue.from_bool (false));
+            int ev_priv = (int) JSPropFlags.WRITABLE | (int) JSPropFlags.CONFIGURABLE;
+            ev.set_own_property (ctx.atoms.intern ("__stop_prop"), JSValue.from_bool (false), ev_priv);
+            ev.set_own_property (ctx.atoms.intern ("__stop_immed"), JSValue.from_bool (false), ev_priv);
+            var cb_get = JSObject.new_native_func ("get cancelBubble", (c, tv, a) => {
+                return ev.get_property (c.atoms, c.atoms.intern ("__stop_prop"));
+            }, ctx.function_proto);
+            var cb_set = JSObject.new_native_func ("set cancelBubble", (c, tv, a) => {
+                if (Builtins.arg_at (a, 0).to_boolean ()) {
+                    ev.set_own_property (c.atoms.intern ("__stop_prop"), JSValue.from_bool (true), ev_priv);
+                }
+                return JSValue.undefined ();
+            }, ctx.function_proto);
+            ev.define_accessor (ctx.atoms.intern ("cancelBubble"), cb_get, cb_set);
+            var rv_get = JSObject.new_native_func ("get returnValue", (c, tv, a) => {
+                return JSValue.from_bool (!ev.get_property (c.atoms, c.atoms.intern ("defaultPrevented")).to_boolean ());
+            }, ctx.function_proto);
+            var rv_set = JSObject.new_native_func ("set returnValue", (c, tv, a) => {
+                if (!Builtins.arg_at (a, 0).to_boolean () && ev.get_property (c.atoms, c.atoms.intern ("cancelable")).to_boolean ()) {
+                    ev.set_own_property (c.atoms.intern ("defaultPrevented"), JSValue.from_bool (true));
+                }
+                return JSValue.undefined ();
+            }, ctx.function_proto);
+            ev.define_accessor (ctx.atoms.intern ("returnValue"), rv_get, rv_set);
             Builtins.def_fn (ctx, ev, "preventDefault", (c, tv, a) => {
-                if (cancelable) ev.set_own_property (c.atoms.intern ("defaultPrevented"), JSValue.from_bool (true));
+                if (ev.get_property (c.atoms, c.atoms.intern ("cancelable")).to_boolean ()) {
+                    ev.set_own_property (c.atoms.intern ("defaultPrevented"), JSValue.from_bool (true));
+                }
                 return JSValue.undefined ();
             });
-            Builtins.def_fn (ctx, ev, "stopPropagation", (c, tv, a) => JSValue.undefined ());
+            Builtins.def_fn (ctx, ev, "stopPropagation", (c, tv, a) => {
+                ev.set_own_property (c.atoms.intern ("__stop_prop"), JSValue.from_bool (true), ev_priv);
+                return JSValue.undefined ();
+            });
             Builtins.def_fn (ctx, ev, "stopImmediatePropagation", (c, tv, a) => {
-                ev.set_own_property (c.atoms.intern ("__stop_immed"), JSValue.from_bool (true));
+                ev.set_own_property (c.atoms.intern ("__stop_prop"), JSValue.from_bool (true), ev_priv);
+                ev.set_own_property (c.atoms.intern ("__stop_immed"), JSValue.from_bool (true), ev_priv);
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, ev, "initEvent", (c, tv, a) => {
+                string t = Builtins.arg_at (a, 0).to_js_string ();
+                bool b = (a.length > 1) && a[1].to_boolean ();
+                bool cn = (a.length > 2) && a[2].to_boolean ();
+                ev.set_own_property (c.atoms.intern ("type"), JSValue.from_string (t));
+                ev.set_own_property (c.atoms.intern ("bubbles"), JSValue.from_bool (b));
+                ev.set_own_property (c.atoms.intern ("cancelable"), JSValue.from_bool (cn));
+                ev.set_own_property (c.atoms.intern ("defaultPrevented"), JSValue.from_bool (false));
+                ev.set_own_property (c.atoms.intern ("__stop_prop"), JSValue.from_bool (false), ev_priv);
+                ev.set_own_property (c.atoms.intern ("__stop_immed"), JSValue.from_bool (false), ev_priv);
                 return JSValue.undefined ();
             });
             return ev;
@@ -584,6 +663,16 @@ namespace PJS {
                 return JSValue.from_object (WebApi.make_event_obj (c, t, init));
             }, ctx.function_proto);
             ev_ctor.is_constructor = true;
+            ev_ctor.set_own_property (ctx.atoms.intern ("NONE"), JSValue.from_int (0), (int) JSPropFlags.ENUMERABLE);
+            ev_ctor.set_own_property (ctx.atoms.intern ("CAPTURING_PHASE"), JSValue.from_int (1), (int) JSPropFlags.ENUMERABLE);
+            ev_ctor.set_own_property (ctx.atoms.intern ("AT_TARGET"), JSValue.from_int (2), (int) JSPropFlags.ENUMERABLE);
+            ev_ctor.set_own_property (ctx.atoms.intern ("BUBBLING_PHASE"), JSValue.from_int (3), (int) JSPropFlags.ENUMERABLE);
+            var ev_proto = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            ev_proto.set_own_property (ctx.atoms.intern ("NONE"), JSValue.from_int (0), (int) JSPropFlags.ENUMERABLE);
+            ev_proto.set_own_property (ctx.atoms.intern ("CAPTURING_PHASE"), JSValue.from_int (1), (int) JSPropFlags.ENUMERABLE);
+            ev_proto.set_own_property (ctx.atoms.intern ("AT_TARGET"), JSValue.from_int (2), (int) JSPropFlags.ENUMERABLE);
+            ev_proto.set_own_property (ctx.atoms.intern ("BUBBLING_PHASE"), JSValue.from_int (3), (int) JSPropFlags.ENUMERABLE);
+            ev_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (ev_proto), 0);
             ctx.global_obj.set_own_property (ctx.atoms.intern ("Event"), JSValue.from_object (ev_ctor));
 
             var et_ctor = JSObject.new_native_func ("EventTarget", (c, tv, a) => {
@@ -711,11 +800,21 @@ namespace PJS {
                 return JSValue.from_object (uo);
             }, ctx.function_proto);
             Builtins.def_fn (ctx, url_ctor, "canParse", (c, tv, a) => {
-                string raw = Builtins.arg_at (a, 0).to_js_string ();
+                if (a.length < 1) return JSValue.from_bool (false);
+                string raw = a[0].to_js_string ();
                 string base_u = (a.length > 1 && !a[1].is_undefined ()) ? a[1].to_js_string () : "";
                 bool ok = false;
                 WebApi.make_url_obj (c, raw, base_u, out ok);
                 return JSValue.from_bool (ok);
+            });
+            Builtins.def_fn (ctx, url_ctor, "parse", (c, tv, a) => {
+                if (a.length < 1) return JSValue.null_val ();
+                string raw = a[0].to_js_string ();
+                string base_u = (a.length > 1 && !a[1].is_undefined ()) ? a[1].to_js_string () : "";
+                bool ok = false;
+                var uo = WebApi.make_url_obj (c, raw, base_u, out ok);
+                if (!ok) return JSValue.null_val ();
+                return JSValue.from_object (uo);
             });
             url_ctor.is_constructor = true;
             var blob_urls = new GenericArray<string> ();

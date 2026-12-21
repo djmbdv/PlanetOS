@@ -11,19 +11,51 @@ using PJS;
 
 namespace PWeb {
 
+    public enum ConsoleLevel {
+        LOG,
+        INFO,
+        WARN,
+        ERROR
+    }
+
+    public sealed class ConsoleEntry : Object {
+        public ConsoleLevel level = ConsoleLevel.LOG;
+        public string message = "";
+        public string source = "";
+        public int line = 0;
+        public int col = 0;
+        public string stack = "";
+        public string snippet = "";
+
+        public ConsoleEntry (ConsoleLevel level, string message, string source = "",
+                             int line = 0, int col = 0, string stack = "", string snippet = "") {
+            this.level = level;
+            this.message = message;
+            this.source = source;
+            this.line = line;
+            this.col = col;
+            this.stack = stack;
+            this.snippet = snippet;
+        }
+    }
+
     private sealed class EventBinding : Object {
         public weak DomNode? node;
         public string event_type;
         public JSValue handler;
         public bool is_window;
         public bool is_document;
+        public bool capture;
+        public bool once;
 
-        public EventBinding (DomNode? n, string ev, JSValue h, bool is_win = false, bool is_doc = false) {
+        public EventBinding (DomNode? n, string ev, JSValue h, bool is_win = false, bool is_doc = false, bool cap = false, bool once_opt = false) {
             this.node = n;
             this.event_type = ev;
             this.handler = h;
             this.is_window = is_win;
             this.is_document = is_doc;
+            this.capture = cap;
+            this.once = once_opt;
         }
     }
 
@@ -225,9 +257,17 @@ namespace PWeb {
         private int64 owned_image_pixels = 0;
         public GenericArray<string> debug_lines;
         public int debug_seq = 0;
+        public GenericArray<ConsoleEntry> console_entries;
+        public int console_seq = 0;
+        public int console_error_count = 0;
         public string? log_file_path = null;
         public bool log_stdout = false;
         private JSObject? elem_proto = null;
+        private JSObject? node_proto_obj = null;
+        private JSObject? char_data_proto_obj = null;
+        private JSObject? comment_proto_obj = null;
+        private JSObject? text_proto_obj = null;
+        private JSObject? doctype_proto_obj = null;
         private JSObject? classlist_proto = null;
         private JSObject? style_proto = null;
         private CssRuleIndex? cached_css_index = null;
@@ -252,6 +292,7 @@ namespace PWeb {
             pending_font_faces = new GenericArray<CssFontFace> ();
             owned_images = new GenericArray<ImageSurface> ();
             debug_lines = new GenericArray<string> ();
+            console_entries = new GenericArray<ConsoleEntry> ();
         }
 
         public void append_debug (string msg) {
@@ -290,6 +331,190 @@ namespace PWeb {
             debug_seq++;
         }
 
+        public void append_console (ConsoleLevel level, string message, string source = "",
+                                    int line = 0, int col = 0, string stack = "", string snippet = "") {
+            if (console_entries.length >= 200) {
+                var trimmed = new GenericArray<ConsoleEntry> ();
+                int errs = 0;
+                for (int i = 50; i < console_entries.length; i++) {
+                    var e = console_entries[i];
+                    if (e.level == ConsoleLevel.ERROR) errs++;
+                    trimmed.add (e);
+                }
+                console_entries = trimmed;
+                console_error_count = errs;
+            }
+            console_entries.add (new ConsoleEntry (level, message, source, line, col, stack, snippet));
+            if (level == ConsoleLevel.ERROR) console_error_count++;
+            console_seq++;
+
+            string tag = "[js]";
+            if (level == ConsoleLevel.INFO) tag = "[js:info]";
+            else if (level == ConsoleLevel.WARN) tag = "[js:warn]";
+            else if (level == ConsoleLevel.ERROR) tag = "[js:err]";
+            if (source.length > 0 && line > 0) {
+                append_debug (@"$(tag) $(message) ($(source):$(line):$(col))");
+            } else if (level == ConsoleLevel.ERROR && source.length > 0) {
+                append_debug (@"$(tag) $(message) ($(source))");
+            } else {
+                append_debug (@"$(tag) $(message)");
+            }
+            if (level == ConsoleLevel.ERROR && stack.length > 0 && stack != message) {
+                append_debug (@"  stack: $(stack)");
+            }
+        }
+
+        public void clear_console () {
+            console_entries = new GenericArray<ConsoleEntry> ();
+            console_error_count = 0;
+            console_seq++;
+        }
+
+        public string format_console_text (string filter = "all") {
+            var sb = new StringBuilder.sized (512);
+            int shown = 0;
+            for (int i = 0; i < console_entries.length; i++) {
+                var e = console_entries[i];
+                if (filter == "error" && e.level != ConsoleLevel.ERROR) continue;
+                if (filter == "warn" && e.level != ConsoleLevel.WARN) continue;
+                if (filter == "log" && e.level != ConsoleLevel.LOG && e.level != ConsoleLevel.INFO) continue;
+                string badge = "[LOG]";
+                if (e.level == ConsoleLevel.INFO) badge = "[INFO]";
+                else if (e.level == ConsoleLevel.WARN) badge = "[WARN]";
+                else if (e.level == ConsoleLevel.ERROR) badge = "[ERROR]";
+                sb.append (badge);
+                sb.append_c (' ');
+                sb.append (e.message);
+                if (e.source.length > 0) {
+                    sb.append ("  @ ");
+                    sb.append (e.source);
+                    if (e.line > 0) {
+                        sb.append_c (':');
+                        sb.append (e.line.to_string ());
+                        if (e.col > 0) {
+                            sb.append_c (':');
+                            sb.append (e.col.to_string ());
+                        }
+                    }
+                }
+                sb.append_c ('\n');
+                if (e.snippet.length > 0) {
+                    sb.append (e.snippet);
+                    sb.append_c ('\n');
+                }
+                if (e.stack.length > 0) {
+                    sb.append ("  stack: ");
+                    sb.append (e.stack);
+                    sb.append_c ('\n');
+                }
+                shown++;
+            }
+            if (shown == 0) {
+                if (filter == "error") return "No JS errors.\n";
+                if (filter == "warn") return "No JS warnings.\n";
+                if (filter == "log") return "No JS log messages.\n";
+                return "JS Console is empty. Type an expression below and press Enter.\n";
+            }
+            return sb.str;
+        }
+
+        private static bool is_ascii_digit (uint8 c) {
+            return c >= '0' && c <= '9';
+        }
+
+        private static void parse_error_location (string msg, out int line, out int col) {
+            line = 0;
+            col = 0;
+            int idx = msg.index_of (" at ");
+            if (idx < 0) return;
+            int p = idx + 4;
+            int ml = msg.length;
+            int ln = 0;
+            bool saw_ln = false;
+            while (p < ml && is_ascii_digit ((uint8) msg[p])) {
+                ln = ln * 10 + (int) (msg[p] - '0');
+                saw_ln = true;
+                p++;
+            }
+            if (!saw_ln || p >= ml || msg[p] != ':') return;
+            p++;
+            int cl = 0;
+            bool saw_cl = false;
+            while (p < ml && is_ascii_digit ((uint8) msg[p])) {
+                cl = cl * 10 + (int) (msg[p] - '0');
+                saw_cl = true;
+                p++;
+            }
+            if (saw_ln) {
+                line = ln;
+                col = saw_cl ? cl : 1;
+            }
+        }
+
+        private static string build_source_snippet (string source_code, int line, int col) {
+            if (source_code.length == 0 || line <= 0) return "";
+            int slen = source_code.length;
+            int cur_line = 1;
+            int ls = 0;
+            while (ls < slen && cur_line < line) {
+                uint8 c = (uint8) source_code[ls++];
+                if (c == '\n') cur_line++;
+            }
+            if (cur_line != line || ls >= slen) return "";
+            int le = ls;
+            while (le < slen && source_code[le] != '\n' && source_code[le] != '\r') {
+                le++;
+            }
+            int line_len = le - ls;
+            if (line_len <= 0) return "";
+            int c0 = (col > 0) ? (col - 1) : 0;
+            if (c0 > line_len) c0 = line_len;
+            int win_start = 0;
+            int win_end = line_len;
+            if (line_len > 120) {
+                win_start = c0 - 50;
+                if (win_start < 0) win_start = 0;
+                win_end = win_start + 120;
+                if (win_end > line_len) {
+                    win_end = line_len;
+                    win_start = win_end - 120;
+                    if (win_start < 0) win_start = 0;
+                }
+            }
+            var sb = new StringBuilder ();
+            sb.append ("  ");
+            sb.append (line.to_string ());
+            sb.append (" | ");
+            int prefix_len = sb.len;
+            sb.append (source_code.substring (ls + win_start, win_end - win_start));
+            sb.append_c ('\n');
+            int caret_pos = prefix_len + (c0 - win_start);
+            for (int k = 0; k < caret_pos; k++) sb.append_c (' ');
+            sb.append_c ('^');
+            return sb.str;
+        }
+
+        public string eval_console (string code) {
+            string trimmed = code.strip ();
+            if (trimmed.length == 0) return "";
+            append_console (ConsoleLevel.INFO, "> " + trimmed);
+            ensure_js ();
+            js.begin_page ();
+            var res = js.eval_script (trimmed, "console", true);
+            js.end_page ();
+            if (js.ctx.has_exception) {
+                clear_sticky_js_exception ("console", trimmed);
+                return "Error";
+            }
+            string out_s = res.to_js_string ();
+            append_console (ConsoleLevel.LOG, "<- " + out_s);
+            js.step_jobs ();
+            clear_sticky_js_exception ("console", trimmed);
+            css_dirty = true;
+            relayout ();
+            return out_s;
+        }
+
         private void ensure_js () {
             if (js_ready) return;
             // One engine for the whole WebView: the builtin realm is built once
@@ -302,24 +527,38 @@ namespace PWeb {
             js_ready = true;
         }
 
-        private void add_event_binding (DomNode? n, string ev, JSValue fn, bool is_win = false, bool is_doc = false) {
+        private static void parse_listener_opts (JSContext ctx, JSValue opt, out bool capture, out bool once) {
+            capture = false;
+            once = false;
+            if (opt.is_object () && opt.obj_val != null) {
+                var o = (!) opt.obj_val;
+                capture = o.get_property (ctx.atoms, ctx.atoms.intern ("capture")).to_boolean ();
+                once = o.get_property (ctx.atoms, ctx.atoms.intern ("once")).to_boolean ();
+            } else if (!opt.is_undefined () && !opt.is_null ()) {
+                capture = opt.to_boolean ();
+            }
+        }
+
+        private void add_event_binding (DomNode? n, string ev, JSValue fn, bool is_win = false, bool is_doc = false, bool cap = false, bool once_opt = false) {
             if (!fn.is_object ()) return;
             for (int i = 0; i < event_listeners.length; i++) {
                 var b = event_listeners[i];
                 if (b.is_window == is_win && b.is_document == is_doc && b.node == n
-                    && b.event_type == ev && b.handler.is_object () && b.handler.obj_val == fn.obj_val) {
+                    && b.event_type == ev && b.capture == cap
+                    && b.handler.is_object () && b.handler.obj_val == fn.obj_val) {
                     return;
                 }
             }
-            event_listeners.add (new EventBinding (n, ev, fn, is_win, is_doc));
+            event_listeners.add (new EventBinding (n, ev, fn, is_win, is_doc, cap, once_opt));
         }
 
-        private void remove_event_binding (DomNode? n, string ev, JSValue fn, bool is_win = false, bool is_doc = false) {
+        private void remove_event_binding (DomNode? n, string ev, JSValue fn, bool is_win = false, bool is_doc = false, bool cap = false) {
             if (!fn.is_object ()) return;
             for (int i = event_listeners.length - 1; i >= 0; i--) {
                 var b = event_listeners[i];
                 if (b.is_window == is_win && b.is_document == is_doc && b.node == n
-                    && b.event_type == ev && b.handler.is_object () && b.handler.obj_val == fn.obj_val) {
+                    && b.event_type == ev && b.capture == cap
+                    && b.handler.is_object () && b.handler.obj_val == fn.obj_val) {
                     event_listeners.remove_index (i);
                 }
             }
@@ -330,6 +569,7 @@ namespace PWeb {
             var obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
             Builtins.def_fn (ctx, obj, "getItem", (c, tv, a) => {
                 string k = Builtins.arg_at (a, 0).to_js_string ();
+                if (!store.contains (k)) return JSValue.null_val ();
                 string? v = store.lookup (k);
                 return (v != null) ? JSValue.from_string ((!) v) : JSValue.null_val ();
             });
@@ -588,6 +828,205 @@ namespace PWeb {
                 tn.text_content = txt;
                 return JSValue.from_object (this.wrap_element (tn));
             });
+            Builtins.def_fn (ctx, doc_obj, "createComment", (c, tv, a) => {
+                string txt = Builtins.arg_at (a, 0).to_js_string ();
+                var cn = new DomNode (NodeType.COMMENT);
+                cn.text_content = txt;
+                return JSValue.from_object (this.wrap_element (cn));
+            });
+            Builtins.def_fn (ctx, doc_obj, "createProcessingInstruction", (c, tv, a) => {
+                if (a.length < 2) return c.throw_error ("TypeError", "createProcessingInstruction requires 2 arguments");
+                string target = a[0].to_js_string ();
+                string pdata = a[1].to_js_string ();
+                if (target.length == 0 || pdata.index_of ("?>") >= 0) {
+                    return c.throw_error ("InvalidCharacterError", "Invalid processing instruction target or data");
+                }
+                uint8 first = (uint8) target[0];
+                if (!((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || first == '_' || first == ':' || first >= 0x80)) {
+                    return c.throw_error ("InvalidCharacterError", "Invalid character in processing instruction target");
+                }
+                for (int ti = 1; ti < target.length; ti++) {
+                    uint8 tc = (uint8) target[ti];
+                    if (!((tc >= 'a' && tc <= 'z') || (tc >= 'A' && tc <= 'Z') || (tc >= '0' && tc <= '9')
+                        || tc == '_' || tc == ':' || tc == '-' || tc == '.' || tc >= 0x80)) {
+                        return c.throw_error ("InvalidCharacterError", "Invalid character in processing instruction target");
+                    }
+                }
+                var pn = new DomNode (NodeType.COMMENT);
+                pn.text_content = pdata;
+                var po = this.wrap_element (pn);
+                po.set_own_property (c.atoms.intern ("nodeType"), JSValue.from_int (7));
+                po.set_own_property (c.atoms.intern ("nodeName"), JSValue.from_string (target));
+                po.set_own_property (c.atoms.intern ("target"), JSValue.from_string (target));
+                return JSValue.from_object (po);
+            });
+            var impl_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            impl_obj.set_own_property (ctx.atoms.intern ("__owner_doc"), JSValue.from_object (doc_obj), 0);
+            Builtins.def_fn (ctx, impl_obj, "hasFeature", (c, tv, a) => {
+                return JSValue.from_bool (true);
+            });
+            var node_proto = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            this.node_proto_obj = node_proto;
+            var doc_proto = new JSObject (JSClassId.OBJECT, node_proto);
+            var doctype_proto = new JSObject (JSClassId.OBJECT, node_proto);
+            this.doctype_proto_obj = doctype_proto;
+            var char_data_proto = new JSObject (JSClassId.OBJECT, node_proto);
+            this.char_data_proto_obj = char_data_proto;
+            var comment_proto = new JSObject (JSClassId.OBJECT, char_data_proto);
+            this.comment_proto_obj = comment_proto;
+            var text_proto = new JSObject (JSClassId.OBJECT, char_data_proto);
+            this.text_proto_obj = text_proto;
+            Builtins.def_fn (ctx, impl_obj, "createDocumentType", (c, tv, a) => {
+                string qn = Builtins.arg_at (a, 0).to_js_string ();
+                string pid = Builtins.arg_at (a, 1).to_js_string ();
+                string sid = Builtins.arg_at (a, 2).to_js_string ();
+                for (int qi = 0; qi < qn.length; qi++) {
+                    uint8 qc = (uint8) qn[qi];
+                    if (qc == '>' || qc == ' ' || qc == '\t' || qc == '\n' || qc == '\r' || qc == '\f' || qc == 0) {
+                        return c.throw_error ("InvalidCharacterError", "Invalid character in qualified name");
+                    }
+                }
+                var dt = new JSObject (JSClassId.OBJECT, doctype_proto);
+                dt.set_own_property (c.atoms.intern ("name"), JSValue.from_string (qn));
+                dt.set_own_property (c.atoms.intern ("publicId"), JSValue.from_string (pid));
+                dt.set_own_property (c.atoms.intern ("systemId"), JSValue.from_string (sid));
+                dt.set_own_property (c.atoms.intern ("nodeType"), JSValue.from_int (10));
+                dt.set_own_property (c.atoms.intern ("nodeName"), JSValue.from_string (qn));
+                dt.set_own_property (c.atoms.intern ("nodeValue"), JSValue.null_val ());
+                dt.set_own_property (c.atoms.intern ("textContent"), JSValue.null_val ());
+                dt.set_own_property (c.atoms.intern ("parentNode"), JSValue.null_val ());
+                dt.set_own_property (c.atoms.intern ("parentElement"), JSValue.null_val ());
+                dt.set_own_property (c.atoms.intern ("firstChild"), JSValue.null_val ());
+                dt.set_own_property (c.atoms.intern ("lastChild"), JSValue.null_val ());
+                dt.set_own_property (c.atoms.intern ("previousSibling"), JSValue.null_val ());
+                dt.set_own_property (c.atoms.intern ("nextSibling"), JSValue.null_val ());
+                dt.set_own_property (c.atoms.intern ("childNodes"), JSValue.from_object (JSObject.new_array (c.array_proto)));
+                var owner_v = (tv.is_object () && tv.obj_val != null)
+                    ? ((!) tv.obj_val).get_property (c.atoms, c.atoms.intern ("__owner_doc"))
+                    : JSValue.from_object (doc_obj);
+                dt.set_own_property (c.atoms.intern ("ownerDocument"), owner_v.is_object () ? owner_v : JSValue.from_object (doc_obj));
+                dt.set_own_property (c.atoms.intern ("isConnected"), JSValue.from_bool (false));
+                Builtins.def_fn (c, dt, "hasChildNodes", (c2, tv2, a2) => JSValue.from_bool (false));
+                return JSValue.from_object (dt);
+            });
+            Builtins.def_fn (ctx, impl_obj, "createHTMLDocument", (c, tv, a) => {
+                bool has_title = (a.length > 0 && !a[0].is_undefined ());
+                string dtitle = has_title ? a[0].to_js_string () : "";
+                var html_el = new DomNode (NodeType.ELEMENT, "html");
+                var head_el = new DomNode (NodeType.ELEMENT, "head");
+                var body_el = new DomNode (NodeType.ELEMENT, "body");
+                html_el.append_child (head_el);
+                html_el.append_child (body_el);
+                if (has_title) {
+                    var t_el = new DomNode (NodeType.ELEMENT, "title");
+                    var t_txt = new DomNode (NodeType.TEXT);
+                    t_txt.text_content = dtitle;
+                    t_el.append_child (t_txt);
+                    head_el.append_child (t_el);
+                }
+                var ndoc = new JSObject (JSClassId.OBJECT, doc_proto);
+                var html_w = this.wrap_element (html_el);
+                var head_w = this.wrap_element (head_el);
+                var body_w = this.wrap_element (body_el);
+                string[] proxied_handlers = {
+                    "onafterprint", "onbeforeprint", "onbeforeunload", "onblur", "onerror", "onfocus",
+                    "onhashchange", "onload", "onmessage", "onoffline", "ononline", "onpagehide", "onpageshow",
+                    "onpopstate", "onresize", "onscroll", "onstorage", "onunload"
+                };
+                var null_get = JSObject.new_native_func ("get handler", (c2, tv2, a2) => JSValue.null_val (), c.function_proto);
+                var null_set = JSObject.new_native_func ("set handler", (c2, tv2, a2) => JSValue.undefined (), c.function_proto);
+                for (int pi = 0; pi < proxied_handlers.length; pi++) {
+                    body_w.define_accessor (c.atoms.intern (proxied_handlers[pi]), null_get, null_set);
+                }
+                ndoc.set_own_property (c.atoms.intern ("title"), JSValue.from_string (dtitle));
+                ndoc.set_own_property (c.atoms.intern ("URL"), JSValue.from_string ("about:blank"));
+                ndoc.set_own_property (c.atoms.intern ("documentURI"), JSValue.from_string ("about:blank"));
+                ndoc.set_own_property (c.atoms.intern ("characterSet"), JSValue.from_string ("UTF-8"));
+                ndoc.set_own_property (c.atoms.intern ("charset"), JSValue.from_string ("UTF-8"));
+                ndoc.set_own_property (c.atoms.intern ("inputEncoding"), JSValue.from_string ("UTF-8"));
+                ndoc.set_own_property (c.atoms.intern ("location"), JSValue.null_val ());
+                ndoc.set_own_property (c.atoms.intern ("documentElement"), JSValue.from_object (html_w));
+                ndoc.set_own_property (c.atoms.intern ("head"), JSValue.from_object (head_w));
+                ndoc.set_own_property (c.atoms.intern ("body"), JSValue.from_object (body_w));
+                ndoc.set_own_property (c.atoms.intern ("defaultView"), JSValue.null_val ());
+                ndoc.set_own_property (c.atoms.intern ("nodeType"), JSValue.from_int (9));
+                ndoc.set_own_property (c.atoms.intern ("contentType"), JSValue.from_string ("text/html"));
+                ndoc.set_own_property (c.atoms.intern ("compatMode"), JSValue.from_string ("CSS1Compat"));
+                var nimpl = new JSObject (JSClassId.OBJECT, impl_obj);
+                nimpl.set_own_property (c.atoms.intern ("__owner_doc"), JSValue.from_object (ndoc), 0);
+                ndoc.set_own_property (c.atoms.intern ("implementation"), JSValue.from_object (nimpl));
+                var nd_dt = new JSObject (JSClassId.OBJECT, doctype_proto);
+                nd_dt.set_own_property (c.atoms.intern ("name"), JSValue.from_string ("html"));
+                nd_dt.set_own_property (c.atoms.intern ("publicId"), JSValue.from_string (""));
+                nd_dt.set_own_property (c.atoms.intern ("systemId"), JSValue.from_string (""));
+                nd_dt.set_own_property (c.atoms.intern ("nodeType"), JSValue.from_int (10));
+                nd_dt.set_own_property (c.atoms.intern ("nodeName"), JSValue.from_string ("html"));
+                nd_dt.set_own_property (c.atoms.intern ("ownerDocument"), JSValue.from_object (ndoc));
+                ndoc.set_own_property (c.atoms.intern ("doctype"), JSValue.from_object (nd_dt));
+                var nd_cn = JSObject.new_array (c.array_proto);
+                nd_cn.set_element (0, JSValue.from_object (nd_dt));
+                nd_cn.set_element (1, JSValue.from_object (this.wrap_element (html_el)));
+                ndoc.set_own_property (c.atoms.intern ("childNodes"), JSValue.from_object (nd_cn));
+                Builtins.def_fn (c, ndoc, "createElement", (c2, tv2, a2) => {
+                    return JSValue.from_object (this.wrap_element (new DomNode (NodeType.ELEMENT, DomNode.ascii_lower (Builtins.arg_at (a2, 0).to_js_string ()))));
+                });
+                Builtins.def_fn (c, ndoc, "createTextNode", (c2, tv2, a2) => {
+                    var tn = new DomNode (NodeType.TEXT);
+                    tn.text_content = Builtins.arg_at (a2, 0).to_js_string ();
+                    return JSValue.from_object (this.wrap_element (tn));
+                });
+                Builtins.def_fn (c, ndoc, "createComment", (c2, tv2, a2) => {
+                    var cn = new DomNode (NodeType.COMMENT);
+                    cn.text_content = Builtins.arg_at (a2, 0).to_js_string ();
+                    return JSValue.from_object (this.wrap_element (cn));
+                });
+                return JSValue.from_object (ndoc);
+            });
+            Builtins.def_fn (ctx, impl_obj, "createDocument", (c, tv, a) => {
+                string qn = (a.length > 1 && !a[1].is_null () && !a[1].is_undefined ()) ? a[1].to_js_string () : "";
+                var ndoc = new JSObject (JSClassId.OBJECT, doc_proto);
+                ndoc.set_own_property (c.atoms.intern ("defaultView"), JSValue.null_val ());
+                ndoc.set_own_property (c.atoms.intern ("nodeType"), JSValue.from_int (9));
+                var nimpl2 = new JSObject (JSClassId.OBJECT, impl_obj);
+                nimpl2.set_own_property (c.atoms.intern ("__owner_doc"), JSValue.from_object (ndoc), 0);
+                ndoc.set_own_property (c.atoms.intern ("implementation"), JSValue.from_object (nimpl2));
+                if (qn.length > 0) {
+                    ndoc.set_own_property (c.atoms.intern ("documentElement"), JSValue.from_object (this.wrap_element (new DomNode (NodeType.ELEMENT, qn))));
+                } else {
+                    ndoc.set_own_property (c.atoms.intern ("documentElement"), JSValue.null_val ());
+                }
+                if (a.length > 2 && !a[2].is_null () && !a[2].is_undefined ()) {
+                    ndoc.set_own_property (c.atoms.intern ("doctype"), a[2]);
+                } else {
+                    ndoc.set_own_property (c.atoms.intern ("doctype"), JSValue.null_val ());
+                }
+                Builtins.def_fn (c, ndoc, "createElement", (c2, tv2, a2) => {
+                    return JSValue.from_object (this.wrap_element (new DomNode (NodeType.ELEMENT, Builtins.arg_at (a2, 0).to_js_string ())));
+                });
+                Builtins.def_fn (c, ndoc, "createTextNode", (c2, tv2, a2) => {
+                    var tn = new DomNode (NodeType.TEXT);
+                    tn.text_content = Builtins.arg_at (a2, 0).to_js_string ();
+                    return JSValue.from_object (this.wrap_element (tn));
+                });
+                Builtins.def_fn (c, ndoc, "createComment", (c2, tv2, a2) => {
+                    var cn = new DomNode (NodeType.COMMENT);
+                    cn.text_content = Builtins.arg_at (a2, 0).to_js_string ();
+                    return JSValue.from_object (this.wrap_element (cn));
+                });
+                return JSValue.from_object (ndoc);
+            });
+            doc_obj.set_own_property (ctx.atoms.intern ("implementation"), JSValue.from_object (impl_obj));
+            doc_obj.set_own_property (ctx.atoms.intern ("characterSet"), JSValue.from_string ("UTF-8"));
+            doc_obj.set_own_property (ctx.atoms.intern ("charset"), JSValue.from_string ("UTF-8"));
+            doc_obj.set_own_property (ctx.atoms.intern ("inputEncoding"), JSValue.from_string ("UTF-8"));
+            var main_dt = new JSObject (JSClassId.OBJECT, doctype_proto);
+            main_dt.set_own_property (ctx.atoms.intern ("name"), JSValue.from_string ("html"));
+            main_dt.set_own_property (ctx.atoms.intern ("publicId"), JSValue.from_string (""));
+            main_dt.set_own_property (ctx.atoms.intern ("systemId"), JSValue.from_string (""));
+            main_dt.set_own_property (ctx.atoms.intern ("nodeType"), JSValue.from_int (10));
+            main_dt.set_own_property (ctx.atoms.intern ("nodeName"), JSValue.from_string ("html"));
+            main_dt.set_own_property (ctx.atoms.intern ("ownerDocument"), JSValue.from_object (doc_obj));
+            doc_obj.set_own_property (ctx.atoms.intern ("doctype"), JSValue.from_object (main_dt));
 
             Builtins.def_fn (ctx, doc_obj, "write", (c, tv, a) => {
                 if (this.document == null) return JSValue.undefined ();
@@ -650,14 +1089,74 @@ namespace PWeb {
             Builtins.def_fn (ctx, doc_obj, "addEventListener", (c, tv, a) => {
                 string ev = Builtins.arg_at (a, 0).to_js_string ();
                 var fn = Builtins.arg_at (a, 1);
-                this.add_event_binding (null, ev, fn, false, true);
+                bool cap = false; bool once = false;
+                if (a.length > 2) WebView.parse_listener_opts (c, a[2], out cap, out once);
+                this.add_event_binding (null, ev, fn, false, true, cap, once);
                 return JSValue.undefined ();
             });
             Builtins.def_fn (ctx, doc_obj, "removeEventListener", (c, tv, a) => {
                 string ev = Builtins.arg_at (a, 0).to_js_string ();
                 var fn = Builtins.arg_at (a, 1);
-                this.remove_event_binding (null, ev, fn, false, true);
+                bool cap = false; bool once = false;
+                if (a.length > 2) WebView.parse_listener_opts (c, a[2], out cap, out once);
+                this.remove_event_binding (null, ev, fn, false, true, cap);
                 return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, doc_obj, "createEvent", (c, tv, a) => {
+                string kind = DomNode.ascii_lower (Builtins.arg_at (a, 0).to_js_string ());
+                if (kind == "event" || kind == "events" || kind == "htmlevents"
+                    || kind == "uievent" || kind == "uievents"
+                    || kind == "mouseevent" || kind == "mouseevents"
+                    || kind == "customevent" || kind == "keyboardevent"
+                    || kind == "textevent" || kind == "messageevent" || kind == "focusevent") {
+                    var ev = WebApi.make_event_obj (c, "");
+                    if (kind == "customevent") {
+                        ev.set_own_property (c.atoms.intern ("detail"), JSValue.null_val ());
+                        Builtins.def_fn (c, ev, "initCustomEvent", (c2, tv2, a2) => {
+                            if (a2.length < 1) return c2.throw_error ("TypeError", "initCustomEvent requires 1 argument");
+                            string t = Builtins.arg_at (a2, 0).to_js_string ();
+                            bool b = (a2.length > 1) && a2[1].to_boolean ();
+                            bool cn = (a2.length > 2) && a2[2].to_boolean ();
+                            ev.set_own_property (c2.atoms.intern ("type"), JSValue.from_string (t));
+                            ev.set_own_property (c2.atoms.intern ("bubbles"), JSValue.from_bool (b));
+                            ev.set_own_property (c2.atoms.intern ("cancelable"), JSValue.from_bool (cn));
+                            ev.set_own_property (c2.atoms.intern ("detail"), (a2.length > 3) ? a2[3] : JSValue.null_val ());
+                            return JSValue.undefined ();
+                        });
+                    }
+                    if (kind == "mouseevent" || kind == "mouseevents") {
+                        ev.set_own_property (c.atoms.intern ("clientX"), JSValue.from_int (0));
+                        ev.set_own_property (c.atoms.intern ("clientY"), JSValue.from_int (0));
+                        ev.set_own_property (c.atoms.intern ("screenX"), JSValue.from_int (0));
+                        ev.set_own_property (c.atoms.intern ("screenY"), JSValue.from_int (0));
+                        ev.set_own_property (c.atoms.intern ("button"), JSValue.from_int (0));
+                        ev.set_own_property (c.atoms.intern ("buttons"), JSValue.from_int (0));
+                        ev.set_own_property (c.atoms.intern ("ctrlKey"), JSValue.from_bool (false));
+                        ev.set_own_property (c.atoms.intern ("shiftKey"), JSValue.from_bool (false));
+                        ev.set_own_property (c.atoms.intern ("altKey"), JSValue.from_bool (false));
+                        ev.set_own_property (c.atoms.intern ("metaKey"), JSValue.from_bool (false));
+                        Builtins.def_fn (c, ev, "initMouseEvent", (c2, tv2, a2) => {
+                            string t = Builtins.arg_at (a2, 0).to_js_string ();
+                            bool b = (a2.length > 1) && a2[1].to_boolean ();
+                            bool cn = (a2.length > 2) && a2[2].to_boolean ();
+                            ev.set_own_property (c2.atoms.intern ("type"), JSValue.from_string (t));
+                            ev.set_own_property (c2.atoms.intern ("bubbles"), JSValue.from_bool (b));
+                            ev.set_own_property (c2.atoms.intern ("cancelable"), JSValue.from_bool (cn));
+                            if (a2.length > 5) ev.set_own_property (c2.atoms.intern ("screenX"), a2[5]);
+                            if (a2.length > 6) ev.set_own_property (c2.atoms.intern ("screenY"), a2[6]);
+                            if (a2.length > 7) ev.set_own_property (c2.atoms.intern ("clientX"), a2[7]);
+                            if (a2.length > 8) ev.set_own_property (c2.atoms.intern ("clientY"), a2[8]);
+                            if (a2.length > 9) ev.set_own_property (c2.atoms.intern ("ctrlKey"), JSValue.from_bool (a2[9].to_boolean ()));
+                            if (a2.length > 10) ev.set_own_property (c2.atoms.intern ("altKey"), JSValue.from_bool (a2[10].to_boolean ()));
+                            if (a2.length > 11) ev.set_own_property (c2.atoms.intern ("shiftKey"), JSValue.from_bool (a2[11].to_boolean ()));
+                            if (a2.length > 12) ev.set_own_property (c2.atoms.intern ("metaKey"), JSValue.from_bool (a2[12].to_boolean ()));
+                            if (a2.length > 13) ev.set_own_property (c2.atoms.intern ("button"), a2[13]);
+                            return JSValue.undefined ();
+                        });
+                    }
+                    return JSValue.from_object (ev);
+                }
+                return c.throw_error ("NotSupportedError", "The provided event type is not supported");
             });
 
             Builtins.def_fn (ctx, doc_obj, "createDocumentFragment", (c, tv, a) => {
@@ -703,6 +1202,11 @@ namespace PWeb {
             loc_obj.define_accessor (ctx.atoms.intern ("href"), href_get, href_set);
             win_obj.set_own_property (ctx.atoms.intern ("location"), JSValue.from_object (loc_obj));
             win_obj.set_own_property (ctx.atoms.intern ("window"), JSValue.from_object (win_obj));
+            win_obj.set_own_property (ctx.atoms.intern ("self"), JSValue.from_object (win_obj));
+            win_obj.set_own_property (ctx.atoms.intern ("globalThis"), JSValue.from_object (win_obj));
+            win_obj.set_own_property (ctx.atoms.intern ("top"), JSValue.from_object (win_obj));
+            win_obj.set_own_property (ctx.atoms.intern ("parent"), JSValue.from_object (win_obj));
+            win_obj.set_own_property (ctx.atoms.intern ("frames"), JSValue.from_object (win_obj));
 
             var iw_get = JSObject.new_native_func ("get innerWidth", (c, tv, a) => {
                 return JSValue.from_double (this.viewport_width);
@@ -764,13 +1268,17 @@ namespace PWeb {
             Builtins.def_fn (ctx, win_obj, "addEventListener", (c, tv, a) => {
                 string ev = Builtins.arg_at (a, 0).to_js_string ();
                 var fn = Builtins.arg_at (a, 1);
-                this.add_event_binding (null, ev, fn, true, false);
+                bool cap = false; bool once = false;
+                if (a.length > 2) WebView.parse_listener_opts (c, a[2], out cap, out once);
+                this.add_event_binding (null, ev, fn, true, false, cap, once);
                 return JSValue.undefined ();
             });
             Builtins.def_fn (ctx, win_obj, "removeEventListener", (c, tv, a) => {
                 string ev = Builtins.arg_at (a, 0).to_js_string ();
                 var fn = Builtins.arg_at (a, 1);
-                this.remove_event_binding (null, ev, fn, true, false);
+                bool cap = false; bool once = false;
+                if (a.length > 2) WebView.parse_listener_opts (c, a[2], out cap, out once);
+                this.remove_event_binding (null, ev, fn, true, false, cap);
                 return JSValue.undefined ();
             });
             win_obj.set_own_property (ctx.atoms.intern ("localStorage"), JSValue.from_object (make_storage_obj (local_storage)));
@@ -881,18 +1389,60 @@ namespace PWeb {
 
             var ce_ctor = JSObject.new_native_func ("CustomEvent", (c, tv, a) => {
                 string etype = Builtins.arg_at (a, 0).to_js_string ();
-                var ev = WebApi.make_event_obj (c, etype);
+                JSObject? init_o = (a.length > 1 && a[1].is_object ()) ? a[1].obj_val : null;
+                var ev = WebApi.make_event_obj (c, etype, init_o);
                 JSValue det = JSValue.null_val ();
-                if (a.length > 1 && a[1].is_object ()) {
-                    var init_o = (!) a[1].obj_val;
-                    var dv = init_o.get_property (c.atoms, c.atoms.intern ("detail"));
+                if (init_o != null) {
+                    var dv = ((!) init_o).get_property (c.atoms, c.atoms.intern ("detail"));
                     if (!dv.is_undefined ()) det = dv;
                 }
                 ev.set_own_property (c.atoms.intern ("detail"), det);
+                Builtins.def_fn (c, ev, "initCustomEvent", (c2, tv2, a2) => {
+                    if (a2.length < 1) return c2.throw_error ("TypeError", "initCustomEvent requires 1 argument");
+                    string t = Builtins.arg_at (a2, 0).to_js_string ();
+                    bool b = (a2.length > 1) && a2[1].to_boolean ();
+                    bool cn = (a2.length > 2) && a2[2].to_boolean ();
+                    ev.set_own_property (c2.atoms.intern ("type"), JSValue.from_string (t));
+                    ev.set_own_property (c2.atoms.intern ("bubbles"), JSValue.from_bool (b));
+                    ev.set_own_property (c2.atoms.intern ("cancelable"), JSValue.from_bool (cn));
+                    ev.set_own_property (c2.atoms.intern ("detail"), (a2.length > 3) ? a2[3] : JSValue.null_val ());
+                    return JSValue.undefined ();
+                });
                 return JSValue.from_object (ev);
             }, ctx.function_proto);
             ce_ctor.is_constructor = true;
             win_obj.set_own_property (ctx.atoms.intern ("CustomEvent"), JSValue.from_object (ce_ctor));
+
+            var uie_ctor = JSObject.new_native_func ("UIEvent", (c, tv, a) => {
+                string etype = Builtins.arg_at (a, 0).to_js_string ();
+                JSObject? init_o = (a.length > 1 && a[1].is_object ()) ? a[1].obj_val : null;
+                var ev = WebApi.make_event_obj (c, etype, init_o);
+                ev.set_own_property (c.atoms.intern ("detail"), (init_o != null) ? ((!) init_o).get_property (c.atoms, c.atoms.intern ("detail")) : JSValue.from_int (0));
+                ev.set_own_property (c.atoms.intern ("view"), (init_o != null) ? ((!) init_o).get_property (c.atoms, c.atoms.intern ("view")) : JSValue.null_val ());
+                return JSValue.from_object (ev);
+            }, ctx.function_proto);
+            uie_ctor.is_constructor = true;
+            win_obj.set_own_property (ctx.atoms.intern ("UIEvent"), JSValue.from_object (uie_ctor));
+
+            var me_ctor = JSObject.new_native_func ("MouseEvent", (c, tv, a) => {
+                string etype = Builtins.arg_at (a, 0).to_js_string ();
+                JSObject? init_o = (a.length > 1 && a[1].is_object ()) ? a[1].obj_val : null;
+                var ev = WebApi.make_event_obj (c, etype, init_o);
+                ev.set_own_property (c.atoms.intern ("clientX"), (init_o != null && !((!) init_o).get_property (c.atoms, c.atoms.intern ("clientX")).is_undefined ()) ? ((!) init_o).get_property (c.atoms, c.atoms.intern ("clientX")) : JSValue.from_int (0));
+                ev.set_own_property (c.atoms.intern ("clientY"), (init_o != null && !((!) init_o).get_property (c.atoms, c.atoms.intern ("clientY")).is_undefined ()) ? ((!) init_o).get_property (c.atoms, c.atoms.intern ("clientY")) : JSValue.from_int (0));
+                ev.set_own_property (c.atoms.intern ("screenX"), (init_o != null && !((!) init_o).get_property (c.atoms, c.atoms.intern ("screenX")).is_undefined ()) ? ((!) init_o).get_property (c.atoms, c.atoms.intern ("screenX")) : JSValue.from_int (0));
+                ev.set_own_property (c.atoms.intern ("screenY"), (init_o != null && !((!) init_o).get_property (c.atoms, c.atoms.intern ("screenY")).is_undefined ()) ? ((!) init_o).get_property (c.atoms, c.atoms.intern ("screenY")) : JSValue.from_int (0));
+                ev.set_own_property (c.atoms.intern ("button"), (init_o != null && !((!) init_o).get_property (c.atoms, c.atoms.intern ("button")).is_undefined ()) ? ((!) init_o).get_property (c.atoms, c.atoms.intern ("button")) : JSValue.from_int (0));
+                ev.set_own_property (c.atoms.intern ("buttons"), (init_o != null && !((!) init_o).get_property (c.atoms, c.atoms.intern ("buttons")).is_undefined ()) ? ((!) init_o).get_property (c.atoms, c.atoms.intern ("buttons")) : JSValue.from_int (0));
+                ev.set_own_property (c.atoms.intern ("ctrlKey"), JSValue.from_bool (init_o != null && ((!) init_o).get_property (c.atoms, c.atoms.intern ("ctrlKey")).to_boolean ()));
+                ev.set_own_property (c.atoms.intern ("shiftKey"), JSValue.from_bool (init_o != null && ((!) init_o).get_property (c.atoms, c.atoms.intern ("shiftKey")).to_boolean ()));
+                ev.set_own_property (c.atoms.intern ("altKey"), JSValue.from_bool (init_o != null && ((!) init_o).get_property (c.atoms, c.atoms.intern ("altKey")).to_boolean ()));
+                ev.set_own_property (c.atoms.intern ("metaKey"), JSValue.from_bool (init_o != null && ((!) init_o).get_property (c.atoms, c.atoms.intern ("metaKey")).to_boolean ()));
+                ev.set_own_property (c.atoms.intern ("relatedTarget"), (init_o != null && !((!) init_o).get_property (c.atoms, c.atoms.intern ("relatedTarget")).is_undefined ()) ? ((!) init_o).get_property (c.atoms, c.atoms.intern ("relatedTarget")) : JSValue.null_val ());
+                return JSValue.from_object (ev);
+            }, ctx.function_proto);
+            me_ctor.is_constructor = true;
+            win_obj.set_own_property (ctx.atoms.intern ("MouseEvent"), JSValue.from_object (me_ctor));
 
             Builtins.def_fn (ctx, win_obj, "requestIdleCallback", (c, tv, a) => {
                 var st = c.global_obj.get_property (c.atoms, c.atoms.intern ("setTimeout"));
@@ -974,6 +1524,87 @@ namespace PWeb {
             xhr_ctor.is_constructor = true;
             win_obj.set_own_property (ctx.atoms.intern ("XMLHttpRequest"), JSValue.from_object (xhr_ctor));
 
+            var img_ctor = JSObject.new_native_func ("Image", (c, tv, a) => {
+                var img_node = new DomNode (NodeType.ELEMENT, "img");
+                if (a.length > 0 && !a[0].is_undefined ()) {
+                    img_node.set_attribute ("width", a[0].to_int32 ().to_string ());
+                }
+                if (a.length > 1 && !a[1].is_undefined ()) {
+                    img_node.set_attribute ("height", a[1].to_int32 ().to_string ());
+                }
+                var io = this.wrap_element (img_node);
+                io.set_own_property (c.atoms.intern ("complete"), JSValue.from_bool (false));
+                io.set_own_property (c.atoms.intern ("naturalWidth"), JSValue.from_int (0));
+                io.set_own_property (c.atoms.intern ("naturalHeight"), JSValue.from_int (0));
+                return JSValue.from_object (io);
+            }, ctx.function_proto);
+            img_ctor.is_constructor = true;
+            win_obj.set_own_property (ctx.atoms.intern ("Image"), JSValue.from_object (img_ctor));
+
+            var text_ctor = JSObject.new_native_func ("Text", (c, tv, a) => {
+                var tn = new DomNode (NodeType.TEXT);
+                if (a.length > 0 && !a[0].is_undefined ()) {
+                    tn.text_content = WebView.js_arg_to_string (c, a[0]);
+                } else {
+                    tn.text_content = "";
+                }
+                return JSValue.from_object (this.wrap_element (tn));
+            }, ctx.function_proto);
+            text_ctor.is_constructor = true;
+            text_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (text_proto), 0);
+            win_obj.set_own_property (ctx.atoms.intern ("Text"), JSValue.from_object (text_ctor));
+
+            var comment_ctor = JSObject.new_native_func ("Comment", (c, tv, a) => {
+                var cn = new DomNode (NodeType.COMMENT);
+                if (a.length > 0 && !a[0].is_undefined ()) {
+                    cn.text_content = WebView.js_arg_to_string (c, a[0]);
+                } else {
+                    cn.text_content = "";
+                }
+                return JSValue.from_object (this.wrap_element (cn));
+            }, ctx.function_proto);
+            comment_ctor.is_constructor = true;
+            comment_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (comment_proto), 0);
+            win_obj.set_own_property (ctx.atoms.intern ("Comment"), JSValue.from_object (comment_ctor));
+
+            var char_data_ctor = JSObject.new_native_func ("CharacterData", (c, tv, a) => {
+                return c.throw_error ("TypeError", "Illegal constructor");
+            }, ctx.function_proto);
+            char_data_ctor.is_constructor = true;
+            char_data_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (char_data_proto), 0);
+            win_obj.set_own_property (ctx.atoms.intern ("CharacterData"), JSValue.from_object (char_data_ctor));
+
+            var doctype_ctor = JSObject.new_native_func ("DocumentType", (c, tv, a) => {
+                return c.throw_error ("TypeError", "Illegal constructor");
+            }, ctx.function_proto);
+            doctype_ctor.is_constructor = true;
+            doctype_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (doctype_proto), 0);
+            win_obj.set_own_property (ctx.atoms.intern ("DocumentType"), JSValue.from_object (doctype_ctor));
+
+            var document_ctor = JSObject.new_native_func ("Document", (c, tv, a) => {
+                var nd = new JSObject (JSClassId.OBJECT, doc_proto);
+                nd.set_own_property (c.atoms.intern ("nodeType"), JSValue.from_int (9));
+                nd.set_own_property (c.atoms.intern ("nodeName"), JSValue.from_string ("#document"));
+                return JSValue.from_object (nd);
+            }, ctx.function_proto);
+            document_ctor.is_constructor = true;
+            document_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (doc_proto), 0);
+            win_obj.set_own_property (ctx.atoms.intern ("Document"), JSValue.from_object (document_ctor));
+
+            var xml_doc_ctor = JSObject.new_native_func ("XMLDocument", (c, tv, a) => {
+                return c.throw_error ("TypeError", "Illegal constructor");
+            }, ctx.function_proto);
+            xml_doc_ctor.is_constructor = true;
+            xml_doc_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (doc_proto), 0);
+            win_obj.set_own_property (ctx.atoms.intern ("XMLDocument"), JSValue.from_object (xml_doc_ctor));
+
+            var node_ctor = JSObject.new_native_func ("Node", (c, tv, a) => {
+                return c.throw_error ("TypeError", "Illegal constructor");
+            }, ctx.function_proto);
+            node_ctor.is_constructor = true;
+            node_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (node_proto), 0);
+            win_obj.set_own_property (ctx.atoms.intern ("Node"), JSValue.from_object (node_ctor));
+
             var con_v = win_obj.get_property (ctx.atoms, ctx.atoms.intern ("console"));
             var con_obj = con_v.is_object () ? (!) con_v.obj_val : new JSObject (JSClassId.OBJECT, ctx.object_proto);
             Builtins.def_fn (ctx, con_obj, "log", (c, tv, a) => {
@@ -982,7 +1613,25 @@ namespace PWeb {
                     if (i > 0) sb.append_c (' ');
                     sb.append (a[i].to_js_string ());
                 }
-                this.append_debug (@"[js] $(sb.str)");
+                this.append_console (ConsoleLevel.LOG, sb.str);
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, con_obj, "info", (c, tv, a) => {
+                var sb = new StringBuilder ();
+                for (int i = 0; i < a.length; i++) {
+                    if (i > 0) sb.append_c (' ');
+                    sb.append (a[i].to_js_string ());
+                }
+                this.append_console (ConsoleLevel.INFO, sb.str);
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, con_obj, "debug", (c, tv, a) => {
+                var sb = new StringBuilder ();
+                for (int i = 0; i < a.length; i++) {
+                    if (i > 0) sb.append_c (' ');
+                    sb.append (a[i].to_js_string ());
+                }
+                this.append_console (ConsoleLevel.LOG, sb.str);
                 return JSValue.undefined ();
             });
             Builtins.def_fn (ctx, con_obj, "warn", (c, tv, a) => {
@@ -991,7 +1640,7 @@ namespace PWeb {
                     if (i > 0) sb.append_c (' ');
                     sb.append (a[i].to_js_string ());
                 }
-                this.append_debug (@"[js:warn] $(sb.str)");
+                this.append_console (ConsoleLevel.WARN, sb.str);
                 return JSValue.undefined ();
             });
             Builtins.def_fn (ctx, con_obj, "error", (c, tv, a) => {
@@ -1000,11 +1649,87 @@ namespace PWeb {
                     if (i > 0) sb.append_c (' ');
                     sb.append (a[i].to_js_string ());
                 }
-                this.append_debug (@"[js:err] $(sb.str)");
+                this.append_console (ConsoleLevel.ERROR, sb.str);
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, con_obj, "clear", (c, tv, a) => {
+                this.clear_console ();
                 return JSValue.undefined ();
             });
             if (!con_v.is_object ())
                 win_obj.set_own_property (ctx.atoms.intern ("console"), JSValue.from_object (con_obj));
+        }
+
+        private static string js_arg_to_string (JSContext ctx, JSValue v) {
+            if (v.is_object () && v.obj_val != null) {
+                var ts = ((!) v.obj_val).get_property (ctx.atoms, ctx.atoms.intern ("toString"));
+                if (ts.is_object () && ts.obj_val != null && ((!) ts.obj_val).class_id == JSClassId.FUNCTION) {
+                    var res = VM.call_value (ctx, ts, v, new JSValue[0]);
+                    if (!ctx.has_exception) return res.to_js_string ();
+                }
+            }
+            return v.to_js_string ();
+        }
+
+        private static string percent_encode_non_ascii (string s) {
+            const string HEX = "0123456789ABCDEF";
+            var sb = new StringBuilder ();
+            for (int i = 0; i < s.length; i++) {
+                uint8 b = (uint8) s[i];
+                if (b >= 0x80) {
+                    sb.append_c ('%');
+                    sb.append_c (HEX[(b >> 4) & 0xF]);
+                    sb.append_c (HEX[b & 0xF]);
+                } else {
+                    sb.append_c ((char) b);
+                }
+            }
+            return sb.str;
+        }
+
+        private static JSObject make_attr_obj (JSContext ctx, DomNode owner, string qname, string? ns, string? prefix, string lname, string val) {
+            var a = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            a.set_own_property (ctx.atoms.intern ("nodeType"), JSValue.from_int (2));
+            a.set_own_property (ctx.atoms.intern ("nodeName"), JSValue.from_string (qname));
+            a.set_own_property (ctx.atoms.intern ("name"), JSValue.from_string (qname));
+            a.set_own_property (ctx.atoms.intern ("localName"), JSValue.from_string (lname));
+            a.set_own_property (ctx.atoms.intern ("namespaceURI"), (ns != null) ? JSValue.from_string ((!) ns) : JSValue.null_val ());
+            a.set_own_property (ctx.atoms.intern ("prefix"), (prefix != null) ? JSValue.from_string ((!) prefix) : JSValue.null_val ());
+            a.set_own_property (ctx.atoms.intern ("value"), JSValue.from_string (val));
+            a.set_own_property (ctx.atoms.intern ("nodeValue"), JSValue.from_string (val));
+            a.set_own_property (ctx.atoms.intern ("textContent"), JSValue.from_string (val));
+            a.set_own_property (ctx.atoms.intern ("specified"), JSValue.from_bool (true));
+            return a;
+        }
+
+        private static int utf16_length (string s) {
+            int n = s.length;
+            int i = 0;
+            int u = 0;
+            while (i < n) {
+                uint8 b = (uint8) s[i];
+                if (b < 0x80) { i += 1; u += 1; }
+                else if ((b & 0xE0) == 0xC0) { i += 2; u += 1; }
+                else if ((b & 0xF0) == 0xE0) { i += 3; u += 1; }
+                else if ((b & 0xF8) == 0xF0) { i += 4; u += 2; }
+                else { i += 1; u += 1; }
+            }
+            return u;
+        }
+
+        private static int utf16_to_byte_off (string s, int u16_target) {
+            int n = s.length;
+            int i = 0;
+            int u = 0;
+            while (i < n && u < u16_target) {
+                uint8 b = (uint8) s[i];
+                if (b < 0x80) { i += 1; u += 1; }
+                else if ((b & 0xE0) == 0xC0) { i += 2; u += 1; }
+                else if ((b & 0xF0) == 0xE0) { i += 3; u += 1; }
+                else if ((b & 0xF8) == 0xF0) { i += 4; u += 2; }
+                else { i += 1; u += 1; }
+            }
+            return (i > n) ? n : i;
         }
 
         private static string css_prop_from_camel (string js_name) {
@@ -1065,7 +1790,7 @@ namespace PWeb {
             js.begin_persist ();
             defer js.end_persist ();
             var ctx = js.ctx;
-            var obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            var obj = new JSObject (JSClassId.OBJECT, this.node_proto_obj ?? ctx.object_proto);
             var cl_p = new JSObject (JSClassId.OBJECT, ctx.object_proto);
             var st_p = new JSObject (JSClassId.OBJECT, ctx.object_proto);
 
@@ -1075,6 +1800,21 @@ namespace PWeb {
                 return JSValue.from_string (Str.ascii_up (dn.tag_name));
             }, ctx.function_proto);
             obj.define_accessor (ctx.atoms.intern ("tagName"), tn_get, null);
+
+            var ln_get = JSObject.new_native_func ("get localName", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                return JSValue.from_string (DomNode.ascii_lower (dn.tag_name));
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("localName"), ln_get, null);
+
+            var nsuri_get = JSObject.new_native_func ("get namespaceURI", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                if (dn.node_type != NodeType.ELEMENT) return JSValue.null_val ();
+                return JSValue.from_string ("http://www.w3.org/1999/xhtml");
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("namespaceURI"), nsuri_get, null);
 
             var nt_get = JSObject.new_native_func ("get nodeType", (c, tv, a) => {
                 if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_int (1);
@@ -1086,6 +1826,36 @@ namespace PWeb {
                 return JSValue.from_int (1);
             }, ctx.function_proto);
             obj.define_accessor (ctx.atoms.intern ("nodeType"), nt_get, null);
+
+            var nn_get = JSObject.new_native_func ("get nodeName", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_string ("");
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                if (dn.node_type == NodeType.TEXT) return JSValue.from_string ("#text");
+                if (dn.node_type == NodeType.COMMENT) return JSValue.from_string ("#comment");
+                if (dn.node_type == NodeType.DOCUMENT) return JSValue.from_string ("#document");
+                if (dn.tag_name == "#fragment") return JSValue.from_string ("#document-fragment");
+                return JSValue.from_string (Str.ascii_up (dn.tag_name));
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("nodeName"), nn_get, null);
+
+            var nv_get = JSObject.new_native_func ("get nodeValue", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                if (dn.node_type == NodeType.TEXT || dn.node_type == NodeType.COMMENT) {
+                    return JSValue.from_string (dn.text_content);
+                }
+                return JSValue.null_val ();
+            }, ctx.function_proto);
+            var nv_set = JSObject.new_native_func ("set nodeValue", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                if (dn.node_type == NodeType.TEXT || dn.node_type == NodeType.COMMENT) {
+                    var v = Builtins.arg_at (a, 0);
+                    dn.text_content = v.is_null () ? "" : v.to_js_string ();
+                }
+                return JSValue.undefined ();
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("nodeValue"), nv_get, nv_set);
 
             var od_get = JSObject.new_native_func ("get ownerDocument", (c, tv, a) => {
                 return c.global_obj.get_property (c.atoms, c.atoms.intern ("document"));
@@ -1108,6 +1878,9 @@ namespace PWeb {
             var tc_get = JSObject.new_native_func ("get textContent", (c, tv, a) => {
                 if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_string ("");
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                if (dn.node_type == NodeType.TEXT || dn.node_type == NodeType.COMMENT) {
+                    return JSValue.from_string (dn.text_content);
+                }
                 return JSValue.from_string (dn.inner_text ());
             }, ctx.function_proto);
             var tc_set = JSObject.new_native_func ("set textContent", (c, tv, a) => {
@@ -1328,6 +2101,100 @@ namespace PWeb {
             }, ctx.function_proto);
             obj.define_accessor (ctx.atoms.intern ("classList"), cl_get, null);
 
+            var fc_get = JSObject.new_native_func ("get firstChild", (c, tv, a) => {
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                if (dn.children.length == 0) return JSValue.null_val ();
+                return JSValue.from_object (((!) wv_weak).wrap_element (dn.children[0]));
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("firstChild"), fc_get, null);
+
+            var lc_get = JSObject.new_native_func ("get lastChild", (c, tv, a) => {
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                if (dn.children.length == 0) return JSValue.null_val ();
+                return JSValue.from_object (((!) wv_weak).wrap_element (dn.children[dn.children.length - 1]));
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("lastChild"), lc_get, null);
+
+            var nsib_get = JSObject.new_native_func ("get nextSibling", (c, tv, a) => {
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                if (dn.parent == null) return JSValue.null_val ();
+                var par = (!) dn.parent;
+                for (int i = 0; i < par.children.length - 1; i++) {
+                    if (par.children[i] == dn)
+                        return JSValue.from_object (((!) wv_weak).wrap_element (par.children[i + 1]));
+                }
+                return JSValue.null_val ();
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("nextSibling"), nsib_get, null);
+
+            var psib_get = JSObject.new_native_func ("get previousSibling", (c, tv, a) => {
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                if (dn.parent == null) return JSValue.null_val ();
+                var par = (!) dn.parent;
+                for (int i = 1; i < par.children.length; i++) {
+                    if (par.children[i] == dn)
+                        return JSValue.from_object (((!) wv_weak).wrap_element (par.children[i - 1]));
+                }
+                return JSValue.null_val ();
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("previousSibling"), psib_get, null);
+
+            var fec_el_get = JSObject.new_native_func ("get firstElementChild", (c, tv, a) => {
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                for (int i = 0; i < dn.children.length; i++) {
+                    if (dn.children[i].node_type == NodeType.ELEMENT)
+                        return JSValue.from_object (((!) wv_weak).wrap_element (dn.children[i]));
+                }
+                return JSValue.null_val ();
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("firstElementChild"), fec_el_get, null);
+
+            var lec_el_get = JSObject.new_native_func ("get lastElementChild", (c, tv, a) => {
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                for (int i = dn.children.length - 1; i >= 0; i--) {
+                    if (dn.children[i].node_type == NodeType.ELEMENT)
+                        return JSValue.from_object (((!) wv_weak).wrap_element (dn.children[i]));
+                }
+                return JSValue.null_val ();
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("lastElementChild"), lec_el_get, null);
+
+            var nes_el_get = JSObject.new_native_func ("get nextElementSibling", (c, tv, a) => {
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                if (dn.parent == null) return JSValue.null_val ();
+                var par = (!) dn.parent;
+                bool seen = false;
+                for (int i = 0; i < par.children.length; i++) {
+                    if (seen && par.children[i].node_type == NodeType.ELEMENT)
+                        return JSValue.from_object (((!) wv_weak).wrap_element (par.children[i]));
+                    if (par.children[i] == dn) seen = true;
+                }
+                return JSValue.null_val ();
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("nextElementSibling"), nes_el_get, null);
+
+            var pes_el_get = JSObject.new_native_func ("get previousElementSibling", (c, tv, a) => {
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                if (dn.parent == null) return JSValue.null_val ();
+                var par = (!) dn.parent;
+                bool seen = false;
+                for (int i = par.children.length - 1; i >= 0; i--) {
+                    if (seen && par.children[i].node_type == NodeType.ELEMENT)
+                        return JSValue.from_object (((!) wv_weak).wrap_element (par.children[i]));
+                    if (par.children[i] == dn) seen = true;
+                }
+                return JSValue.null_val ();
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("previousElementSibling"), pes_el_get, null);
+
             Builtins.def_fn (ctx, cl_p, "add", (c, tv, a) => {
                 if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
@@ -1431,6 +2298,50 @@ namespace PWeb {
                 string? v = dn.get_attribute (Builtins.arg_at (a, 0).to_js_string ());
                 return (v != null) ? JSValue.from_string ((!) v) : JSValue.null_val ();
             });
+            Builtins.def_fn (ctx, obj, "getAttributeNode", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                string name = Builtins.arg_at (a, 0).to_js_string ();
+                string? v = dn.get_attribute (name);
+                if (v == null) return JSValue.null_val ();
+                return JSValue.from_object (WebView.make_attr_obj (c, dn, name, null, null, name, (!) v));
+            });
+            Builtins.def_fn (ctx, obj, "getAttributeNodeNS", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                string? ns = (a.length > 0 && !a[0].is_null () && !a[0].is_undefined ()) ? a[0].to_js_string () : null;
+                string lname = Builtins.arg_at (a, 1).to_js_string ();
+                string? prefix = null;
+                string qname = lname;
+                if (ns == "http://www.w3.org/1999/xlink") {
+                    prefix = "xlink";
+                    qname = "xlink:" + lname;
+                } else if (ns == "http://www.w3.org/XML/1998/namespace") {
+                    prefix = "xml";
+                    qname = "xml:" + lname;
+                }
+                string? v = dn.get_attribute (qname);
+                if (v == null && ns != null) return JSValue.null_val ();
+                if (v == null) return JSValue.null_val ();
+                return JSValue.from_object (WebView.make_attr_obj (c, dn, qname, ns, prefix, lname, (!) v));
+            });
+            var href_el_get = JSObject.new_native_func ("get href", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_string ("");
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                string? v = dn.get_attr_exact ("href");
+                return (v != null) ? JSValue.from_string (WebView.percent_encode_non_ascii ((!) v)) : JSValue.from_string ("");
+            }, ctx.function_proto);
+            var href_el_set = JSObject.new_native_func ("set href", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                dn.set_attribute ("href", Builtins.arg_at (a, 0).to_js_string ());
+                return JSValue.undefined ();
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("href"), href_el_get, href_el_set);
+            var cw_get = JSObject.new_native_func ("get contentWindow", (c, tv, a) => JSValue.null_val (), ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("contentWindow"), cw_get, null);
+            var cd_get = JSObject.new_native_func ("get contentDocument", (c, tv, a) => JSValue.null_val (), ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("contentDocument"), cd_get, null);
             Builtins.def_fn (ctx, obj, "setAttribute", (c, tv, a) => {
                 if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
@@ -1453,9 +2364,101 @@ namespace PWeb {
                 var ch_v = Builtins.arg_at (a, 0);
                 if (!ch_v.is_object () || ((!) ch_v.obj_val).native_data == null) return ch_v;
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                if (dn.node_type == NodeType.TEXT || dn.node_type == NodeType.COMMENT) {
+                    return c.throw_error ("HierarchyRequestError", "CharacterData nodes cannot have children");
+                }
                 var ch = (DomNode) ((!) ((!) ch_v.obj_val).native_data);
                 dn.append_child (ch);
                 return ch_v;
+            });
+
+            var cd_data_get = JSObject.new_native_func ("get data", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                if (dn.node_type != NodeType.TEXT && dn.node_type != NodeType.COMMENT) return JSValue.undefined ();
+                return JSValue.from_string (dn.text_content);
+            }, ctx.function_proto);
+            var cd_data_set = JSObject.new_native_func ("set data", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                if (dn.node_type != NodeType.TEXT && dn.node_type != NodeType.COMMENT) return JSValue.undefined ();
+                var v = Builtins.arg_at (a, 0);
+                dn.text_content = v.is_null () ? "" : v.to_js_string ();
+                return JSValue.undefined ();
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("data"), cd_data_get, cd_data_set);
+
+            var cd_len_get = JSObject.new_native_func ("get length", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                if (dn.node_type != NodeType.TEXT && dn.node_type != NodeType.COMMENT) return JSValue.undefined ();
+                return JSValue.from_int (WebView.utf16_length (dn.text_content));
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("length"), cd_len_get, null);
+
+            Builtins.def_fn (ctx, obj, "appendData", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                if (a.length < 1) return c.throw_error ("TypeError", "appendData requires 1 argument");
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                dn.text_content = dn.text_content + Builtins.arg_at (a, 0).to_js_string ();
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, obj, "substringData", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_string ("");
+                if (a.length < 2) return c.throw_error ("TypeError", "substringData requires 2 arguments");
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                int off = (int) a[0].to_int32 ();
+                uint32 cnt_u = (uint32) a[1].to_int32 ();
+                int ulen = WebView.utf16_length (dn.text_content);
+                if (off < 0 || off > ulen) return c.throw_error ("IndexSizeError", "offset out of bounds");
+                int avail = ulen - off;
+                int cnt = (cnt_u > (uint32) avail) ? avail : (int) cnt_u;
+                int bs = WebView.utf16_to_byte_off (dn.text_content, off);
+                int be = WebView.utf16_to_byte_off (dn.text_content, off + cnt);
+                return JSValue.from_string (dn.text_content.substring (bs, be - bs));
+            });
+            Builtins.def_fn (ctx, obj, "insertData", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                if (a.length < 2) return c.throw_error ("TypeError", "insertData requires 2 arguments");
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                int off = (int) a[0].to_int32 ();
+                string ins = a[1].to_js_string ();
+                int ulen = WebView.utf16_length (dn.text_content);
+                if (off < 0 || off > ulen) return c.throw_error ("IndexSizeError", "offset out of bounds");
+                int bs = WebView.utf16_to_byte_off (dn.text_content, off);
+                dn.text_content = dn.text_content.substring (0, bs) + ins + dn.text_content.substring (bs);
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, obj, "deleteData", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                if (a.length < 2) return c.throw_error ("TypeError", "deleteData requires 2 arguments");
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                int off = (int) a[0].to_int32 ();
+                uint32 cnt_u = (uint32) a[1].to_int32 ();
+                int ulen = WebView.utf16_length (dn.text_content);
+                if (off < 0 || off > ulen) return c.throw_error ("IndexSizeError", "offset out of bounds");
+                int avail = ulen - off;
+                int cnt = (cnt_u > (uint32) avail) ? avail : (int) cnt_u;
+                int bs = WebView.utf16_to_byte_off (dn.text_content, off);
+                int be = WebView.utf16_to_byte_off (dn.text_content, off + cnt);
+                dn.text_content = dn.text_content.substring (0, bs) + dn.text_content.substring (be);
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, obj, "replaceData", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                if (a.length < 3) return c.throw_error ("TypeError", "replaceData requires 3 arguments");
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                int off = (int) a[0].to_int32 ();
+                uint32 cnt_u = (uint32) a[1].to_int32 ();
+                string rep = a[2].to_js_string ();
+                int ulen = WebView.utf16_length (dn.text_content);
+                if (off < 0 || off > ulen) return c.throw_error ("IndexSizeError", "offset out of bounds");
+                int avail = ulen - off;
+                int cnt = (cnt_u > (uint32) avail) ? avail : (int) cnt_u;
+                int bs = WebView.utf16_to_byte_off (dn.text_content, off);
+                int be = WebView.utf16_to_byte_off (dn.text_content, off + cnt);
+                dn.text_content = dn.text_content.substring (0, bs) + rep + dn.text_content.substring (be);
+                return JSValue.undefined ();
             });
             Builtins.def_fn (ctx, obj, "removeChild", (c, tv, a) => {
                 if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
@@ -1504,6 +2507,134 @@ namespace PWeb {
                 if (dn.parent != null && ((!) dn.parent).remove_child (dn) && wv_weak != null) {
                     ((!) wv_weak).prune_event_listeners ();
                 }
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, obj, "before", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                if (dn.parent == null) return JSValue.undefined ();
+                var par = (!) dn.parent;
+                var nodes = new GenericArray<DomNode> ();
+                for (int i = 0; i < a.length; i++) {
+                    if (a[i].is_object () && a[i].obj_val != null && ((!) a[i].obj_val).native_data != null) {
+                        nodes.add ((DomNode) ((!) ((!) a[i].obj_val).native_data));
+                    } else {
+                        var t = new DomNode (NodeType.TEXT);
+                        t.text_content = a[i].to_js_string ();
+                        nodes.add (t);
+                    }
+                }
+                int self_idx = -1;
+                for (int k = 0; k < par.children.length; k++) {
+                    if (par.children[k] == dn) { self_idx = k; break; }
+                }
+                DomNode? viable_prev = null;
+                for (int k = self_idx - 1; k >= 0; k--) {
+                    var cand = par.children[k];
+                    bool in_nodes = false;
+                    for (int j = 0; j < nodes.length; j++) {
+                        if (nodes[j] == cand) { in_nodes = true; break; }
+                    }
+                    if (!in_nodes) { viable_prev = cand; break; }
+                }
+                DomNode? ref_node = null;
+                int start_k = 0;
+                if (viable_prev != null) {
+                    for (int k = 0; k < par.children.length; k++) {
+                        if (par.children[k] == (!) viable_prev) { start_k = k + 1; break; }
+                    }
+                }
+                for (int k = start_k; k < par.children.length; k++) {
+                    var cand = par.children[k];
+                    bool in_nodes = false;
+                    for (int j = 0; j < nodes.length; j++) {
+                        if (nodes[j] == cand) { in_nodes = true; break; }
+                    }
+                    if (!in_nodes) { ref_node = cand; break; }
+                }
+                for (int i = 0; i < nodes.length; i++) {
+                    if (ref_node != null) par.insert_before (nodes[i], (!) ref_node);
+                    else par.append_child (nodes[i]);
+                }
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, obj, "after", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                if (dn.parent == null) return JSValue.undefined ();
+                var par = (!) dn.parent;
+                var nodes = new GenericArray<DomNode> ();
+                for (int i = 0; i < a.length; i++) {
+                    if (a[i].is_object () && a[i].obj_val != null && ((!) a[i].obj_val).native_data != null) {
+                        nodes.add ((DomNode) ((!) ((!) a[i].obj_val).native_data));
+                    } else {
+                        var t = new DomNode (NodeType.TEXT);
+                        t.text_content = a[i].to_js_string ();
+                        nodes.add (t);
+                    }
+                }
+                int self_idx = -1;
+                for (int k = 0; k < par.children.length; k++) {
+                    if (par.children[k] == dn) { self_idx = k; break; }
+                }
+                DomNode? viable_next = null;
+                if (self_idx >= 0) {
+                    for (int k = self_idx + 1; k < par.children.length; k++) {
+                        var cand = par.children[k];
+                        bool in_nodes = false;
+                        for (int j = 0; j < nodes.length; j++) {
+                            if (nodes[j] == cand) { in_nodes = true; break; }
+                        }
+                        if (!in_nodes) { viable_next = cand; break; }
+                    }
+                }
+                for (int i = 0; i < nodes.length; i++) {
+                    if (viable_next != null) par.insert_before (nodes[i], (!) viable_next);
+                    else par.append_child (nodes[i]);
+                }
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, obj, "replaceWith", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                if (dn.parent == null) return JSValue.undefined ();
+                var par = (!) dn.parent;
+                var nodes = new GenericArray<DomNode> ();
+                bool self_in_nodes = false;
+                for (int i = 0; i < a.length; i++) {
+                    if (a[i].is_object () && a[i].obj_val != null && ((!) a[i].obj_val).native_data != null) {
+                        var n = (DomNode) ((!) ((!) a[i].obj_val).native_data);
+                        if (n == dn) self_in_nodes = true;
+                        nodes.add (n);
+                    } else {
+                        var t = new DomNode (NodeType.TEXT);
+                        t.text_content = a[i].to_js_string ();
+                        nodes.add (t);
+                    }
+                }
+                int self_idx = -1;
+                for (int k = 0; k < par.children.length; k++) {
+                    if (par.children[k] == dn) { self_idx = k; break; }
+                }
+                DomNode? viable_next = null;
+                if (self_idx >= 0) {
+                    for (int k = self_idx + 1; k < par.children.length; k++) {
+                        var cand = par.children[k];
+                        bool in_nodes = false;
+                        for (int j = 0; j < nodes.length; j++) {
+                            if (nodes[j] == cand) { in_nodes = true; break; }
+                        }
+                        if (!in_nodes) { viable_next = cand; break; }
+                    }
+                }
+                for (int i = 0; i < nodes.length; i++) {
+                    if (viable_next != null) par.insert_before (nodes[i], (!) viable_next);
+                    else par.append_child (nodes[i]);
+                }
+                if (!self_in_nodes && dn.parent == par) {
+                    par.remove_child (dn);
+                }
+                if (wv_weak != null) ((!) wv_weak).prune_event_listeners ();
                 return JSValue.undefined ();
             });
             Builtins.def_fn (ctx, obj, "matches", (c, tv, a) => {
@@ -1555,12 +2686,57 @@ namespace PWeb {
                 }
                 return JSValue.from_object (arr);
             });
+            Builtins.def_fn (ctx, obj, "contains", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_bool (false);
+                var other_v = Builtins.arg_at (a, 0);
+                if (!other_v.is_object () || other_v.obj_val == null || ((!) other_v.obj_val).native_data == null)
+                    return JSValue.from_bool (false);
+                var root_dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                DomNode? cur = (DomNode) ((!) ((!) other_v.obj_val).native_data);
+                while (cur != null) {
+                    if (cur == root_dn) return JSValue.from_bool (true);
+                    cur = ((!) cur).parent;
+                }
+                return JSValue.from_bool (false);
+            });
+            Builtins.def_fn (ctx, obj, "getElementsByTagName", (c, tv, a) => {
+                var arr = JSObject.new_array (ctx.array_proto);
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_object (arr);
+                var wv = (!) wv_weak;
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                var list = new GenericArray<DomNode> ();
+                string tag = Builtins.arg_at (a, 0).to_js_string ();
+                if (tag == "*") {
+                    list = dn.query_selector_all ("*");
+                } else {
+                    dn.collect_by_tag (tag, list);
+                }
+                for (int i = 0; i < list.length; i++) {
+                    arr.set_element (i, JSValue.from_object (wv.wrap_element (list[i])));
+                }
+                return JSValue.from_object (arr);
+            });
+            Builtins.def_fn (ctx, obj, "getElementsByClassName", (c, tv, a) => {
+                var arr = JSObject.new_array (ctx.array_proto);
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_object (arr);
+                var wv = (!) wv_weak;
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                string cls = Builtins.arg_at (a, 0).to_js_string ().strip ();
+                if (cls.length == 0) return JSValue.from_object (arr);
+                var list = dn.query_selector_all ("." + cls);
+                for (int i = 0; i < list.length; i++) {
+                    arr.set_element (i, JSValue.from_object (wv.wrap_element (list[i])));
+                }
+                return JSValue.from_object (arr);
+            });
             Builtins.def_fn (ctx, obj, "addEventListener", (c, tv, a) => {
                 if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
                 string ev = Builtins.arg_at (a, 0).to_js_string ();
                 var fn = Builtins.arg_at (a, 1);
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
-                ((!) wv_weak).add_event_binding (dn, ev, fn);
+                bool cap = false; bool once = false;
+                if (a.length > 2) WebView.parse_listener_opts (c, a[2], out cap, out once);
+                ((!) wv_weak).add_event_binding (dn, ev, fn, false, false, cap, once);
                 return JSValue.undefined ();
             });
             Builtins.def_fn (ctx, obj, "removeEventListener", (c, tv, a) => {
@@ -1568,8 +2744,30 @@ namespace PWeb {
                 string ev = Builtins.arg_at (a, 0).to_js_string ();
                 var fn = Builtins.arg_at (a, 1);
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
-                ((!) wv_weak).remove_event_binding (dn, ev, fn);
+                bool cap = false; bool once = false;
+                if (a.length > 2) WebView.parse_listener_opts (c, a[2], out cap, out once);
+                ((!) wv_weak).remove_event_binding (dn, ev, fn, false, false, cap);
                 return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, obj, "dispatchEvent", (c, tv, a) => {
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_bool (true);
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                var ev_v = Builtins.arg_at (a, 0);
+                JSObject? ev_obj = null;
+                string ev_type = "";
+                bool bubbles = false;
+                if (ev_v.is_object () && ev_v.obj_val != null) {
+                    ev_obj = (!) ev_v.obj_val;
+                    ev_type = ((!) ev_obj).get_property (ctx.atoms, ctx.atoms.intern ("type")).to_js_string ();
+                    bubbles = ((!) ev_obj).get_property (ctx.atoms, ctx.atoms.intern ("bubbles")).to_boolean ();
+                } else {
+                    ev_type = ev_v.to_js_string ();
+                    bubbles = true;
+                }
+                if (ev_type.length == 0) return JSValue.from_bool (true);
+                bool h_dummy = false;
+                bool prevented = ((!) wv_weak).dispatch_dom_event_obj (dn, ev_obj, ev_type, bubbles, true, out h_dummy);
+                return JSValue.from_bool (!prevented);
             });
             Builtins.def_fn (ctx, obj, "click", (c, tv, a) => {
                 if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
@@ -1702,15 +2900,67 @@ namespace PWeb {
                 });
                 return JSValue.from_object (c2d);
             });
+            if (this.char_data_proto_obj != null && obj.prop_slots != null) {
+                var cd_p = (!) this.char_data_proto_obj;
+                var slots = (!) obj.prop_slots;
+                int nslots = obj.own_prop_count ();
+                string[] cd_names = {
+                    "nodeType", "nodeName", "nodeValue", "textContent", "ownerDocument",
+                    "parentNode", "parentElement", "firstChild", "lastChild",
+                    "previousSibling", "nextSibling", "childNodes",
+                    "appendChild", "removeChild", "insertBefore", "cloneNode", "contains",
+                    "data", "length", "appendData", "substringData", "insertData",
+                    "deleteData", "replaceData", "remove", "before", "after", "replaceWith"
+                };
+                for (int si = 0; si < nslots; si++) {
+                    var sl = slots[si];
+                    if (sl == null) continue;
+                    string sname = ctx.atoms.get_name (sl.atom);
+                    bool match = false;
+                    for (int ni = 0; ni < cd_names.length; ni++) {
+                        if (cd_names[ni] == sname) { match = true; break; }
+                    }
+                    if (!match) continue;
+                    if ((sl.flags & (int) JSPropFlags.GETSET) != 0) {
+                        cd_p.define_accessor (sl.atom, sl.getter, sl.setter, sl.flags);
+                    } else {
+                        cd_p.set_own_property (sl.atom, sl.val, sl.flags);
+                    }
+                }
+            }
             elem_proto = obj;
             classlist_proto = cl_p;
             style_proto = st_p;
+            var g_obj = ctx.global_obj;
+            string[] html_ctors = {
+                "Element", "HTMLElement",
+                "HTMLHtmlElement", "HTMLHeadElement", "HTMLTitleElement", "HTMLBodyElement"
+            };
+            for (int hi = 0; hi < html_ctors.length; hi++) {
+                string hname = html_ctors[hi];
+                var hc_atom = ctx.atoms.intern (hname);
+                var existing = g_obj.get_property (ctx.atoms, hc_atom);
+                if (existing.is_undefined ()) {
+                    var hc = JSObject.new_native_func (hname, (c, tv, a) => {
+                        return c.throw_error ("TypeError", "Illegal constructor");
+                    }, ctx.function_proto);
+                    hc.is_constructor = true;
+                    hc.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (obj), 0);
+                    g_obj.set_own_property (hc_atom, JSValue.from_object (hc));
+                }
+            }
         }
 
         private JSObject wrap_element (DomNode node) {
             ensure_element_protos ();
             if (node.js_wrapper != null) return (JSObject) ((!) node.js_wrapper);
-            var obj = new JSObject (JSClassId.OBJECT, elem_proto);
+            JSObject? proto = elem_proto;
+            if (node.node_type == NodeType.TEXT && text_proto_obj != null) {
+                proto = text_proto_obj;
+            } else if (node.node_type == NodeType.COMMENT && comment_proto_obj != null) {
+                proto = comment_proto_obj;
+            }
+            var obj = new JSObject (JSClassId.OBJECT, proto);
             obj.native_data = node;
             node.js_wrapper = obj;
             return obj;
@@ -1738,14 +2988,34 @@ namespace PWeb {
             }
         }
 
-        private void clear_sticky_js_exception () {
+        private void clear_sticky_js_exception (string source_name = "", string source_code = "") {
             if (js_ready && js.ctx.has_exception) {
                 string msg = js.ctx.current_exception.to_js_string ();
+                string err_name = "";
+                string stack = "";
                 if (js.ctx.current_exception.is_object () && js.ctx.current_exception.obj_val != null) {
-                    var mval = ((!) js.ctx.current_exception.obj_val).get_property (js.ctx.atoms, js.ctx.atoms.intern ("message"));
+                    var eobj = (!) js.ctx.current_exception.obj_val;
+                    var nval = eobj.get_property (js.ctx.atoms, js.ctx.atoms.intern ("name"));
+                    if (!nval.is_undefined ()) err_name = nval.to_js_string ();
+                    var mval = eobj.get_property (js.ctx.atoms, js.ctx.atoms.intern ("message"));
                     if (!mval.is_undefined ()) msg = mval.to_js_string ();
+                    var sval = eobj.get_property (js.ctx.atoms, js.ctx.atoms.intern ("stack"));
+                    if (!sval.is_undefined ()) stack = sval.to_js_string ();
                 }
-                append_debug (@"[js:exc] $(msg)");
+                if (err_name.length > 0 && !msg.has_prefix (err_name)) {
+                    msg = @"$(err_name): $(msg)";
+                }
+                int line = 0;
+                int col = 0;
+                parse_error_location (msg, out line, out col);
+                if (line == 0 && stack.length > 0) {
+                    parse_error_location (stack, out line, out col);
+                }
+                string snippet = (line > 0 && source_code.length > 0)
+                    ? build_source_snippet (source_code, line, col)
+                    : "";
+                string src_lbl = (source_name.length > 0) ? source_name : current_url;
+                append_console (ConsoleLevel.ERROR, msg, src_lbl, line, col, stack, snippet);
                 js.ctx.has_exception = false;
                 js.ctx.current_exception = JSValue.undefined ();
             }
@@ -1771,11 +3041,15 @@ namespace PWeb {
             cached_css_text = "";
             cached_css_vw = -1.0;
             css_dirty = true;
+            elem_proto = null;
+            classlist_proto = null;
+            style_proto = null;
+            clear_console ();
             if (js_ready) js.reset_page ();
         }
 
         ~WebView () {
-            if (js_ready) dispose ();
+            dispose ();
         }
 
         public void dispose () {
@@ -1783,9 +3057,6 @@ namespace PWeb {
             text_cache.clear ();
             local_storage.remove_all ();
             session_storage.remove_all ();
-            elem_proto = null;
-            classlist_proto = null;
-            style_proto = null;
             if (js_ready) {
                 js.dispose ();
                 js_ready = false;
@@ -2008,12 +3279,12 @@ namespace PWeb {
                 if (ext.length > 0) {
                     string sname = (src_attr != null) ? (!) src_attr : current_url;
                     js.eval_script (ext, sname, false);
-                    clear_sticky_js_exception ();
+                    clear_sticky_js_exception (sname, ext);
                 } else if (src_attr == null || ((!) src_attr).length == 0) {
                     string code = scripts[i].inner_text ();
                     if (code.strip ().length > 0) {
                         js.eval_script (code, current_url, false);
-                        clear_sticky_js_exception ();
+                        clear_sticky_js_exception (current_url, code);
                     }
                 }
             }
@@ -2182,6 +3453,19 @@ namespace PWeb {
                 task.svg_text = TextCodec.decode (data, "utf-8");
                 return;
             }
+            if (WebP.is_webp (data)) {
+                int wi = 0;
+                int hi = 0;
+                int[]? wargb = WebP.decode_argb (data, out wi, out hi);
+                if (wargb != null && wi > 0 && hi > 0) {
+                    task.argb_data = wargb;
+                    task.img_w = wi;
+                    task.img_h = hi;
+                    return;
+                }
+                task.error = @"webp decode failed ($(data.length) B): $(WebP.last_error ())";
+                return;
+            }
             int iw = 0;
             int ih = 0;
             int[]? argb = StbImage.decode_argb (data, out iw, out ih);
@@ -2241,19 +3525,7 @@ namespace PWeb {
             if (step == 1) {
                 StbImage.copy_argb_to_buf (argb, surf.buf_addr, w * h);
             } else {
-                var small = new int[dw * dh];
-                for (int y = 0; y < dh; y++) {
-                    int sy = y * step;
-                    if (sy >= h) sy = h - 1;
-                    int row_off = sy * w;
-                    int dst_off = y * dw;
-                    for (int x = 0; x < dw; x++) {
-                        int sx = x * step;
-                        if (sx >= w) sx = w - 1;
-                        small[dst_off + x] = argb[row_off + sx];
-                    }
-                }
-                StbImage.copy_argb_to_buf (small, surf.buf_addr, dw * dh);
+                StbImage.copy_argb_strided_to_buf (argb, w, h, step, surf.buf_addr, dw, dh);
             }
             return surf;
         }
@@ -2276,6 +3548,8 @@ namespace PWeb {
                 var s = SvgRenderer.render_to_surface ((!) task.svg_text);
                 if (s != null) {
                     if (!retain_image_surface ((!) s)) return null;
+                    task.img_w = ((!) s).get_width ();
+                    task.img_h = ((!) s).get_height ();
                     task.img_surface = s;
                     return s;
                 }
@@ -2830,7 +4104,37 @@ namespace PWeb {
             }
         }
 
+        private bool invoke_node_listeners (JSContext ctx, DomNode dn, string ev_type, JSObject ev_obj, JSValue cur_target_js, bool capture_only, ref bool handled) {
+            var doc_snap = document;
+            JSValue ev_val = JSValue.from_object (ev_obj);
+            var snap = new GenericArray<EventBinding> ();
+            for (int i = 0; i < event_listeners.length; i++) {
+                var b = event_listeners[i];
+                if (b.node == dn && b.event_type == ev_type && b.capture == capture_only) {
+                    snap.add (b);
+                }
+            }
+            for (int i = 0; i < snap.length; i++) {
+                if (ev_obj.get_property (ctx.atoms, ctx.atoms.intern ("__stop_immed")).to_boolean ()) {
+                    return true;
+                }
+                var b = snap[i];
+                if (b.once) {
+                    remove_event_binding (b.node, b.event_type, b.handler, b.is_window, b.is_document, b.capture);
+                }
+                VM.call_value (ctx, b.handler, cur_target_js, JSValue.arr1 (ev_val));
+                clear_sticky_js_exception ();
+                handled = true;
+                if (document != doc_snap) return true;
+            }
+            return ev_obj.get_property (ctx.atoms, ctx.atoms.intern ("__stop_immed")).to_boolean ();
+        }
+
         private bool dispatch_dom_event (DomNode target, string ev_type, bool bubbles, bool include_doc_win, out bool handled) {
+            return dispatch_dom_event_obj (target, null, ev_type, bubbles, include_doc_win, out handled);
+        }
+
+        private bool dispatch_dom_event_obj (DomNode target, JSObject? caller_ev, string ev_type, bool bubbles, bool include_doc_win, out bool handled) {
             handled = false;
             if (!js_ready || document == null) return false;
             var doc_snap = document;
@@ -2842,75 +4146,140 @@ namespace PWeb {
             js.begin_page ();
             try {
                 var ctx = js.ctx;
-                var ev_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
-                ev_obj.set_own_property (ctx.atoms.intern ("type"), JSValue.from_string (ev_type));
-                ev_obj.set_own_property (ctx.atoms.intern ("bubbles"), JSValue.from_bool (bubbles));
+                JSObject ev_obj;
+                if (caller_ev != null) {
+                    ev_obj = (!) caller_ev;
+                    int ev_priv = (int) JSPropFlags.WRITABLE | (int) JSPropFlags.CONFIGURABLE;
+                    ev_obj.set_own_property (ctx.atoms.intern ("__stop_prop"), JSValue.from_bool (false), ev_priv);
+                    ev_obj.set_own_property (ctx.atoms.intern ("__stop_immed"), JSValue.from_bool (false), ev_priv);
+                    ev_obj.set_own_property (ctx.atoms.intern ("defaultPrevented"), JSValue.from_bool (false));
+                } else {
+                    ev_obj = WebApi.make_event_obj (ctx, ev_type);
+                    ev_obj.set_own_property (ctx.atoms.intern ("bubbles"), JSValue.from_bool (bubbles));
+                    ev_obj.set_own_property (ctx.atoms.intern ("cancelable"), JSValue.from_bool (true));
+                }
                 ev_obj.set_own_property (ctx.atoms.intern ("target"), JSValue.from_object (wrap_element (target)));
-                ev_obj.set_own_property (ctx.atoms.intern ("defaultPrevented"), JSValue.from_bool (false));
-                Builtins.def_fn (ctx, ev_obj, "preventDefault", (c, tv, a) => {
-                    prevented = true;
-                    ev_obj.set_own_property (c.atoms.intern ("defaultPrevented"), JSValue.from_bool (true));
-                    return JSValue.undefined ();
-                });
-                Builtins.def_fn (ctx, ev_obj, "stopPropagation", (c, tv, a) => {
-                    stopped = true;
-                    return JSValue.undefined ();
-                });
                 JSValue ev_val = JSValue.from_object (ev_obj);
 
-                DomNode? cur = target;
-                while (cur != null && !stopped && document == doc_snap) {
-                    var dn = (!) cur;
-                    if (dn.node_type == NodeType.ELEMENT) {
-                        JSValue cur_target_js = JSValue.from_object (wrap_element (dn));
-                        ev_obj.set_own_property (ctx.atoms.intern ("currentTarget"), cur_target_js);
-                        int n_listeners = event_listeners.length;
-                        for (int i = 0; i < n_listeners && i < event_listeners.length; i++) {
+                var path = new GenericArray<DomNode> ();
+                DomNode? anc = target;
+                while (anc != null) {
+                    path.add ((!) anc);
+                    anc = ((!) anc).parent;
+                }
+
+                // Phase 1: CAPTURING_PHASE (root -> ... -> parent)
+                if (include_doc_win && document == doc_snap) {
+                    JSValue win_js = JSValue.from_object (ctx.global_obj);
+                    ev_obj.set_own_property (ctx.atoms.intern ("eventPhase"), JSValue.from_int (1));
+                    ev_obj.set_own_property (ctx.atoms.intern ("currentTarget"), win_js);
+                    int n_l = event_listeners.length;
+                    for (int i = 0; i < n_l && i < event_listeners.length; i++) {
+                        var b = event_listeners[i];
+                        if (b.is_window && b.capture && b.event_type == ev_type) {
+                            VM.call_value (ctx, b.handler, win_js, JSValue.arr1 (ev_val));
+                            clear_sticky_js_exception ();
+                            handled = true;
+                            if (ev_obj.get_property (ctx.atoms, ctx.atoms.intern ("__stop_immed")).to_boolean ()) break;
+                        }
+                    }
+                    stopped = ev_obj.get_property (ctx.atoms, ctx.atoms.intern ("__stop_prop")).to_boolean ();
+                    if (!stopped && document == doc_snap) {
+                        JSValue doc_js = ctx.global_obj.get_property (ctx.atoms, ctx.atoms.intern ("document"));
+                        ev_obj.set_own_property (ctx.atoms.intern ("currentTarget"), doc_js);
+                        n_l = event_listeners.length;
+                        for (int i = 0; i < n_l && i < event_listeners.length; i++) {
                             var b = event_listeners[i];
-                            if (b.node == dn && b.event_type == ev_type) {
-                                VM.call_value (ctx, b.handler, cur_target_js, JSValue.arr1 (ev_val));
+                            if (b.is_document && b.capture && b.event_type == ev_type) {
+                                VM.call_value (ctx, b.handler, doc_js, JSValue.arr1 (ev_val));
                                 clear_sticky_js_exception ();
                                 handled = true;
-                                if (document != doc_snap) break;
+                                if (ev_obj.get_property (ctx.atoms, ctx.atoms.intern ("__stop_immed")).to_boolean ()) break;
                             }
                         }
-                        if (!stopped && document == doc_snap && ev_type == "click") {
+                        stopped = ev_obj.get_property (ctx.atoms, ctx.atoms.intern ("__stop_prop")).to_boolean ();
+                    }
+                }
+                for (int pi = path.length - 1; pi >= 1 && !stopped && document == doc_snap; pi--) {
+                    var dn = path[pi];
+                    JSValue cur_target_js = JSValue.from_object (wrap_element (dn));
+                    ev_obj.set_own_property (ctx.atoms.intern ("eventPhase"), JSValue.from_int (1));
+                    ev_obj.set_own_property (ctx.atoms.intern ("currentTarget"), cur_target_js);
+                    invoke_node_listeners (ctx, dn, ev_type, ev_obj, cur_target_js, true, ref handled);
+                    stopped = ev_obj.get_property (ctx.atoms, ctx.atoms.intern ("__stop_prop")).to_boolean ();
+                }
+
+                // Phase 2: AT_TARGET (capture listeners first, then bubble listeners)
+                if (!stopped && document == doc_snap) {
+                    JSValue cur_target_js = JSValue.from_object (wrap_element (target));
+                    ev_obj.set_own_property (ctx.atoms.intern ("eventPhase"), JSValue.from_int (2));
+                    ev_obj.set_own_property (ctx.atoms.intern ("currentTarget"), cur_target_js);
+                    bool immed = invoke_node_listeners (ctx, target, ev_type, ev_obj, cur_target_js, true, ref handled);
+                    if (!immed && document == doc_snap) {
+                        invoke_node_listeners (ctx, target, ev_type, ev_obj, cur_target_js, false, ref handled);
+                    }
+                    if (document == doc_snap && ev_type == "click") {
+                        string? inline_oc = target.get_attr_exact ("onclick");
+                        if (inline_oc != null && ((!) inline_oc).strip ().length > 0) {
+                            js.eval_script ((!) inline_oc, current_url, false);
+                            clear_sticky_js_exception (current_url, (!) inline_oc);
+                            handled = true;
+                        }
+                    }
+                    stopped = ev_obj.get_property (ctx.atoms, ctx.atoms.intern ("__stop_prop")).to_boolean ();
+                }
+
+                // Phase 3: BUBBLING_PHASE (parent -> ... -> root -> document -> window)
+                if (bubbles && !stopped && document == doc_snap) {
+                    for (int pi = 1; pi < path.length && !stopped && document == doc_snap; pi++) {
+                        var dn = path[pi];
+                        JSValue cur_target_js = JSValue.from_object (wrap_element (dn));
+                        ev_obj.set_own_property (ctx.atoms.intern ("eventPhase"), JSValue.from_int (3));
+                        ev_obj.set_own_property (ctx.atoms.intern ("currentTarget"), cur_target_js);
+                        invoke_node_listeners (ctx, dn, ev_type, ev_obj, cur_target_js, false, ref handled);
+                        if (document == doc_snap && ev_type == "click") {
                             string? inline_oc = dn.get_attr_exact ("onclick");
                             if (inline_oc != null && ((!) inline_oc).strip ().length > 0) {
                                 js.eval_script ((!) inline_oc, current_url, false);
-                                clear_sticky_js_exception ();
+                                clear_sticky_js_exception (current_url, (!) inline_oc);
                                 handled = true;
                             }
                         }
+                        stopped = ev_obj.get_property (ctx.atoms, ctx.atoms.intern ("__stop_prop")).to_boolean ();
                     }
-                    if (!bubbles) break;
-                    cur = dn.parent;
                 }
                 if (bubbles && !stopped && include_doc_win && document == doc_snap) {
                     int n_listeners = event_listeners.length;
                     JSValue doc_js = ctx.global_obj.get_property (ctx.atoms, ctx.atoms.intern ("document"));
+                    ev_obj.set_own_property (ctx.atoms.intern ("eventPhase"), JSValue.from_int (3));
                     ev_obj.set_own_property (ctx.atoms.intern ("currentTarget"), doc_js);
                     for (int i = 0; i < n_listeners && i < event_listeners.length; i++) {
                         var b = event_listeners[i];
-                        if (b.is_document && b.event_type == ev_type) {
+                        if (b.is_document && !b.capture && b.event_type == ev_type) {
                             VM.call_value (ctx, b.handler, doc_js, JSValue.arr1 (ev_val));
                             clear_sticky_js_exception ();
                             handled = true;
+                            if (ev_obj.get_property (ctx.atoms, ctx.atoms.intern ("__stop_immed")).to_boolean ()) break;
                         }
                     }
+                    stopped = ev_obj.get_property (ctx.atoms, ctx.atoms.intern ("__stop_prop")).to_boolean ();
                     if (!stopped && document == doc_snap) {
                         JSValue win_js = JSValue.from_object (ctx.global_obj);
                         ev_obj.set_own_property (ctx.atoms.intern ("currentTarget"), win_js);
                         for (int i = 0; i < n_listeners && i < event_listeners.length; i++) {
                             var b = event_listeners[i];
-                            if (b.is_window && b.event_type == ev_type) {
+                            if (b.is_window && !b.capture && b.event_type == ev_type) {
                                 VM.call_value (ctx, b.handler, win_js, JSValue.arr1 (ev_val));
                                 clear_sticky_js_exception ();
                                 handled = true;
+                                if (ev_obj.get_property (ctx.atoms, ctx.atoms.intern ("__stop_immed")).to_boolean ()) break;
                             }
                         }
                     }
                 }
+                ev_obj.set_own_property (ctx.atoms.intern ("eventPhase"), JSValue.from_int (0));
+                ev_obj.set_own_property (ctx.atoms.intern ("currentTarget"), JSValue.null_val ());
+                prevented = ev_obj.get_property (ctx.atoms, ctx.atoms.intern ("defaultPrevented")).to_boolean ();
             } finally {
                 JSObject.rec = prev_rec;
                 JSObject.rec_persist = prev_persist;
@@ -2958,24 +4327,80 @@ namespace PWeb {
                         relayout ();
                         return true;
                     }
-                    if (dn.tag_name == "input" && DomNode.ascii_lower (dn.get_attr_exact ("type") ?? "") == "checkbox") {
-                        if (dn.has_attribute ("checked")) dn.remove_attribute ("checked");
-                        else dn.set_attribute ("checked", "checked");
-                        if (handled) { js.step_jobs (); clear_sticky_js_exception (); }
-                        relayout ();
-                        return true;
+                    if (dn.tag_name == "input" || dn.tag_name == "textarea" || dn.tag_name == "button" || dn.tag_name == "select") {
+                        if (dn.has_attribute ("disabled")) return true;
+                    }
+                    if (dn.tag_name == "input") {
+                        string itype = CssEngine.normalize_input_type (dn.get_attr_exact ("type"));
+                        if (itype == "checkbox") {
+                            if (dn.has_attribute ("indeterminate")) dn.remove_attribute ("indeterminate");
+                            if (dn.has_attribute ("checked")) dn.remove_attribute ("checked");
+                            else dn.set_attribute ("checked", "checked");
+                            dispatch_dom_event (dn, "input", true, false, out handled);
+                            dispatch_dom_event (dn, "change", true, false, out handled);
+                            if (handled) { js.step_jobs (); clear_sticky_js_exception (); }
+                            relayout ();
+                            return true;
+                        }
+                        if (itype == "radio") {
+                            string? rname = dn.get_attr_exact ("name");
+                            if (rname != null && ((!) rname).length > 0) {
+                                DomNode? scope = dn.parent;
+                                while (scope != null && ((!) scope).tag_name != "form" && ((!) scope).parent != null) {
+                                    scope = ((!) scope).parent;
+                                }
+                                if (scope != null) {
+                                    var all_inputs = new GenericArray<DomNode> ();
+                                    ((!) scope).collect_by_tag ("input", all_inputs);
+                                    for (int ri = 0; ri < all_inputs.length; ri++) {
+                                        var cand = all_inputs[ri];
+                                        if (CssEngine.normalize_input_type (cand.get_attr_exact ("type")) == "radio"
+                                            && (cand.get_attr_exact ("name") ?? "") == (!) rname) {
+                                            cand.remove_attribute ("checked");
+                                        }
+                                    }
+                                }
+                            }
+                            dn.set_attribute ("checked", "checked");
+                            dispatch_dom_event (dn, "input", true, false, out handled);
+                            dispatch_dom_event (dn, "change", true, false, out handled);
+                            if (handled) { js.step_jobs (); clear_sticky_js_exception (); }
+                            relayout ();
+                            return true;
+                        }
+                        if (itype == "reset") {
+                            DomNode? f = dn.parent;
+                            while (f != null && ((!) f).tag_name != "form") f = ((!) f).parent;
+                            if (f != null) {
+                                var finputs = new GenericArray<DomNode> ();
+                                ((!) f).collect_by_tag ("input", finputs);
+                                for (int fi = 0; fi < finputs.length; fi++) {
+                                    var fin = finputs[fi];
+                                    string ft = CssEngine.normalize_input_type (fin.get_attr_exact ("type"));
+                                    if (ft != "submit" && ft != "reset" && ft != "button" && ft != "hidden") {
+                                        fin.set_attribute ("value", "");
+                                        fin.remove_attribute ("checked");
+                                    }
+                                }
+                                relayout ();
+                                return true;
+                            }
+                        }
                     }
                     if (dn.tag_name == "input" || dn.tag_name == "textarea" || dn.tag_name == "button") {
-                        string itype = DomNode.ascii_lower (dn.get_attr_exact ("type") ?? "");
+                        string itype = (dn.tag_name == "input")
+                            ? CssEngine.normalize_input_type (dn.get_attr_exact ("type"))
+                            : DomNode.ascii_lower (dn.get_attr_exact ("type") ?? "");
                         if (dn.tag_name == "button" && itype.length == 0) itype = "submit";
-                        if ((dn.tag_name == "input" || dn.tag_name == "button") && itype == "submit") {
+                        if ((dn.tag_name == "input" && (itype == "submit" || itype == "image"))
+                            || (dn.tag_name == "button" && itype == "submit")) {
                             DomNode? f = dn.parent;
                             while (f != null && ((!) f).tag_name != "form") f = ((!) f).parent;
                             if (f != null) {
                                 submit_form ((!) f);
                                 return true;
                             }
-                        } else if (dn.tag_name == "textarea" || (dn.tag_name == "input" && itype != "checkbox" && itype != "radio" && itype != "hidden" && itype != "button")) {
+                        } else if (dn.tag_name == "textarea" || (dn.tag_name == "input" && itype != "checkbox" && itype != "radio" && itype != "hidden" && itype != "button" && itype != "reset" && itype != "range" && itype != "color" && itype != "file")) {
                             if (focused_node != null) ((!) focused_node).is_focused = false;
                             focused_node = dn;
                             dn.is_focused = true;

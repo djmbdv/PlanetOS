@@ -17,6 +17,26 @@ namespace PJS {
 
     public sealed class VM : Object {
 
+        private static JSValue[]? _empty_args;
+        private static JSValue[] empty_args () {
+            if (_empty_args == null) _empty_args = new JSValue[0];
+            return (!) _empty_args;
+        }
+
+        [NoAlloc]
+        private static uint16 read_u16 (uint8[] code, ref int pc) {
+            uint16 v = ((uint16) code[pc] | ((uint16) code[pc + 1] << 8));
+            pc += 2;
+            return v;
+        }
+
+        [NoAlloc]
+        private static int32 read_i32 (uint8[] code, ref int pc) {
+            int32 v = (int32) ((uint32) code[pc] | ((uint32) code[pc + 1] << 8) | ((uint32) code[pc + 2] << 16) | ((uint32) code[pc + 3] << 24));
+            pc += 4;
+            return v;
+        }
+
         public static double to_number_ctx (JSContext ctx, JSValue v, out bool ok) {
             ok = true;
             if (v.is_symbol ()) {
@@ -28,13 +48,13 @@ namespace PJS {
                 var obj = (!) v.obj_val;
                 var vo = obj.get_property (ctx.atoms, ctx.atoms.atom_valueOf);
                 if (vo.is_object () && ((!) vo.obj_val).class_id == JSClassId.FUNCTION) {
-                    var res = call_value (ctx, vo, v, new JSValue[0]);
+                    var res = call_value (ctx, vo, v, empty_args ());
                     if (res.is_exception ()) { ok = false; return 0.0 / 0.0; }
                     if (!res.is_object ()) return to_number_ctx (ctx, res, out ok);
                 }
                 var ts = obj.get_property (ctx.atoms, ctx.atoms.atom_toString);
                 if (ts.is_object () && ((!) ts.obj_val).class_id == JSClassId.FUNCTION) {
-                    var res = call_value (ctx, ts, v, new JSValue[0]);
+                    var res = call_value (ctx, ts, v, empty_args ());
                     if (res.is_exception ()) { ok = false; return 0.0 / 0.0; }
                     if (!res.is_object ()) return to_number_ctx (ctx, res, out ok);
                 }
@@ -54,7 +74,7 @@ namespace PJS {
 
         public static JSValue call_value (JSContext ctx, JSValue callee, JSValue this_val, JSValue[] args) {
             if (!callee.is_object ()) {
-                return ctx.throw_error ("TypeError", "value is not a function");
+                return ctx.throw_error ("TypeError", @"value is not a function (got $(callee.type_of ()))");
             }
             var fn_obj = (!) callee.obj_val;
             if (fn_obj.class_id == JSClassId.PROXY && fn_obj.proxy_target != null && fn_obj.proxy_handler != null) {
@@ -424,7 +444,7 @@ namespace PJS {
                 if (slot != null && (((!) slot).flags & (int) JSPropFlags.GETSET) != 0) {
                     var g = ((!) slot).getter;
                     if (g == null) return JSValue.undefined ();
-                    return call_value (ctx, JSValue.from_object ((!) g), obj_val, new JSValue[0]);
+                    return call_value (ctx, JSValue.from_object ((!) g), obj_val, empty_args ());
                 }
                 return obj.get_property (ctx.atoms, atom);
             }
@@ -479,7 +499,7 @@ namespace PJS {
                         var kslot = obj.get_slot_in_chain (katom);
                         if (kslot != null && (((!) kslot).flags & (int) JSPropFlags.GETSET) != 0) {
                             var g = ((!) kslot).getter;
-                            return (g != null) ? call_value (ctx, JSValue.from_object ((!) g), obj_val, new JSValue[0]) : JSValue.undefined ();
+                            return (g != null) ? call_value (ctx, JSValue.from_object ((!) g), obj_val, empty_args ()) : JSValue.undefined ();
                         }
                         if (idx < obj.elem_count && obj.elements != null && !((!) obj.elements)[idx].is_undefined ()) {
                             return obj.get_element (idx);
@@ -629,7 +649,7 @@ namespace PJS {
                     int it_atom = ctx.atoms.intern (@"@@sym:$(ctx.sym_iterator_id)");
                     var it_fn = obj.get_property (ctx.atoms, it_atom);
                     if (it_fn.is_object () && ((!) it_fn.obj_val).class_id == JSClassId.FUNCTION) {
-                        var iter_v = call_value (ctx, it_fn, v, new JSValue[0]);
+                        var iter_v = call_value (ctx, it_fn, v, empty_args ());
                         if (iter_v.is_exception ()) return iter_v;
                         if (iter_v.is_object ()) {
                             var iter_obj = (!) iter_v.obj_val;
@@ -644,7 +664,7 @@ namespace PJS {
                             } else {
                                 var next_fn = iter_obj.get_property (ctx.atoms, ctx.atoms.atom_next);
                                 while (next_fn.is_object ()) {
-                                    var step = call_value (ctx, next_fn, iter_v, new JSValue[0]);
+                                    var step = call_value (ctx, next_fn, iter_v, empty_args ());
                                     if (step.is_exception ()) return step;
                                     if (!step.is_object ()) break;
                                     var so = (!) step.obj_val;
@@ -1015,8 +1035,7 @@ namespace PJS {
                         break;
                     case OpCode.PUSH_CONST:
                         {
-                            uint16 idx = ((uint16) code[pc] | ((uint16) code[pc + 1] << 8));
-                            pc += 2;
+                            uint16 idx = read_u16 (code, ref pc);
                             stack[sp++] = bc.cpool[idx];
                         }
                         break;
@@ -1044,24 +1063,27 @@ namespace PJS {
 
                     case OpCode.INIT_TDZ:
                         {
-                            uint16 idx = ((uint16) code[pc] | ((uint16) code[pc + 1] << 8));
-                            pc += 2;
+                            uint16 idx = read_u16 (code, ref pc);
                             if (fast_mode) stack[local_base + idx] = JSValue.tdz ();
                             else locals[idx].val = JSValue.tdz ();
                         }
                         break;
                     case OpCode.INIT_LOCAL:
                         {
-                            uint16 idx = ((uint16) code[pc] | ((uint16) code[pc + 1] << 8));
-                            pc += 2;
+                            uint16 idx = read_u16 (code, ref pc);
                             if (fast_mode) stack[local_base + idx] = stack[sp - 1];
                             else locals[idx].val = stack[sp - 1];
                         }
                         break;
+                    case OpCode.DETACH_LOCAL:
+                        {
+                            uint16 idx = read_u16 (code, ref pc);
+                            if (!fast_mode) locals[idx] = new JSVarRef (locals[idx].val);
+                        }
+                        break;
                     case OpCode.GET_LOCAL:
                         {
-                            uint16 idx = ((uint16) code[pc] | ((uint16) code[pc + 1] << 8));
-                            pc += 2;
+                            uint16 idx = read_u16 (code, ref pc);
                             JSValue lv = fast_mode ? stack[local_base + idx] : locals[idx].val;
                             if (lv.is_tdz ()) {
                                 var res = ctx.throw_error ("ReferenceError", "Cannot access variable before initialization");
@@ -1080,8 +1102,7 @@ namespace PJS {
                         break;
                     case OpCode.SET_LOCAL:
                         {
-                            uint16 idx = ((uint16) code[pc] | ((uint16) code[pc + 1] << 8));
-                            pc += 2;
+                            uint16 idx = read_u16 (code, ref pc);
                             if (fast_mode) {
                                 if (stack[local_base + idx].is_tdz ()) {
                                     var res = ctx.throw_error ("ReferenceError", "Cannot access variable before initialization");
@@ -1115,23 +1136,20 @@ namespace PJS {
                         break;
                     case OpCode.GET_ARG:
                         {
-                            uint16 idx = ((uint16) code[pc] | ((uint16) code[pc + 1] << 8));
-                            pc += 2;
+                            uint16 idx = read_u16 (code, ref pc);
                             stack[sp++] = fast_mode ? stack[arg_base + idx] : args[idx].val;
                         }
                         break;
                     case OpCode.SET_ARG:
                         {
-                            uint16 idx = ((uint16) code[pc] | ((uint16) code[pc + 1] << 8));
-                            pc += 2;
+                            uint16 idx = read_u16 (code, ref pc);
                             if (fast_mode) stack[arg_base + idx] = stack[sp - 1];
                             else args[idx].val = stack[sp - 1];
                         }
                         break;
                     case OpCode.GET_VAR_REF:
                         {
-                            uint16 idx = ((uint16) code[pc] | ((uint16) code[pc + 1] << 8));
-                            pc += 2;
+                            uint16 idx = read_u16 (code, ref pc);
                             if (closure_refs != null && idx < ((!) closure_refs).length) {
                                 if (((!) closure_refs)[idx].val.is_tdz ()) {
                                     var res = ctx.throw_error ("ReferenceError", "Cannot access variable before initialization");
@@ -1153,8 +1171,7 @@ namespace PJS {
                         break;
                     case OpCode.SET_VAR_REF:
                         {
-                            uint16 idx = ((uint16) code[pc] | ((uint16) code[pc + 1] << 8));
-                            pc += 2;
+                            uint16 idx = read_u16 (code, ref pc);
                             if (closure_refs != null && idx < ((!) closure_refs).length) {
                                 if (((!) closure_refs)[idx].val.is_tdz ()) {
                                     var res = ctx.throw_error ("ReferenceError", "Cannot access variable before initialization");
@@ -1234,8 +1251,7 @@ namespace PJS {
                         break;
                     case OpCode.CLOSURE:
                         {
-                            uint16 idx = ((uint16) code[pc] | ((uint16) code[pc + 1] << 8));
-                            pc += 2;
+                            uint16 idx = read_u16 (code, ref pc);
                             var sub_val = bc.cpool[idx];
                             // cpool stores a JSObject wrapper around JSFunctionBytecode
                             if (sub_val.is_object () && ((!) sub_val.obj_val).js_func != null) {
@@ -1471,6 +1487,22 @@ namespace PJS {
                                     stack[sp++] = JSValue.from_float ((double) ia + (double) ib);
                                 }
                             } else if (a.is_string () || b.is_string ()) {
+                                if (a.is_object () && a.obj_val != null) {
+                                    var ts = ((!) a.obj_val).get_property (ctx.atoms, ctx.atoms.intern ("toString"));
+                                    if (ts.is_object () && ts.obj_val != null && ((!) ts.obj_val).class_id == JSClassId.FUNCTION) {
+                                        var r = call_value (ctx, ts, a, empty_args ());
+                                        if (!ctx.has_exception) a = r;
+                                        else ctx.has_exception = false;
+                                    }
+                                }
+                                if (b.is_object () && b.obj_val != null) {
+                                    var ts = ((!) b.obj_val).get_property (ctx.atoms, ctx.atoms.intern ("toString"));
+                                    if (ts.is_object () && ts.obj_val != null && ((!) ts.obj_val).class_id == JSClassId.FUNCTION) {
+                                        var r = call_value (ctx, ts, b, empty_args ());
+                                        if (!ctx.has_exception) b = r;
+                                        else ctx.has_exception = false;
+                                    }
+                                }
                                 stack[sp++] = JSValue.concat_str_vals (a, b);
                             } else if (a.is_bigint () || b.is_bigint ()) {
                                 var res = bigint_binop (ctx, op, a, b);
@@ -2168,7 +2200,7 @@ namespace PJS {
                                 argv = new JSValue[ao.elem_count];
                                 for (int i = 0; i < ao.elem_count; i++) argv[i] = ao.get_element (i);
                             } else {
-                                argv = new JSValue[0];
+                                argv = empty_args ();
                             }
                             if (fast_mode) ctx.vm_sp = sp;
                             var res = call_value (ctx, callee, JSValue.undefined (), argv);
@@ -2198,7 +2230,7 @@ namespace PJS {
                                 argv = new JSValue[ao.elem_count];
                                 for (int i = 0; i < ao.elem_count; i++) argv[i] = ao.get_element (i);
                             } else {
-                                argv = new JSValue[0];
+                                argv = empty_args ();
                             }
                             if (fast_mode) ctx.vm_sp = sp;
                             var res = call_value (ctx, callee, recv, argv);

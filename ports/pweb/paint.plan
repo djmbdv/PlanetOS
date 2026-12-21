@@ -97,9 +97,15 @@ namespace PWeb {
                 if (st.visibility_hidden) {
                     // Keep layout geometry; still paint children if visibility:visible
                 } else if (box.is_image) {
-                    if (box.img_surface != null && ((!) box.img_surface).is_valid () && box.width > 0.0 && box.height > 0.0) {
-                        var isurf = (!) box.img_surface;
-                        cr.blit_surface (isurf, (int) px, (int) py, (int) box.width, (int) box.height);
+                    var live_surf = (box.img_surface != null)
+                        ? box.img_surface
+                        : ((box.node != null) ? ((!) box.node).img_surface : null);
+                    if (live_surf != null && ((!) live_surf).is_valid () && box.width > 0.0 && box.height > 0.0) {
+                        var isurf = (!) live_surf;
+                        int a8 = (int) (op * 255.0);
+                        if (a8 < 0) a8 = 0;
+                        if (a8 > 255) a8 = 255;
+                        cr.blit_surface_blend (isurf, (int) px, (int) py, (int) box.width, (int) box.height, a8);
                     } else if (box.width > 0.0 && box.height > 0.0) {
                         cr.set_source_rgba (0.94, 0.95, 0.97, 1.0);
                         cr.rectangle (px, py, box.width, box.height);
@@ -109,6 +115,9 @@ namespace PWeb {
                         cr.rectangle (px, py, box.width, box.height);
                         cr.stroke ();
                         if (box.text.length > 0) {
+                            cr.save ();
+                            cr.rectangle (px, py, box.width, box.height);
+                            cr.clip ();
                             cr.set_source_rgba (0.35, 0.38, 0.42, 1.0);
                             fd.family = "sans";
                             fd.size = 12;
@@ -117,6 +126,7 @@ namespace PWeb {
                             lay.set_font_description (fd);
                             lay.set_text (box.text);
                             Pango.show_layout_at (cr, lay, (int) px + 4, (int) py + 4);
+                            cr.restore ();
                         }
                     }
                 } else if (!box.is_text) {
@@ -193,7 +203,13 @@ namespace PWeb {
                         && ((!) ((!) box.node).img_surface).is_valid ()
                         && box.width > 0.0 && box.height > 0.0) {
                         var bgs = (!) ((!) box.node).img_surface;
-                        cr.blit_surface (bgs, (int) px, (int) py, (int) box.width, (int) box.height);
+                        // Avoid squashing tall CSS sprite sheets into tiny boxes (e.g. buttons)
+                        if (bgs.height <= (int) (box.height * 2.5) && bgs.width <= (int) (box.width * 2.5)) {
+                            int bga8 = (int) (op * 255.0);
+                            if (bga8 < 0) bga8 = 0;
+                            if (bga8 > 255) bga8 = 255;
+                            cr.blit_surface_blend (bgs, (int) px, (int) py, (int) box.width, (int) box.height, bga8);
+                        }
                     }
                     if (box.node != null && ((!) box.node).is_focused && box.width > 0.0 && box.height > 0.0) {
                         cr.set_source_rgba (0.145, 0.388, 0.922, 0.9);
@@ -201,13 +217,53 @@ namespace PWeb {
                         cr.rectangle (px, py, box.width, box.height);
                         cr.stroke ();
                     }
-                    if (box.node != null && ((!) box.node).tag_name == "input"
-                        && DomNode.ascii_lower (((!) box.node).get_attr_exact ("type") ?? "") == "checkbox"
-                        && ((!) box.node).get_attribute ("checked") != null
-                        && box.width > 4.0 && box.height > 4.0) {
-                        cr.set_source_rgba (0.035, 0.412, 0.855, op);
-                        cr.rectangle (px + 3.0, py + 3.0, box.width - 6.0, box.height - 6.0);
-                        cr.fill ();
+                    if (box.node != null && ((!) box.node).tag_name == "input" && box.width > 4.0 && box.height > 4.0) {
+                        var in_node = (!) box.node;
+                        string itype = CssEngine.normalize_input_type (in_node.get_attr_exact ("type"));
+                        if (itype == "checkbox") {
+                            if (in_node.has_attribute ("indeterminate")) {
+                                cr.set_source_rgba (0.43, 0.47, 0.51, op);
+                                cr.rectangle (px + 3.0, py + box.height * 0.5 - 1.0, box.width - 6.0, 2.0);
+                                cr.fill ();
+                            } else if (in_node.get_attribute ("checked") != null) {
+                                cr.set_source_rgba (0.035, 0.412, 0.855, op);
+                                cr.rounded_rectangle (px + 2.0, py + 2.0, box.width - 4.0, box.height - 4.0, 2.0);
+                                cr.fill ();
+                            }
+                        } else if (itype == "radio" && in_node.get_attribute ("checked") != null) {
+                            double r_dot = ((box.width < box.height) ? box.width : box.height) * 0.25;
+                            cr.set_source_rgba (0.035, 0.412, 0.855, op);
+                            cr.arc (px + box.width * 0.5, py + box.height * 0.5, r_dot, 0.0, 6.283185307179586);
+                            cr.fill ();
+                        } else if (itype == "range") {
+                            double rmin = (in_node.get_attr_exact ("min") != null) ? double.parse ((!) in_node.get_attr_exact ("min")) : 0.0;
+                            double rmax = (in_node.get_attr_exact ("max") != null) ? double.parse ((!) in_node.get_attr_exact ("max")) : 100.0;
+                            double rval = (in_node.get_attr_exact ("value") != null) ? double.parse ((!) in_node.get_attr_exact ("value")) : ((rmin + rmax) * 0.5);
+                            double frac = (rmax > rmin) ? ((rval - rmin) / (rmax - rmin)) : 0.5;
+                            if (frac < 0.0) frac = 0.0;
+                            if (frac > 1.0) frac = 1.0;
+                            double cy_t = py + box.height * 0.5;
+                            double track_h = 4.0;
+                            double thumb_r = 6.0;
+                            double thumb_x = px + thumb_r + frac * (box.width - 2.0 * thumb_r);
+                            cr.set_source_rgba (0.82, 0.84, 0.87, op);
+                            cr.rounded_rectangle (px, cy_t - track_h * 0.5, box.width, track_h, 2.0);
+                            cr.fill ();
+                            cr.set_source_rgba (0.035, 0.412, 0.855, op);
+                            cr.rounded_rectangle (px, cy_t - track_h * 0.5, thumb_x - px, track_h, 2.0);
+                            cr.fill ();
+                            cr.arc (thumb_x, cy_t, thumb_r, 0.0, 6.283185307179586);
+                            cr.fill ();
+                        } else if (itype == "color") {
+                            var sw_col = new RGBA ();
+                            string? cval = in_node.get_attr_exact ("value");
+                            if (cval == null || !CssEngine.parse_css_color ((!) cval, out sw_col)) {
+                                sw_col.parse ("#000000");
+                            }
+                            cr.set_source_rgba (sw_col.red, sw_col.green, sw_col.blue, sw_col.alpha * op);
+                            cr.rectangle (px + 3.0, py + 3.0, box.width - 6.0, box.height - 6.0);
+                            cr.fill ();
+                        }
                     }
                     if (st.border_style != "none" && box.width > 0.0 && box.height > 0.0) {
                         bool same_b = (st.border_top_width == st.border_right_width

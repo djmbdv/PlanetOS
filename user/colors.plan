@@ -11,12 +11,12 @@ void main () {
     double step = 2.0 * Math.PI / 3.0;
     var sb = new StringBuilder ();
 
-    print ("\x1b[2J\x1b[H");
+    //print ("\x1b[2J\x1b[H");
     loop {
-        double x1 = Math.cos (angle + step * 0.0) * width * 0.5 + width * 0.5;
-        double y1 = Math.sin (angle + step * 0.0) * height * 0.5 + height * 0.5;
-        double x2 = Math.cos (angle + step * 1.0) * width * 0.5 + width * 0.5;
-        double y2 = Math.sin (angle + step * 1.0) * height * 0.5 + height * 0.5;
+        double x1 = Math.cos (angle ) * width * 0.5 + width * 0.5;
+        double y1 = Math.sin (angle ) * height * 0.5 + height * 0.5;
+        double x2 = Math.cos (angle + step ) * width * 0.5 + width * 0.5;
+        double y2 = Math.sin (angle + step ) * height * 0.5 + height * 0.5;
         double x3 = Math.cos (angle + step * 2.0) * width * 0.5 + width * 0.5;
         double y3 = Math.sin (angle + step * 2.0) * height * 0.5 + height * 0.5;
 
@@ -39,7 +39,7 @@ void main () {
                 int r = (int) (u1 * 255.0);
                 int g = (int) (u2 * 255.0);
                 int b = (int) (u3 * 255.0);
-                sb.append (@"\x1b[38;2;$r;$g;$(b)m#");
+                sb.append (@"\x1b[38;2;$r;$g;$(b)m*");
             }
             sb.append_c ('\n');
         }

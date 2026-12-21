@@ -1950,6 +1950,33 @@ namespace PJS {
 
             // Object.prototype & Object
             def_fn (ctx, ctx.object_proto, "hasOwnProperty", js_object_has_own);
+            def_fn (ctx, ctx.object_proto, "propertyIsEnumerable", (c, tv, a) => {
+                if (!tv.is_object () || tv.obj_val == null) return JSValue.from_bool (false);
+                int atom = c.atoms.intern (Builtins.arg_at (a, 0).to_property_key ());
+                var sl = ((!) tv.obj_val).get_own_slot (atom);
+                return JSValue.from_bool (sl != null && (((!) sl).flags & (int) JSPropFlags.ENUMERABLE) != 0);
+            });
+            def_fn (ctx, ctx.object_proto, "isPrototypeOf", (c, tv, a) => {
+                if (!tv.is_object () || tv.obj_val == null) return JSValue.from_bool (false);
+                var v = Builtins.arg_at (a, 0);
+                if (!v.is_object () || v.obj_val == null) return JSValue.from_bool (false);
+                var target = (!) tv.obj_val;
+                JSObject? cur = ((!) v.obj_val).proto;
+                while (cur != null) {
+                    if (cur == target) return JSValue.from_bool (true);
+                    cur = ((!) cur).proto;
+                }
+                return JSValue.from_bool (false);
+            });
+            def_fn (ctx, ctx.object_proto, "toLocaleString", (c, tv, a) => {
+                if (tv.is_object () && tv.obj_val != null) {
+                    var ts = ((!) tv.obj_val).get_property (c.atoms, c.atoms.atom_toString);
+                    if (ts.is_object () && ((!) ts.obj_val).class_id == JSClassId.FUNCTION) {
+                        return VM.call_value (c, ts, tv, new JSValue[0]);
+                    }
+                }
+                return JSValue.from_string (tv.to_js_string ());
+            });
             def_fn (ctx, ctx.object_proto, "toString", js_object_to_string);
             var obj_ctor = JSObject.new_native_func ("Object", (c, tv, a) => {
                 if (a.length > 0 && a[0].is_object ()) return a[0];
@@ -1991,13 +2018,24 @@ namespace PJS {
 
             // Error & subclasses
             def_fn (ctx, ctx.error_proto, "toString", js_error_to_string);
-            string[] err_names = { "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError" };
+            string[] err_names = { "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "EvalError", "URIError", "InternalError" };
             for (int i = 0; i < err_names.length; i++) {
                 string ename = err_names[i];
                 var ector = JSObject.new_native_func (ename, (c, tv, a) => Builtins.make_error (c, ename, a), ctx.function_proto);
                 ector.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (ctx.error_proto), 0);
                 ctx.global_obj.set_own_property (ctx.atoms.intern (ename), JSValue.from_object (ector));
             }
+            def_fn (ctx, ctx.global_obj, "queueMicrotask", (c, tv, a) => {
+                var cb = Builtins.arg_at (a, 0);
+                if (!cb.is_object () || ((!) cb.obj_val).class_id != JSClassId.FUNCTION) {
+                    return c.throw_error ("TypeError", "queueMicrotask argument must be a function");
+                }
+                JSObject cb_obj = (!) cb.obj_val;
+                c.enqueue_job ((jc, jtv, ja) => {
+                    return VM.call_value (jc, JSValue.from_object (cb_obj), JSValue.undefined (), new JSValue[0]);
+                });
+                return JSValue.undefined ();
+            });
 
             // Number & Number.prototype
             def_fn (ctx, ctx.number_proto, "toFixed", js_number_to_fixed);
@@ -2183,9 +2221,74 @@ namespace PJS {
             def_fn (ctx, ctx.array_proto, "toSorted", js_arr_to_sorted);
             def_fn (ctx, ctx.array_proto, "some", js_arr_some);
             def_fn (ctx, ctx.array_proto, "every", js_arr_every);
+            def_fn (ctx, ctx.array_proto, "fill", (c, tv, a) => {
+                if (!tv.is_object () || tv.obj_val == null) return tv;
+                var ao = (!) tv.obj_val;
+                int len = ao.elem_count;
+                var val = Builtins.arg_at (a, 0);
+                int st = (a.length > 1 && !a[1].is_undefined ()) ? a[1].to_int32 () : 0;
+                int en = (a.length > 2 && !a[2].is_undefined ()) ? a[2].to_int32 () : len;
+                if (st < 0) st = len + st; if (st < 0) st = 0; if (st > len) st = len;
+                if (en < 0) en = len + en; if (en < 0) en = 0; if (en > len) en = len;
+                for (int i = st; i < en; i++) ao.set_element (i, val);
+                return tv;
+            });
+            def_fn (ctx, ctx.array_proto, "copyWithin", (c, tv, a) => {
+                if (!tv.is_object () || tv.obj_val == null) return tv;
+                var ao = (!) tv.obj_val;
+                int len = ao.elem_count;
+                int to = (a.length > 0) ? a[0].to_int32 () : 0;
+                int from = (a.length > 1 && !a[1].is_undefined ()) ? a[1].to_int32 () : 0;
+                int fin = (a.length > 2 && !a[2].is_undefined ()) ? a[2].to_int32 () : len;
+                if (to < 0) to = len + to; if (to < 0) to = 0; if (to > len) to = len;
+                if (from < 0) from = len + from; if (from < 0) from = 0; if (from > len) from = len;
+                if (fin < 0) fin = len + fin; if (fin < 0) fin = 0; if (fin > len) fin = len;
+                int count = fin - from;
+                if (len - to < count) count = len - to;
+                if (count > 0) {
+                    var tmp = new JSValue[count];
+                    for (int i = 0; i < count; i++) tmp[i] = ao.get_element (from + i);
+                    for (int i = 0; i < count; i++) ao.set_element (to + i, tmp[i]);
+                }
+                return tv;
+            });
+            def_fn (ctx, ctx.array_proto, "keys", (c, tv, a) => {
+                var res = JSObject.new_array (c.array_proto);
+                if (tv.is_object () && tv.obj_val != null) {
+                    int len = ((!) tv.obj_val).elem_count;
+                    for (int i = 0; i < len; i++) res.set_element (i, JSValue.from_int (i));
+                }
+                return JSValue.from_object (res);
+            });
+            def_fn (ctx, ctx.array_proto, "values", (c, tv, a) => {
+                var res = JSObject.new_array (c.array_proto);
+                if (tv.is_object () && tv.obj_val != null) {
+                    var ao = (!) tv.obj_val;
+                    for (int i = 0; i < ao.elem_count; i++) res.set_element (i, ao.get_element (i));
+                }
+                return JSValue.from_object (res);
+            });
+            def_fn (ctx, ctx.array_proto, "entries", (c, tv, a) => {
+                var res = JSObject.new_array (c.array_proto);
+                if (tv.is_object () && tv.obj_val != null) {
+                    var ao = (!) tv.obj_val;
+                    for (int i = 0; i < ao.elem_count; i++) {
+                        var pair = JSObject.new_array (c.array_proto);
+                        pair.set_element (0, JSValue.from_int (i));
+                        pair.set_element (1, ao.get_element (i));
+                        res.set_element (i, JSValue.from_object (pair));
+                    }
+                }
+                return JSValue.from_object (res);
+            });
             var arr_ctor = JSObject.new_native_func ("Array", js_array_ctor, ctx.function_proto);
             arr_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (ctx.array_proto), 0);
             def_fn (ctx, arr_ctor, "isArray", js_array_is_array);
+            def_fn (ctx, arr_ctor, "of", (c, tv, a) => {
+                var res = JSObject.new_array (c.array_proto);
+                for (int i = 0; i < a.length; i++) res.set_element (i, a[i]);
+                return JSValue.from_object (res);
+            });
             def_fn (ctx, arr_ctor, "from", js_array_from);
             def_fn (ctx, arr_ctor, "of", js_array_of);
             ctx.global_obj.set_own_property (ctx.atoms.intern ("Array"), JSValue.from_object (arr_ctor));
@@ -2229,10 +2332,30 @@ namespace PJS {
             set_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (ctx.set_proto), 0);
             ctx.global_obj.set_own_property (ctx.atoms.intern ("Set"), JSValue.from_object (set_ctor));
 
-            // RegExp (§21.2)
+            // RegExp (§21.2 / §22.2.5.4)
             def_fn (ctx, ctx.regexp_proto, "test", js_regexp_test);
             def_fn (ctx, ctx.regexp_proto, "exec", js_regexp_exec);
             def_fn (ctx, ctx.regexp_proto, "toString", js_regexp_to_string);
+            var re_flags_get = JSObject.new_native_func ("get flags", (c, tv, a) => {
+                if (!tv.is_object () || tv.obj_val == null) {
+                    return c.throw_error ("TypeError", "RegExp.prototype.flags getter called on non-object");
+                }
+                var o = (!) tv.obj_val;
+                if (o.class_id == JSClassId.REGEXP && o.regex_flags.length > 0) {
+                    return JSValue.from_string (o.regex_flags);
+                }
+                var sb = new StringBuilder ();
+                if (o.get_property (c.atoms, c.atoms.intern ("hasIndices")).to_boolean ()) sb.append_c ('d');
+                if (o.get_property (c.atoms, c.atoms.intern ("global")).to_boolean ()) sb.append_c ('g');
+                if (o.get_property (c.atoms, c.atoms.intern ("ignoreCase")).to_boolean ()) sb.append_c ('i');
+                if (o.get_property (c.atoms, c.atoms.intern ("multiline")).to_boolean ()) sb.append_c ('m');
+                if (o.get_property (c.atoms, c.atoms.intern ("dotAll")).to_boolean ()) sb.append_c ('s');
+                if (o.get_property (c.atoms, c.atoms.intern ("unicode")).to_boolean ()) sb.append_c ('u');
+                if (o.get_property (c.atoms, c.atoms.intern ("unicodeSets")).to_boolean ()) sb.append_c ('v');
+                if (o.get_property (c.atoms, c.atoms.intern ("sticky")).to_boolean ()) sb.append_c ('y');
+                return JSValue.from_string (sb.str);
+            }, ctx.function_proto);
+            ctx.regexp_proto.define_accessor (ctx.atoms.intern ("flags"), re_flags_get, null);
             var re_ctor = JSObject.new_native_func ("RegExp", js_regexp_ctor, ctx.function_proto);
             re_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (ctx.regexp_proto), 0);
             ctx.global_obj.set_own_property (ctx.atoms.intern ("RegExp"), JSValue.from_object (re_ctor));
@@ -2731,6 +2854,20 @@ namespace PJS {
             }
             arr.set_own_property (ctx.atoms.intern ("index"), JSValue.from_int (start_pos + spos));
             arr.set_own_property (ctx.atoms.intern ("input"), JSValue.from_string (input));
+            string[] gnames = re.get_group_names ();
+            if (gnames.length > 0) {
+                var gobj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+                for (int gi = 0; gi < gnames.length; gi++) {
+                    int gidx = re.get_string_number (gnames[gi]);
+                    if (gidx > 0 && gidx < cnt) {
+                        string? gcap = info.fetch (gidx);
+                        gobj.set_own_property (ctx.atoms.intern (gnames[gi]), (gcap != null) ? JSValue.from_string ((!) gcap) : JSValue.undefined ());
+                    }
+                }
+                arr.set_own_property (ctx.atoms.intern ("groups"), JSValue.from_object (gobj));
+            } else {
+                arr.set_own_property (ctx.atoms.intern ("groups"), JSValue.undefined ());
+            }
             return JSValue.from_object (arr);
         }
 

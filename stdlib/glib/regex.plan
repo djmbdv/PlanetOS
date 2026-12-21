@@ -45,7 +45,15 @@ namespace GLib {
         NOT_WHITESPACE,
         GROUP_START,
         GROUP_END,
-        ALT
+        ALT,
+        WORD_BOUNDARY,
+        NOT_WORD_BOUNDARY,
+        BACKREF,
+        QUANT_RANGE,
+        LOOKAHEAD,
+        NEG_LOOKAHEAD,
+        LOOKBEHIND,
+        NEG_LOOKBEHIND
     }
 
     private class ReNode : Object {
@@ -53,6 +61,9 @@ namespace GLib {
         public uint8 ch = 0;
         public int ccl_off = 0;
         public int[]? branch_starts = null;
+        public bool lazy = false;
+        public int min_rep = 0;
+        public int max_rep = -1;
 
         public ReNode (ReKind k = ReKind.UNUSED, uint8 c = 0, int off = 0) {
             kind = k;
@@ -180,10 +191,13 @@ namespace GLib {
         private ReNode unused_node = new ReNode (ReKind.UNUSED);
         private bool has_first_ch = false;
         private uint8 first_ch = 0;
+        private bool can_memo = true;
         private string pattern_str;
         private RegexCompileFlags c_flags;
         private RegexMatchFlags default_m_flags;
         private int capture_count = 0;
+        private HashTable<string, int>? group_names = null;
+        private GenericArray<string>? group_name_list = null;
 
         private const int MAX_MEMO_CELLS = 262144;
         private const int MAX_MATCH_DEPTH = 256;
@@ -261,6 +275,36 @@ namespace GLib {
             return c >= a && c <= b;
         }
 
+        private static bool re_is_word_at (string text, int tlen, int idx) {
+            if (idx < 0 || idx >= tlen)
+                return false;
+            return re_isalphanum ((uint8) text[idx]);
+        }
+
+        private static bool re_is_quantifier (ReKind k) {
+            return k == ReKind.STAR || k == ReKind.PLUS || k == ReKind.QUESTIONMARK || k == ReKind.QUANT_RANGE;
+        }
+
+        private static int re_hex_val (uint8 c) {
+            if (c >= '0' && c <= '9') return (int) (c - '0');
+            if (c >= 'a' && c <= 'f') return (int) (c - 'a') + 10;
+            if (c >= 'A' && c <= 'F') return (int) (c - 'A') + 10;
+            return -1;
+        }
+
+        private static bool match_escaped_char (uint8 ec, out uint8 ch_out) {
+            ch_out = ec;
+            switch (ec) {
+                case 'n': ch_out = '\n'; return true;
+                case 'r': ch_out = '\r'; return true;
+                case 't': ch_out = '\t'; return true;
+                case 'f': ch_out = '\f'; return true;
+                case 'v': ch_out = '\v'; return true;
+                case '0': ch_out = '\0'; return true;
+                default: return false;
+            }
+        }
+
         private bool match_charclass (uint8 c, int off) {
             int idx = off;
             while (idx < ccl_buf.length && ccl_buf[idx] != 0) {
@@ -269,10 +313,16 @@ namespace GLib {
                 if (ccl_buf[idx] == '\\') {
                     idx++;
                     if (idx < ccl_buf.length && ccl_buf[idx] != 0) {
-                        if (re_matchmetachar (c, ccl_buf[idx]))
+                        uint8 ec = ccl_buf[idx];
+                        if (re_matchmetachar (c, ec))
                             return true;
-                        if (!re_ismetachar (ccl_buf[idx]) && char_eq (c, ccl_buf[idx]))
+                        uint8 mapped = 0;
+                        if (match_escaped_char (ec, out mapped)) {
+                            if (char_eq (c, mapped))
+                                return true;
+                        } else if (!re_ismetachar (ec) && char_eq (c, ec)) {
                             return true;
+                        }
                     }
                 } else if (char_eq (c, ccl_buf[idx])) {
                     if (c == '-') {
@@ -321,18 +371,25 @@ namespace GLib {
 
         private bool match_star (ReNode p, int pat_idx, string text, int tlen, int t_idx,
                                  RegexMatchFlags mf, uint8[]? fail_memo, int stride,
-                                 int[]? cap_starts, int[]? cap_ends, int stop_pi, ref int matchlen) {
+                                 int[]? cap_starts, int[]? cap_ends, int stop_pi, ref int matchlen,
+                                 bool lazy = false, int depth = 0) {
             int prelen = matchlen;
-            int cur = t_idx;
-            while (cur < tlen && match_one (p, (uint8) text[cur])) {
-                cur++;
-                matchlen++;
+            int max_cur = t_idx;
+            while (max_cur < tlen && match_one (p, (uint8) text[max_cur])) {
+                max_cur++;
             }
-            while (cur >= t_idx) {
-                if (match_pattern (pat_idx, text, tlen, cur, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen))
-                    return true;
-                cur--;
-                matchlen--;
+            if (lazy) {
+                for (int cur = t_idx; cur <= max_cur; cur++) {
+                    matchlen = prelen + (cur - t_idx);
+                    if (match_pattern (pat_idx, text, tlen, cur, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, depth + 1))
+                        return true;
+                }
+            } else {
+                for (int cur = max_cur; cur >= t_idx; cur--) {
+                    matchlen = prelen + (cur - t_idx);
+                    if (match_pattern (pat_idx, text, tlen, cur, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, depth + 1))
+                        return true;
+                }
             }
             matchlen = prelen;
             return false;
@@ -340,18 +397,29 @@ namespace GLib {
 
         private bool match_plus (ReNode p, int pat_idx, string text, int tlen, int t_idx,
                                  RegexMatchFlags mf, uint8[]? fail_memo, int stride,
-                                 int[]? cap_starts, int[]? cap_ends, int stop_pi, ref int matchlen) {
+                                 int[]? cap_starts, int[]? cap_ends, int stop_pi, ref int matchlen,
+                                 bool lazy = false, int depth = 0) {
             int prelen = matchlen;
-            int cur = t_idx;
-            while (cur < tlen && match_one (p, (uint8) text[cur])) {
-                cur++;
-                matchlen++;
+            int max_cur = t_idx;
+            while (max_cur < tlen && match_one (p, (uint8) text[max_cur])) {
+                max_cur++;
             }
-            while (cur > t_idx) {
-                if (match_pattern (pat_idx, text, tlen, cur, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen))
-                    return true;
-                cur--;
-                matchlen--;
+            if (max_cur <= t_idx) {
+                matchlen = prelen;
+                return false;
+            }
+            if (lazy) {
+                for (int cur = t_idx + 1; cur <= max_cur; cur++) {
+                    matchlen = prelen + (cur - t_idx);
+                    if (match_pattern (pat_idx, text, tlen, cur, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, depth + 1))
+                        return true;
+                }
+            } else {
+                for (int cur = max_cur; cur > t_idx; cur--) {
+                    matchlen = prelen + (cur - t_idx);
+                    if (match_pattern (pat_idx, text, tlen, cur, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, depth + 1))
+                        return true;
+                }
             }
             matchlen = prelen;
             return false;
@@ -359,16 +427,62 @@ namespace GLib {
 
         private bool match_question (ReNode p, int pat_idx, string text, int tlen, int t_idx,
                                      RegexMatchFlags mf, uint8[]? fail_memo, int stride,
-                                     int[]? cap_starts, int[]? cap_ends, int stop_pi, ref int matchlen) {
+                                     int[]? cap_starts, int[]? cap_ends, int stop_pi, ref int matchlen,
+                                     bool lazy = false, int depth = 0) {
             if (p.kind == ReKind.UNUSED)
                 return true;
+            if (lazy) {
+                if (match_pattern (pat_idx, text, tlen, t_idx, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, depth + 1))
+                    return true;
+                if (t_idx < tlen && match_one (p, (uint8) text[t_idx])) {
+                    matchlen++;
+                    if (match_pattern (pat_idx, text, tlen, t_idx + 1, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, depth + 1))
+                        return true;
+                    matchlen--;
+                }
+                return false;
+            }
             if (t_idx < tlen && match_one (p, (uint8) text[t_idx])) {
                 matchlen++;
-                if (match_pattern (pat_idx, text, tlen, t_idx + 1, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen))
+                if (match_pattern (pat_idx, text, tlen, t_idx + 1, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, depth + 1))
                     return true;
                 matchlen--;
             }
-            return match_pattern (pat_idx, text, tlen, t_idx, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen);
+            return match_pattern (pat_idx, text, tlen, t_idx, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, depth + 1);
+        }
+
+        private bool match_range_rep (ReNode p, ReNode q, int pat_idx, string text, int tlen, int t_idx,
+                                      RegexMatchFlags mf, uint8[]? fail_memo, int stride,
+                                      int[]? cap_starts, int[]? cap_ends, int stop_pi, ref int matchlen,
+                                      int depth = 0) {
+            int prelen = matchlen;
+            int min_r = q.min_rep;
+            int max_r = q.max_rep;
+            int max_cur = t_idx;
+            int reps = 0;
+            while (max_cur < tlen && (max_r < 0 || reps < max_r) && match_one (p, (uint8) text[max_cur])) {
+                max_cur++;
+                reps++;
+            }
+            if (reps < min_r) {
+                matchlen = prelen;
+                return false;
+            }
+            if (q.lazy) {
+                for (int r = min_r; r <= reps; r++) {
+                    matchlen = prelen + r;
+                    if (match_pattern (pat_idx, text, tlen, t_idx + r, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, depth + 1))
+                        return true;
+                }
+            } else {
+                for (int r = reps; r >= min_r; r--) {
+                    matchlen = prelen + r;
+                    if (match_pattern (pat_idx, text, tlen, t_idx + r, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, depth + 1))
+                        return true;
+                }
+            }
+            matchlen = prelen;
+            return false;
         }
 
         private bool match_group_once (ReNode gnode, string text, int tlen, int t_idx,
@@ -404,19 +518,49 @@ namespace GLib {
 
         private bool match_group_star (ReNode gnode, int end_idx, int next_pi, string text, int tlen, int t_idx,
                                        RegexMatchFlags mf, uint8[]? fail_memo, int stride,
-                                       int[]? cap_starts, int[]? cap_ends, int stop_pi, ref int matchlen) {
+                                       int[]? cap_starts, int[]? cap_ends, int stop_pi, ref int matchlen,
+                                       bool lazy = false, int depth = 0) {
+            if (depth > MAX_MATCH_DEPTH)
+                return false;
             int saved_ml = matchlen;
+            if (lazy) {
+                if (match_pattern (next_pi, text, tlen, t_idx, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, depth + 1)) {
+                    return true;
+                }
+                matchlen = saved_ml;
+                int gid = (int) gnode.ch;
+                int old_s = (gid > 0 && cap_starts != null) ? cap_starts[gid - 1] : -1;
+                int old_e = (gid > 0 && cap_ends != null) ? cap_ends[gid - 1] : -1;
+                if (match_group_once (gnode, text, tlen, t_idx, mf, fail_memo, stride, cap_starts, cap_ends, end_idx, ref matchlen)) {
+                    int new_ti = t_idx + (matchlen - saved_ml);
+                    if (new_ti > t_idx) {
+                        if (match_group_star (gnode, end_idx, next_pi, text, tlen, new_ti, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, true, depth + 1)) {
+                            return true;
+                        }
+                    } else {
+                        if (match_pattern (next_pi, text, tlen, new_ti, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, depth + 1)) {
+                            return true;
+                        }
+                    }
+                    matchlen = saved_ml;
+                    if (gid > 0 && cap_starts != null && cap_ends != null) {
+                        cap_starts[gid - 1] = old_s;
+                        cap_ends[gid - 1] = old_e;
+                    }
+                }
+                return false;
+            }
             int gid = (int) gnode.ch;
             int old_s = (gid > 0 && cap_starts != null) ? cap_starts[gid - 1] : -1;
             int old_e = (gid > 0 && cap_ends != null) ? cap_ends[gid - 1] : -1;
             if (match_group_once (gnode, text, tlen, t_idx, mf, fail_memo, stride, cap_starts, cap_ends, end_idx, ref matchlen)) {
                 int new_ti = t_idx + (matchlen - saved_ml);
                 if (new_ti > t_idx) {
-                    if (match_group_star (gnode, end_idx, next_pi, text, tlen, new_ti, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen)) {
+                    if (match_group_star (gnode, end_idx, next_pi, text, tlen, new_ti, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, false, depth + 1)) {
                         return true;
                     }
                 }
-                if (match_pattern (next_pi, text, tlen, new_ti, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen)) {
+                if (match_pattern (next_pi, text, tlen, new_ti, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, depth + 1)) {
                     return true;
                 }
                 matchlen = saved_ml;
@@ -425,7 +569,79 @@ namespace GLib {
                     cap_ends[gid - 1] = old_e;
                 }
             }
-            return match_pattern (next_pi, text, tlen, t_idx, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen);
+            return match_pattern (next_pi, text, tlen, t_idx, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, depth + 1);
+        }
+
+        private bool match_group_range (ReNode gnode, int end_idx, int next_pi, int min_r, int max_r, bool lazy,
+                                        int reps_done, string text, int tlen, int t_idx,
+                                        RegexMatchFlags mf, uint8[]? fail_memo, int stride,
+                                        int[]? cap_starts, int[]? cap_ends, int stop_pi, ref int matchlen, int depth = 0) {
+            if (depth > MAX_MATCH_DEPTH)
+                return false;
+            int saved_ml = matchlen;
+            if (lazy && reps_done >= min_r) {
+                if (match_pattern (next_pi, text, tlen, t_idx, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, depth + 1))
+                    return true;
+                matchlen = saved_ml;
+            }
+            if (max_r < 0 || reps_done < max_r) {
+                int gid = (int) gnode.ch;
+                int old_s = (gid > 0 && cap_starts != null) ? cap_starts[gid - 1] : -1;
+                int old_e = (gid > 0 && cap_ends != null) ? cap_ends[gid - 1] : -1;
+                if (match_group_once (gnode, text, tlen, t_idx, mf, fail_memo, stride, cap_starts, cap_ends, end_idx, ref matchlen)) {
+                    int new_ti = t_idx + (matchlen - saved_ml);
+                    if (new_ti > t_idx || reps_done < min_r) {
+                        if (match_group_range (gnode, end_idx, next_pi, min_r, max_r, lazy, reps_done + 1,
+                                               text, tlen, new_ti, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, depth + 1))
+                            return true;
+                    }
+                    matchlen = saved_ml;
+                    if (gid > 0 && cap_starts != null && cap_ends != null) {
+                        cap_starts[gid - 1] = old_s;
+                        cap_ends[gid - 1] = old_e;
+                    }
+                }
+            }
+            if (!lazy && reps_done >= min_r) {
+                if (match_pattern (next_pi, text, tlen, t_idx, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, depth + 1))
+                    return true;
+            }
+            matchlen = saved_ml;
+            return false;
+        }
+
+        private bool match_lookahead (ReNode gnode, int end_idx, string text, int tlen, int t_idx,
+                                      RegexMatchFlags mf, uint8[]? fail_memo, int stride,
+                                      int[]? cap_starts, int[]? cap_ends, int depth) {
+            var branches = gnode.branch_starts;
+            if (branches == null)
+                return false;
+            var br = (!) branches;
+            for (int b = 0; b < br.length; b++) {
+                int tmp_ml = 0;
+                if (match_pattern (br[b], text, tlen, t_idx, mf, fail_memo, stride, cap_starts, cap_ends, end_idx, ref tmp_ml, depth + 1))
+                    return true;
+            }
+            return false;
+        }
+
+        private bool match_lookbehind (ReNode gnode, int end_idx, string text, int tlen, int t_idx,
+                                       RegexMatchFlags mf, uint8[]? fail_memo, int stride,
+                                       int[]? cap_starts, int[]? cap_ends, int depth) {
+            var branches = gnode.branch_starts;
+            if (branches == null)
+                return false;
+            var br = (!) branches;
+            for (int start = t_idx; start >= 0; start--) {
+                int want_len = t_idx - start;
+                for (int b = 0; b < br.length; b++) {
+                    int tmp_ml = 0;
+                    if (match_pattern (br[b], text, tlen, start, mf, fail_memo, stride, cap_starts, cap_ends, end_idx, ref tmp_ml, depth + 1)
+                        && tmp_ml == want_len)
+                        return true;
+                }
+            }
+            return false;
         }
 
         private bool match_pattern (int pat_idx, string text, int tlen, int t_idx,
@@ -460,17 +676,37 @@ namespace GLib {
                     pi++;
                     continue;
                 }
+                if (p0.kind == ReKind.LOOKAHEAD || p0.kind == ReKind.NEG_LOOKAHEAD) {
+                    int end_idx = p0.ccl_off;
+                    bool ok = match_lookahead (p0, end_idx, text, tlen, ti, mf, fail_memo, stride, cap_starts, cap_ends, depth);
+                    if ((p0.kind == ReKind.LOOKAHEAD) != ok) {
+                        matchlen = pre;
+                        return false;
+                    }
+                    pi = end_idx + 1;
+                    continue;
+                }
+                if (p0.kind == ReKind.LOOKBEHIND || p0.kind == ReKind.NEG_LOOKBEHIND) {
+                    int end_idx = p0.ccl_off;
+                    bool ok = match_lookbehind (p0, end_idx, text, tlen, ti, mf, fail_memo, stride, cap_starts, cap_ends, depth);
+                    if ((p0.kind == ReKind.LOOKBEHIND) != ok) {
+                        matchlen = pre;
+                        return false;
+                    }
+                    pi = end_idx + 1;
+                    continue;
+                }
                 if (p0.kind == ReKind.GROUP_START) {
                     int end_idx = p0.ccl_off;
                     ReNode after_g = (end_idx + 1 < nodes.length) ? nodes[end_idx + 1] : unused_node;
                     if (after_g.kind == ReKind.STAR) {
-                        return match_group_star (p0, end_idx, end_idx + 2, text, tlen, ti, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen);
+                        return match_group_star (p0, end_idx, end_idx + 2, text, tlen, ti, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, after_g.lazy, depth + 1);
                     }
                     if (after_g.kind == ReKind.PLUS) {
                         int saved_ml = matchlen;
                         if (match_group_once (p0, text, tlen, ti, mf, fail_memo, stride, cap_starts, cap_ends, end_idx, ref matchlen)) {
                             int new_ti = ti + (matchlen - saved_ml);
-                            if (match_group_star (p0, end_idx, end_idx + 2, text, tlen, new_ti, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen)) {
+                            if (match_group_star (p0, end_idx, end_idx + 2, text, tlen, new_ti, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, after_g.lazy, depth + 1)) {
                                 return true;
                             }
                         }
@@ -478,6 +714,21 @@ namespace GLib {
                         return false;
                     }
                     if (after_g.kind == ReKind.QUESTIONMARK) {
+                        if (after_g.lazy) {
+                            int saved_ml = matchlen;
+                            if (match_pattern (end_idx + 2, text, tlen, ti, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, depth + 1)) {
+                                return true;
+                            }
+                            matchlen = saved_ml;
+                            if (match_group_once (p0, text, tlen, ti, mf, fail_memo, stride, cap_starts, cap_ends, end_idx, ref matchlen)) {
+                                int new_ti = ti + (matchlen - saved_ml);
+                                if (match_pattern (end_idx + 2, text, tlen, new_ti, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, depth + 1)) {
+                                    return true;
+                                }
+                            }
+                            matchlen = pre;
+                            return false;
+                        }
                         int saved_ml = matchlen;
                         if (match_group_once (p0, text, tlen, ti, mf, fail_memo, stride, cap_starts, cap_ends, end_idx, ref matchlen)) {
                             int new_ti = ti + (matchlen - saved_ml);
@@ -491,6 +742,10 @@ namespace GLib {
                         }
                         matchlen = pre;
                         return false;
+                    }
+                    if (after_g.kind == ReKind.QUANT_RANGE) {
+                        return match_group_range (p0, end_idx, end_idx + 2, after_g.min_rep, after_g.max_rep, after_g.lazy,
+                                                  0, text, tlen, ti, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, depth + 1);
                     }
                     int gid = (int) p0.ch;
                     int old_s = (gid > 0 && cap_starts != null) ? cap_starts[gid - 1] : -1;
@@ -538,14 +793,60 @@ namespace GLib {
                     pi++;
                     continue;
                 }
+                if (p0.kind == ReKind.WORD_BOUNDARY) {
+                    if (re_is_word_at (text, tlen, ti - 1) == re_is_word_at (text, tlen, ti)) {
+                        matchlen = pre;
+                        return false;
+                    }
+                    pi++;
+                    continue;
+                }
+                if (p0.kind == ReKind.NOT_WORD_BOUNDARY) {
+                    if (re_is_word_at (text, tlen, ti - 1) != re_is_word_at (text, tlen, ti)) {
+                        matchlen = pre;
+                        return false;
+                    }
+                    pi++;
+                    continue;
+                }
+                if (p0.kind == ReKind.BACKREF) {
+                    int gid = (int) p0.ch;
+                    if (gid <= 0 || cap_starts == null || cap_ends == null || gid > cap_starts.length) {
+                        pi++;
+                        continue;
+                    }
+                    int cs = cap_starts[gid - 1];
+                    int ce = cap_ends[gid - 1];
+                    if (cs < 0 || ce < cs) {
+                        pi++;
+                        continue;
+                    }
+                    int blen = ce - cs;
+                    if (ti + blen > tlen) {
+                        matchlen = pre;
+                        return false;
+                    }
+                    for (int k = 0; k < blen; k++) {
+                        if (!char_eq ((uint8) text[cs + k], (uint8) text[ti + k])) {
+                            matchlen = pre;
+                            return false;
+                        }
+                    }
+                    matchlen += blen;
+                    ti += blen;
+                    pi++;
+                    continue;
+                }
                 bool matched_q = false;
                 if (p1.kind == ReKind.QUESTIONMARK)
-                    matched_q = match_question (p0, pi + 2, text, tlen, ti, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen);
+                    matched_q = match_question (p0, pi + 2, text, tlen, ti, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, p1.lazy, depth + 1);
                 else if (p1.kind == ReKind.STAR)
-                    matched_q = match_star (p0, pi + 2, text, tlen, ti, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen);
+                    matched_q = match_star (p0, pi + 2, text, tlen, ti, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, p1.lazy, depth + 1);
                 else if (p1.kind == ReKind.PLUS)
-                    matched_q = match_plus (p0, pi + 2, text, tlen, ti, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen);
-                if (p1.kind == ReKind.QUESTIONMARK || p1.kind == ReKind.STAR || p1.kind == ReKind.PLUS) {
+                    matched_q = match_plus (p0, pi + 2, text, tlen, ti, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, p1.lazy, depth + 1);
+                else if (p1.kind == ReKind.QUANT_RANGE)
+                    matched_q = match_range_rep (p0, p1, pi + 2, text, tlen, ti, mf, fail_memo, stride, cap_starts, cap_ends, stop_pi, ref matchlen, depth + 1);
+                if (re_is_quantifier (p1.kind)) {
                     if (!matched_q && fail_memo != null && stop_pi < 0 && capture_count == 0)
                         fail_memo[pat_idx * stride + t_idx] = 1;
                     return matched_q;
@@ -590,9 +891,61 @@ namespace GLib {
             while (i < plen) {
                 uint8 c = (uint8) pattern[i];
                 if (c == '(') {
+                    ReKind gkind = ReKind.GROUP_START;
                     uint8 gid = 0;
-                    if (i + 2 < plen && pattern[i + 1] == '?' && pattern[i + 2] == ':') {
-                        i += 2;
+                    if (i + 1 < plen && pattern[i + 1] == '?') {
+                        if (i + 2 >= plen)
+                            throw new RegexError.COMPILE ("invalid group syntax '(?'");
+                        uint8 m = (uint8) pattern[i + 2];
+                        if (m == ':') {
+                            i += 2;
+                        } else if (m == '=') {
+                            gkind = ReKind.LOOKAHEAD;
+                            can_memo = false;
+                            i += 2;
+                        } else if (m == '!') {
+                            gkind = ReKind.NEG_LOOKAHEAD;
+                            can_memo = false;
+                            i += 2;
+                        } else if (m == '<') {
+                            if (i + 3 < plen && pattern[i + 3] == '=') {
+                                gkind = ReKind.LOOKBEHIND;
+                                can_memo = false;
+                                i += 3;
+                            } else if (i + 3 < plen && pattern[i + 3] == '!') {
+                                gkind = ReKind.NEG_LOOKBEHIND;
+                                can_memo = false;
+                                i += 3;
+                            } else {
+                                int gt = i + 3;
+                                while (gt < plen && pattern[gt] != '>') gt++;
+                                if (gt >= plen)
+                                    throw new RegexError.COMPILE ("unterminated named capturing group");
+                                if (capture_count >= 254)
+                                    throw new RegexError.COMPILE ("too many capturing groups");
+                                capture_count++;
+                                gid = (uint8) capture_count;
+                                string gname = pattern.substring (i + 3, gt - (i + 3));
+                                if (gname.length > 0) {
+                                    if (group_names == null) {
+                                        group_names = new HashTable<string, int> (str_hash, str_equal);
+                                        group_name_list = new GenericArray<string> ();
+                                    }
+                                    ((!) group_names).insert (gname, (int) capture_count);
+                                    ((!) group_name_list).add (gname);
+                                }
+                                i = gt;
+                            }
+                        } else {
+                            // Inline flag modifier like (?i:...) or (?ims-s:...)
+                            int colon = i + 2;
+                            while (colon < plen && pattern[colon] != ':' && pattern[colon] != ')') colon++;
+                            if (colon < plen && pattern[colon] == ':') {
+                                i = colon;
+                            } else {
+                                throw new RegexError.COMPILE ("unsupported group modifier '(?'");
+                            }
+                        }
                     } else {
                         if (capture_count >= 254)
                             throw new RegexError.COMPILE ("too many capturing groups");
@@ -600,7 +953,7 @@ namespace GLib {
                         gid = (uint8) capture_count;
                     }
                     int g_idx = nodes.length;
-                    nodes.add (new ReNode (ReKind.GROUP_START, gid, 0));
+                    nodes.add (new ReNode (gkind, gid, 0));
                     grp_stack.add (g_idx);
                     var br = new GenericArray<int> ();
                     br.add (g_idx + 1);
@@ -642,41 +995,171 @@ namespace GLib {
                     if (nodes.length == 0)
                         throw new RegexError.COMPILE ("unexpected quantifier '*'");
                     ReKind prev = nodes[nodes.length - 1].kind;
-                    if (prev == ReKind.STAR || prev == ReKind.PLUS || prev == ReKind.QUESTIONMARK
+                    if (re_is_quantifier (prev)
                         || prev == ReKind.BEGIN || prev == ReKind.END
-                        || prev == ReKind.GROUP_START || prev == ReKind.ALT)
+                        || prev == ReKind.GROUP_START || prev == ReKind.ALT
+                        || prev == ReKind.LOOKAHEAD || prev == ReKind.NEG_LOOKAHEAD
+                        || prev == ReKind.LOOKBEHIND || prev == ReKind.NEG_LOOKBEHIND)
                         throw new RegexError.COMPILE ("unexpected quantifier '*'");
-                    nodes.add (new ReNode (ReKind.STAR));
+                    var qn = new ReNode (ReKind.STAR);
+                    if (i + 1 < plen && pattern[i + 1] == '?') { qn.lazy = true; i++; }
+                    nodes.add (qn);
                 } else if (c == '+') {
                     if (nodes.length == 0)
                         throw new RegexError.COMPILE ("unexpected quantifier '+'");
                     ReKind prev = nodes[nodes.length - 1].kind;
-                    if (prev == ReKind.STAR || prev == ReKind.PLUS || prev == ReKind.QUESTIONMARK
+                    if (re_is_quantifier (prev)
                         || prev == ReKind.BEGIN || prev == ReKind.END
-                        || prev == ReKind.GROUP_START || prev == ReKind.ALT)
+                        || prev == ReKind.GROUP_START || prev == ReKind.ALT
+                        || prev == ReKind.LOOKAHEAD || prev == ReKind.NEG_LOOKAHEAD
+                        || prev == ReKind.LOOKBEHIND || prev == ReKind.NEG_LOOKBEHIND)
                         throw new RegexError.COMPILE ("unexpected quantifier '+'");
-                    nodes.add (new ReNode (ReKind.PLUS));
+                    var qn = new ReNode (ReKind.PLUS);
+                    if (i + 1 < plen && pattern[i + 1] == '?') { qn.lazy = true; i++; }
+                    nodes.add (qn);
                 } else if (c == '?') {
                     if (nodes.length == 0)
                         throw new RegexError.COMPILE ("unexpected quantifier '?'");
                     ReKind prev = nodes[nodes.length - 1].kind;
-                    if (prev == ReKind.STAR || prev == ReKind.PLUS || prev == ReKind.QUESTIONMARK
+                    if (re_is_quantifier (prev)
                         || prev == ReKind.BEGIN || prev == ReKind.END
-                        || prev == ReKind.GROUP_START || prev == ReKind.ALT)
+                        || prev == ReKind.GROUP_START || prev == ReKind.ALT
+                        || prev == ReKind.LOOKAHEAD || prev == ReKind.NEG_LOOKAHEAD
+                        || prev == ReKind.LOOKBEHIND || prev == ReKind.NEG_LOOKBEHIND)
                         throw new RegexError.COMPILE ("unexpected quantifier '?'");
-                    nodes.add (new ReNode (ReKind.QUESTIONMARK));
+                    var qn = new ReNode (ReKind.QUESTIONMARK);
+                    if (i + 1 < plen && pattern[i + 1] == '?') { qn.lazy = true; i++; }
+                    nodes.add (qn);
+                } else if (c == '{') {
+                    int j = i + 1;
+                    int min_r = 0;
+                    bool has_min = false;
+                    while (j < plen && re_isdigit ((uint8) pattern[j])) {
+                        min_r = min_r * 10 + (int) (pattern[j] - '0');
+                        has_min = true;
+                        j++;
+                    }
+                    bool valid_q = false;
+                    int max_r = min_r;
+                    if (has_min && j < plen && pattern[j] == '}') {
+                        valid_q = true;
+                    } else if (has_min && j < plen && pattern[j] == ',') {
+                        j++;
+                        if (j < plen && pattern[j] == '}') {
+                            max_r = -1;
+                            valid_q = true;
+                        } else {
+                            int hi = 0;
+                            bool has_max = false;
+                            while (j < plen && re_isdigit ((uint8) pattern[j])) {
+                                hi = hi * 10 + (int) (pattern[j] - '0');
+                                has_max = true;
+                                j++;
+                            }
+                            if (has_max && j < plen && pattern[j] == '}' && hi >= min_r) {
+                                max_r = hi;
+                                valid_q = true;
+                            }
+                        }
+                    }
+                    if (valid_q && nodes.length > 0) {
+                        ReKind prev = nodes[nodes.length - 1].kind;
+                        if (re_is_quantifier (prev)
+                            || prev == ReKind.BEGIN || prev == ReKind.END
+                            || prev == ReKind.GROUP_START || prev == ReKind.ALT)
+                            throw new RegexError.COMPILE ("unexpected quantifier '{'");
+                        var qn = new ReNode (ReKind.QUANT_RANGE);
+                        qn.min_rep = min_r;
+                        qn.max_rep = max_r;
+                        can_memo = false;
+                        i = j;
+                        if (i + 1 < plen && pattern[i + 1] == '?') { qn.lazy = true; i++; }
+                        nodes.add (qn);
+                    } else {
+                        nodes.add (new ReNode (ReKind.CHAR, c));
+                    }
                 } else if (c == '\\') {
                     i++;
                     if (i >= plen)
                         throw new RegexError.COMPILE ("trailing backslash in pattern");
                     uint8 ec = (uint8) pattern[i];
+                    uint8 mapped = 0;
                     if (ec == 'd') nodes.add (new ReNode (ReKind.DIGIT));
                     else if (ec == 'D') nodes.add (new ReNode (ReKind.NOT_DIGIT));
                     else if (ec == 'w') nodes.add (new ReNode (ReKind.ALPHA));
                     else if (ec == 'W') nodes.add (new ReNode (ReKind.NOT_ALPHA));
                     else if (ec == 's') nodes.add (new ReNode (ReKind.WHITESPACE));
                     else if (ec == 'S') nodes.add (new ReNode (ReKind.NOT_WHITESPACE));
-                    else nodes.add (new ReNode (ReKind.CHAR, ec));
+                    else if (ec == 'b') { can_memo = false; nodes.add (new ReNode (ReKind.WORD_BOUNDARY)); }
+                    else if (ec == 'B') { can_memo = false; nodes.add (new ReNode (ReKind.NOT_WORD_BOUNDARY)); }
+                    else if (ec == 'k' && i + 2 < plen && pattern[i + 1] == '<') {
+                        int gt = i + 2;
+                        while (gt < plen && pattern[gt] != '>') gt++;
+                        if (gt < plen && group_names != null) {
+                            string gname = pattern.substring (i + 2, gt - (i + 2));
+                            if (((!) group_names).contains (gname)) {
+                                int ref_id = ((!) group_names).lookup (gname);
+                                can_memo = false;
+                                nodes.add (new ReNode (ReKind.BACKREF, (uint8) ref_id));
+                                i = gt;
+                            } else {
+                                nodes.add (new ReNode (ReKind.CHAR, ec));
+                            }
+                        } else {
+                            nodes.add (new ReNode (ReKind.CHAR, ec));
+                        }
+                    }
+                    else if (ec >= '1' && ec <= '9') {
+                        int ref_id = (int) (ec - '0');
+                        if (ref_id <= capture_count) {
+                            can_memo = false;
+                            nodes.add (new ReNode (ReKind.BACKREF, (uint8) ref_id));
+                        } else {
+                            nodes.add (new ReNode (ReKind.CHAR, ec));
+                        }
+                    } else if (ec == 'x' && i + 2 < plen) {
+                        int h1 = re_hex_val ((uint8) pattern[i + 1]);
+                        int h2 = re_hex_val ((uint8) pattern[i + 2]);
+                        if (h1 >= 0 && h2 >= 0) {
+                            i += 2;
+                            nodes.add (new ReNode (ReKind.CHAR, (uint8) ((h1 << 4) | h2)));
+                        } else {
+                            nodes.add (new ReNode (ReKind.CHAR, ec));
+                        }
+                    } else if (ec == 'u' && i + 1 < plen && pattern[i + 1] == '{') {
+                        int j = i + 2;
+                        uint32 cp = 0;
+                        int digits = 0;
+                        while (j < plen && pattern[j] != '}') {
+                            int hv = re_hex_val ((uint8) pattern[j]);
+                            if (hv < 0) break;
+                            cp = (cp << 4) | (uint32) hv;
+                            digits++;
+                            j++;
+                        }
+                        if (digits > 0 && j < plen && pattern[j] == '}') {
+                            i = j;
+                            nodes.add (new ReNode (ReKind.CHAR, (uint8) (cp & 0xFFU)));
+                        } else {
+                            nodes.add (new ReNode (ReKind.CHAR, ec));
+                        }
+                    } else if (ec == 'u' && i + 4 < plen) {
+                        int h1 = re_hex_val ((uint8) pattern[i + 1]);
+                        int h2 = re_hex_val ((uint8) pattern[i + 2]);
+                        int h3 = re_hex_val ((uint8) pattern[i + 3]);
+                        int h4 = re_hex_val ((uint8) pattern[i + 4]);
+                        if (h1 >= 0 && h2 >= 0 && h3 >= 0 && h4 >= 0) {
+                            i += 4;
+                            uint32 cp = (uint32) ((h1 << 12) | (h2 << 8) | (h3 << 4) | h4);
+                            nodes.add (new ReNode (ReKind.CHAR, (uint8) (cp & 0xFFU)));
+                        } else {
+                            nodes.add (new ReNode (ReKind.CHAR, ec));
+                        }
+                    } else if (match_escaped_char (ec, out mapped)) {
+                        nodes.add (new ReNode (ReKind.CHAR, mapped));
+                    } else {
+                        nodes.add (new ReNode (ReKind.CHAR, ec));
+                    }
                 } else if (c == '[') {
                     ReKind rk = ReKind.CHAR_CLASS;
                     if (i + 1 < plen && pattern[i + 1] == '^') {
@@ -727,7 +1210,7 @@ namespace GLib {
             nodes.add (unused_node);
             if ((c_flags & RegexCompileFlags.CASELESS) == 0 && ralts.length == 0 && nodes.length >= 3 && nodes[1].kind == ReKind.CHAR) {
                 ReKind k2 = nodes[2].kind;
-                if (k2 != ReKind.STAR && k2 != ReKind.QUESTIONMARK) {
+                if (k2 != ReKind.STAR && k2 != ReKind.QUESTIONMARK && !(k2 == ReKind.QUANT_RANGE && nodes[2].min_rep == 0)) {
                     has_first_ch = true;
                     first_ch = nodes[1].ch;
                 }
@@ -748,6 +1231,22 @@ namespace GLib {
 
         public int get_capture_count () {
             return capture_count;
+        }
+
+        public int get_string_number (string name) {
+            if (group_names == null || !((!) group_names).contains (name))
+                return -1;
+            return ((!) group_names).lookup (name);
+        }
+
+        public string[] get_group_names () {
+            if (group_name_list == null)
+                return new string[0];
+            var lst = (!) group_name_list;
+            var res = new string[lst.length];
+            for (int k = 0; k < lst.length; k++)
+                res[k] = lst[k];
+            return res;
         }
 
         public static string escape_string (string str, int length = -1) {
@@ -775,7 +1274,7 @@ namespace GLib {
             int stride = tlen + 1;
             uint8[]? fail_memo = null;
             int64 cells64 = (int64) nodes.length * (int64) stride;
-            if (cells64 > 0 && cells64 <= (int64) MAX_MEMO_CELLS && capture_count == 0)
+            if (can_memo && cells64 > 0 && cells64 <= (int64) MAX_MEMO_CELLS && capture_count == 0)
                 fail_memo = new uint8[(int) cells64];
             bool anchored = ((c_flags & RegexCompileFlags.ANCHORED) != 0)
                 || ((mf & RegexMatchFlags.ANCHORED) != 0);

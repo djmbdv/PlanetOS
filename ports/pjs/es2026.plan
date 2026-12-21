@@ -816,6 +816,268 @@ namespace PJS {
         };
         this[Symbol.dispose] = this.dispose;
     };
+    if (typeof globalThis.AsyncDisposableStack !== 'function') {
+        globalThis.AsyncDisposableStack = function() {
+            const stack = [];
+            let disposed = false;
+            this.disposed = false;
+            this.use = function(val) {
+                if (val != null) {
+                    if (typeof val[Symbol.asyncDispose] === 'function') {
+                        stack.push(function() { return Promise.resolve(val[Symbol.asyncDispose]()); });
+                    } else if (typeof val[Symbol.dispose] === 'function') {
+                        stack.push(function() { return Promise.resolve(val[Symbol.dispose]()); });
+                    }
+                }
+                return val;
+            };
+            this.adopt = function(val, onDispose) {
+                stack.push(function() { return Promise.resolve(onDispose(val)); });
+                return val;
+            };
+            this.defer = function(fn) {
+                stack.push(function() { return Promise.resolve(fn()); });
+            };
+            this.disposeAsync = function() {
+                if (disposed) return Promise.resolve();
+                disposed = true;
+                this.disposed = true;
+                let p = Promise.resolve();
+                while (stack.length > 0) {
+                    const fn = stack.pop();
+                    p = p.then(fn);
+                }
+                return p;
+            };
+            this[Symbol.asyncDispose] = this.disposeAsync;
+        };
+    }
+    if (typeof globalThis.AggregateError !== 'function') {
+        globalThis.AggregateError = function(errors, message) {
+            const e = new Error(message == null ? '' : String(message));
+            e.name = 'AggregateError';
+            e.errors = Array.isArray(errors) ? errors.slice() : Array.from(errors || []);
+            return e;
+        };
+    }
+    if (typeof globalThis.SuppressedError !== 'function') {
+        globalThis.SuppressedError = function(error, suppressed, message) {
+            const e = new Error(message == null ? 'An error was suppressed during disposal.' : String(message));
+            e.name = 'SuppressedError';
+            e.error = error;
+            e.suppressed = suppressed;
+            return e;
+        };
+    }
+    if (typeof globalThis.WeakRef !== 'function') {
+        globalThis.WeakRef = function(target) {
+            if (target == null || (typeof target !== 'object' && typeof target !== 'function')) {
+                throw new TypeError('Invalid value used as weak reference target');
+            }
+            const _t = target;
+            this.deref = function() { return _t; };
+        };
+    }
+    if (typeof globalThis.FinalizationRegistry !== 'function') {
+        globalThis.FinalizationRegistry = function(cleanupCallback) {
+            if (typeof cleanupCallback !== 'function') {
+                throw new TypeError('FinalizationRegistry cleanup callback must be a function');
+            }
+            const _entries = [];
+            this.register = function(target, heldValue, unregisterToken) {
+                _entries.push({ target: target, held: heldValue, token: unregisterToken });
+            };
+            this.unregister = function(token) {
+                let removed = false;
+                for (let i = _entries.length - 1; i >= 0; i--) {
+                    if (_entries[i].token === token) {
+                        _entries.splice(i, 1);
+                        removed = true;
+                    }
+                }
+                return removed;
+            };
+        };
+    }
+    function _makeBigIntTypedArray(name, signed) {
+        const mod = signed ? (v => BigInt.asIntN(64, BigInt(v))) : (v => BigInt.asUintN(64, BigInt(v)));
+        function BTA(arg) {
+            let len = 0;
+            let data = [];
+            if (typeof arg === 'number') {
+                len = arg | 0;
+                if (len < 0) throw new RangeError('Invalid typed array length');
+                for (let i = 0; i < len; i++) data.push(0n);
+            } else if (arg != null && typeof arg.length === 'number') {
+                len = arg.length | 0;
+                for (let i = 0; i < len; i++) data.push(mod(arg[i]));
+            }
+            const buf = new ArrayBuffer(len * 8);
+            const target = {
+                BYTES_PER_ELEMENT: 8,
+                buffer: buf,
+                byteOffset: 0,
+                byteLength: len * 8,
+                length: len,
+                at: function(i) {
+                    let k = i < 0 ? len + i : i;
+                    return (k >= 0 && k < len) ? data[k] : undefined;
+                },
+                fill: function(v) {
+                    const bv = mod(v);
+                    for (let i = 0; i < len; i++) data[i] = bv;
+                    return this;
+                },
+                slice: function(s, e) {
+                    return new BTA(data.slice(s, e));
+                },
+                forEach: function(cb) {
+                    for (let i = 0; i < len; i++) cb(data[i], i, this);
+                },
+                map: function(cb) {
+                    const out = new BTA(len);
+                    for (let i = 0; i < len; i++) out[i] = mod(cb(data[i], i, this));
+                    return out;
+                },
+                toString: function() {
+                    return data.map(x => x.toString()).join(',');
+                },
+                [Symbol.iterator]: function() {
+                    return data[Symbol.iterator]();
+                }
+            };
+            return new Proxy(target, {
+                get: function(t, prop) {
+                    const idx = Number(prop);
+                    if (prop !== '' && Number.isInteger(idx) && idx >= 0 && idx < len) return data[idx];
+                    return t[prop];
+                },
+                set: function(t, prop, val) {
+                    const idx = Number(prop);
+                    if (prop !== '' && Number.isInteger(idx) && idx >= 0 && idx < len) {
+                        data[idx] = mod(val);
+                        return true;
+                    }
+                    t[prop] = val;
+                    return true;
+                }
+            });
+        }
+        BTA.BYTES_PER_ELEMENT = 8;
+        BTA.from = function(src) { return new BTA(Array.from(src)); };
+        BTA.of = function() { return new BTA(Array.from(arguments)); };
+        return BTA;
+    }
+    if (typeof globalThis.BigInt64Array !== 'function') {
+        globalThis.BigInt64Array = _makeBigIntTypedArray('BigInt64Array', true);
+    }
+    if (typeof globalThis.BigUint64Array !== 'function') {
+        globalThis.BigUint64Array = _makeBigIntTypedArray('BigUint64Array', false);
+    }
+    if (typeof globalThis.AsyncFunction !== 'function') {
+        const _af = Object.getPrototypeOf(async function() {});
+        globalThis.AsyncFunction = (_af && typeof _af.constructor === 'function') ? _af.constructor : function AsyncFunction() {};
+    }
+    if (typeof globalThis.AsyncGenerator !== 'function') {
+        globalThis.AsyncGenerator = function() {};
+    }
+    if (typeof globalThis.Temporal !== 'object') {
+        function _pad2(n) { return n < 10 ? '0' + n : '' + n; }
+        function _pad4(n) { return (n < 10 ? '000' : n < 100 ? '00' : n < 1000 ? '0' : '') + n; }
+        function PlainDate(y, m, d) {
+            this.year = y | 0;
+            this.month = m | 0;
+            this.day = d | 0;
+            this.toString = function() { return _pad4(this.year) + '-' + _pad2(this.month) + '-' + _pad2(this.day); };
+            this.add = function(dur) {
+                const dt = new Date(Date.UTC(this.year, this.month - 1, this.day + ((dur && dur.days) || 0)));
+                return new PlainDate(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
+            };
+        }
+        PlainDate.from = function(x) {
+            if (typeof x === 'string') {
+                const parts = x.split('T')[0].split('-');
+                return new PlainDate(parseInt(parts[0], 10), parseInt(parts[1], 10), parseInt(parts[2], 10));
+            }
+            return new PlainDate(x.year, x.month, x.day);
+        };
+        function PlainTime(h, min, s) {
+            this.hour = h | 0;
+            this.minute = min | 0;
+            this.second = s | 0;
+            this.toString = function() { return _pad2(this.hour) + ':' + _pad2(this.minute) + ':' + _pad2(this.second); };
+        }
+        PlainTime.from = function(x) {
+            if (typeof x === 'string') {
+                const t = x.indexOf('T') >= 0 ? x.split('T')[1] : x;
+                const p = t.split(':');
+                return new PlainTime(parseInt(p[0], 10) || 0, parseInt(p[1], 10) || 0, parseInt(p[2], 10) || 0);
+            }
+            return new PlainTime(x.hour || 0, x.minute || 0, x.second || 0);
+        };
+        function PlainDateTime(y, m, d, h, min, s) {
+            this.year = y | 0; this.month = m | 0; this.day = d | 0;
+            this.hour = h | 0; this.minute = min | 0; this.second = s | 0;
+            this.toString = function() {
+                return _pad4(this.year) + '-' + _pad2(this.month) + '-' + _pad2(this.day) + 'T' + _pad2(this.hour) + ':' + _pad2(this.minute) + ':' + _pad2(this.second);
+            };
+        }
+        PlainDateTime.from = function(x) {
+            if (typeof x === 'string') {
+                const pd = PlainDate.from(x);
+                const pt = x.indexOf('T') >= 0 ? PlainTime.from(x) : new PlainTime(0, 0, 0);
+                return new PlainDateTime(pd.year, pd.month, pd.day, pt.hour, pt.minute, pt.second);
+            }
+            return new PlainDateTime(x.year, x.month, x.day, x.hour || 0, x.minute || 0, x.second || 0);
+        };
+        function Instant(epochMs) {
+            this.epochMilliseconds = Number(epochMs);
+            this.epochNanoseconds = BigInt(Math.round(this.epochMilliseconds)) * 1000000n;
+            this.toString = function() { return new Date(this.epochMilliseconds).toISOString(); };
+        }
+        Instant.fromEpochMilliseconds = function(ms) { return new Instant(ms); };
+        Instant.from = function(s) { return new Instant(Date.parse(s)); };
+        function Duration(obj) {
+            obj = obj || {};
+            this.years = obj.years || 0;
+            this.months = obj.months || 0;
+            this.days = obj.days || 0;
+            this.hours = obj.hours || 0;
+            this.minutes = obj.minutes || 0;
+            this.seconds = obj.seconds || 0;
+            this.total = function(unit) {
+                const secs = this.days * 86400 + this.hours * 3600 + this.minutes * 60 + this.seconds;
+                if (unit === 'seconds' || unit === 'second') return secs;
+                if (unit === 'minutes' || unit === 'minute') return secs / 60;
+                if (unit === 'hours' || unit === 'hour') return secs / 3600;
+                if (unit === 'days' || unit === 'day') return secs / 86400;
+                return secs;
+            };
+        }
+        Duration.from = function(obj) { return new Duration(obj); };
+        globalThis.Temporal = {
+            PlainDate: PlainDate,
+            PlainTime: PlainTime,
+            PlainDateTime: PlainDateTime,
+            Instant: Instant,
+            Duration: Duration,
+            Now: {
+                instant: function() { return new Instant(Date.now()); },
+                plainDateISO: function() {
+                    const d = new Date();
+                    return new PlainDate(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+                },
+                plainTimeISO: function() {
+                    const d = new Date();
+                    return new PlainTime(d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds());
+                },
+                plainDateTimeISO: function() {
+                    const d = new Date();
+                    return new PlainDateTime(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds());
+                }
+            }
+        };
+    }
 })();
 """;
             var comp = new Compiler (ctx, js_src);

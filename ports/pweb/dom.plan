@@ -381,7 +381,12 @@ namespace PWeb {
                 append_escaped_text (sb, text_content);
                 return;
             }
-            if (node_type == NodeType.COMMENT) return;
+            if (node_type == NodeType.COMMENT) {
+                sb.append ("<!--");
+                sb.append (text_content);
+                sb.append ("-->");
+                return;
+            }
             if (node_type == NodeType.ELEMENT) {
                 sb.append_c ('<');
                 sb.append (tag_name);

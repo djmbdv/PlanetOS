@@ -268,6 +268,20 @@ namespace PWeb {
 
     public sealed class CssEngine : Object {
 
+        public static string normalize_input_type (string? raw) {
+            if (raw == null || ((!) raw).length == 0) return "text";
+            string t = DomNode.ascii_lower (((!) raw).strip ());
+            if (t == "hidden" || t == "text" || t == "search" || t == "tel"
+                || t == "url" || t == "email" || t == "password" || t == "date"
+                || t == "month" || t == "week" || t == "time" || t == "datetime-local"
+                || t == "number" || t == "range" || t == "color" || t == "checkbox"
+                || t == "radio" || t == "file" || t == "submit" || t == "image"
+                || t == "reset" || t == "button") {
+                return t;
+            }
+            return "text";
+        }
+
         [NoAlloc]
         private static bool is_default_block (hstring tag) {
             return tag == "html" || tag == "body" || tag == "div" || tag == "p"
@@ -278,7 +292,7 @@ namespace PWeb {
                 || tag == "article" || tag == "aside" || tag == "nav" || tag == "address"
                 || tag == "figure" || tag == "figcaption" || tag == "search"
                 || tag == "details" || tag == "summary" || tag == "dialog" || tag == "fieldset" || tag == "legend"
-                || tag == "pre" || tag == "blockquote" || tag == "hr" || tag == "form";
+                || tag == "pre" || tag == "blockquote" || tag == "hr" || tag == "form" || tag == "center";
         }
 
         private static bool media_branch_matches (string branch, double viewport_w) {
@@ -666,6 +680,21 @@ namespace PWeb {
                     && node.get_attribute ("disabled") == null;
             }
             if (pname == "checked") return node.get_attribute ("checked") != null;
+            if (pname == "focus") return node.is_focused;
+            if (pname == "indeterminate") return node.has_attribute ("indeterminate");
+            if (pname == "read-only") {
+                return node.has_attribute ("readonly") || node.has_attribute ("disabled");
+            }
+            if (pname == "read-write") {
+                string t = node.tag_name;
+                return (t == "input" || t == "textarea")
+                    && !node.has_attribute ("readonly") && !node.has_attribute ("disabled");
+            }
+            if (pname == "placeholder-shown") {
+                string? ph = node.get_attr_exact ("placeholder");
+                string? val = node.get_attr_exact ("value");
+                return ph != null && ((!) ph).length > 0 && (val == null || ((!) val).length == 0);
+            }
             return false;
         }
 
@@ -2279,15 +2308,107 @@ namespace PWeb {
                 else if (t == "s" || t == "del") { st.text_strikethrough = true; }
                 else if (t == "mark") { st.has_bg = true; st.background_color = ua_color (ref ua_mark_bg, "#fff3a8"); st.color = CssStyle.get_def_color (); }
                 else if (t == "small" || t == "sub" || t == "sup") { st.font_size = st.font_size * 0.8; }
-                else if (t == "table") { st.margin_top = 8.0; st.margin_bottom = 8.0; st.border_width = 1.0; st.border_top_width = 1.0; st.border_right_width = 1.0; st.border_bottom_width = 1.0; st.border_left_width = 1.0; st.border_color = ua_color (ref ua_tbl_b, "#d0d7de"); st.border_top_color = st.border_color; st.border_right_color = st.border_color; st.border_bottom_color = st.border_color; st.border_left_color = st.border_color; }
-                else if (t == "td" || t == "th") { st.padding_top = 6.0; st.padding_bottom = 6.0; st.padding_left = 8.0; st.padding_right = 8.0; st.border_width = 1.0; st.border_top_width = 1.0; st.border_right_width = 1.0; st.border_bottom_width = 1.0; st.border_left_width = 1.0; st.border_color = ua_color (ref ua_tbl_b, "#d0d7de"); st.border_top_color = st.border_color; st.border_right_color = st.border_color; st.border_bottom_color = st.border_color; st.border_left_color = st.border_color; }
+                else if (t == "center") { st.text_align = "center"; }
+                else if (t == "table") {
+                    string? tb = node.get_attribute ("border");
+                    bool no_border = (tb != null && int.parse (((!) tb).strip ()) == 0);
+                    st.margin_top = no_border ? 0.0 : 8.0;
+                    st.margin_bottom = no_border ? 0.0 : 8.0;
+                    if (!no_border) {
+                        st.border_width = 1.0; st.border_top_width = 1.0; st.border_right_width = 1.0; st.border_bottom_width = 1.0; st.border_left_width = 1.0;
+                        st.border_color = ua_color (ref ua_tbl_b, "#d0d7de"); st.border_top_color = st.border_color; st.border_right_color = st.border_color; st.border_bottom_color = st.border_color; st.border_left_color = st.border_color;
+                    }
+                }
+                else if (t == "td" || t == "th") {
+                    DomNode? tbl = node.parent;
+                    while (tbl != null && ((!) tbl).tag_name != "table") tbl = ((!) tbl).parent;
+                    bool no_border = false;
+                    double cell_pad_v = 6.0;
+                    double cell_pad_h = 8.0;
+                    if (tbl != null) {
+                        string? tb = ((!) tbl).get_attribute ("border");
+                        if (tb != null && int.parse (((!) tb).strip ()) == 0) no_border = true;
+                        string? cp = ((!) tbl).get_attribute ("cellpadding");
+                        if (cp != null) {
+                            double cpv = double.parse (((!) cp).strip ());
+                            if (cpv >= 0.0) { cell_pad_v = cpv; cell_pad_h = cpv; }
+                        }
+                    }
+                    st.padding_top = cell_pad_v; st.padding_bottom = cell_pad_v;
+                    st.padding_left = cell_pad_h; st.padding_right = cell_pad_h;
+                    if (!no_border) {
+                        st.border_width = 1.0; st.border_top_width = 1.0; st.border_right_width = 1.0; st.border_bottom_width = 1.0; st.border_left_width = 1.0;
+                        st.border_color = ua_color (ref ua_tbl_b, "#d0d7de"); st.border_top_color = st.border_color; st.border_right_color = st.border_color; st.border_bottom_color = st.border_color; st.border_left_color = st.border_color;
+                    }
+                }
                 if (t == "th") { st.font_bold = true; st.has_bg = true; st.background_color = ua_color (ref ua_th_bg, "#f6f8fa"); st.text_align = "center"; }
                 else if (t == "caption") { st.display = "block"; st.font_italic = true; st.margin_bottom = 4.0; }
                 else if (t == "button" || t == "input" || t == "textarea" || t == "select") {
-                    if (t == "input" && DomNode.ascii_lower (node.get_attr_exact ("type") ?? "") == "hidden") {
+                    string itype = (t == "input") ? normalize_input_type (node.get_attr_exact ("type")) : "";
+                    if (t == "input" && itype == "hidden") {
                         st.display = "none";
+                    } else if (t == "input" && (itype == "checkbox" || itype == "radio")) {
+                        st.display = "inline-block";
+                        st.box_sizing = "border-box";
+                        st.width = 14.0;
+                        st.height = 14.0;
+                        st.padding_top = 0.0; st.padding_bottom = 0.0;
+                        st.padding_left = 0.0; st.padding_right = 0.0;
+                        st.border_width = 1.0;
+                        st.border_top_width = 1.0; st.border_right_width = 1.0;
+                        st.border_bottom_width = 1.0; st.border_left_width = 1.0;
+                        st.border_color = ua_color (ref ua_ctrl_b, "#767676");
+                        st.border_top_color = st.border_color; st.border_right_color = st.border_color;
+                        st.border_bottom_color = st.border_color; st.border_left_color = st.border_color;
+                        if (itype == "radio") st.border_radius_pct = 50.0;
+                        else st.border_radius = 2.0;
+                        st.has_bg = true;
+                        st.background_color = ua_color (ref ua_ctrl_bg, "#ffffff");
+                    } else if (t == "input" && itype == "range") {
+                        st.display = "inline-block";
+                        st.box_sizing = "border-box";
+                        st.width = 129.0;
+                        st.height = 16.0;
+                        st.padding_top = 0.0; st.padding_bottom = 0.0;
+                        st.padding_left = 0.0; st.padding_right = 0.0;
+                        st.border_width = 0.0;
+                        st.border_top_width = 0.0; st.border_right_width = 0.0;
+                        st.border_bottom_width = 0.0; st.border_left_width = 0.0;
+                        st.has_bg = false;
+                    } else if (t == "input" && itype == "color") {
+                        st.display = "inline-block";
+                        st.box_sizing = "border-box";
+                        st.width = 44.0;
+                        st.height = 24.0;
+                        st.padding_top = 2.0; st.padding_bottom = 2.0;
+                        st.padding_left = 2.0; st.padding_right = 2.0;
+                        st.border_width = 1.0;
+                        st.border_top_width = 1.0; st.border_right_width = 1.0;
+                        st.border_bottom_width = 1.0; st.border_left_width = 1.0;
+                        st.border_color = ua_color (ref ua_ctrl_b, "#767676");
+                        st.border_top_color = st.border_color; st.border_right_color = st.border_color;
+                        st.border_bottom_color = st.border_color; st.border_left_color = st.border_color;
+                        st.border_radius = 3.0;
+                        st.has_bg = true;
+                        st.background_color = ua_color (ref ua_th_bg, "#f3f4f6");
+                    } else if (t == "input" && itype == "image") {
+                        st.display = "inline-block";
+                        st.border_width = 0.0;
+                        st.border_top_width = 0.0; st.border_right_width = 0.0;
+                        st.border_bottom_width = 0.0; st.border_left_width = 0.0;
+                        st.has_bg = false;
+                    } else if (t == "input" && itype == "file") {
+                        st.display = "inline-block";
+                        st.white_space = "nowrap";
+                        st.border_width = 0.0;
+                        st.border_top_width = 0.0; st.border_right_width = 0.0;
+                        st.border_bottom_width = 0.0; st.border_left_width = 0.0;
+                        st.padding_top = 2.0; st.padding_bottom = 2.0;
+                        st.padding_left = 4.0; st.padding_right = 4.0;
+                        st.has_bg = false;
                     } else {
                         st.display = "inline-block";
+                        st.box_sizing = "border-box";
                         st.border_width = 1.0;
                         st.border_top_width = 1.0; st.border_right_width = 1.0;
                         st.border_bottom_width = 1.0; st.border_left_width = 1.0;
@@ -2296,13 +2417,18 @@ namespace PWeb {
                         st.border_bottom_color = st.border_color; st.border_left_color = st.border_color;
                         st.border_radius = 3.0;
                         st.has_bg = true;
-                        if (t == "button") {
-                            st.padding_top = 4.0; st.padding_bottom = 4.0; st.padding_left = 8.0; st.padding_right = 8.0;
+                        if (t == "button" || (t == "input" && (itype == "submit" || itype == "button" || itype == "reset"))) {
+                            st.padding_top = 4.0; st.padding_bottom = 4.0; st.padding_left = 10.0; st.padding_right = 10.0;
                             st.background_color = ua_color (ref ua_th_bg, "#f3f4f6");
+                            st.white_space = "nowrap";
+                            st.text_align = "center";
                         } else {
                             st.padding_top = 3.0; st.padding_bottom = 3.0; st.padding_left = 6.0; st.padding_right = 6.0;
                             st.background_color = ua_color (ref ua_ctrl_bg, "#ffffff");
                         }
+                    }
+                    if (node.has_attribute ("disabled") && st.display != "none") {
+                        st.opacity = 0.6;
                     }
                 }
 
@@ -2407,6 +2533,14 @@ namespace PWeb {
                         st.background_color = bgc;
                         st.has_bg = (bgc.alpha > 0.0f);
                     }
+                }
+                string? align_attr = node.get_attribute ("align");
+                if (align_attr != null) {
+                    string al = DomNode.ascii_lower (((!) align_attr).strip ());
+                    if (al == "center" || al == "middle") st.text_align = "center";
+                    else if (al == "right") st.text_align = "right";
+                    else if (al == "left") st.text_align = "left";
+                    else if (al == "justify") st.text_align = "justify";
                 }
 
                 // Inline style="..."

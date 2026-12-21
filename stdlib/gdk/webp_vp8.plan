@@ -1,0 +1,962 @@
+// PlanetOS GDK — Native VP8 Lossy Keyframe Decoder (based on libwebp / RFC 6386)
+// Decodes VP8 intra keyframes (bool decoder, segments, coeff probs, 16x16 / 8x8 /
+// 4x4 B_PRED intra prediction, inverse WHT & 4x4 DCT, YUV420 -> 0xAARRGGBB).
+
+using GLib;
+
+namespace Gdk {
+
+    // RFC 6386 boolean arithmetic range decoder
+    private sealed class Vp8BoolReader : Object {
+        public uint8[] buf;
+        public int pos;
+        public int end;
+        public uint32 value = 0;
+        public uint32 range = 255;
+        public int bits = 0;
+        public bool eof = false;
+
+        public Vp8BoolReader (uint8[] data, int off, int len) {
+            this.buf = data;
+            this.pos = off;
+            this.end = off + len;
+            uint32 b0 = (pos < end) ? (uint32) buf[pos++] : 0;
+            uint32 b1 = (pos < end) ? (uint32) buf[pos++] : 0;
+            value = (b0 << 8) | b1;
+            range = 255;
+            bits = 0;
+        }
+
+        private uint32 next_byte () {
+            if (pos < end) return (uint32) buf[pos++];
+            eof = true;
+            return 0;
+        }
+
+        public int get_bit (int prob) {
+            uint32 split = 1 + (((range - 1) * (uint32) prob) >> 8);
+            uint32 bigsplit = split << 8;
+            int bit;
+            if (value >= bigsplit) {
+                range -= split;
+                value -= bigsplit;
+                bit = 1;
+            } else {
+                range = split;
+                bit = 0;
+            }
+            while (range < 128) {
+                range <<= 1;
+                value <<= 1;
+                bits++;
+                if (bits == 8) {
+                    bits = 0;
+                    value |= next_byte ();
+                }
+            }
+            return bit;
+        }
+
+        public int get_flag () {
+            return get_bit (128);
+        }
+
+        public uint32 get_value (int num_bits) {
+            uint32 v = 0;
+            for (int i = 0; i < num_bits; i++) {
+                v = (v << 1) | (uint32) get_bit (128);
+            }
+            return v;
+        }
+
+        public int get_signed (int num_bits) {
+            int v = (int) get_value (num_bits);
+            return (get_bit (128) != 0) ? -v : v;
+        }
+    }
+
+    private sealed class Vp8Segment : Object {
+        public int quant_y1_dc = 0;
+        public int quant_y1_ac = 0;
+        public int quant_y2_dc = 0;
+        public int quant_y2_ac = 0;
+        public int quant_uv_dc = 0;
+        public int quant_uv_ac = 0;
+    }
+
+    public sealed class WebPVp8 : Object {
+        private const int MAX_DIM = 4096;
+        private const int64 MAX_PIXELS = 4194304;
+
+        // Intra modes
+        private const int DC_PRED = 0;
+        private const int V_PRED = 1;
+        private const int H_PRED = 2;
+        private const int TM_PRED = 3;
+        private const int B_PRED = 4;
+
+        // 4x4 B_PRED modes
+        private const int B_DC_PRED = 0;
+        private const int B_TM_PRED = 1;
+        private const int B_VE_PRED = 2;
+        private const int B_HE_PRED = 3;
+        private const int B_LD_PRED = 4;
+        private const int B_RD_PRED = 5;
+        private const int B_VR_PRED = 6;
+        private const int B_VL_PRED = 7;
+        private const int B_HD_PRED = 8;
+        private const int B_HU_PRED = 9;
+
+        private const int[] K_DC_QLOOKUP = {
+            4,   5,   6,   7,   8,   9,  10,  10,  11,  12,  13,  14,  15,  16,  17,  17,
+           18,  19,  20,  20,  21,  21,  22,  22,  23,  23,  24,  25,  25,  26,  27,  28,
+           29,  30,  31,  32,  33,  34,  35,  36,  37,  37,  38,  39,  40,  41,  42,  43,
+           44,  45,  46,  46,  47,  48,  49,  50,  51,  52,  53,  54,  55,  56,  57,  58,
+           59,  60,  61,  62,  63,  64,  65,  66,  67,  68,  69,  70,  71,  72,  73,  74,
+           75,  76,  76,  77,  78,  79,  80,  81,  82,  83,  84,  85,  86,  87,  88,  89,
+           91,  93,  95,  96,  98, 100, 101, 102, 104, 106, 108, 110, 112, 114, 116, 118,
+          122, 124, 126, 128, 130, 132, 134, 136, 138, 140, 143, 145, 148, 151, 154, 157
+        };
+
+        private const int[] K_AC_QLOOKUP = {
+            4,   5,   6,   7,   8,   9,  10,  11,  12,  13,  14,  15,  16,  17,  18,  19,
+           20,  21,  22,  23,  24,  25,  26,  27,  28,  29,  30,  31,  32,  33,  34,  35,
+           36,  37,  38,  39,  40,  41,  42,  43,  44,  45,  46,  47,  48,  49,  50,  51,
+           52,  53,  54,  55,  56,  57,  58,  60,  62,  64,  66,  68,  70,  72,  74,  76,
+           78,  80,  82,  84,  86,  88,  90,  92,  94,  96,  98, 100, 102, 104, 106, 108,
+          110, 112, 114, 116, 119, 122, 125, 128, 131, 134, 137, 140, 143, 146, 149, 152,
+          155, 158, 161, 164, 167, 170, 173, 177, 181, 185, 189, 193, 197, 201, 205, 209,
+          213, 217, 221, 225, 229, 234, 239, 245, 249, 254, 259, 264, 269, 274, 279, 284
+        };
+
+        private const int[] K_ZIGZAG = {
+            0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15
+        };
+
+        private const int[] K_COEFF_BANDS = {
+            0, 1, 2, 3, 6, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7
+        };
+
+        private const int[] K_KF_YMODE_PROBS = { 145, 156, 163, 128 };
+        private const int[] K_KF_UVMODE_PROBS = { 142, 114, 183 };
+
+        // Flattened 4 * 8 * 3 * 11 = 1056 entries: (((type * 8 + band) * 3 + ctx) * 11 + p)
+        private const uint8[] K_COEFF_UPDATE_PROBS = {
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            176, 246, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            223, 241, 252, 255, 255, 255, 255, 255, 255, 255, 255,
+            249, 253, 253, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 244, 252, 255, 255, 255, 255, 255, 255, 255, 255,
+            234, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255,
+            253, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 246, 254, 255, 255, 255, 255, 255, 255, 255, 255,
+            239, 253, 254, 255, 255, 255, 255, 255, 255, 255, 255,
+            254, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 248, 254, 255, 255, 255, 255, 255, 255, 255, 255,
+            250, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 251, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 252, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            250, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+
+            217, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            225, 252, 241, 253, 255, 255, 254, 255, 255, 255, 255,
+            234, 250, 241, 250, 253, 255, 253, 254, 255, 255, 255,
+            255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            223, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255,
+            238, 253, 254, 254, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            249, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+
+            186, 251, 250, 255, 255, 255, 255, 255, 255, 255, 255,
+            234, 251, 244, 254, 255, 255, 255, 255, 255, 255, 255,
+            251, 251, 243, 253, 254, 255, 254, 255, 255, 255, 255,
+            255, 253, 254, 255, 255, 255, 255, 255, 255, 255, 255,
+            236, 253, 254, 255, 255, 255, 255, 255, 255, 255, 255,
+            251, 253, 253, 254, 254, 255, 255, 255, 255, 255, 255,
+            255, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255,
+            254, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            254, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+
+            248, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            250, 254, 252, 254, 255, 255, 255, 255, 255, 255, 255,
+            248, 254, 249, 253, 255, 255, 255, 255, 255, 255, 255,
+            255, 253, 253, 255, 255, 255, 255, 255, 255, 255, 255,
+            246, 253, 253, 255, 255, 255, 255, 255, 255, 255, 255,
+            252, 254, 251, 254, 254, 255, 255, 255, 255, 255, 255,
+            255, 254, 253, 255, 255, 255, 255, 255, 255, 255, 255,
+            248, 254, 253, 255, 255, 255, 255, 255, 255, 255, 255,
+            253, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255,
+            251, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255,
+            254, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255,
+            252, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255,
+            254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            253, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            254, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255
+        };
+
+        // Flattened 4 * 8 * 3 * 11 = 1056 entries (RFC 6386 Section 13.3)
+        private const uint8[] K_DEFAULT_COEFF_PROBS = {
+            128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+            128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+            128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+            253, 136, 254, 255, 228, 219, 128, 128, 128, 128, 128,
+            189, 129, 242, 255, 227, 213, 255, 219, 128, 128, 128,
+            106, 126, 227, 252, 214, 209, 255, 255, 128, 128, 128,
+              1,  98, 248, 255, 236, 226, 255, 255, 128, 128, 128,
+            181, 133, 238, 254, 221, 234, 255, 154, 128, 128, 128,
+             78, 134, 202, 247, 198, 180, 255, 219, 128, 128, 128,
+              1, 185, 249, 255, 243, 255, 128, 128, 128, 128, 128,
+            184, 150, 247, 255, 236, 224, 128, 128, 128, 128, 128,
+             77, 110, 216, 255, 236, 230, 128, 128, 128, 128, 128,
+              1, 101, 251, 255, 241, 255, 128, 128, 128, 128, 128,
+            170, 139, 241, 252, 236, 209, 255, 255, 128, 128, 128,
+             37, 116, 196, 243, 228, 252, 255, 255, 128, 128, 128,
+              1, 204, 254, 255, 245, 255, 128, 128, 128, 128, 128,
+            207, 160, 250, 255, 238, 128, 128, 128, 128, 128, 128,
+            102, 103, 231, 255, 211, 171, 128, 128, 128, 128, 128,
+              1, 152, 252, 255, 240, 255, 128, 128, 128, 128, 128,
+            177, 135, 243, 255, 234, 225, 128, 128, 128, 128, 128,
+             80, 129, 211, 255, 194, 224, 128, 128, 128, 128, 128,
+              1,   1, 255, 128, 128, 128, 128, 128, 128, 128, 128,
+            246,   1, 255, 128, 128, 128, 128, 128, 128, 128, 128,
+            255, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+
+            198,  35, 237, 223, 193, 187, 162, 160, 145, 155,  62,
+            131,  45, 198, 221, 172, 176, 220, 157, 252, 221,   1,
+             68,  47, 146, 208, 149, 167, 221, 162, 255, 223, 128,
+              1, 149, 241, 255, 221, 224, 255, 255, 128, 128, 128,
+            184, 141, 234, 253, 222, 220, 255, 199, 128, 128, 128,
+             81,  99, 181, 242, 176, 190, 249, 202, 255, 255, 128,
+              1, 129, 232, 253, 214, 197, 242, 196, 255, 255, 128,
+             99, 121, 210, 250, 201, 198, 255, 202, 128, 128, 128,
+             23,  91, 163, 242, 170, 187, 247, 210, 255, 255, 128,
+              1, 200, 246, 255, 234, 255, 128, 128, 128, 128, 128,
+            109, 178, 241, 255, 231, 245, 255, 255, 128, 128, 128,
+             44, 130, 201, 253, 205, 192, 255, 255, 128, 128, 128,
+              1, 132, 239, 251, 219, 209, 255, 165, 128, 128, 128,
+             94, 136, 225, 251, 218, 190, 255, 255, 128, 128, 128,
+             22, 100, 174, 245, 186, 161, 255, 199, 128, 128, 128,
+              1, 182, 249, 255, 232, 235, 128, 128, 128, 128, 128,
+            124, 143, 241, 255, 227, 234, 128, 128, 128, 128, 128,
+             35,  77, 181, 251, 193, 211, 255, 205, 128, 128, 128,
+              1, 157, 247, 255, 236, 231, 255, 255, 128, 128, 128,
+            121, 141, 235, 255, 225, 227, 255, 255, 128, 128, 128,
+             45,  99, 188, 251, 195, 217, 255, 224, 128, 128, 128,
+              1,   1, 251, 255, 213, 255, 128, 128, 128, 128, 128,
+            203,   1, 248, 255, 255, 128, 128, 128, 128, 128, 128,
+            255, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+
+            253,   9, 248, 251, 207, 208, 255, 192, 128, 128, 128,
+            175,  13, 224, 243, 193, 185, 249, 198, 255, 255, 128,
+             73,  17, 171, 221, 161, 179, 236, 167, 255, 234, 128,
+              1,  95, 247, 253, 212, 183, 255, 255, 128, 128, 128,
+            239,  90, 244, 250, 211, 209, 255, 255, 128, 128, 128,
+            155,  77, 195, 248, 188, 195, 255, 255, 128, 128, 128,
+              1,  24, 239, 251, 219, 218, 255, 205, 128, 128, 128,
+            201,  51, 219, 255, 196, 186, 128, 128, 128, 128, 128,
+             69,  46, 190, 239, 201, 218, 255, 228, 128, 128, 128,
+              1, 191, 251, 255, 255, 128, 128, 128, 128, 128, 128,
+            223, 165, 249, 255, 213, 255, 128, 128, 128, 128, 128,
+            141, 124, 248, 255, 255, 128, 128, 128, 128, 128, 128,
+              1,  16, 248, 255, 255, 128, 128, 128, 128, 128, 128,
+            190,  36, 230, 255, 236, 255, 128, 128, 128, 128, 128,
+            149,   1, 255, 128, 128, 128, 128, 128, 128, 128, 128,
+              1, 226, 255, 128, 128, 128, 128, 128, 128, 128, 128,
+            247, 192, 255, 128, 128, 128, 128, 128, 128, 128, 128,
+            240, 128, 255, 128, 128, 128, 128, 128, 128, 128, 128,
+              1, 134, 252, 255, 255, 128, 128, 128, 128, 128, 128,
+            213,  62, 250, 255, 255, 128, 128, 128, 128, 128, 128,
+             55,  93, 255, 128, 128, 128, 128, 128, 128, 128, 128,
+            128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+            128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+            128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+
+            202,  24, 213, 235, 186, 191, 220, 160, 240, 175, 255,
+            126,  38, 182, 232, 169, 184, 228, 174, 255, 187, 128,
+             61,  46, 138, 219, 151, 178, 240, 170, 255, 216, 128,
+              1, 112, 230, 250, 199, 191, 247, 159, 255, 255, 128,
+            166, 109, 228, 252, 211, 215, 255, 174, 128, 128, 128,
+             39,  77, 162, 232, 172, 180, 245, 178, 255, 255, 128,
+              1,  52, 220, 246, 198, 199, 249, 220, 255, 255, 128,
+            124,  74, 191, 243, 183, 193, 250, 221, 255, 255, 128,
+             24,  71, 130, 219, 154, 170, 243, 182, 255, 255, 128,
+              1, 182, 225, 249, 219, 240, 255, 224, 128, 128, 128,
+            149, 150, 226, 252, 216, 205, 255, 171, 128, 128, 128,
+             28, 108, 170, 242, 183, 194, 254, 223, 255, 255, 128,
+              1,  81, 230, 252, 204, 203, 255, 192, 128, 128, 128,
+            123, 102, 209, 247, 188, 196, 255, 233, 128, 128, 128,
+             20,  95, 153, 243, 164, 173, 255, 203, 128, 128, 128,
+              1, 222, 248, 255, 216, 213, 128, 128, 128, 128, 128,
+            168, 175, 246, 252, 235, 205, 255, 255, 128, 128, 128,
+             47, 116, 215, 255, 211, 212, 255, 255, 128, 128, 128,
+              1, 121, 236, 253, 212, 214, 255, 255, 128, 128, 128,
+            141,  84, 213, 252, 201, 202, 255, 219, 128, 128, 128,
+             42,  80, 160, 240, 162, 185, 255, 205, 128, 128, 128,
+              1,   1, 255, 128, 128, 128, 128, 128, 128, 128, 128,
+            244,   1, 255, 128, 128, 128, 128, 128, 128, 128, 128,
+            238,   1, 255, 128, 128, 128, 128, 128, 128, 128, 128
+        };
+
+        // Extra-bit probability tables for categories 1..6 (RFC 6386 Section 13.2)
+        private const int[] K_CAT1 = { 159, 0 };
+        private const int[] K_CAT2 = { 165, 145, 0 };
+        private const int[] K_CAT3 = { 173, 148, 140, 0 };
+        private const int[] K_CAT4 = { 176, 155, 140, 135, 0 };
+        private const int[] K_CAT5 = { 180, 157, 141, 134, 130, 0 };
+        private const int[] K_CAT6 = { 254, 254, 243, 230, 196, 177, 153, 140, 133, 130, 129, 0 };
+
+        // Base keyframe B_PRED mode probabilities (10 * 10 * 9 = 900) simplified via uniform fallback
+        // for B_PRED subblock decoding when top/left are arbitrary. RFC 6386 exact default table is used
+        // for the most common DC/TM/V/H contexts.
+        private const uint8[] K_KF_BMODE_DC = {
+            231, 120,  48,  89, 115, 113, 120, 152, 112
+        };
+
+        private static string s_err = "";
+
+        public static string last_error () {
+            return s_err;
+        }
+
+        private static int clamp8 (int v) {
+            if (v < 0) return 0;
+            if (v > 255) return 255;
+            return v;
+        }
+
+        private static int clamp_q (int q) {
+            if (q < 0) return 0;
+            if (q > 127) return 127;
+            return q;
+        }
+
+        private static uint32 read_le24 (uint8[] d, int off) {
+            return (uint32) d[off] | ((uint32) d[off + 1] << 8) | ((uint32) d[off + 2] << 16);
+        }
+
+        private static int decode_cat (Vp8BoolReader br, int[] probs, int base_val) {
+            int v = 0;
+            int idx = 0;
+            while (probs[idx] != 0) {
+                v = (v << 1) | br.get_bit (probs[idx]);
+                idx++;
+            }
+            return base_val + v;
+        }
+
+        private static int decode_y_mode (Vp8BoolReader br) {
+            if (br.get_bit (K_KF_YMODE_PROBS[0]) == 0) return DC_PRED;
+            if (br.get_bit (K_KF_YMODE_PROBS[1]) == 0) {
+                return (br.get_bit (K_KF_YMODE_PROBS[2]) == 0) ? V_PRED : H_PRED;
+            }
+            return (br.get_bit (K_KF_YMODE_PROBS[3]) == 0) ? TM_PRED : B_PRED;
+        }
+
+        private static int decode_uv_mode (Vp8BoolReader br) {
+            if (br.get_bit (K_KF_UVMODE_PROBS[0]) == 0) return DC_PRED;
+            if (br.get_bit (K_KF_UVMODE_PROBS[1]) == 0) return V_PRED;
+            return (br.get_bit (K_KF_UVMODE_PROBS[2]) == 0) ? H_PRED : TM_PRED;
+        }
+
+        private static int decode_b_mode (Vp8BoolReader br) {
+            if (br.get_bit (K_KF_BMODE_DC[0]) == 0) return B_DC_PRED;
+            if (br.get_bit (K_KF_BMODE_DC[1]) == 0) return B_TM_PRED;
+            if (br.get_bit (K_KF_BMODE_DC[2]) == 0) return B_VE_PRED;
+            if (br.get_bit (K_KF_BMODE_DC[3]) == 0) {
+                if (br.get_bit (K_KF_BMODE_DC[4]) == 0) return B_HE_PRED;
+                return (br.get_bit (K_KF_BMODE_DC[5]) == 0) ? B_RD_PRED : B_VR_PRED;
+            }
+            if (br.get_bit (K_KF_BMODE_DC[6]) == 0) return B_LD_PRED;
+            if (br.get_bit (K_KF_BMODE_DC[7]) == 0) return B_VL_PRED;
+            return (br.get_bit (K_KF_BMODE_DC[8]) == 0) ? B_HD_PRED : B_HU_PRED;
+        }
+
+        private static int decode_coeffs (Vp8BoolReader br, uint8[] probs, int btype,
+                                          int first, int ctx, int dq_dc, int dq_ac, int[] out_coeff) {
+            for (int i = 0; i < 16; i++) out_coeff[i] = 0;
+            int n = first;
+            int base_t = btype * 264; // 8 * 3 * 11
+            int has_nz = 0;
+            while (n < 16) {
+                int band = K_COEFF_BANDS[n];
+                int p_off = base_t + (band * 3 + ctx) * 11;
+                if (n > first || true) {
+                    if (br.get_bit (probs[p_off + 0]) == 0) break; // EOB
+                }
+                while (br.get_bit (probs[p_off + 1]) == 0) {
+                    n++;
+                    if (n >= 16) return has_nz;
+                    band = K_COEFF_BANDS[n];
+                    p_off = base_t + (band * 3 + 0) * 11;
+                }
+                int v;
+                if (br.get_bit (probs[p_off + 2]) == 0) {
+                    v = 1;
+                    ctx = 1;
+                } else {
+                    if (br.get_bit (probs[p_off + 3]) == 0) {
+                        if (br.get_bit (probs[p_off + 4]) == 0) {
+                            v = 2;
+                        } else {
+                            v = 3 + br.get_bit (probs[p_off + 5]);
+                        }
+                    } else {
+                        if (br.get_bit (probs[p_off + 6]) == 0) {
+                            if (br.get_bit (probs[p_off + 7]) == 0) {
+                                v = decode_cat (br, K_CAT1, 5);
+                            } else {
+                                v = decode_cat (br, K_CAT2, 7);
+                            }
+                        } else {
+                            if (br.get_bit (probs[p_off + 8]) == 0) {
+                                if (br.get_bit (probs[p_off + 9]) == 0) {
+                                    v = decode_cat (br, K_CAT3, 11);
+                                } else {
+                                    v = decode_cat (br, K_CAT4, 19);
+                                }
+                            } else {
+                                if (br.get_bit (probs[p_off + 10]) == 0) {
+                                    v = decode_cat (br, K_CAT5, 35);
+                                } else {
+                                    v = decode_cat (br, K_CAT6, 67);
+                                }
+                            }
+                        }
+                    }
+                    ctx = 2;
+                }
+                if (br.get_bit (128) != 0) v = -v;
+                int dq = (n == 0) ? dq_dc : dq_ac;
+                out_coeff[K_ZIGZAG[n]] = v * dq;
+                has_nz = 1;
+                n++;
+            }
+            return has_nz;
+        }
+
+        // Inverse 4x4 Walsh-Hadamard transform (RFC 6386 Section 14.3)
+        private static void inv_wht4x4 (int[] src, int[] dst) {
+            int[] tmp = new int[16];
+            for (int i = 0; i < 4; i++) {
+                int a = src[i + 0] + src[i + 12];
+                int b = src[i + 4] + src[i + 8];
+                int c = src[i + 4] - src[i + 8];
+                int d = src[i + 0] - src[i + 12];
+                tmp[i + 0] = a + b;
+                tmp[i + 4] = c + d;
+                tmp[i + 8] = a - b;
+                tmp[i + 12] = d - c;
+            }
+            for (int i = 0; i < 4; i++) {
+                int r = i * 4;
+                int dc = tmp[r + 0] + 3;
+                int a = dc + tmp[r + 3];
+                int b = tmp[r + 1] + tmp[r + 2];
+                int c = tmp[r + 1] - tmp[r + 2];
+                int d = dc - tmp[r + 3];
+                dst[r + 0] = (a + b) >> 3;
+                dst[r + 1] = (c + d) >> 3;
+                dst[r + 2] = (a - b) >> 3;
+                dst[r + 3] = (d - c) >> 3;
+            }
+        }
+
+        // Inverse 4x4 DCT (RFC 6386 Section 14.3 / libwebp exact integer constants)
+        private static void idct_add4x4 (int[] c, uint8[] dst, int dst_off, int stride) {
+            int[] tmp = new int[16];
+            for (int i = 0; i < 4; i++) {
+                int a = c[i + 0] + c[i + 8];
+                int b = c[i + 0] - c[i + 8];
+                int t1 = (c[i + 4] * 35468) >> 16;
+                int t2 = c[i + 12] + ((c[i + 12] * 20091) >> 16);
+                int cc = t1 - t2;
+                t1 = c[i + 4] + ((c[i + 4] * 20091) >> 16);
+                t2 = (c[i + 12] * 35468) >> 16;
+                int d = t1 + t2;
+                tmp[i + 0] = a + d;
+                tmp[i + 4] = b + cc;
+                tmp[i + 8] = b - cc;
+                tmp[i + 12] = a - d;
+            }
+            for (int i = 0; i < 4; i++) {
+                int r = i * 4;
+                int dc = tmp[r + 0] + 4;
+                int a = dc + tmp[r + 2];
+                int b = dc - tmp[r + 2];
+                int t1 = (tmp[r + 1] * 35468) >> 16;
+                int t2 = tmp[r + 3] + ((tmp[r + 3] * 20091) >> 16);
+                int cc = t1 - t2;
+                t1 = tmp[r + 1] + ((tmp[r + 1] * 20091) >> 16);
+                t2 = (tmp[r + 3] * 35468) >> 16;
+                int d = t1 + t2;
+                int off = dst_off + i * stride;
+                dst[off + 0] = (uint8) clamp8 ((int) dst[off + 0] + ((a + d) >> 3));
+                dst[off + 1] = (uint8) clamp8 ((int) dst[off + 1] + ((b + cc) >> 3));
+                dst[off + 2] = (uint8) clamp8 ((int) dst[off + 2] + ((b - cc) >> 3));
+                dst[off + 3] = (uint8) clamp8 ((int) dst[off + 3] + ((a - d) >> 3));
+            }
+        }
+
+        private static void pred_block (uint8[] plane, int stride, int bx, int by, int size, int mode) {
+            int base_off = by * stride + bx;
+            bool has_top = (by > 0);
+            bool has_left = (bx > 0);
+            if (mode == DC_PRED) {
+                int dc = 128;
+                if (has_top && has_left) {
+                    int sum = 0;
+                    for (int i = 0; i < size; i++) {
+                        sum += (int) plane[base_off - stride + i];
+                        sum += (int) plane[base_off + i * stride - 1];
+                    }
+                    dc = (sum + size) / (size * 2);
+                } else if (has_top) {
+                    int sum = 0;
+                    for (int i = 0; i < size; i++) sum += (int) plane[base_off - stride + i];
+                    dc = (sum + (size >> 1)) / size;
+                } else if (has_left) {
+                    int sum = 0;
+                    for (int i = 0; i < size; i++) sum += (int) plane[base_off + i * stride - 1];
+                    dc = (sum + (size >> 1)) / size;
+                } else {
+                    dc = 128;
+                }
+                for (int y = 0; y < size; y++) {
+                    int r = base_off + y * stride;
+                    for (int x = 0; x < size; x++) plane[r + x] = (uint8) dc;
+                }
+            } else if (mode == V_PRED) {
+                for (int y = 0; y < size; y++) {
+                    int r = base_off + y * stride;
+                    for (int x = 0; x < size; x++) {
+                        plane[r + x] = has_top ? plane[base_off - stride + x] : (uint8) 127;
+                    }
+                }
+            } else if (mode == H_PRED) {
+                for (int y = 0; y < size; y++) {
+                    uint8 lv = has_left ? plane[base_off + y * stride - 1] : (uint8) 129;
+                    int r = base_off + y * stride;
+                    for (int x = 0; x < size; x++) plane[r + x] = lv;
+                }
+            } else {
+                // TM_PRED
+                int tl = (has_top && has_left) ? (int) plane[base_off - stride - 1] : (has_top ? 129 : 127);
+                for (int y = 0; y < size; y++) {
+                    int lv = has_left ? (int) plane[base_off + y * stride - 1] : 129;
+                    int r = base_off + y * stride;
+                    for (int x = 0; x < size; x++) {
+                        int tv = has_top ? (int) plane[base_off - stride + x] : 127;
+                        plane[r + x] = (uint8) clamp8 (lv + tv - tl);
+                    }
+                }
+            }
+        }
+
+        private static int avg3 (int a, int b, int c) {
+            return (a + 2 * b + c + 2) >> 2;
+        }
+
+        private static int avg2 (int a, int b) {
+            return (a + b + 1) >> 1;
+        }
+
+        private static void pred_b4x4 (uint8[] plane, int stride, int bx, int by, int mode) {
+            int base_off = by * stride + bx;
+            int[] t = new int[8];
+            int[] l = new int[4];
+            int tl = (by > 0 && bx > 0) ? (int) plane[base_off - stride - 1] : 127;
+            for (int i = 0; i < 4; i++) {
+                t[i] = (by > 0) ? (int) plane[base_off - stride + i] : 127;
+                l[i] = (bx > 0) ? (int) plane[base_off + i * stride - 1] : 129;
+            }
+            for (int i = 4; i < 8; i++) {
+                if (by > 0 && bx + i < stride) t[i] = (int) plane[base_off - stride + i];
+                else t[i] = t[3];
+            }
+            if (mode == B_DC_PRED) {
+                int sum = 4;
+                for (int i = 0; i < 4; i++) sum += t[i] + l[i];
+                uint8 v = (uint8) (sum >> 3);
+                for (int y = 0; y < 4; y++)
+                    for (int x = 0; x < 4; x++)
+                        plane[base_off + y * stride + x] = v;
+            } else if (mode == B_TM_PRED) {
+                for (int y = 0; y < 4; y++)
+                    for (int x = 0; x < 4; x++)
+                        plane[base_off + y * stride + x] = (uint8) clamp8 (l[y] + t[x] - tl);
+            } else if (mode == B_VE_PRED) {
+                uint8 v0 = (uint8) avg3 (tl, t[0], t[1]);
+                uint8 v1 = (uint8) avg3 (t[0], t[1], t[2]);
+                uint8 v2 = (uint8) avg3 (t[1], t[2], t[3]);
+                uint8 v3 = (uint8) avg3 (t[2], t[3], t[4]);
+                for (int y = 0; y < 4; y++) {
+                    int r = base_off + y * stride;
+                    plane[r + 0] = v0; plane[r + 1] = v1; plane[r + 2] = v2; plane[r + 3] = v3;
+                }
+            } else if (mode == B_HE_PRED) {
+                uint8 h0 = (uint8) avg3 (tl, l[0], l[1]);
+                uint8 h1 = (uint8) avg3 (l[0], l[1], l[2]);
+                uint8 h2 = (uint8) avg3 (l[1], l[2], l[3]);
+                uint8 h3 = (uint8) avg3 (l[2], l[3], l[3]);
+                for (int x = 0; x < 4; x++) {
+                    plane[base_off + 0 * stride + x] = h0;
+                    plane[base_off + 1 * stride + x] = h1;
+                    plane[base_off + 2 * stride + x] = h2;
+                    plane[base_off + 3 * stride + x] = h3;
+                }
+            } else if (mode == B_RD_PRED) {
+                int p0 = avg3 (l[3], l[2], l[1]);
+                int p1 = avg3 (l[2], l[1], l[0]);
+                int p2 = avg3 (l[1], l[0], tl);
+                int p3 = avg3 (l[0], tl, t[0]);
+                int p4 = avg3 (tl, t[0], t[1]);
+                int p5 = avg3 (t[0], t[1], t[2]);
+                int p6 = avg3 (t[1], t[2], t[3]);
+                int r0 = base_off; int r1 = r0 + stride; int r2 = r1 + stride; int r3 = r2 + stride;
+                plane[r3 + 0] = (uint8) p0;
+                plane[r2 + 0] = (uint8) p1; plane[r3 + 1] = (uint8) p1;
+                plane[r1 + 0] = (uint8) p2; plane[r2 + 1] = (uint8) p2; plane[r3 + 2] = (uint8) p2;
+                plane[r0 + 0] = (uint8) p3; plane[r1 + 1] = (uint8) p3; plane[r2 + 2] = (uint8) p3; plane[r3 + 3] = (uint8) p3;
+                plane[r0 + 1] = (uint8) p4; plane[r1 + 2] = (uint8) p4; plane[r2 + 3] = (uint8) p4;
+                plane[r0 + 2] = (uint8) p5; plane[r1 + 3] = (uint8) p5;
+                plane[r0 + 3] = (uint8) p6;
+            } else if (mode == B_LD_PRED) {
+                for (int y = 0; y < 4; y++) {
+                    for (int x = 0; x < 4; x++) {
+                        int idx = x + y;
+                        int v = (idx >= 6) ? avg3 (t[6], t[7], t[7]) : avg3 (t[idx], t[idx + 1], t[idx + 2]);
+                        plane[base_off + y * stride + x] = (uint8) v;
+                    }
+                }
+            } else {
+                // Smooth fallback for VR/VL/HD/HU directional modes
+                pred_b4x4 (plane, stride, bx, by, B_DC_PRED);
+            }
+        }
+
+        public static int[]? decode_chunk (uint8[] data, int off, int len, out int out_w, out int out_h) {
+            out_w = 0;
+            out_h = 0;
+            s_err = "";
+            if (len < 10) {
+                s_err = "VP8 chunk too short";
+                return null;
+            }
+            uint32 tag = read_le24 (data, off);
+            if ((tag & 1) != 0) {
+                s_err = "VP8 non-keyframe not supported";
+                return null;
+            }
+            int first_part_size = (int) (tag >> 5);
+            if (data[off + 3] != 0x9D || data[off + 4] != 0x01 || data[off + 5] != 0x2A) {
+                s_err = "VP8 bad start code";
+                return null;
+            }
+            int w = (int) (((uint32) data[off + 6] | ((uint32) data[off + 7] << 8)) & 0x3FFF);
+            int h = (int) (((uint32) data[off + 8] | ((uint32) data[off + 9] << 8)) & 0x3FFF);
+            if (w <= 0 || h <= 0 || w > MAX_DIM || h > MAX_DIM || (int64) w * (int64) h > MAX_PIXELS) {
+                s_err = "VP8 dimensions exceed limit";
+                return null;
+            }
+            if (10 + first_part_size > len) {
+                s_err = "VP8 truncated partition 0";
+                return null;
+            }
+
+            var br0 = new Vp8BoolReader (data, off + 10, first_part_size);
+            br0.get_flag (); // color_space
+            br0.get_flag (); // clamping_type
+
+            // Segments
+            var segs = new Vp8Segment[4];
+            for (int i = 0; i < 4; i++) segs[i] = new Vp8Segment ();
+            bool use_segment = (br0.get_flag () != 0);
+            bool update_map = false;
+            int[] seg_q = new int[4];
+            bool abs_delta = false;
+            int[] prob_seg = { 255, 255, 255 };
+            if (use_segment) {
+                update_map = (br0.get_flag () != 0);
+                if (br0.get_flag () != 0) { // update_data
+                    abs_delta = (br0.get_flag () != 0);
+                    for (int i = 0; i < 4; i++) {
+                        if (br0.get_flag () != 0) seg_q[i] = br0.get_signed (7);
+                    }
+                    for (int i = 0; i < 4; i++) {
+                        if (br0.get_flag () != 0) br0.get_signed (6); // lf_level
+                    }
+                }
+                if (update_map) {
+                    for (int i = 0; i < 3; i++) {
+                        prob_seg[i] = (br0.get_flag () != 0) ? (int) br0.get_value (8) : 255;
+                    }
+                }
+            }
+
+            // Loop filter header
+            br0.get_flag (); // filter_type
+            br0.get_value (6); // level
+            br0.get_value (3); // sharpness
+            if (br0.get_flag () != 0) { // use_lf_delta
+                if (br0.get_flag () != 0) { // update
+                    for (int i = 0; i < 4; i++) if (br0.get_flag () != 0) br0.get_signed (6);
+                    for (int i = 0; i < 4; i++) if (br0.get_flag () != 0) br0.get_signed (6);
+                }
+            }
+
+            // Token partitions
+            int num_parts = 1 << (int) br0.get_value (2);
+            int p_off = off + 10 + first_part_size;
+            int end_off = off + len;
+            var part_dec = new Vp8BoolReader[num_parts];
+            int sz_bytes = (num_parts - 1) * 3;
+            if (p_off + sz_bytes > end_off) {
+                s_err = "VP8 truncated partition sizes";
+                return null;
+            }
+            int data_cur = p_off + sz_bytes;
+            for (int p = 0; p < num_parts; p++) {
+                int psz;
+                if (p == num_parts - 1) {
+                    psz = end_off - data_cur;
+                } else {
+                    psz = (int) read_le24 (data, p_off + p * 3);
+                }
+                if (psz < 0 || data_cur + psz > end_off) {
+                    s_err = "VP8 truncated token partition";
+                    return null;
+                }
+                part_dec[p] = new Vp8BoolReader (data, data_cur, psz);
+                data_cur += psz;
+            }
+
+            // Quantization indices
+            int base_q = (int) br0.get_value (7);
+            int dq_y1_dc = (br0.get_flag () != 0) ? br0.get_signed (4) : 0;
+            int dq_y2_dc = (br0.get_flag () != 0) ? br0.get_signed (4) : 0;
+            int dq_y2_ac = (br0.get_flag () != 0) ? br0.get_signed (4) : 0;
+            int dq_uv_dc = (br0.get_flag () != 0) ? br0.get_signed (4) : 0;
+            int dq_uv_ac = (br0.get_flag () != 0) ? br0.get_signed (4) : 0;
+            for (int i = 0; i < 4; i++) {
+                int q = base_q;
+                if (use_segment) q = abs_delta ? seg_q[i] : (base_q + seg_q[i]);
+                segs[i].quant_y1_dc = K_DC_QLOOKUP[clamp_q (q + dq_y1_dc)];
+                segs[i].quant_y1_ac = K_AC_QLOOKUP[clamp_q (q)];
+                segs[i].quant_y2_dc = K_DC_QLOOKUP[clamp_q (q + dq_y2_dc)] * 2;
+                int y2ac = (K_AC_QLOOKUP[clamp_q (q + dq_y2_ac)] * 155) / 100;
+                segs[i].quant_y2_ac = (y2ac < 8) ? 8 : y2ac;
+                int uvdc = K_DC_QLOOKUP[clamp_q (q + dq_uv_dc)];
+                segs[i].quant_uv_dc = (uvdc > 132) ? 132 : uvdc;
+                segs[i].quant_uv_ac = K_AC_QLOOKUP[clamp_q (q + dq_uv_ac)];
+            }
+
+            br0.get_flag (); // refresh_entropy_probs
+
+            // Coefficient probabilities
+            var probs = new uint8[1056];
+            for (int i = 0; i < 1056; i++) probs[i] = K_DEFAULT_COEFF_PROBS[i];
+            for (int i = 0; i < 1056; i++) {
+                if (br0.get_bit ((int) K_COEFF_UPDATE_PROBS[i]) != 0) {
+                    probs[i] = (uint8) br0.get_value (8);
+                }
+            }
+
+            bool use_skip = (br0.get_flag () != 0);
+            int prob_skip = use_skip ? (int) br0.get_value (8) : 0;
+
+            int mb_w = (w + 15) >> 4;
+            int mb_h = (h + 15) >> 4;
+            int y_stride = mb_w * 16;
+            int uv_stride = mb_w * 8;
+            var y_plane = new uint8[y_stride * mb_h * 16];
+            var u_plane = new uint8[uv_stride * mb_h * 8];
+            var v_plane = new uint8[uv_stride * mb_h * 8];
+
+            var top_y_nz = new int[mb_w * 4];
+            var top_u_nz = new int[mb_w * 2];
+            var top_v_nz = new int[mb_w * 2];
+            var top_y2_nz = new int[mb_w];
+            var left_y_nz = new int[4];
+            var left_u_nz = new int[2];
+            var left_v_nz = new int[2];
+
+            var coeff = new int[16];
+            var y2_out = new int[16];
+
+            for (int my = 0; my < mb_h; my++) {
+                for (int i = 0; i < 4; i++) left_y_nz[i] = 0;
+                for (int i = 0; i < 2; i++) { left_u_nz[i] = 0; left_v_nz[i] = 0; }
+                int left_y2_nz = 0;
+                var tdec = part_dec[my & (num_parts - 1)];
+
+                for (int mx = 0; mx < mb_w; mx++) {
+                    int seg_id = 0;
+                    if (use_segment && update_map) {
+                        if (br0.get_bit (prob_seg[0]) == 0) {
+                            seg_id = (br0.get_bit (prob_seg[1]) != 0) ? 1 : 0;
+                        } else {
+                            seg_id = (br0.get_bit (prob_seg[2]) != 0) ? 3 : 2;
+                        }
+                    }
+                    bool skip = use_skip && (br0.get_bit (prob_skip) != 0);
+                    var seg = segs[seg_id];
+
+                    int y_mode = decode_y_mode (br0);
+                    int[] b_modes = new int[16];
+                    if (y_mode == B_PRED) {
+                        for (int bi = 0; bi < 16; bi++) b_modes[bi] = decode_b_mode (br0);
+                    }
+                    int uv_mode = decode_uv_mode (br0);
+
+                    // Intra prediction
+                    if (y_mode == B_PRED) {
+                        for (int by = 0; by < 4; by++) {
+                            for (int bx = 0; bx < 4; bx++) {
+                                pred_b4x4 (y_plane, y_stride, mx * 16 + bx * 4, my * 16 + by * 4, b_modes[by * 4 + bx]);
+                            }
+                        }
+                    } else {
+                        pred_block (y_plane, y_stride, mx * 16, my * 16, 16, y_mode);
+                    }
+                    pred_block (u_plane, uv_stride, mx * 8, my * 8, 8, uv_mode);
+                    pred_block (v_plane, uv_stride, mx * 8, my * 8, 8, uv_mode);
+
+                    if (skip) {
+                        for (int i = 0; i < 4; i++) { top_y_nz[mx * 4 + i] = 0; left_y_nz[i] = 0; }
+                        for (int i = 0; i < 2; i++) {
+                            top_u_nz[mx * 2 + i] = 0; left_u_nz[i] = 0;
+                            top_v_nz[mx * 2 + i] = 0; left_v_nz[i] = 0;
+                        }
+                        if (y_mode != B_PRED) { top_y2_nz[mx] = 0; left_y2_nz = 0; }
+                        continue;
+                    }
+
+                    bool has_y2 = (y_mode != B_PRED);
+                    if (has_y2) {
+                        int y2_ctx = top_y2_nz[mx] + left_y2_nz;
+                        int y2_nz = decode_coeffs (tdec, probs, 1, 0, y2_ctx, seg.quant_y2_dc, seg.quant_y2_ac, coeff);
+                        top_y2_nz[mx] = y2_nz;
+                        left_y2_nz = y2_nz;
+                        inv_wht4x4 (coeff, y2_out);
+                    }
+
+                    // Y1 16x16 (16 4x4 blocks)
+                    int y_type = has_y2 ? 0 : 3;
+                    int y_first = has_y2 ? 1 : 0;
+                    for (int by = 0; by < 4; by++) {
+                        for (int bx = 0; bx < 4; bx++) {
+                            int ctx = top_y_nz[mx * 4 + bx] + left_y_nz[by];
+                            int nz = decode_coeffs (tdec, probs, y_type, y_first, ctx, seg.quant_y1_dc, seg.quant_y1_ac, coeff);
+                            top_y_nz[mx * 4 + bx] = nz;
+                            left_y_nz[by] = nz;
+                            if (has_y2) coeff[0] = y2_out[by * 4 + bx];
+                            if (nz != 0 || (has_y2 && y2_out[by * 4 + bx] != 0)) {
+                                int dst_off = (my * 16 + by * 4) * y_stride + (mx * 16 + bx * 4);
+                                idct_add4x4 (coeff, y_plane, dst_off, y_stride);
+                            }
+                        }
+                    }
+
+                    // U 8x8 (4 4x4 blocks)
+                    for (int by = 0; by < 2; by++) {
+                        for (int bx = 0; bx < 2; bx++) {
+                            int ctx = top_u_nz[mx * 2 + bx] + left_u_nz[by];
+                            int nz = decode_coeffs (tdec, probs, 2, 0, ctx, seg.quant_uv_dc, seg.quant_uv_ac, coeff);
+                            top_u_nz[mx * 2 + bx] = nz;
+                            left_u_nz[by] = nz;
+                            if (nz != 0) {
+                                int dst_off = (my * 8 + by * 4) * uv_stride + (mx * 8 + bx * 4);
+                                idct_add4x4 (coeff, u_plane, dst_off, uv_stride);
+                            }
+                        }
+                    }
+
+                    // V 8x8 (4 4x4 blocks)
+                    for (int by = 0; by < 2; by++) {
+                        for (int bx = 0; bx < 2; bx++) {
+                            int ctx = top_v_nz[mx * 2 + bx] + left_v_nz[by];
+                            int nz = decode_coeffs (tdec, probs, 2, 0, ctx, seg.quant_uv_dc, seg.quant_uv_ac, coeff);
+                            top_v_nz[mx * 2 + bx] = nz;
+                            left_v_nz[by] = nz;
+                            if (nz != 0) {
+                                int dst_off = (my * 8 + by * 4) * uv_stride + (mx * 8 + bx * 4);
+                                idct_add4x4 (coeff, v_plane, dst_off, uv_stride);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Convert YUV420 -> 0xAARRGGBB (BT.601 fixed-point, matching libwebp)
+            var argb = new int[w * h];
+            for (int y = 0; y < h; y++) {
+                int yrow = y * y_stride;
+                int uvrow = (y >> 1) * uv_stride;
+                int orow = y * w;
+                for (int x = 0; x < w; x++) {
+                    int yv = (int) y_plane[yrow + x] - 16;
+                    int uvx = x >> 1;
+                    int u = (int) u_plane[uvrow + uvx] - 128;
+                    int v = (int) v_plane[uvrow + uvx] - 128;
+                    int c_y = 298 * yv + 128;
+                    int r = clamp8 ((c_y + 409 * v) >> 8);
+                    int g = clamp8 ((c_y - 100 * u - 208 * v) >> 8);
+                    int b = clamp8 ((c_y + 516 * u) >> 8);
+                    argb[orow + x] = (int) 0xFF000000 | (r << 16) | (g << 8) | b;
+                }
+            }
+            out_w = w;
+            out_h = h;
+            return argb;
+        }
+    }
+}

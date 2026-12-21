@@ -110,9 +110,15 @@ namespace PWebApp {
         public GtkWindow win;
         public DrawingArea canvas;
         public TextView? debug_tv = null;
-        public ScrolledWindow? debug_scroll = null;
+        public Box? debug_panel = null;
+        public Button? debug_btn = null;
+        public Button? err_tab_btn = null;
         public bool debug_visible = false;
+        public string console_mode = "all"; // "all" | "error" | "warn" | "log" | "raw"
         private int last_debug_seq = -1;
+        private int last_console_seq = -1;
+        private int last_err_badge = -1;
+        private string last_console_mode = "";
         public ImageSurface? page_cache = null;
         public Context? cache_cr = null;
         public int cache_w = 0;
@@ -148,7 +154,7 @@ namespace PWebApp {
 
         // A navigation stage that makes no progress for this many 20 ms ticks
         // (60 s) is abandoned instead of leaving the page loading forever.
-        private const int STAGE_TIMEOUT_TICKS = 1000;
+        private const int STAGE_TIMEOUT_TICKS = 2000;
         private int stage_ticks = 0;
 
         public BrowserState (WebView wv, Entry url_entry, GtkWindow win, DrawingArea canvas) {
@@ -160,11 +166,38 @@ namespace PWebApp {
             this.retired_threads = new GenericArray<Thread> ();
         }
 
-        public void sync_debug_console () {
+        public void sync_debug_console (bool force = false) {
+            if (wv.console_error_count != last_err_badge) {
+                last_err_badge = wv.console_error_count;
+                if (debug_btn != null) {
+                    if (last_err_badge > 0)
+                        ((!) debug_btn).set_label (@"Console ($(last_err_badge))");
+                    else
+                        ((!) debug_btn).set_label ("Console");
+                }
+                if (err_tab_btn != null) {
+                    if (last_err_badge > 0)
+                        ((!) err_tab_btn).set_label (@"Errors ($(last_err_badge))");
+                    else
+                        ((!) err_tab_btn).set_label ("Errors");
+                }
+            }
             if (!debug_visible || debug_tv == null) return;
-            if (wv.debug_seq == last_debug_seq) return;
+            if (!force && console_mode == last_console_mode) {
+                if (console_mode == "raw") {
+                    if (wv.debug_seq == last_debug_seq) return;
+                } else {
+                    if (wv.console_seq == last_console_seq) return;
+                }
+            }
+            last_console_mode = console_mode;
             last_debug_seq = wv.debug_seq;
-            ((!) debug_tv).buffer.set_text (wv.get_debug_text ());
+            last_console_seq = wv.console_seq;
+            if (console_mode == "raw") {
+                ((!) debug_tv).buffer.set_text (wv.get_debug_text ());
+            } else {
+                ((!) debug_tv).buffer.set_text (wv.format_console_text (console_mode));
+            }
         }
 
         private void log_step (string msg) {
@@ -201,8 +234,10 @@ namespace PWebApp {
 
         private void prune_retired_threads () {
             for (int i = retired_threads.length - 1; i >= 0; i--) {
-                if (retired_threads[i].is_finished ())
+                if (retired_threads[i].is_finished ()) {
+                    retired_threads[i].join ();
                     retired_threads.remove_index (i);
+                }
             }
         }
 
@@ -409,6 +444,7 @@ namespace PWebApp {
             is_loading = false;
             nav_stage = 0;
             nav_timer_id = 0;
+            wv.relayout ();
             if (wv.title.length > 0) win.set_title (@"$(wv.title) - PWeb");
             else win.set_title (@"$(nav_url) - PWeb");
             cache_dirty = true;
@@ -480,6 +516,8 @@ namespace PWebApp {
                     log_step (@"[css] ERROR: $(why)");
                     if (nav_cancellable != null)
                         ((!) nav_cancellable).cancel ();
+                    nav_cancellable = new Cancellable ();
+                    wv.session = new Soup.Session ();
                     retire_thread (css_thread);
                     css_thread = null;
                     css_result = null;
@@ -526,6 +564,8 @@ namespace PWebApp {
                     log_step (@"[js] ERROR: $(why)");
                     if (nav_cancellable != null)
                         ((!) nav_cancellable).cancel ();
+                    nav_cancellable = new Cancellable ();
+                    wv.session = new Soup.Session ();
                     retire_thread (js_thread);
                     js_thread = null;
                     js_result = null;
@@ -551,6 +591,7 @@ namespace PWebApp {
                 bool changed = wv.apply_ready_images (batch);
                 sync_debug_console ();
                 if (changed) {
+                    stage_ticks = 0;
                     if ((stage_ticks % 5) == 0) {
                         wv.relayout ();
                     }
@@ -629,6 +670,9 @@ namespace PWebApp {
             var cancellable = new Cancellable ();
             nav_cancellable = cancellable;
             string req_u = u;
+            if (retired_threads.length > 0) {
+                wv.session = new Soup.Session ();
+            }
             var shared_sess = wv.session;
             fetch_thread = new Thread ("pweb_nav", () => {
                 string? error = null;
@@ -683,31 +727,91 @@ namespace PWebApp {
         var reload_btn = new Button ("Reload");
         var go_btn = new Button ("Go");
         var home_btn = new Button ("Home");
-        var debug_btn = new Button ("Log");
+        var debug_btn = new Button ("Console");
         var canvas = new WebCanvas ();
         canvas.set_content_width (1000);
         canvas.set_content_height (600);
         canvas.set_can_focus (true);
+
+        var debug_panel = new Box (Orientation.VERTICAL, 4);
+        var tab_bar = new Box (Orientation.HORIZONTAL, 4);
+        var tab_all = new Button ("All");
+        var tab_err = new Button ("Errors");
+        var tab_warn = new Button ("Warns");
+        var tab_log = new Button ("JS");
+        var tab_raw = new Button ("Log");
+        var tab_clear = new Button ("Clear");
+        tab_bar.pack_start (tab_all);
+        tab_bar.pack_start (tab_err);
+        tab_bar.pack_start (tab_warn);
+        tab_bar.pack_start (tab_log);
+        tab_bar.pack_start (tab_raw);
+        tab_bar.pack_start (tab_clear);
+
         var debug_tv = new TextView ();
         debug_tv.set_editable (false);
         debug_tv.set_show_line_numbers (false);
         var debug_scroll = new ScrolledWindow ();
         debug_scroll.set_policy (PolicyType.AUTOMATIC, PolicyType.AUTOMATIC);
-        debug_scroll.set_min_content_height (160);
+        debug_scroll.set_min_content_height (170);
         debug_scroll.set_child (debug_tv);
-        debug_scroll.set_visible (show_log);
+
+        var repl_bar = new Box (Orientation.HORIZONTAL, 4);
+        var repl_entry = new Entry ("");
+        repl_entry.hexpand = true;
+        var repl_run = new Button ("Run");
+        repl_bar.pack_start (repl_entry);
+        repl_bar.pack_start (repl_run);
+
+        debug_panel.pack_start (tab_bar);
+        debug_panel.pack_start (debug_scroll);
+        debug_panel.pack_start (repl_bar);
+        debug_panel.set_visible (show_log);
+
         var bs = new BrowserState (wv, url_entry, win, canvas);
         canvas.bs = bs;
         bs.debug_visible = show_log;
         bs.debug_tv = debug_tv;
-        bs.debug_scroll = debug_scroll;
+        bs.debug_panel = debug_panel;
+        bs.debug_btn = debug_btn;
+        bs.err_tab_btn = tab_err;
 
         debug_btn.clicked.connect ((sender) => {
             bs.debug_visible = !bs.debug_visible;
-            debug_scroll.set_visible (bs.debug_visible);
+            debug_panel.set_visible (bs.debug_visible);
             if (bs.debug_visible) {
-                bs.sync_debug_console ();
+                bs.sync_debug_console (true);
             }
+        });
+        tab_all.clicked.connect ((sender) => { bs.console_mode = "all"; bs.sync_debug_console (true); });
+        tab_err.clicked.connect ((sender) => { bs.console_mode = "error"; bs.sync_debug_console (true); });
+        tab_warn.clicked.connect ((sender) => { bs.console_mode = "warn"; bs.sync_debug_console (true); });
+        tab_log.clicked.connect ((sender) => { bs.console_mode = "log"; bs.sync_debug_console (true); });
+        tab_raw.clicked.connect ((sender) => { bs.console_mode = "raw"; bs.sync_debug_console (true); });
+        tab_clear.clicked.connect ((sender) => {
+            if (bs.console_mode == "raw") wv.clear_debug ();
+            else wv.clear_console ();
+            bs.sync_debug_console (true);
+        });
+        repl_run.clicked.connect ((sender) => {
+            string expr = repl_entry.get_text ();
+            if (expr.strip ().length == 0) return;
+            wv.eval_console (expr);
+            repl_entry.set_text ("");
+            if (bs.console_mode == "raw") bs.console_mode = "all";
+            bs.sync_debug_console (true);
+            bs.cache_dirty = true;
+            canvas.queue_draw ();
+        });
+        repl_entry.activate.connect ((sender) => {
+            string expr = repl_entry.get_text ();
+            if (expr.strip ().length == 0) return;
+            wv.eval_console (expr);
+            repl_entry.set_text ("");
+            if (bs.console_mode == "raw") bs.console_mode = "all";
+            bs.sync_debug_console (true);
+            bs.cache_dirty = true;
+            canvas.queue_draw ();
         });
 
         back_btn.clicked.connect ((sender) => {
@@ -846,7 +950,7 @@ namespace PWebApp {
         toolbar.pack_start (debug_btn);
         vbox.pack_start (toolbar);
         vbox.pack_start (canvas);
-        vbox.pack_start (debug_scroll);
+        vbox.pack_start (debug_panel);
 
         bs.record_history (start_url);
         win.add (vbox);

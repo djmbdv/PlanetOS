@@ -10,7 +10,68 @@ using PWeb;
 
 namespace PWebTest {
 
+    private static int run_wpt_batch (string bundle_path) {
+        string raw = "";
+        if (!FileUtils.get_contents (bundle_path, out raw)) {
+            print (@"WPT ERROR: cannot read $(bundle_path)\n");
+            return 1;
+        }
+        int total_pass = 0;
+        int total_fail = 0;
+        int files_ok = 0;
+        int files_total = 0;
+        int pos = 0;
+        int rlen = raw.length;
+        while (pos < rlen) {
+            int hdr = raw.index_of ("===WPT===\n", pos);
+            if (hdr < 0) break;
+            pos = hdr + 10;
+            int nl1 = raw.index_of_char ('\n', pos);
+            if (nl1 < 0) break;
+            string rel = raw.substring (pos, nl1 - pos);
+            pos = nl1 + 1;
+            int nl2 = raw.index_of_char ('\n', pos);
+            if (nl2 < 0) break;
+            int blen = int.parse (raw.substring (pos, nl2 - pos));
+            pos = nl2 + 1;
+            if (blen < 0 || pos + blen > rlen) break;
+            string html = raw.substring (pos, blen);
+            pos += blen;
+
+            files_total++;
+            var wv = new WebView ();
+            wv.load_html (html, "http://wpt.test/" + rel);
+            string res = wv.eval_console ("typeof window.__wpt_summary === 'function' ? window.__wpt_summary() : 'NO_HARNESS'");
+            string[] parts = res.split ("|");
+            if (parts.length >= 2 && res != "NO_HARNESS") {
+                int p = int.parse (parts[0]);
+                int f = int.parse (parts[1]);
+                total_pass += p;
+                total_fail += f;
+                if (f == 0 && p > 0) files_ok++;
+                print (@"WPT [$(rel)]: $(p) passed, $(f) failed\n");
+                if (f > 0 && parts.length >= 3 && parts[2].length > 0) {
+                    string err = parts[2];
+                    if (err.length > 160) err = err.substring (0, 160) + "...";
+                    print (@"  first_err: $(err)\n");
+                }
+            } else {
+                total_fail++;
+                string errs = wv.format_console_text ("error");
+                if (errs.length > 160) errs = errs.substring (0, 160) + "...";
+                print (@"WPT [$(rel)]: 0 passed, 1 failed ($(res))\n");
+                if (errs.length > 0) print (@"  console: $(errs)\n");
+            }
+            wv.dispose ();
+        }
+        print (@"WPT External Batch: $(total_pass) passed, $(total_fail) failed ($(files_ok)/$(files_total) files)\n");
+        return 0;
+    }
+
     public static int main (string[] args) {
+        if (args.length >= 3 && args[1] == "--wpt") {
+            return run_wpt_batch (args[2]);
+        }
         int passed = 0;
         int failed = 0;
 
@@ -1388,6 +1449,335 @@ line2</pre>
             passed++;
         } else {
             print (@"FAIL [pweb_svg_advanced_and_css_enhancements]: svg=$(svg31_ok) css=$(css31_ok)\n");
+            failed++;
+        }
+
+        // 32. Native WebP VP8L lossless decoder (RGBA + transparency + palette indexing)
+        uint8[] webp32_rgba = {
+            0x52, 0x49, 0x46, 0x46, 0x72, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
+            0x56, 0x50, 0x38, 0x4C, 0x65, 0x00, 0x00, 0x00, 0x2F, 0x03, 0xC0, 0x00,
+            0x10, 0x7F, 0x60, 0xA6, 0x8D, 0x94, 0x43, 0x04, 0xEB, 0x69, 0x43, 0x23,
+            0x7A, 0x18, 0xF1, 0xF1, 0x36, 0x14, 0x33, 0x92, 0x04, 0xF5, 0x7F, 0x1C,
+            0x86, 0x7F, 0x11, 0x16, 0xE6, 0x34, 0x59, 0xC5, 0x8C, 0x24, 0x41, 0x3D,
+            0xBF, 0xA5, 0x18, 0x7F, 0x8C, 0x25, 0x3A, 0x05, 0xD6, 0x20, 0xDB, 0x48,
+            0xB5, 0x3A, 0xBC, 0xCB, 0xE1, 0x3D, 0xD5, 0x07, 0x00, 0xFE, 0x03, 0x40,
+            0xEA, 0x01, 0x2F, 0x00, 0xB4, 0x96, 0xAB, 0x4D, 0x9B, 0xB6, 0xAD, 0x30,
+            0x97, 0x3E, 0xEE, 0x2E, 0x2B, 0x20, 0x12, 0x80, 0x68, 0x9E, 0x78, 0xE0,
+            0x98, 0x37, 0xB6, 0x38, 0xE3, 0x80, 0x41, 0x11, 0xFD, 0x0F, 0x99, 0xD8,
+            0x53, 0x00
+        };
+        int w32a = 0; int h32a = 0; bool a32a = false;
+        bool info32_ok = WebP.is_webp (webp32_rgba) && WebP.get_info (webp32_rgba, out w32a, out h32a, out a32a)
+                         && w32a == 4 && h32a == 4 && a32a;
+        int[]? px32a = WebP.decode_argb (webp32_rgba, out w32a, out h32a);
+        bool rgba32_ok = (px32a != null && w32a == 4 && h32a == 4
+                          && ((!) px32a)[0] == (int) 0xFFFF0000
+                          && ((!) px32a)[1] == (int) 0xFF00FF00
+                          && ((!) px32a)[2] == (int) 0xFF0000FF
+                          && ((!) px32a)[3] == (int) 0x80FFFF00
+                          && ((!) px32a)[7] == 0x00000000
+                          && ((!) px32a)[15] == (int) 0xFF646E78);
+        uint8[] webp32_pal = {
+            0x52, 0x49, 0x46, 0x46, 0x2C, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
+            0x56, 0x50, 0x38, 0x4C, 0x1F, 0x00, 0x00, 0x00, 0x2F, 0x07, 0x40, 0x00,
+            0x10, 0x1F, 0x20, 0x10, 0x48, 0xDA, 0x1F, 0x7A, 0x8D, 0xF9, 0x17, 0x10,
+            0x14, 0xF9, 0x3F, 0xDA, 0xFC, 0x07, 0xF0, 0xA5, 0xE0, 0x1B, 0xE4, 0x11,
+            0xFD, 0x0F, 0x06, 0x00
+        };
+        int w32p = 0; int h32p = 0;
+        int[]? px32p = WebP.decode_argb (webp32_pal, out w32p, out h32p);
+        bool pal32_ok = (px32p != null && w32p == 8 && h32p == 2
+                         && ((!) px32p)[0] == (int) 0xFFFF0000
+                         && ((!) px32p)[1] == (int) 0xFF00FF00
+                         && ((!) px32p)[2] == (int) 0xFF0000FF
+                         && ((!) px32p)[3] == 0x00000000
+                         && ((!) px32p)[8] == 0x00000000
+                         && ((!) px32p)[11] == (int) 0xFFFF0000);
+        uint8[] bad32 = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
+        bool neg32_ok = !WebP.is_webp (bad32);
+        if (info32_ok && rgba32_ok && pal32_ok && neg32_ok) {
+            print ("PASS [pweb_webp_vp8l_decode]\n");
+            passed++;
+        } else {
+            print (@"FAIL [pweb_webp_vp8l_decode]: info=$(info32_ok) rgba=$(rgba32_ok) pal=$(pal32_ok) neg=$(neg32_ok) err=$(WebP.last_error ())\n");
+            failed++;
+        }
+
+        // 33. Native WebP VP8 lossy keyframe + VP8X/ALPH alpha decoder
+        uint8[] webp33_lossy = {
+            0x52, 0x49, 0x46, 0x46, 0x48, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
+            0x56, 0x50, 0x38, 0x20, 0x3C, 0x00, 0x00, 0x00, 0x30, 0x02, 0x00, 0x9D,
+            0x01, 0x2A, 0x10, 0x00, 0x10, 0x00, 0x00, 0x80, 0x08, 0x25, 0xA0, 0x02,
+            0x74, 0xBA, 0x01, 0xF8, 0x01, 0xF8, 0x00, 0x04, 0xE8, 0x00, 0x00, 0xFE,
+            0xA2, 0x7F, 0xFF, 0xE7, 0x00, 0xFF, 0xFF, 0xCD, 0x8E, 0xB1, 0xFF, 0xE5,
+            0x07, 0xD4, 0x99, 0x87, 0xFF, 0x26, 0x3B, 0xFF, 0x88, 0x73, 0xFA, 0xDA,
+            0x6F, 0xF5, 0x9F, 0x19, 0xD2, 0x00, 0x00, 0x00
+        };
+        int w33l = 0; int h33l = 0;
+        int[]? px33l = WebP.decode_argb (webp33_lossy, out w33l, out h33l);
+        bool lossy33_ok = false;
+        if (px33l != null && w33l == 16 && h33l == 16) {
+            var p33 = (!) px33l;
+            // Verify opaque output and luminance contrast (top-left bright, bottom-right dark)
+            int tl = p33[2 * 16 + 2];
+            int br = p33[13 * 16 + 13];
+            int tl_r = (tl >> 16) & 0xFF; int tl_g = (tl >> 8) & 0xFF;
+            int br_r = (br >> 16) & 0xFF; int br_g = (br >> 8) & 0xFF;
+            lossy33_ok = (((tl >> 24) & 0xFF) == 255 && tl_r > 200 && tl_g > 200
+                          && br_r < 55 && br_g < 55);
+        }
+        uint8[] webp33_alpha = {
+            0x52, 0x49, 0x46, 0x46, 0x6C, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
+            0x56, 0x50, 0x38, 0x58, 0x0A, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00,
+            0x0F, 0x00, 0x00, 0x0F, 0x00, 0x00, 0x41, 0x4C, 0x50, 0x48, 0x14, 0x00,
+            0x00, 0x00, 0x01, 0x0F, 0x30, 0xFF, 0x11, 0x11, 0x42, 0x2C, 0x98, 0xE4,
+            0x2F, 0xDD, 0x39, 0x85, 0x88, 0xFE, 0x4F, 0x40, 0x8B, 0x03, 0x56, 0x50,
+            0x38, 0x20, 0x32, 0x00, 0x00, 0x00, 0xD0, 0x01, 0x00, 0x9D, 0x01, 0x2A,
+            0x10, 0x00, 0x10, 0x00, 0x00, 0xC0, 0x12, 0x25, 0xA0, 0x02, 0x74, 0xBA,
+            0x01, 0xF8, 0x00, 0x03, 0xB0, 0x00, 0xFE, 0xF5, 0x27, 0x5F, 0xFE, 0xB2,
+            0xBF, 0x93, 0x8F, 0xC9, 0xC7, 0xF7, 0x25, 0xFF, 0xF7, 0x9E, 0x8F, 0xBC,
+            0xF4, 0x7D, 0xE7, 0xA3, 0xFE, 0xF2, 0xC0, 0x00
+        };
+        int w33a = 0; int h33a = 0;
+        int[]? px33a = WebP.decode_argb (webp33_alpha, out w33a, out h33a);
+        bool alpha33_ok = false;
+        if (px33a != null && w33a == 16 && h33a == 16) {
+            var p33a = (!) px33a;
+            int a_tl = (p33a[2 * 16 + 2] >> 24) & 0xFF;
+            int a_br = (p33a[13 * 16 + 13] >> 24) & 0xFF;
+            int r_br = (p33a[13 * 16 + 13] >> 16) & 0xFF;
+            alpha33_ok = (a_tl == 0 && a_br == 255 && r_br > 80);
+        }
+        if (lossy33_ok && alpha33_ok) {
+            print ("PASS [pweb_webp_vp8_lossy_and_alpha]\n");
+            passed++;
+        } else {
+            int dbg_tl = (px33l != null && ((!) px33l).length > 34) ? ((!) px33l)[2 * 16 + 2] : 0;
+            int dbg_br = (px33l != null && ((!) px33l).length > 221) ? ((!) px33l)[13 * 16 + 13] : 0;
+            int dbg_atl = (px33a != null && ((!) px33a).length > 34) ? ((!) px33a)[2 * 16 + 2] : 0;
+            int dbg_abr = (px33a != null && ((!) px33a).length > 221) ? ((!) px33a)[13 * 16 + 13] : 0;
+            print (@"FAIL [pweb_webp_vp8_lossy_and_alpha]: lossy=$(lossy33_ok) alpha=$(alpha33_ok) tl=$(dbg_tl) br=$(dbg_br) atl=$(dbg_atl) abr=$(dbg_abr) err=$(WebP.last_error ())\n");
+            failed++;
+        }
+
+        // 34. WHATWG <input> types, pseudo-classes, radio mutual exclusion & reset
+        var wv34 = new WebView ();
+        wv34.load_html ("""
+            <html><head><style>
+              input:placeholder-shown { border-color: #ff0000; }
+              input:disabled { color: #999999; }
+              input:read-only { background-color: #eeeeee; }
+            </style></head><body>
+              <form id="f">
+                <input id="h" type="hidden" value="x">
+                <input id="ph" type="text" placeholder="Search">
+                <input id="r1" type="radio" name="grp" checked>
+                <input id="r2" type="radio" name="grp">
+                <input id="rng" type="range" min="0" max="100" value="50">
+                <input id="col" type="color" value="#00ff00">
+                <input id="dis" type="text" disabled>
+                <input id="ro" type="text" readonly value="ok">
+                <input id="rst" type="reset" value="Reset">
+              </form>
+            </body></html>
+        """);
+        var d34 = wv34.document;
+        var n34h = (d34 != null) ? ((!) d34).get_element_by_id ("h") : null;
+        var n34ph = (d34 != null) ? ((!) d34).get_element_by_id ("ph") : null;
+        var n34r1 = (d34 != null) ? ((!) d34).get_element_by_id ("r1") : null;
+        var n34r2 = (d34 != null) ? ((!) d34).get_element_by_id ("r2") : null;
+        var n34rng = (d34 != null) ? ((!) d34).get_element_by_id ("rng") : null;
+        var n34col = (d34 != null) ? ((!) d34).get_element_by_id ("col") : null;
+        var n34dis = (d34 != null) ? ((!) d34).get_element_by_id ("dis") : null;
+        var n34ro = (d34 != null) ? ((!) d34).get_element_by_id ("ro") : null;
+        bool norm34 = (CssEngine.normalize_input_type ("bogus") == "text"
+                       && CssEngine.normalize_input_type ("SEARCH") == "search"
+                       && CssEngine.normalize_input_type (null) == "text");
+        bool style34 = (n34h != null && n34h.computed_style != null && ((!) n34h.computed_style).display == "none"
+                        && n34ph != null && n34ph.computed_style != null && ((!) n34ph.computed_style).border_color.red > 0.9
+                        && n34r1 != null && n34r1.computed_style != null && ((!) n34r1.computed_style).border_radius_pct == 50.0
+                        && n34rng != null && n34rng.layout_box != null && ((!) n34rng.layout_box).width == 129.0
+                        && n34col != null && n34col.layout_box != null && ((!) n34col.layout_box).width == 44.0
+                        && n34dis != null && n34dis.computed_style != null && ((!) n34dis.computed_style).opacity < 0.9
+                        && n34ro != null && n34ro.computed_style != null && ((!) n34ro.computed_style).has_bg);
+        bool radio34 = false;
+        if (n34r2 != null && n34r2.layout_box != null && n34r1 != null) {
+            var rb = (!) n34r2.layout_box;
+            wv34.click_at (rb.x + rb.width * 0.5, rb.y + rb.height * 0.5);
+            radio34 = (!((!) n34r1).has_attribute ("checked") && ((!) n34r2).has_attribute ("checked"));
+        }
+        if (norm34 && style34 && radio34) {
+            print ("PASS [pweb_whatwg_inputs_and_pseudo]\n");
+            passed++;
+        } else {
+            print (@"FAIL [pweb_whatwg_inputs_and_pseudo]: norm=$(norm34) style=$(style34) radio=$(radio34)\n");
+            failed++;
+        }
+
+        // 35. Second navigation must not reuse reclaimed elem_proto/classlist_proto/style_proto
+        var wv35 = new WebView ();
+        wv35.load_html ("""<html><body><div id="a">1</div><script>var e=document.getElementById('a'); e.classList.add('x'); e.style.color='red';</script></body></html>""", "http://test/1");
+        wv35.load_html ("""<html><body><div id="b">2</div><script>var e=document.getElementById('b'); e.classList.add('ok'); e.style.color='blue'; e.textContent='nav2';</script></body></html>""", "http://test/2");
+        var n35 = (wv35.document != null) ? ((!) wv35.document).get_element_by_id ("b") : null;
+        bool ok35 = (n35 != null && ((!) n35).inner_text () == "nav2" && ((!) n35).has_class ("ok"));
+        if (ok35) {
+            print ("PASS [pweb_second_nav_dom_protos]\n");
+            passed++;
+        } else {
+            print ("FAIL [pweb_second_nav_dom_protos]\n");
+            failed++;
+        }
+
+        // 36. Structured JS console: levels, error source/line/col snippet, filter, REPL, clear
+        var wv36 = new WebView ();
+        wv36.load_html ("""<html><body><script>
+console.log('hi');
+console.info('inf');
+console.warn('wrn');
+console.error('err');
+</script><script>let bad = @;</script></body></html>""", "http://test/console");
+        string all36 = wv36.format_console_text ("all");
+        string err36 = wv36.format_console_text ("error");
+        string repl36 = wv36.eval_console ("1 + 2");
+        bool ok36 = (wv36.console_error_count >= 2
+            && all36.index_of ("[LOG] hi") >= 0
+            && all36.index_of ("[INFO] inf") >= 0
+            && all36.index_of ("[WARN] wrn") >= 0
+            && all36.index_of ("[ERROR] err") >= 0
+            && err36.index_of ("[LOG] hi") < 0
+            && err36.index_of ("http://test/console:1:") >= 0
+            && err36.index_of ("let bad = @;") >= 0
+            && err36.index_of ("^") >= 0
+            && repl36 == "3");
+        wv36.clear_console ();
+        ok36 = ok36 && (wv36.console_entries.length == 0 && wv36.console_error_count == 0);
+        if (ok36) {
+            print ("PASS [pweb_js_console_and_error_inspect]\n");
+            passed++;
+        } else {
+            print (@"FAIL [pweb_js_console_and_error_inspect] errs=$(wv36.console_error_count) repl=$(repl36)\n");
+            print (err36);
+            failed++;
+        }
+
+        // 37. Exhaustive Web API: DOM tree ops, selectors, classList, attrs, inline style
+        var wv37 = new WebView ();
+        wv37.load_html ("""<html><body><div id="root"><p class="item" data-k="v1">one</p><p class="item" data-k="v2">two</p></div><script>
+var r = document.getElementById('root');
+var items = document.querySelectorAll('.item');
+var p3 = document.createElement('p');
+p3.textContent = 'three';
+p3.classList.add('item', 'last');
+p3.classList.remove('last');
+p3.classList.toggle('active');
+p3.setAttribute('data-k', 'v3');
+p3.style.backgroundColor = 'red';
+r.appendChild(p3);
+var first = r.firstChild;
+var clone = p3.cloneNode(true);
+clone.textContent = 'four';
+r.insertBefore(clone, first);
+var out = [];
+out.push(items.length);
+out.push(document.querySelectorAll('.item').length);
+out.push(p3.getAttribute('data-k'));
+out.push(p3.hasAttribute('data-k'));
+out.push(p3.classList.contains('active'));
+out.push(p3.classList.contains('last'));
+out.push(p3.style.backgroundColor);
+out.push(r.children.length);
+out.push(r.firstChild.textContent);
+p3.removeAttribute('data-k');
+out.push(p3.hasAttribute('data-k'));
+r.removeChild(clone);
+out.push(r.children.length);
+window.__t37 = out.join('|');
+</script></body></html>""", "http://test/dom37");
+        string res37 = wv37.eval_console ("window.__t37");
+        string want37 = "2|4|v3|true|true|false|red|4|four|false|3";
+        if (res37 == want37) {
+            print ("PASS [pweb_web_api_dom_exhaustive]\n");
+            passed++;
+        } else {
+            print (@"FAIL [pweb_web_api_dom_exhaustive] got=$(res37) want=$(want37)\n");
+            print (wv37.format_console_text ("error"));
+            failed++;
+        }
+
+        // 38. Exhaustive Web API: events bubbling, stopPropagation, window/location/storage, URL, btoa/atob, perf
+        var wv38 = new WebView ();
+        wv38.load_html ("""<html><body><div id="p"><button id="c">go</button></div><script>
+var evlog = [];
+var p = document.getElementById('p');
+var c = document.getElementById('c');
+function onP() { evlog.push('p'); }
+function onC(e) { evlog.push('c'); }
+p.addEventListener('click', onP);
+c.addEventListener('click', onC);
+c.dispatchEvent(new Event('click', { bubbles: true }));
+p.removeEventListener('click', onP);
+c.dispatchEvent(new Event('click', { bubbles: true }));
+localStorage.setItem('k1', 'val1');
+sessionStorage.setItem('s1', 'sv1');
+var u = new URL('https://example.com:8443/a/b?x=1&y=2#top');
+u.searchParams.set('z', '3');
+var b64 = btoa('PlanetOS');
+var dec = atob(b64);
+var enc = encodeURIComponent('a b&c');
+var denc = decodeURIComponent(enc);
+var t0 = performance.now();
+var out = [];
+out.push(evlog.join(','));
+out.push(self === window);
+out.push(globalThis === window);
+out.push(top === window);
+out.push(parent === window);
+out.push(localStorage.getItem('k1'));
+out.push(sessionStorage.getItem('s1'));
+out.push(u.hostname);
+out.push(u.pathname);
+out.push(u.searchParams.get('x'));
+out.push(u.searchParams.get('z'));
+out.push(dec);
+out.push(denc);
+out.push(t0 >= 0);
+localStorage.removeItem('k1');
+out.push(localStorage.getItem('k1') === null);
+window.__t38 = out.join('|');
+</script></body></html>""", "http://test/api38");
+        string res38 = wv38.eval_console ("window.__t38");
+        string want38 = "c,p,c|true|true|true|true|val1|sv1|example.com|/a/b|1|3|PlanetOS|a b&c|true|true";
+        if (res38 == want38) {
+            print ("PASS [pweb_web_api_events_storage_url]\n");
+            passed++;
+        } else {
+            print (@"FAIL [pweb_web_api_events_storage_url] got=$(res38) want=$(want38)\n");
+            print (wv38.format_console_text ("error"));
+            failed++;
+        }
+
+        // 39. Element traversal, contains, getElementsByTagName/ClassName, and console reset on nav
+        var wv39 = new WebView ();
+        wv39.load_html ("""<html><body><div id="wrap">txt<span class="a">1</span><b class="a b">2</b></div><script>
+console.log('old_nav_msg');
+var w = document.getElementById('wrap');
+var fe = w.firstElementChild;
+var le = w.lastElementChild;
+var ne = fe.nextElementSibling;
+var pe = le.previousElementSibling;
+var byTag = w.getElementsByTagName('b');
+var byCls = w.getElementsByClassName('a');
+window.__t39 = fe.tagName + ',' + le.tagName + ',' + (ne === le) + ',' + (pe === fe) + '|' + w.contains(le) + ',' + le.contains(w) + '|' + byTag.length + ',' + byCls.length;
+</script></body></html>""", "http://test/nav1");
+        string res39 = wv39.eval_console ("window.__t39");
+        int prev_cnt = wv39.console_entries.length;
+        wv39.load_html ("""<html><body><p>page2</p></body></html>""", "http://test/nav2");
+        bool ok39 = (res39 == "SPAN,B,true,true|true,false|1,2" && prev_cnt > 0 && wv39.console_entries.length == 0);
+        if (ok39) {
+            print ("PASS [pweb_dom_element_traversal_and_console_reset]\n");
+            passed++;
+        } else {
+            print (@"FAIL [pweb_dom_element_traversal_and_console_reset] res=$(res39) prev=$(prev_cnt) after=$(wv39.console_entries.length)\n");
             failed++;
         }
 

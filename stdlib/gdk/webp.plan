@@ -1,0 +1,937 @@
+// PlanetOS GDK — Native WebP Decoder (based on libwebp / RFC 9649)
+// Supports RIFF/WEBP container, VP8L (Lossless: all 4 transforms, meta-Huffman,
+// color cache, LZ77 2D distance map), VP8X extended header, and ALPH plane.
+// Outputs straight-alpha 0xAARRGGBB pixels matching Cairo.Format.ARGB32.
+
+using GLib;
+
+namespace Gdk {
+
+    // LSB-first bit reader with 64-bit accumulator (matching VP8L bitstream order)
+    private sealed class WebPBitReader : Object {
+        public uint8[] buf;
+        public int start;
+        public int end;
+        public int pos;
+        public uint64 val = 0;
+        public int bit_pos = 0;
+        public bool eof = false;
+
+        public WebPBitReader (uint8[] data, int off, int len) {
+            this.buf = data;
+            this.start = off;
+            this.pos = off;
+            this.end = off + len;
+            fill ();
+        }
+
+        public void fill () {
+            while (bit_pos <= 56 && pos < end) {
+                val |= ((uint64) buf[pos]) << bit_pos;
+                pos++;
+                bit_pos += 8;
+            }
+        }
+
+        public uint32 read_bits (int n) {
+            if (n <= 0) return 0;
+            if (bit_pos < n) {
+                fill ();
+                if (bit_pos < n) {
+                    eof = true;
+                    if (bit_pos == 0) return 0;
+                    uint32 rem = (uint32) (val & (((uint64) 1 << bit_pos) - 1));
+                    val = 0;
+                    bit_pos = 0;
+                    return rem;
+                }
+            }
+            uint32 mask = (n >= 32) ? 0xFFFFFFFFU : (((uint32) 1 << n) - 1);
+            uint32 r = (uint32) val & mask;
+            val >>= n;
+            bit_pos -= n;
+            if (bit_pos < 24 && pos < end) fill ();
+            return r;
+        }
+
+        public uint32 peek_bits (int n) {
+            if (bit_pos < n && pos < end) fill ();
+            uint32 mask = (n >= 32) ? 0xFFFFFFFFU : (((uint32) 1 << n) - 1);
+            return (uint32) val & mask;
+        }
+
+        public void consume (int n) {
+            val >>= n;
+            bit_pos -= n;
+            if (bit_pos < 0) {
+                bit_pos = 0;
+                eof = true;
+            }
+            if (bit_pos < 24 && pos < end) fill ();
+        }
+    }
+
+    // Canonical Huffman prefix code tree with 8-bit fast lookup table
+    // and exact bit-by-bit fallback for codes of length 9..15.
+    private sealed class WebPHuffTree : Object {
+        public bool is_trivial = false;
+        public int trivial_sym = 0;
+        public int[] fast_lut;
+        public int[] slow_code;
+        public int[] slow_len;
+        public int[] slow_sym;
+        public int slow_count = 0;
+        public int max_bits = 0;
+
+        public WebPHuffTree () {
+            fast_lut = new int[256];
+            slow_code = new int[0];
+            slow_len = new int[0];
+            slow_sym = new int[0];
+        }
+
+        private static uint32 reverse_bits (uint32 code, int len) {
+            uint32 rev = 0;
+            for (int i = 0; i < len; i++) {
+                rev = (rev << 1) | (code & 1);
+                code >>= 1;
+            }
+            return rev;
+        }
+
+        public bool build (int[] code_lengths, int num_syms) {
+            var count = new int[16];
+            int total_syms = 0;
+            int last_sym = 0;
+            max_bits = 0;
+            for (int i = 0; i < num_syms; i++) {
+                int l = code_lengths[i];
+                if (l < 0 || l > 15) return false;
+                if (l > 0) {
+                    count[l]++;
+                    total_syms++;
+                    last_sym = i;
+                    if (l > max_bits) max_bits = l;
+                }
+            }
+            if (total_syms == 0) return false;
+            if (total_syms == 1) {
+                is_trivial = true;
+                trivial_sym = last_sym;
+                return true;
+            }
+
+            var next_code = new int[16];
+            int code = 0;
+            for (int bits = 1; bits <= 15; bits++) {
+                code = (code + count[bits - 1]) << 1;
+                next_code[bits] = code;
+            }
+
+            for (int i = 0; i < 256; i++) fast_lut[i] = 0;
+
+            int n_slow = 0;
+            for (int l = 9; l <= max_bits; l++) n_slow += count[l];
+            if (n_slow > 0) {
+                slow_code = new int[n_slow];
+                slow_len = new int[n_slow];
+                slow_sym = new int[n_slow];
+            }
+            slow_count = 0;
+
+            for (int s = 0; s < num_syms; s++) {
+                int l = code_lengths[s];
+                if (l == 0) continue;
+                int c = next_code[l];
+                next_code[l] = c + 1;
+                uint32 rev = reverse_bits ((uint32) c, l);
+                if (l <= 8) {
+                    int entry = (l << 20) | s;
+                    int step = 1 << l;
+                    for (int idx = (int) rev; idx < 256; idx += step) {
+                        fast_lut[idx] = entry;
+                    }
+                } else {
+                    slow_code[slow_count] = (int) rev;
+                    slow_len[slow_count] = l;
+                    slow_sym[slow_count] = s;
+                    slow_count++;
+                }
+            }
+            return true;
+        }
+
+        public int read_sym (WebPBitReader br) {
+            if (is_trivial) return trivial_sym;
+            if (br.bit_pos < 8 && br.pos < br.end) br.fill ();
+            uint32 peek = (uint32) br.val & 0xFFU;
+            int entry = fast_lut[peek];
+            if (entry != 0) {
+                int l = entry >> 20;
+                if (br.bit_pos < l) {
+                    br.eof = true;
+                    return 0;
+                }
+                br.val >>= l;
+                br.bit_pos -= l;
+                if (br.bit_pos < 24 && br.pos < br.end) br.fill ();
+                return entry & 0xFFFFF;
+            }
+            if (br.bit_pos < max_bits && br.pos < br.end) br.fill ();
+            uint32 full = (uint32) br.val;
+            for (int i = 0; i < slow_count; i++) {
+                int l = slow_len[i];
+                if (br.bit_pos < l) continue;
+                uint32 mask = ((uint32) 1 << l) - 1;
+                if ((int) (full & mask) == slow_code[i]) {
+                    br.val >>= l;
+                    br.bit_pos -= l;
+                    if (br.bit_pos < 24 && br.pos < br.end) br.fill ();
+                    return slow_sym[i];
+                }
+            }
+            br.eof = true;
+            return -1;
+        }
+    }
+
+    private sealed class WebPHuffGroup : Object {
+        public WebPHuffTree t_green;
+        public WebPHuffTree t_red;
+        public WebPHuffTree t_blue;
+        public WebPHuffTree t_alpha;
+        public WebPHuffTree t_dist;
+
+        public WebPHuffGroup () {
+            t_green = new WebPHuffTree ();
+            t_red = new WebPHuffTree ();
+            t_blue = new WebPHuffTree ();
+            t_alpha = new WebPHuffTree ();
+            t_dist = new WebPHuffTree ();
+        }
+    }
+
+    private sealed class WebPTransform : Object {
+        public int type = 0;
+        public int bits = 0;
+        public int xsize = 0;
+        public int ysize = 0;
+        public int[] data = new int[0];
+    }
+
+    public sealed class WebP : Object {
+
+    private const int MAX_WEBP_DIM = 4096;
+    private const int64 MAX_WEBP_PIXELS = 4194304;
+    private const int MAX_HUFFMAN_BITS = 15;
+    private const int HUFF_FAST_BITS = 8;
+    private const int HUFF_FAST_SIZE = 256;
+    private const int HUFF_FAST_MASK = 255;
+
+    private const int NUM_LITERAL_CODES = 256;
+    private const int NUM_LENGTH_CODES = 24;
+    private const int NUM_DISTANCE_CODES = 40;
+    private const int CODE_LENGTH_CODES = 19;
+
+    private const int TRANSFORM_PREDICTOR = 0;
+    private const int TRANSFORM_CROSS_COLOR = 1;
+    private const int TRANSFORM_SUBTRACT_GREEN = 2;
+    private const int TRANSFORM_COLOR_INDEXING = 3;
+
+    private const int[] K_CODE_LENGTH_ORDER = {
+        17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+    };
+
+    // 120-entry 2D distance map encoded as (dx + 8) | ((dy) << 4)
+    private const uint8[] K_DIST_MAP = {
+        0x18, 0x07, 0x17, 0x19, 0x28, 0x06, 0x27, 0x29, 0x16, 0x1a,
+        0x26, 0x2a, 0x38, 0x05, 0x37, 0x39, 0x15, 0x1b, 0x36, 0x3a,
+        0x25, 0x2b, 0x48, 0x04, 0x47, 0x49, 0x14, 0x1c, 0x35, 0x3b,
+        0x46, 0x4a, 0x24, 0x2c, 0x58, 0x45, 0x4b, 0x34, 0x3c, 0x03,
+        0x57, 0x59, 0x13, 0x1d, 0x56, 0x5a, 0x23, 0x2d, 0x44, 0x4c,
+        0x55, 0x5b, 0x33, 0x3d, 0x68, 0x02, 0x67, 0x69, 0x12, 0x1e,
+        0x66, 0x6a, 0x22, 0x2e, 0x54, 0x5c, 0x43, 0x4d, 0x65, 0x6b,
+        0x32, 0x3e, 0x78, 0x01, 0x77, 0x79, 0x53, 0x5d, 0x11, 0x1f,
+        0x64, 0x6c, 0x42, 0x4e, 0x76, 0x7a, 0x21, 0x2f, 0x75, 0x7b,
+        0x31, 0x3f, 0x63, 0x6d, 0x52, 0x5e, 0x00, 0x74, 0x7c, 0x41,
+        0x4f, 0x10, 0x20, 0x62, 0x6e, 0x30, 0x73, 0x7d, 0x51, 0x5f,
+        0x40, 0x72, 0x7e, 0x61, 0x6f, 0x50, 0x71, 0x7f, 0x60, 0x70
+    };
+
+    private static string s_last_error = "";
+
+    public static string last_error () {
+        return s_last_error;
+    }
+
+    private static void set_err (string msg) {
+        s_last_error = msg;
+    }
+
+    private static uint32 read_le32 (uint8[] data, int off) {
+        return (uint32) data[off]
+            | ((uint32) data[off + 1] << 8)
+            | ((uint32) data[off + 2] << 16)
+            | ((uint32) data[off + 3] << 24);
+    }
+
+    private static uint32 read_le24 (uint8[] data, int off) {
+        return (uint32) data[off]
+            | ((uint32) data[off + 1] << 8)
+            | ((uint32) data[off + 2] << 16);
+    }
+
+    private static uint16 read_le16 (uint8[] data, int off) {
+        return (uint16) ((uint32) data[off] | ((uint32) data[off + 1] << 8));
+    }
+
+    private static bool tag_eq (uint8[] data, int off, uint8 a, uint8 b, uint8 c, uint8 d) {
+        return data[off] == a && data[off + 1] == b && data[off + 2] == c && data[off + 3] == d;
+    }
+
+    private static int div_round_up (int num, int bits) {
+        return (num + (1 << bits) - 1) >> bits;
+    }
+
+    public static bool is_webp (uint8[] data) {
+        if (data.length < 12) return false;
+        return tag_eq (data, 0, 'R', 'I', 'F', 'F')
+            && tag_eq (data, 8, 'W', 'E', 'B', 'P');
+    }
+
+    public static bool get_info (uint8[] data, out int out_w, out int out_h, out bool has_alpha) {
+        out_w = 0;
+        out_h = 0;
+        has_alpha = false;
+        if (!is_webp (data)) return false;
+        int pos = 12;
+        while (pos + 8 <= data.length) {
+            uint32 csz = read_le32 (data, pos + 4);
+            int pay = pos + 8;
+            if ((int64) pay + (int64) csz > (int64) data.length) break;
+            if (tag_eq (data, pos, 'V', 'P', '8', 'X') && csz >= 10) {
+                has_alpha = (data[pay] & 0x10) != 0;
+                out_w = (int) read_le24 (data, pay + 4) + 1;
+                out_h = (int) read_le24 (data, pay + 7) + 1;
+                return out_w > 0 && out_h > 0;
+            }
+            if (tag_eq (data, pos, 'V', 'P', '8', 'L') && csz >= 5 && data[pay] == 0x2F) {
+                uint32 bits = read_le32 (data, pay + 1);
+                out_w = (int) (bits & 0x3FFF) + 1;
+                out_h = (int) ((bits >> 14) & 0x3FFF) + 1;
+                has_alpha = ((bits >> 28) & 1) != 0;
+                return out_w > 0 && out_h > 0;
+            }
+            if (tag_eq (data, pos, 'V', 'P', '8', ' ') && csz >= 10) {
+                if (data[pay + 3] == 0x9D && data[pay + 4] == 0x01 && data[pay + 5] == 0x2A) {
+                    out_w = (int) (read_le16 (data, pay + 6) & 0x3FFF);
+                    out_h = (int) (read_le16 (data, pay + 8) & 0x3FFF);
+                    return out_w > 0 && out_h > 0;
+                }
+                return false;
+            }
+            pos = pay + (int) csz + ((int) csz & 1);
+        }
+        return false;
+    }
+
+    private static bool read_huff_code_lengths (WebPBitReader br, WebPHuffTree cl_tree, int num_syms, int[] out_lens) {
+        int max_sym = num_syms;
+        int use_max = (int) br.read_bits (1);
+        if (use_max != 0) {
+            int length_nbits = 2 + 2 * (int) br.read_bits (3);
+            int ms = 2 + (int) br.read_bits (length_nbits);
+            if (ms > num_syms) return false;
+            max_sym = ms;
+        }
+        int sym = 0;
+        int prev_code_len = 8;
+        while (sym < num_syms) {
+            if (max_sym-- == 0) break;
+            int cl = cl_tree.read_sym (br);
+            if (cl < 0 || br.eof) return false;
+            if (cl < 16) {
+                out_lens[sym++] = cl;
+                if (cl != 0) prev_code_len = cl;
+            } else {
+                bool is_zero = (cl != 16);
+                int rep;
+                if (cl == 16) rep = 3 + (int) br.read_bits (2);
+                else if (cl == 17) rep = 3 + (int) br.read_bits (3);
+                else rep = 11 + (int) br.read_bits (7);
+                if (sym + rep > num_syms) return false;
+                int fill_val = is_zero ? 0 : prev_code_len;
+                for (int r = 0; r < rep; r++) out_lens[sym++] = fill_val;
+            }
+        }
+        return true;
+    }
+
+    private static bool read_huff_code (WebPBitReader br, int alphabet_size, WebPHuffTree tree) {
+        int simple = (int) br.read_bits (1);
+        if (simple != 0) {
+            int num_syms = (int) br.read_bits (1) + 1;
+            int first_is_8 = (int) br.read_bits (1);
+            int sym0 = (int) br.read_bits (first_is_8 != 0 ? 8 : 1);
+            if (sym0 >= alphabet_size) return false;
+            if (num_syms == 1) {
+                tree.is_trivial = true;
+                tree.trivial_sym = sym0;
+                return !br.eof;
+            }
+            int sym1 = (int) br.read_bits (8);
+            if (sym1 >= alphabet_size) return false;
+            var lens = new int[alphabet_size];
+            lens[sym0] = 1;
+            lens[sym1] = 1;
+            return tree.build (lens, alphabet_size);
+        }
+
+        // Normal Huffman code
+        int num_cl = (int) br.read_bits (4) + 4;
+        if (num_cl > CODE_LENGTH_CODES) return false;
+        var cl_lens = new int[CODE_LENGTH_CODES];
+        for (int i = 0; i < num_cl; i++) {
+            cl_lens[K_CODE_LENGTH_ORDER[i]] = (int) br.read_bits (3);
+        }
+        var cl_tree = new WebPHuffTree ();
+        if (!cl_tree.build (cl_lens, CODE_LENGTH_CODES)) return false;
+
+        var code_lens = new int[alphabet_size];
+        if (!read_huff_code_lengths (br, cl_tree, alphabet_size, code_lens)) return false;
+        return tree.build (code_lens, alphabet_size);
+    }
+
+    private static int get_copy_distance (WebPBitReader br, int prefix_code) {
+        if (prefix_code < 4) return prefix_code + 1;
+        int extra_bits = (prefix_code - 2) >> 1;
+        int offset = (2 + (prefix_code & 1)) << extra_bits;
+        return offset + (int) br.read_bits (extra_bits) + 1;
+    }
+
+    private static int plane_code_to_distance (int xsize, int plane_code) {
+        if (plane_code > 120) return plane_code - 120;
+        int code = (int) K_DIST_MAP[plane_code - 1];
+        int dx = 8 - (code & 0xF);
+        int dy = code >> 4;
+        int dist = dx + dy * xsize;
+        return (dist < 1) ? 1 : dist;
+    }
+
+    private static int add_pixels (int a, int b) {
+        int aa = ((a >> 24) + (b >> 24)) & 0xFF;
+        int ar = ((a >> 16) + (b >> 16)) & 0xFF;
+        int ag = ((a >> 8) + (b >> 8)) & 0xFF;
+        int ab = (a + b) & 0xFF;
+        return (aa << 24) | (ar << 16) | (ag << 8) | ab;
+    }
+
+    private static int avg2 (int a, int b) {
+        uint32 ua = (uint32) a;
+        uint32 ub = (uint32) b;
+        return (int) ((((ua ^ ub) & 0xFEFEFEFEU) >> 1) + (ua & ub));
+    }
+
+    private static int clamp_byte (int v) {
+        if (v < 0) return 0;
+        if (v > 255) return 255;
+        return v;
+    }
+
+    private static int abs_int (int v) {
+        return (v < 0) ? -v : v;
+    }
+
+    private static int select_predictor (int a, int b, int c) {
+        int pa = abs_int (((b >> 24) & 0xFF) - ((c >> 24) & 0xFF))
+               + abs_int (((b >> 16) & 0xFF) - ((c >> 16) & 0xFF))
+               + abs_int (((b >> 8) & 0xFF) - ((c >> 8) & 0xFF))
+               + abs_int ((b & 0xFF) - (c & 0xFF));
+        int pb = abs_int (((a >> 24) & 0xFF) - ((c >> 24) & 0xFF))
+               + abs_int (((a >> 16) & 0xFF) - ((c >> 16) & 0xFF))
+               + abs_int (((a >> 8) & 0xFF) - ((c >> 8) & 0xFF))
+               + abs_int ((a & 0xFF) - (c & 0xFF));
+        return (pa <= pb) ? a : b;
+    }
+
+    private static int clamped_add_sub_full (int a, int b, int c) {
+        int ca = clamp_byte (((a >> 24) & 0xFF) + ((b >> 24) & 0xFF) - ((c >> 24) & 0xFF));
+        int cr = clamp_byte (((a >> 16) & 0xFF) + ((b >> 16) & 0xFF) - ((c >> 16) & 0xFF));
+        int cg = clamp_byte (((a >> 8) & 0xFF) + ((b >> 8) & 0xFF) - ((c >> 8) & 0xFF));
+        int cb = clamp_byte ((a & 0xFF) + (b & 0xFF) - (c & 0xFF));
+        return (ca << 24) | (cr << 16) | (cg << 8) | cb;
+    }
+
+    private static int clamped_add_sub_half (int a, int b) {
+        int ca = clamp_byte (((a >> 24) & 0xFF) + ((((a >> 24) & 0xFF) - ((b >> 24) & 0xFF)) / 2));
+        int cr = clamp_byte (((a >> 16) & 0xFF) + ((((a >> 16) & 0xFF) - ((b >> 16) & 0xFF)) / 2));
+        int cg = clamp_byte (((a >> 8) & 0xFF) + ((((a >> 8) & 0xFF) - ((b >> 8) & 0xFF)) / 2));
+        int cb = clamp_byte ((a & 0xFF) + (((a & 0xFF) - (b & 0xFF)) / 2));
+        return (ca << 24) | (cr << 16) | (cg << 8) | cb;
+    }
+
+    private static int color_transform_delta (int color_pred, int color) {
+        // Signed 8-bit multiply shifted right by 5
+        int cp = (color_pred & 0xFF);
+        if (cp >= 128) cp -= 256;
+        int c = (color & 0xFF);
+        if (c >= 128) c -= 256;
+        return (cp * c) >> 5;
+    }
+
+    private static int[]? decode_vp8l_stream (WebPBitReader br, int xsize, int ysize, bool is_top_level) {
+        var transforms = new GenericArray<WebPTransform> ();
+        int cur_w = xsize;
+
+        if (is_top_level) {
+            int seen_mask = 0;
+            while (br.read_bits (1) != 0) {
+                int ttype = (int) br.read_bits (2);
+                if ((seen_mask & (1 << ttype)) != 0) {
+                    set_err ("duplicate VP8L transform");
+                    return null;
+                }
+                seen_mask |= (1 << ttype);
+                var tr = new WebPTransform ();
+                tr.type = ttype;
+                tr.ysize = ysize;
+                if (ttype == TRANSFORM_PREDICTOR || ttype == TRANSFORM_CROSS_COLOR) {
+                    tr.bits = (int) br.read_bits (3) + 2;
+                    tr.xsize = div_round_up (cur_w, tr.bits);
+                    tr.ysize = div_round_up (ysize, tr.bits);
+                    var tdata = decode_vp8l_stream (br, tr.xsize, tr.ysize, false);
+                    if (tdata == null) return null;
+                    tr.data = (!) tdata;
+                } else if (ttype == TRANSFORM_COLOR_INDEXING) {
+                    int psize = (int) br.read_bits (8) + 1;
+                    var pdata = decode_vp8l_stream (br, psize, 1, false);
+                    if (pdata == null) return null;
+                    var pal = (!) pdata;
+                    for (int i = 1; i < psize; i++) {
+                        pal[i] = add_pixels (pal[i], pal[i - 1]);
+                    }
+                    int width_bits = 0;
+                    if (psize <= 2) width_bits = 3;
+                    else if (psize <= 4) width_bits = 2;
+                    else if (psize <= 16) width_bits = 1;
+                    tr.bits = width_bits;
+                    tr.xsize = cur_w;
+                    tr.data = pal;
+                    cur_w = div_round_up (cur_w, width_bits);
+                } else if (ttype == TRANSFORM_SUBTRACT_GREEN) {
+                    tr.xsize = cur_w;
+                }
+                transforms.add (tr);
+            }
+        }
+
+        // Color cache
+        int color_cache_bits = 0;
+        int color_cache_size = 0;
+        int[] color_cache = new int[0];
+        if (br.read_bits (1) != 0) {
+            color_cache_bits = (int) br.read_bits (4);
+            if (color_cache_bits < 1 || color_cache_bits > 11) {
+                set_err ("invalid VP8L color cache bits");
+                return null;
+            }
+            color_cache_size = 1 << color_cache_bits;
+            color_cache = new int[color_cache_size];
+        }
+
+        // Meta Huffman codes
+        int huff_bits = 0;
+        int huff_xsize = 1;
+        int huff_ysize = 1;
+        int[] huff_image = new int[0];
+        int num_groups = 1;
+        if (is_top_level && br.read_bits (1) != 0) {
+            huff_bits = (int) br.read_bits (3) + 2;
+            huff_xsize = div_round_up (cur_w, huff_bits);
+            huff_ysize = div_round_up (ysize, huff_bits);
+            var hdata = decode_vp8l_stream (br, huff_xsize, huff_ysize, false);
+            if (hdata == null) return null;
+            huff_image = (!) hdata;
+            for (int i = 0; i < huff_image.length; i++) {
+                int gid = (huff_image[i] >> 8) & 0xFFFF;
+                huff_image[i] = gid;
+                if (gid + 1 > num_groups) num_groups = gid + 1;
+            }
+        }
+
+        int lit_alpha_size = NUM_LITERAL_CODES + NUM_LENGTH_CODES + color_cache_size;
+        var groups = new GenericArray<WebPHuffGroup> ();
+        for (int g = 0; g < num_groups; g++) {
+            var grp = new WebPHuffGroup ();
+            if (!read_huff_code (br, lit_alpha_size, grp.t_green)
+                || !read_huff_code (br, NUM_LITERAL_CODES, grp.t_red)
+                || !read_huff_code (br, NUM_LITERAL_CODES, grp.t_blue)
+                || !read_huff_code (br, NUM_LITERAL_CODES, grp.t_alpha)
+                || !read_huff_code (br, NUM_DISTANCE_CODES, grp.t_dist)) {
+                set_err ("invalid VP8L Huffman tree");
+                return null;
+            }
+            groups.add (grp);
+        }
+
+        int num_pixels = cur_w * ysize;
+        var pixels = new int[num_pixels];
+        int pos = 0;
+        int col = 0;
+        int row = 0;
+        int huff_mask = (huff_bits > 0) ? ((1 << huff_bits) - 1) : 0;
+        int last_block_row = -1;
+        int last_block_col = -1;
+        WebPHuffGroup grp = groups[0];
+        int cc_shift = 32 - color_cache_bits;
+
+        while (pos < num_pixels) {
+            if (huff_bits > 0) {
+                int br_y = row >> huff_bits;
+                int br_x = col >> huff_bits;
+                if (br_y != last_block_row || br_x != last_block_col) {
+                    last_block_row = br_y;
+                    last_block_col = br_x;
+                    int gid = huff_image[br_y * huff_xsize + br_x];
+                    if (gid < 0 || gid >= groups.length) {
+                        set_err ("invalid VP8L huffman group id");
+                        return null;
+                    }
+                    grp = groups[gid];
+                }
+            }
+            int code = grp.t_green.read_sym (br);
+            if (code < 0) {
+                set_err ("VP8L truncated bitstream");
+                return null;
+            }
+            if (code < NUM_LITERAL_CODES) {
+                int r = grp.t_red.read_sym (br);
+                int b = grp.t_blue.read_sym (br);
+                int a = grp.t_alpha.read_sym (br);
+                if (r < 0 || b < 0 || a < 0) {
+                    set_err ("VP8L truncated literal");
+                    return null;
+                }
+                int argb = (a << 24) | (r << 16) | (code << 8) | b;
+                pixels[pos++] = argb;
+                if (color_cache_size > 0) {
+                    uint32 h = ((uint32) argb * 0x1e35a7bdU) >> cc_shift;
+                    color_cache[h] = argb;
+                }
+                col++;
+                if (col == cur_w) { col = 0; row++; }
+            } else if (code < NUM_LITERAL_CODES + NUM_LENGTH_CODES) {
+                int length = get_copy_distance (br, code - NUM_LITERAL_CODES);
+                int dist_sym = grp.t_dist.read_sym (br);
+                if (dist_sym < 0) {
+                    set_err ("VP8L truncated distance");
+                    return null;
+                }
+                int dist_code = get_copy_distance (br, dist_sym);
+                int dist = plane_code_to_distance (cur_w, dist_code);
+                if (dist > pos || pos + length > num_pixels) {
+                    set_err ("VP8L invalid back-reference");
+                    return null;
+                }
+                int src = pos - dist;
+                for (int k = 0; k < length; k++) {
+                    int argb = pixels[src++];
+                    pixels[pos++] = argb;
+                    if (color_cache_size > 0) {
+                        uint32 h = ((uint32) argb * 0x1e35a7bdU) >> cc_shift;
+                        color_cache[h] = argb;
+                    }
+                    col++;
+                    if (col == cur_w) { col = 0; row++; }
+                }
+            } else {
+                int cidx = code - (NUM_LITERAL_CODES + NUM_LENGTH_CODES);
+                if (cidx < 0 || cidx >= color_cache_size) {
+                    set_err ("VP8L invalid color cache index");
+                    return null;
+                }
+                int argb = color_cache[cidx];
+                pixels[pos++] = argb;
+                col++;
+                if (col == cur_w) { col = 0; row++; }
+            }
+            if (huff_mask != 0 && (col & huff_mask) == 0) last_block_col = -1;
+        }
+
+        // Apply inverse transforms in reverse order
+        for (int ti = transforms.length - 1; ti >= 0; ti--) {
+            var tr = transforms[ti];
+            if (tr.type == TRANSFORM_PREDICTOR) {
+                int bits = tr.bits;
+                int tx = tr.xsize;
+                var tdata = tr.data;
+                pixels[0] = add_pixels (pixels[0], (int) 0xFF000000);
+                for (int x = 1; x < cur_w; x++) {
+                    pixels[x] = add_pixels (pixels[x], pixels[x - 1]);
+                }
+                for (int y = 1; y < ysize; y++) {
+                    int row_off = y * cur_w;
+                    pixels[row_off] = add_pixels (pixels[row_off], pixels[row_off - cur_w]);
+                    int ty_off = (y >> bits) * tx;
+                    for (int x = 1; x < cur_w; x++) {
+                        int idx = row_off + x;
+                        int mode = (tdata[ty_off + (x >> bits)] >> 8) & 0xF;
+                        int l = pixels[idx - 1];
+                        int t = pixels[idx - cur_w];
+                        int tl = pixels[idx - cur_w - 1];
+                        int trp = (x + 1 < cur_w) ? pixels[idx - cur_w + 1] : pixels[row_off];
+                        int pred = 0;
+                        if (mode == 0) pred = (int) 0xFF000000;
+                        else if (mode == 1) pred = l;
+                        else if (mode == 2) pred = t;
+                        else if (mode == 3) pred = trp;
+                        else if (mode == 4) pred = tl;
+                        else if (mode == 5) pred = avg2 (avg2 (l, trp), t);
+                        else if (mode == 6) pred = avg2 (l, tl);
+                        else if (mode == 7) pred = avg2 (l, t);
+                        else if (mode == 8) pred = avg2 (tl, t);
+                        else if (mode == 9) pred = avg2 (t, trp);
+                        else if (mode == 10) pred = avg2 (avg2 (l, tl), avg2 (t, trp));
+                        else if (mode == 11) pred = select_predictor (l, t, tl);
+                        else if (mode == 12) pred = clamped_add_sub_full (l, t, tl);
+                        else if (mode == 13) pred = clamped_add_sub_half (avg2 (l, t), tl);
+                        pixels[idx] = add_pixels (pixels[idx], pred);
+                    }
+                }
+            } else if (tr.type == TRANSFORM_CROSS_COLOR) {
+                int bits = tr.bits;
+                int tx = tr.xsize;
+                var tdata = tr.data;
+                for (int y = 0; y < ysize; y++) {
+                    int row_off = y * cur_w;
+                    int ty_off = (y >> bits) * tx;
+                    for (int x = 0; x < cur_w; x++) {
+                        int m = tdata[ty_off + (x >> bits)];
+                        int g_to_r = m & 0xFF;
+                        int g_to_b = (m >> 8) & 0xFF;
+                        int r_to_b = (m >> 16) & 0xFF;
+                        int px = pixels[row_off + x];
+                        int a = (px >> 24) & 0xFF;
+                        int r = (px >> 16) & 0xFF;
+                        int g = (px >> 8) & 0xFF;
+                        int b = px & 0xFF;
+                        r = (r + color_transform_delta (g_to_r, g)) & 0xFF;
+                        b = (b + color_transform_delta (g_to_b, g)) & 0xFF;
+                        b = (b + color_transform_delta (r_to_b, r)) & 0xFF;
+                        pixels[row_off + x] = (a << 24) | (r << 16) | (g << 8) | b;
+                    }
+                }
+            } else if (tr.type == TRANSFORM_SUBTRACT_GREEN) {
+                for (int i = 0; i < pixels.length; i++) {
+                    int px = pixels[i];
+                    int g = (px >> 8) & 0xFF;
+                    int r = ((px >> 16) + g) & 0xFF;
+                    int b = (px + g) & 0xFF;
+                    pixels[i] = (px & (int) 0xFF00FF00) | (r << 16) | b;
+                }
+            } else if (tr.type == TRANSFORM_COLOR_INDEXING) {
+                int orig_w = tr.xsize;
+                int wbits = tr.bits;
+                var pal = tr.data;
+                int psize = pal.length;
+                var out_px = new int[orig_w * ysize];
+                if (wbits == 0) {
+                    for (int i = 0; i < out_px.length; i++) {
+                        int idx = (pixels[i] >> 8) & 0xFF;
+                        out_px[i] = (idx < psize) ? pal[idx] : 0;
+                    }
+                } else {
+                    int px_per_word = 1 << wbits;
+                    int bit_shift = 8 >> wbits;
+                    int mask = (1 << bit_shift) - 1;
+                    for (int y = 0; y < ysize; y++) {
+                        int srow = y * cur_w;
+                        int drow = y * orig_w;
+                        int packed_g = 0;
+                        for (int x = 0; x < orig_w; x++) {
+                            if ((x & (px_per_word - 1)) == 0) {
+                                packed_g = (pixels[srow + (x >> wbits)] >> 8) & 0xFF;
+                            }
+                            int idx = packed_g & mask;
+                            packed_g >>= bit_shift;
+                            out_px[drow + x] = (idx < psize) ? pal[idx] : 0;
+                        }
+                    }
+                }
+                pixels = out_px;
+                cur_w = orig_w;
+            }
+        }
+        return pixels;
+    }
+
+    private static int[]? decode_vp8l_chunk (uint8[] data, int off, int len, out int out_w, out int out_h) {
+        out_w = 0;
+        out_h = 0;
+        if (len < 5 || data[off] != 0x2F) {
+            set_err ("invalid VP8L signature");
+            return null;
+        }
+        uint32 bits = read_le32 (data, off + 1);
+        int w = (int) (bits & 0x3FFF) + 1;
+        int h = (int) ((bits >> 14) & 0x3FFF) + 1;
+        int version = (int) ((bits >> 29) & 7);
+        if (version != 0) {
+            set_err ("unsupported VP8L version");
+            return null;
+        }
+        if (w <= 0 || h <= 0 || w > MAX_WEBP_DIM || h > MAX_WEBP_DIM || (int64) w * (int64) h > MAX_WEBP_PIXELS) {
+            set_err ("VP8L dimensions exceed limit");
+            return null;
+        }
+        var br = new WebPBitReader (data, off + 5, len - 5);
+        var px = decode_vp8l_stream (br, w, h, true);
+        if (px == null) return null;
+        out_w = w;
+        out_h = h;
+        return px;
+    }
+
+    private static uint8[]? decode_alph_chunk (uint8[] data, int off, int len, int w, int h) {
+        if (len < 1) return null;
+        int flags = (int) data[off];
+        int method = flags & 3;
+        int filter = (flags >> 2) & 3;
+        int num_px = w * h;
+        uint8[] alpha = new uint8[num_px];
+        if (method == 0) {
+            if (len - 1 < num_px) return null;
+            for (int i = 0; i < num_px; i++) alpha[i] = data[off + 1 + i];
+        } else if (method == 1) {
+            var br = new WebPBitReader (data, off + 1, len - 1);
+            var apx = decode_vp8l_stream (br, w, h, true);
+            if (apx == null) return null;
+            var arr = (!) apx;
+            for (int i = 0; i < num_px; i++) alpha[i] = (uint8) ((arr[i] >> 8) & 0xFF);
+        } else {
+            return null;
+        }
+        if (filter == 1) {
+            for (int y = 0; y < h; y++) {
+                int r = y * w;
+                for (int x = 1; x < w; x++) {
+                    alpha[r + x] = (uint8) ((alpha[r + x] + alpha[r + x - 1]) & 0xFF);
+                }
+            }
+        } else if (filter == 2) {
+            for (int x = 1; x < w; x++) {
+                alpha[x] = (uint8) ((alpha[x] + alpha[x - 1]) & 0xFF);
+            }
+            for (int y = 1; y < h; y++) {
+                int r = y * w;
+                for (int x = 0; x < w; x++) {
+                    alpha[r + x] = (uint8) ((alpha[r + x] + alpha[r + x - w]) & 0xFF);
+                }
+            }
+        } else if (filter == 3) {
+            for (int x = 1; x < w; x++) {
+                alpha[x] = (uint8) ((alpha[x] + alpha[x - 1]) & 0xFF);
+            }
+            for (int y = 1; y < h; y++) {
+                int r = y * w;
+                alpha[r] = (uint8) ((alpha[r] + alpha[r - w]) & 0xFF);
+                for (int x = 1; x < w; x++) {
+                    int a = (int) alpha[r + x - 1];
+                    int b = (int) alpha[r + x - w];
+                    int c = (int) alpha[r + x - w - 1];
+                    int g = clamp_byte (a + b - c);
+                    alpha[r + x] = (uint8) ((alpha[r + x] + g) & 0xFF);
+                }
+            }
+        }
+        return alpha;
+    }
+
+    public static int[]? decode_argb (uint8[] data, out int out_w, out int out_h) {
+        out_w = 0;
+        out_h = 0;
+        s_last_error = "";
+        if (!is_webp (data)) {
+            set_err ("not a RIFF/WEBP file");
+            return null;
+        }
+        int pos = 12;
+        int alph_off = -1;
+        int alph_len = 0;
+        while (pos + 8 <= data.length) {
+            uint32 csz = read_le32 (data, pos + 4);
+            int pay = pos + 8;
+            if ((int64) pay + (int64) csz > (int64) data.length) {
+                set_err ("truncated WebP chunk");
+                return null;
+            }
+            if (tag_eq (data, pos, 'V', 'P', '8', 'L')) {
+                return decode_vp8l_chunk (data, pay, (int) csz, out out_w, out out_h);
+            }
+            if (tag_eq (data, pos, 'A', 'L', 'P', 'H')) {
+                alph_off = pay;
+                alph_len = (int) csz;
+            }
+            if (tag_eq (data, pos, 'A', 'N', 'M', 'F') && csz >= 16) {
+                // Decode the first animation frame's embedded VP8L/VP8/ALPH subchunks
+                int fpos = pay + 16;
+                int fend = pay + (int) csz;
+                int falph_off = -1;
+                int falph_len = 0;
+                while (fpos + 8 <= fend) {
+                    uint32 fsz = read_le32 (data, fpos + 4);
+                    int fpay = fpos + 8;
+                    if ((int64) fpay + (int64) fsz > (int64) fend) break;
+                    if (tag_eq (data, fpos, 'A', 'L', 'P', 'H')) {
+                        falph_off = fpay;
+                        falph_len = (int) fsz;
+                    } else if (tag_eq (data, fpos, 'V', 'P', '8', 'L')) {
+                        return decode_vp8l_chunk (data, fpay, (int) fsz, out out_w, out out_h);
+                    } else if (tag_eq (data, fpos, 'V', 'P', '8', ' ')) {
+                        int[]? px = WebPVp8.decode_chunk (data, fpay, (int) fsz, out out_w, out out_h);
+                        if (px == null) {
+                            set_err (WebPVp8.last_error ());
+                            return null;
+                        }
+                        var arr = (!) px;
+                        if (falph_off >= 0 && falph_len > 0) {
+                            uint8[]? alpha = decode_alph_chunk (data, falph_off, falph_len, out_w, out_h);
+                            if (alpha != null && ((!) alpha).length == arr.length) {
+                                var abuf = (!) alpha;
+                                for (int i = 0; i < arr.length; i++) {
+                                    arr[i] = ((int) abuf[i] << 24) | (arr[i] & 0x00FFFFFF);
+                                }
+                            }
+                        }
+                        return arr;
+                    }
+                    fpos = fpay + (int) fsz + ((int) fsz & 1);
+                }
+            }
+            if (tag_eq (data, pos, 'V', 'P', '8', ' ')) {
+                int[]? px = WebPVp8.decode_chunk (data, pay, (int) csz, out out_w, out out_h);
+                if (px == null) {
+                    set_err (WebPVp8.last_error ());
+                    return null;
+                }
+                var arr = (!) px;
+                if (alph_off >= 0 && alph_len > 0) {
+                    uint8[]? alpha = decode_alph_chunk (data, alph_off, alph_len, out_w, out_h);
+                    if (alpha != null && ((!) alpha).length == arr.length) {
+                        var abuf = (!) alpha;
+                        for (int i = 0; i < arr.length; i++) {
+                            arr[i] = ((int) abuf[i] << 24) | (arr[i] & 0x00FFFFFF);
+                        }
+                    }
+                }
+                return arr;
+            }
+            pos = pay + (int) csz + ((int) csz & 1);
+        }
+        set_err ("no supported WebP image chunk found");
+        return null;
+    }
+
+    }
+}

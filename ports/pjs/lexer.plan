@@ -131,6 +131,7 @@ namespace PJS {
         public double num_val = 0.0;
         public int line = 1;
         public int col = 1;
+        public int start_pos = 0;
         public int end_pos = 0;
         public int end_line = 1;
         public int end_col = 1;
@@ -150,6 +151,7 @@ namespace PJS {
         public int pos = 0;
         public int line = 1;
         public int col = 1;
+        public int last_tok_start = 0;
         public bool can_regex = true;
         private HashTable<hstring, TokKind> keywords;
 
@@ -248,7 +250,7 @@ namespace PJS {
             return -1;
         }
 
-        // ES7 §11.2-§11.4 Skip whitespace & comments, recording if a LineTerminator was seen
+        // ES7 §11.2-§11.4 / ECMA-262 §12.2-§12.4 Skip whitespace & comments, recording if a LineTerminator was seen
         private bool skip_ws_and_comments () {
             bool saw_nl = false;
             while (pos < len) {
@@ -258,10 +260,27 @@ namespace PJS {
                 } else if (c == '\n' || c == '\r') {
                     saw_nl = true;
                     advance ();
+                } else if (c == 0xC2 && peek (1) == 0xA0) {
+                    // U+00A0 NBSP
+                    advance ();
+                    advance ();
+                } else if (c == 0xEF && peek (1) == 0xBB && peek (2) == 0xBF) {
+                    // U+FEFF BOM
+                    advance ();
+                    advance ();
+                    advance ();
+                } else if (c == 0xE2 && peek (1) == 0x80 && (peek (2) == 0xA8 || peek (2) == 0xA9)) {
+                    // U+2028 LS / U+2029 PS
+                    saw_nl = true;
+                    advance ();
+                    advance ();
+                    advance ();
                 } else if (c == '/' && peek (1) == '/') {
                     advance ();
                     advance ();
                     while (pos < len && peek () != '\n' && peek () != '\r') {
+                        if (peek () == 0xE2 && peek (1) == 0x80 && (peek (2) == 0xA8 || peek (2) == 0xA9))
+                            break;
                         advance ();
                     }
                 } else if (c == '/' && peek (1) == '*') {
@@ -275,6 +294,12 @@ namespace PJS {
                         }
                         if (peek () == '\n' || peek () == '\r') {
                             saw_nl = true;
+                        } else if (peek () == 0xE2 && peek (1) == 0x80 && (peek (2) == 0xA8 || peek (2) == 0xA9)) {
+                            saw_nl = true;
+                            advance ();
+                            advance ();
+                            advance ();
+                            continue;
                         }
                         advance ();
                     }
@@ -300,6 +325,7 @@ namespace PJS {
                 case TokKind.PLUSPLUS:
                 case TokKind.MINUSMINUS:
                 case TokKind.KW_THIS:
+                case TokKind.KW_SUPER:
                 case TokKind.KW_TRUE:
                 case TokKind.KW_FALSE:
                 case TokKind.KW_NULL:
@@ -309,11 +335,13 @@ namespace PJS {
                     can_regex = true;
                     break;
             }
+            tok.start_pos = last_tok_start;
             return tok;
         }
 
         private Token next_token_raw () {
             bool nl = skip_ws_and_comments ();
+            last_tok_start = pos;
             int tok_line = line;
             int tok_col = col;
             if (pos >= len) {
@@ -335,16 +363,33 @@ namespace PJS {
                 return tok;
             }
 
-            // Identifiers & Keywords (ES7 §11.6)
-            if (is_ident_start (c)) {
+            // Identifiers & Keywords (ECMA-262 §12.7, incl. \uXXXX / \u{...} escapes)
+            if (is_ident_start (c) || (c == '\\' && peek (1) == 'u')) {
                 int start = pos;
-                advance ();
-                while (pos < len && is_ident_part (peek ())) {
-                    advance ();
+                bool has_escape = false;
+                StringBuilder? sb = null;
+                while (pos < len) {
+                    uint8 ic = peek ();
+                    if (is_ident_part (ic)) {
+                        if (sb != null) ((!) sb).append_c ((char) ic);
+                        advance ();
+                    } else if (ic == '\\' && peek (1) == 'u') {
+                        if (!has_escape) {
+                            has_escape = true;
+                            sb = new StringBuilder ();
+                            if (pos > start)
+                                ((!) sb).append (src.substring (start, pos - start));
+                        }
+                        advance (); // '\\'
+                        advance (); // 'u'
+                        scan_unicode_escape ((!) sb);
+                    } else {
+                        break;
+                    }
                 }
-                string word = src.substring (start, pos - start);
+                string word = has_escape ? ((!) sb).str : src.substring (start, pos - start);
                 TokKind kind = TokKind.IDENT;
-                if (keywords.contains (word)) {
+                if (!has_escape && keywords.contains (word)) {
                     kind = keywords.lookup (word);
                 }
                 var tok = new Token (kind, tok_line, tok_col, nl);
@@ -369,7 +414,7 @@ namespace PJS {
             }
 
             // RegExp Literals (ES7 §11.8.5)
-            if (c == '/' && can_regex && peek (1) != '=') {
+            if (c == '/' && can_regex) {
                 advance ();
                 return scan_regex (tok_line, tok_col, nl);
             }
@@ -480,7 +525,7 @@ namespace PJS {
                     return new Token (TokKind.GT, tok_line, tok_col, nl);
             }
 
-            error_msg = @"Unexpected character at $(tok_line):$(tok_col)";
+            error_msg = @"Unexpected character ($(c.to_string ())) at $(tok_line):$(tok_col)";
             return new Token (TokKind.ERROR, tok_line, tok_col, nl);
         }
 
@@ -546,9 +591,17 @@ namespace PJS {
                     if (pos >= len) break;
                     uint8 esc = peek ();
                     advance ();
-                    if (esc == 'n') sb.append_c ('\n');
+                    if (esc == '\n') {
+                        // Line continuation
+                    } else if (esc == '\r') {
+                        if (peek () == '\n') advance ();
+                    } else if (esc == 'n') sb.append_c ('\n');
                     else if (esc == 'r') sb.append_c ('\r');
                     else if (esc == 't') sb.append_c ('\t');
+                    else if (esc == 'b') sb.append_c ('\b');
+                    else if (esc == 'f') sb.append_c ('\f');
+                    else if (esc == 'v') sb.append_c ('\v');
+                    else if (esc == '0') sb.append_c ('\0');
                     else if (esc == '\\') sb.append_c ('\\');
                     else if (esc == '`') sb.append_c ('`');
                     else if (esc == '$') sb.append_c ('$');
@@ -605,25 +658,73 @@ namespace PJS {
             }
             var nsb = new StringBuilder ();
             bool is_int = true;
+            bool prev_us = false;
+            bool saw_digit = false;
             while (is_digit (peek ()) || peek () == '_') {
                 uint8 c = advance ();
-                if (c != '_') nsb.append_c ((char) c);
+                if (c == '_') {
+                    if (!saw_digit || prev_us) {
+                        error_msg = @"Invalid numeric separator at $(tok_line):$(tok_col)";
+                        return new Token (TokKind.ERROR, tok_line, tok_col, nl);
+                    }
+                    prev_us = true;
+                } else {
+                    prev_us = false;
+                    saw_digit = true;
+                    nsb.append_c ((char) c);
+                }
+            }
+            if (prev_us) {
+                error_msg = @"Invalid trailing numeric separator at $(tok_line):$(tok_col)";
+                return new Token (TokKind.ERROR, tok_line, tok_col, nl);
             }
             if (peek () == '.') {
                 is_int = false;
                 nsb.append_c ((char) advance ());
+                prev_us = false;
+                bool frac_digit = false;
                 while (is_digit (peek ()) || peek () == '_') {
                     uint8 c = advance ();
-                    if (c != '_') nsb.append_c ((char) c);
+                    if (c == '_') {
+                        if (!frac_digit || prev_us) {
+                            error_msg = @"Invalid numeric separator at $(tok_line):$(tok_col)";
+                            return new Token (TokKind.ERROR, tok_line, tok_col, nl);
+                        }
+                        prev_us = true;
+                    } else {
+                        prev_us = false;
+                        frac_digit = true;
+                        nsb.append_c ((char) c);
+                    }
+                }
+                if (prev_us) {
+                    error_msg = @"Invalid trailing numeric separator at $(tok_line):$(tok_col)";
+                    return new Token (TokKind.ERROR, tok_line, tok_col, nl);
                 }
             }
             if (peek () == 'e' || peek () == 'E') {
                 is_int = false;
                 nsb.append_c ((char) advance ());
                 if (peek () == '+' || peek () == '-') nsb.append_c ((char) advance ());
+                prev_us = false;
+                bool exp_digit = false;
                 while (is_digit (peek ()) || peek () == '_') {
                     uint8 c = advance ();
-                    if (c != '_') nsb.append_c ((char) c);
+                    if (c == '_') {
+                        if (!exp_digit || prev_us) {
+                            error_msg = @"Invalid numeric separator at $(tok_line):$(tok_col)";
+                            return new Token (TokKind.ERROR, tok_line, tok_col, nl);
+                        }
+                        prev_us = true;
+                    } else {
+                        prev_us = false;
+                        exp_digit = true;
+                        nsb.append_c ((char) c);
+                    }
+                }
+                if (prev_us) {
+                    error_msg = @"Invalid trailing numeric separator at $(tok_line):$(tok_col)";
+                    return new Token (TokKind.ERROR, tok_line, tok_col, nl);
                 }
             }
             string num_str = nsb.str;
@@ -696,11 +797,14 @@ namespace PJS {
                     advance ();
                     uint8 esc = advance ();
                     switch (esc) {
+                        case '\n': break; // line continuation
+                        case '\r': if (peek () == '\n') advance (); break; // line continuation
                         case 'n': sb.append_c ('\n'); break;
                         case 'r': sb.append_c ('\r'); break;
                         case 't': sb.append_c ('\t'); break;
                         case 'b': sb.append_c ('\b'); break;
                         case 'f': sb.append_c ('\f'); break;
+                        case 'v': sb.append_c ('\v'); break;
                         case '\\': sb.append_c ('\\'); break;
                         case '\'': sb.append_c ('\''); break;
                         case '"': sb.append_c ('"'); break;

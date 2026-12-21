@@ -1461,6 +1461,71 @@ namespace Cairo {
             }
         }
 
+        // Alpha-blends `src` onto this context (Porter-Duff SOURCE_OVER) with optional
+        // nearest-neighbor scaling to (w, h). Safe for transparent PNGs and SVGs.
+        public void blit_surface_blend (ImageSurface src, int dx, int dy, int w, int h, int alpha_scale = 255) {
+            if (surf == null || src == null || surf.buf_addr == 0 || src.buf_addr == 0
+                || w <= 0 || h <= 0 || src.width <= 0 || src.height <= 0 || alpha_scale <= 0)
+                return;
+            if (alpha_scale > 255) alpha_scale = 255;
+            var (x0, y0, x1, y1) = clip_rect (dx, dy, w, h)
+            int cw = x1 - x0
+            if (cw <= 0 || y1 <= y0)
+                return;
+            if (w == src.width && h == src.height) {
+                int sx0 = x0 - dx
+                if (sx0 < 0 || sx0 >= src.width)
+                    return;
+                if (sx0 + cw > src.width)
+                    cw = src.width - sx0
+                for (int ry = y0; ry < y1; ry++) {
+                    int sy = ry - dy
+                    if (sy < 0 || sy >= src.height)
+                        continue
+                    int dst_row = surf.buf_addr + (ry * surf.width + x0) * 4
+                    int src_row = src.buf_addr + (sy * src.width + sx0) * 4
+                    __c_blend_bgra_row (dst_row, src_row, cw, alpha_scale)
+                }
+                return;
+            }
+            for (int ry = y0; ry < y1; ry++) {
+                int sy = ((ry - dy) * src.height) / h
+                if (sy < 0 || sy >= src.height)
+                    continue
+                int src_row = src.buf_addr + (sy * src.width) * 4
+                int dst_row = surf.buf_addr + (ry * surf.width) * 4
+                for (int rx = x0; rx < x1; rx++) {
+                    int sx = ((rx - dx) * src.width) / w
+                    if (sx < 0 || sx >= src.width)
+                        continue
+                    int sp = __c_peek32 (src_row + sx * 4)
+                    int sa = (sp >> 24) & 0xFF
+                    if (sa == 0) continue;
+                    if (alpha_scale < 255) {
+                        sa = (sa * alpha_scale + 128) >> 8
+                        if (sa == 0) continue;
+                    }
+                    int dst_addr = dst_row + rx * 4
+                    if (sa >= 255) {
+                        __c_poke32 (dst_addr, sp | (int) 0xFF000000)
+                    } else {
+                        int inv = 255 - sa
+                        int dp = __c_peek32 (dst_addr)
+                        int sb = sp & 0xFF
+                        int sg = (sp >> 8) & 0xFF
+                        int sr = (sp >> 16) & 0xFF
+                        int db = dp & 0xFF
+                        int dg = (dp >> 8) & 0xFF
+                        int dr = (dp >> 16) & 0xFF
+                        int ob = (sb * sa + db * inv + 128) >> 8
+                        int og = (sg * sa + dg * inv + 128) >> 8
+                        int or_ = (sr * sa + dr * inv + 128) >> 8
+                        __c_poke32 (dst_addr, (int) 0xFF000000 | (or_ << 16) | (og << 8) | ob)
+                    }
+                }
+            }
+        }
+
         // Blits a region from src onto this context, scaling src alpha by alpha_scale (0..255).
         public void blit_surface_alpha (ImageSurface src, int sx_off, int sy_off, int dx, int dy, int w, int h, int alpha_scale) {
             if (surf == null || src == null || surf.buf_addr == 0 || src.buf_addr == 0 || w <= 0 || h <= 0 || alpha_scale <= 0)

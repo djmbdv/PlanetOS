@@ -334,6 +334,41 @@ namespace PWeb {
             return box;
         }
 
+        private static string get_control_label (DomNode node, out bool is_placeholder) {
+            is_placeholder = false;
+            if (node.tag_name == "select") {
+                var opt = node.find_first_tag ("option");
+                return (opt != null) ? ((!) opt).inner_text ().strip () : "";
+            }
+            string itype = (node.tag_name == "input") ? CssEngine.normalize_input_type (node.get_attr_exact ("type")) : "";
+            if (itype == "checkbox" || itype == "radio" || itype == "range" || itype == "color" || itype == "hidden") {
+                return "";
+            }
+            string? raw_val = node.get_attr_exact ("value");
+            if (raw_val != null && ((!) raw_val).length > 0) {
+                if (itype == "password") {
+                    var psb = new StringBuilder ();
+                    for (int pi = 0; pi < ((!) raw_val).length; pi++) psb.append_c ('*');
+                    return psb.str;
+                }
+                return (!) raw_val;
+            }
+            if (itype == "submit") return "Submit";
+            if (itype == "reset") return "Reset";
+            if (itype == "file") return "Choose File";
+            string? ph = node.get_attr_exact ("placeholder");
+            if (ph != null && ((!) ph).length > 0) {
+                is_placeholder = true;
+                return (!) ph;
+            }
+            if (itype == "date") return "yyyy-mm-dd";
+            if (itype == "time") return "--:--";
+            if (itype == "month") return "yyyy-mm";
+            if (itype == "week") return "yyyy-Www";
+            if (itype == "datetime-local") return "yyyy-mm-dd --:--";
+            return "";
+        }
+
         private static LayoutBox layout_block (Pango.Layout lay, FontDescription fd, DomNode node, CssStyle st, double x, double y, double avail_w, double viewport_h = 600.0) {
             if (st.display == "table") {
                 return layout_table (lay, fd, node, st, x, y, avail_w);
@@ -343,10 +378,10 @@ namespace PWeb {
 
             double inner_w; double content_w; double ml;
             resolve_box_dims (st, avail_w, out inner_w, out content_w, out ml);
-            bool is_check_radio = (node.tag_name == "input"
-                && (DomNode.ascii_lower (node.get_attr_exact ("type") ?? "") == "checkbox"
-                    || DomNode.ascii_lower (node.get_attr_exact ("type") ?? "") == "radio"));
-            if (is_check_radio && st.width < 0.0 && st.width_pct < 0.0) {
+            bool is_input = (node.tag_name == "input");
+            string in_type = is_input ? CssEngine.normalize_input_type (node.get_attr_exact ("type")) : "";
+            bool is_visual_input = is_input && (in_type == "checkbox" || in_type == "radio" || in_type == "range" || in_type == "color");
+            if (is_input && (in_type == "checkbox" || in_type == "radio") && st.width < 0.0 && st.width_pct < 0.0) {
                 inner_w = 14.0;
                 content_w = 12.0;
             }
@@ -393,26 +428,18 @@ namespace PWeb {
             } else if (is_grid) {
                 cur_y = layout_grid_children (lay, fd, node, st, box, content_x, content_y, content_w, viewport_h);
             } else if (node.tag_name == "input" || node.tag_name == "select" || (node.tag_name == "textarea" && node.children.length == 0)) {
-                if (!is_check_radio) {
-                    string ctrl_txt = "";
-                    if (node.tag_name == "select") {
-                        var opt = node.find_first_tag ("option");
-                        if (opt != null) ctrl_txt = ((!) opt).inner_text ().strip ();
-                    } else {
-                        string? raw_val = node.get_attr_exact ("value");
-                        if (raw_val != null && ((!) raw_val).length > 0) {
-                            if (node.tag_name == "input" && DomNode.ascii_lower (node.get_attr_exact ("type") ?? "") == "password") {
-                                var psb = new StringBuilder ();
-                                for (int pi = 0; pi < ((!) raw_val).length; pi++) psb.append_c ('*');
-                                ctrl_txt = psb.str;
-                            } else {
-                                ctrl_txt = (!) raw_val;
-                            }
-                        }
-                        if (ctrl_txt.length == 0) ctrl_txt = node.get_attr_exact ("placeholder") ?? "";
-                    }
+                if (!is_visual_input) {
+                    bool is_ph = false;
+                    string ctrl_txt = get_control_label (node, out is_ph);
                     if (ctrl_txt.length > 0) {
+                        var saved_col = st.color;
+                        if (is_ph) {
+                            var phc = new RGBA ();
+                            phc.parse ("#757575");
+                            st.color = phc;
+                        }
                         layout_inline_text (lay, fd, node, st, ctrl_txt, box, content_x, content_w, ref inline_x, ref cur_y, ref line_h);
+                        if (is_ph) st.color = saved_col;
                         if (line_h > 0.0) cur_y += line_h;
                     } else {
                         cur_y += st.font_size * 1.3;
@@ -548,8 +575,7 @@ namespace PWeb {
                                     ib_w += cst.padding_left + cst.padding_right + cst.border_left_width + cst.border_right_width;
                                 }
                             } else {
-                                ib_w = measure_flex_intrinsic_w (lay, fd, ch, cst, content_w)
-                                    + cst.padding_left + cst.padding_right + cst.border_left_width + cst.border_right_width;
+                                ib_w = measure_flex_intrinsic_w (lay, fd, ch, cst, content_w);
                                 if (ib_w > content_w) ib_w = content_w;
                             }
                             if (inline_x + ib_w + cst.margin_left + cst.margin_right > content_x + content_w && inline_x > content_x) {
@@ -640,8 +666,12 @@ namespace PWeb {
 
             double auto_h = (cur_y - content_y) + st.padding_top + st.padding_bottom + st.border_top_width + st.border_bottom_width;
             double final_h;
-            if (is_check_radio && st.height < 0.0 && st.height_pct < 0.0) {
+            if (is_input && (in_type == "checkbox" || in_type == "radio") && st.height < 0.0 && st.height_pct < 0.0) {
                 final_h = 14.0;
+            } else if (is_input && in_type == "range" && st.height < 0.0 && st.height_pct < 0.0) {
+                final_h = 16.0;
+            } else if (is_input && in_type == "color" && st.height < 0.0 && st.height_pct < 0.0) {
+                final_h = 24.0;
             } else if (st.height >= 0.0) {
                 final_h = st.height;
                 if (st.box_sizing == "content-box") {
@@ -686,6 +716,27 @@ namespace PWeb {
             }
             if (st.width >= 0.0) {
                 return (st.box_sizing == "content-box") ? (st.width + h_pad) : st.width;
+            }
+            if (node.tag_name == "input" || node.tag_name == "select" || (node.tag_name == "textarea" && node.children.length == 0)) {
+                string itype = (node.tag_name == "input") ? CssEngine.normalize_input_type (node.get_attr_exact ("type")) : "";
+                if (itype == "hidden") return 0.0;
+                if (itype == "checkbox" || itype == "radio") return 14.0;
+                if (itype == "range") return 129.0;
+                if (itype == "color") return 44.0;
+                bool is_ph = false;
+                string ctrl_txt = get_control_label (node, out is_ph);
+                double cw;
+                if (ctrl_txt.length > 0) {
+                    var (tw, th) = measure_text (lay, fd, ctrl_txt, st);
+                    cw = (th >= 0.0) ? tw : ((double) ctrl_txt.length * st.font_size * 0.55);
+                } else {
+                    string? sz_attr = node.get_attr_exact ("size");
+                    int sz = (sz_attr != null) ? int.parse ((!) sz_attr) : 0;
+                    cw = (sz > 0) ? ((double) sz * st.font_size * 0.55) : 160.0;
+                }
+                double tot = cw + h_pad;
+                if (max_w > 0.0 && tot > max_w) tot = max_w;
+                return tot;
             }
             // Estimate intrinsic content width from direct text/img or fallback
             double sum = 0.0;
@@ -1192,6 +1243,7 @@ namespace PWeb {
                 }
                 return;
             }
+            if (st.margin_left > 0.0) inline_x += st.margin_left;
             if (st.padding_left > 0.0) inline_x += st.padding_left;
             for (int i = 0; i < elem.children.length; i++) {
                 var ch = elem.children[i];
@@ -1204,6 +1256,7 @@ namespace PWeb {
                 }
             }
             if (st.padding_right > 0.0) inline_x += st.padding_right;
+            if (st.margin_right > 0.0) inline_x += st.margin_right;
         }
 
         public static DomNode? hit_test (LayoutBox box, double x, double y) {

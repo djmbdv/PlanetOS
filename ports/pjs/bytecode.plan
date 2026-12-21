@@ -97,6 +97,7 @@ namespace PJS {
         IS_NULLISH,     // peeks top of stack, pushes bool (is undefined or null)
         INIT_TDZ,       // u16 idx (marks local as TDZ uninitialized)
         INIT_LOCAL,     // u16 idx (initializes local without TDZ check)
+        DETACH_LOCAL,   // u16 idx (allocates a fresh JSVarRef cell for per-iteration for-let closures)
 
         // Superinstructions
         ADD_IMM,        // i32 imm (stack[-1] += imm)
