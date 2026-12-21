@@ -11,6 +11,9 @@ namespace Gsk {
     }
 
     public class CairoRenderer : Renderer {
+        private Context? cached_cr = null
+        private ImageSurface? cached_target = null
+
         public override string backend_name () {
             return "cairo"
         }
@@ -18,8 +21,11 @@ namespace Gsk {
         public override void render (RenderNode root, ImageSurface target) {
             if (root == null || target == null || target.buf_addr == 0)
                 return
-            var cr = new Context (target)
-            root.draw_cairo (cr)
+            if (cached_cr == null || cached_target != target) {
+                cached_cr = new Context (target)
+                cached_target = target
+            }
+            root.draw_cairo ((!) cached_cr)
         }
     }
 

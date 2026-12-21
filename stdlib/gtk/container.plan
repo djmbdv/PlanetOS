@@ -418,7 +418,10 @@ namespace Gtk {
         public override bool on_pointer_press (int mx, int my, int button) {
             if (!visible || !sensitive)
                 return false
-            foreach (var item in children) {
+            for (int i = children.length - 1; i >= 0; i--) {
+                var item = children[i]
+                if (item.width > 0 && item.height > 0 && !item.contains (mx, my))
+                    continue
                 if (item.on_pointer_press (mx, my, button))
                     return true
             }

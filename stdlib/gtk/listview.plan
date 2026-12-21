@@ -198,13 +198,13 @@ namespace Gtk {
                 return
             }
             var row = wrap_row (child)
-            var nr = new GenericArray<ListBoxRow> ()
-            for (int i = 0; i < rows.length; i++) {
-                if (i == position)
-                    nr.add (row)
-                nr.add (rows[i])
+            // Shift in-place to avoid allocating a full copy of rows on every insert
+            int n = rows.length
+            rows.add (rows[n - 1])
+            for (int i = n - 1; i > position; i--) {
+                rows[i] = rows[i - 1]
             }
-            rows = nr
+            rows[position] = row
             if (selected_index >= position)
                 selected_index++
             reindex ()
@@ -412,8 +412,15 @@ namespace Gtk {
         public override void draw (Context cr) {
             if (!visible)
                 return
-            for (int i = 0; i < rows.length; i++)
-                rows[i].render (cr)
+            bool has_c = cr.has_clip ()
+            int ctop = has_c ? cr.clip_top () : 0
+            int cbot = has_c ? cr.clip_bottom () : 0
+            for (int i = 0; i < rows.length; i++) {
+                var r = rows[i]
+                if (has_c && r.height > 0 && (r.y + r.height <= ctop || r.y >= cbot))
+                    continue
+                r.render (cr)
+            }
         }
 
         public override bool on_pointer_motion (int mx, int my) {

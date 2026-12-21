@@ -997,8 +997,11 @@ namespace Cairo {
             if (saved_sp >= SAVE_MAX) {
                 if (ov_sp < OVERFLOW_MAX)
                     push_overflow_state ()
-                else
+                else {
+                    if (save_bare == 0)
+                        print ("[cairo] warning: save() overflowed SAVE_MAX+OVERFLOW_MAX; clip/state may leak\n")
                     save_bare = save_bare + 1
+                }
                 return;
             }
             sv_cx0[saved_sp] = clip_x0

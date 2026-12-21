@@ -391,6 +391,17 @@ namespace PJS {
             }
         }
 
+        [NoAlloc]
+        private static bool is_asi_prev_kind (TokKind prev_kind) {
+            return prev_kind == TokKind.IDENT || prev_kind == TokKind.NUMBER ||
+                prev_kind == TokKind.STRING || prev_kind == TokKind.REGEXP_LIT ||
+                prev_kind == TokKind.RPAREN || prev_kind == TokKind.RBRACKET ||
+                prev_kind == TokKind.KW_TRUE || prev_kind == TokKind.KW_FALSE ||
+                prev_kind == TokKind.KW_NULL || prev_kind == TokKind.KW_THIS ||
+                prev_kind == TokKind.PLUSPLUS || prev_kind == TokKind.MINUSMINUS ||
+                prev_kind == TokKind.TEMPLATE_TAIL;
+        }
+
         private void hoist_decls (bool is_func_body) {
             int s_pos = lex.pos; int s_line = lex.line; int s_col = lex.col;
             bool s_cr = lex.can_regex;
@@ -424,15 +435,7 @@ namespace PJS {
                 if (cur.kind == TokKind.LPAREN) { paren_depth++; stmt_start = false; prev_kind = cur.kind; advance (); continue; }
                 if (cur.kind == TokKind.RPAREN) { if (paren_depth > 0) paren_depth--; stmt_start = false; prev_kind = cur.kind; advance (); continue; }
                 if (cur.kind == TokKind.KW_FUNCTION) {
-                    bool is_asi_start = cur.had_newline_before && (
-                        prev_kind == TokKind.IDENT || prev_kind == TokKind.NUMBER ||
-                        prev_kind == TokKind.STRING || prev_kind == TokKind.REGEXP_LIT ||
-                        prev_kind == TokKind.RPAREN || prev_kind == TokKind.RBRACKET ||
-                        prev_kind == TokKind.KW_TRUE || prev_kind == TokKind.KW_FALSE ||
-                        prev_kind == TokKind.KW_NULL || prev_kind == TokKind.KW_THIS ||
-                        prev_kind == TokKind.PLUSPLUS || prev_kind == TokKind.MINUSMINUS ||
-                        prev_kind == TokKind.TEMPLATE_TAIL
-                    );
+                    bool is_asi_start = cur.had_newline_before && is_asi_prev_kind (prev_kind);
                     advance ();
                     if (cur.kind == TokKind.STAR) advance ();
                     if (is_func_body && fc.parent != null && brace_depth == 0 && paren_depth == 0 && (stmt_start || is_asi_start) && cur.kind == TokKind.IDENT) {
@@ -608,15 +611,7 @@ namespace PJS {
                     continue;
                 }
                 if (brace_depth == 0 && paren_depth == 0 && bracket_depth == 0 && cur.kind == TokKind.KW_FUNCTION) {
-                    bool is_asi_start = cur.had_newline_before && (
-                        prev_kind == TokKind.IDENT || prev_kind == TokKind.NUMBER ||
-                        prev_kind == TokKind.STRING || prev_kind == TokKind.REGEXP_LIT ||
-                        prev_kind == TokKind.RPAREN || prev_kind == TokKind.RBRACKET ||
-                        prev_kind == TokKind.KW_TRUE || prev_kind == TokKind.KW_FALSE ||
-                        prev_kind == TokKind.KW_NULL || prev_kind == TokKind.KW_THIS ||
-                        prev_kind == TokKind.PLUSPLUS || prev_kind == TokKind.MINUSMINUS ||
-                        prev_kind == TokKind.TEMPLATE_TAIL
-                    );
+                    bool is_asi_start = cur.had_newline_before && is_asi_prev_kind (prev_kind);
                     if (stmt_start || is_asi_start) {
                         int fn_key = cur.end_pos;
                         advance (); // 'function'

@@ -47,6 +47,35 @@ namespace PJS {
             this.catches = catches;
             this.catch_sp = catch_sp;
         }
+
+        public void set (
+            JSFunctionBytecode bc,
+            JSVarRef[]? closure_refs,
+            JSValue this_val,
+            int arg_base,
+            int local_base,
+            int ret_sp,
+            int pc,
+            CatchEntry[]? catches,
+            int catch_sp
+        ) {
+            this.bc = bc;
+            this.closure_refs = closure_refs;
+            this.this_val = this_val;
+            this.arg_base = arg_base;
+            this.local_base = local_base;
+            this.ret_sp = ret_sp;
+            this.pc = pc;
+            this.catches = catches;
+            this.catch_sp = catch_sp;
+        }
+
+        public void clear () {
+            this.closure_refs = null;
+            this.this_val = JSValue.undefined ();
+            this.catches = null;
+            this.catch_sp = 0;
+        }
     }
 
     public sealed class VM : Object {
@@ -2038,7 +2067,13 @@ namespace PJS {
                                         for (int fi = 0; fi < frame_sp; fi++) nf[fi] = ((!) frames)[fi];
                                         frames = nf;
                                     }
-                                    ((!) frames)[frame_sp++] = new FastCallFrame (bc, closure_refs, this_val, arg_base, local_base, abase - 1, pc, catches, catch_sp);
+                                    var farr = (!) frames;
+                                    if (farr[frame_sp] == null) {
+                                        farr[frame_sp] = new FastCallFrame (bc, closure_refs, this_val, arg_base, local_base, abase - 1, pc, catches, catch_sp);
+                                    } else {
+                                        farr[frame_sp].set (bc, closure_refs, this_val, arg_base, local_base, abase - 1, pc, catches, catch_sp);
+                                    }
+                                    frame_sp++;
                                     ctx.fast_call_stack[ctx.fast_call_depth++] = sbc.func_name;
                                     for (int ai = (int) argc; ai < n_args; ai++) stack[abase + ai] = JSValue.undefined ();
                                     for (int li = 0; li < sbc.local_count; li++) stack[n_local_base + li] = JSValue.undefined ();
@@ -2159,7 +2194,13 @@ namespace PJS {
                                         for (int fi = 0; fi < frame_sp; fi++) nf[fi] = ((!) frames)[fi];
                                         frames = nf;
                                     }
-                                    ((!) frames)[frame_sp++] = new FastCallFrame (bc, closure_refs, this_val, arg_base, local_base, abase - 2, pc, catches, catch_sp);
+                                    var farr = (!) frames;
+                                    if (farr[frame_sp] == null) {
+                                        farr[frame_sp] = new FastCallFrame (bc, closure_refs, this_val, arg_base, local_base, abase - 2, pc, catches, catch_sp);
+                                    } else {
+                                        farr[frame_sp].set (bc, closure_refs, this_val, arg_base, local_base, abase - 2, pc, catches, catch_sp);
+                                    }
+                                    frame_sp++;
                                     ctx.fast_call_stack[ctx.fast_call_depth++] = sbc.func_name;
                                     for (int ai = (int) argc; ai < n_args; ai++) stack[abase + ai] = JSValue.undefined ();
                                     for (int li = 0; li < sbc.local_count; li++) stack[n_local_base + li] = JSValue.undefined ();
@@ -2233,6 +2274,7 @@ namespace PJS {
                                 closure_refs = f.closure_refs; this_val = f.this_val;
                                 arg_base = f.arg_base; local_base = f.local_base;
                                 sp = f.ret_sp; pc = f.pc; catches = f.catches; catch_sp = f.catch_sp;
+                                f.clear ();
                                 ctx.fast_call_depth--;
                                 stack[sp++] = rval;
                                 break;
@@ -2246,6 +2288,7 @@ namespace PJS {
                             closure_refs = f.closure_refs; this_val = f.this_val;
                             arg_base = f.arg_base; local_base = f.local_base;
                             sp = f.ret_sp; pc = f.pc; catches = f.catches; catch_sp = f.catch_sp;
+                            f.clear ();
                             ctx.fast_call_depth--;
                             stack[sp++] = JSValue.undefined ();
                             break;
@@ -2456,11 +2499,11 @@ namespace PJS {
                                         pc = ce.catch_pc;
                                         break;
                                     }
-                                    return mod;
+                                    unwind_exc = true; break;
                                 }
                                 stack[sp++] = mod;
                             } else {
-                                var err = ctx.throw_error ("ReferenceError", @"Cannot load module '$(spec)'");
+                                ctx.throw_error ("ReferenceError", @"Cannot load module '$(spec)'");
                                 if (catch_sp > 0 && catches != null) {
                                     var ce = ((!) catches)[--catch_sp];
                                     sp = ce.sp;
@@ -2537,6 +2580,7 @@ namespace PJS {
                     closure_refs = f.closure_refs; this_val = f.this_val;
                     arg_base = f.arg_base; local_base = f.local_base;
                     sp = f.ret_sp; pc = f.pc; catches = f.catches; catch_sp = f.catch_sp;
+                    f.clear ();
                     ctx.fast_call_depth--;
                 }
                 if (catch_sp > 0) {

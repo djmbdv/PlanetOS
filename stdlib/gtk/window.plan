@@ -507,6 +507,33 @@ namespace Gtk {
                 for (int i = 0; i < prev_n; i++)
                     gdk_win.carry_rect (prev_xs[i], prev_ys[i], prev_ws[i], prev_hs[i])
             }
+            if (n > 1) {
+                int ux0 = dmg_xs[0]
+                int uy0 = dmg_ys[0]
+                int ux1 = dmg_xs[0] + dmg_ws[0]
+                int uy1 = dmg_ys[0] + dmg_hs[0]
+                int sum_area = dmg_ws[0] * dmg_hs[0]
+                for (int i = 1; i < n; i++) {
+                    int rx0 = dmg_xs[i]
+                    int ry0 = dmg_ys[i]
+                    int rx1 = rx0 + dmg_ws[i]
+                    int ry1 = ry0 + dmg_hs[i]
+                    if (rx0 < ux0) ux0 = rx0
+                    if (ry0 < uy0) uy0 = ry0
+                    if (rx1 > ux1) ux1 = rx1
+                    if (ry1 > uy1) uy1 = ry1
+                    sum_area += dmg_ws[i] * dmg_hs[i]
+                }
+                int union_area = (ux1 - ux0) * (uy1 - uy0)
+                // If union is <= 2x total damaged area, do 1 single paint() pass instead of n passes
+                if (union_area <= sum_area * 2) {
+                    dmg_xs[0] = ux0
+                    dmg_ys[0] = uy0
+                    dmg_ws[0] = ux1 - ux0
+                    dmg_hs[0] = uy1 - uy0
+                    n = 1
+                }
+            }
             for (int i = 0; i < n; i++) {
                 cr.save ()
                 cr.rectangle ((double) dmg_xs[i], (double) dmg_ys[i], (double) dmg_ws[i], (double) dmg_hs[i])
