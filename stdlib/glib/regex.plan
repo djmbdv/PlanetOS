@@ -1185,8 +1185,6 @@ namespace GLib {
                     }
                     if (!closed)
                         throw new RegexError.COMPILE ("unterminated character class '['");
-                    if (ccl_buf.length == off)
-                        throw new RegexError.COMPILE ("empty character class '[]'");
                     ccl_buf.add (0);
                     nodes.add (new ReNode (rk, 0, off));
                 } else {

@@ -397,30 +397,47 @@ namespace PJS {
             var s_cur = cur; var s_next = next_tok;
             int brace_depth = 0;
             int paren_depth = 0;
+            bool stmt_start = true;
+            TokKind prev_kind = TokKind.EOF;
             while (cur.kind != TokKind.EOF) {
                 if (cur.kind == TokKind.TEMPLATE_HEAD) {
                     skip_template_scan ();
+                    stmt_start = false;
+                    prev_kind = TokKind.TEMPLATE_TAIL;
                     continue;
                 }
                 if (cur.kind == TokKind.LBRACE) {
                     brace_depth++;
+                    stmt_start = true;
+                    prev_kind = cur.kind;
                     advance ();
                     continue;
                 }
                 if (cur.kind == TokKind.RBRACE) {
                     if (brace_depth == 0) break;
                     brace_depth--;
+                    stmt_start = (brace_depth == 0 && paren_depth == 0);
+                    prev_kind = cur.kind;
                     advance ();
                     continue;
                 }
-                if (cur.kind == TokKind.LPAREN) { paren_depth++; advance (); continue; }
-                if (cur.kind == TokKind.RPAREN) { if (paren_depth > 0) paren_depth--; advance (); continue; }
+                if (cur.kind == TokKind.LPAREN) { paren_depth++; stmt_start = false; prev_kind = cur.kind; advance (); continue; }
+                if (cur.kind == TokKind.RPAREN) { if (paren_depth > 0) paren_depth--; stmt_start = false; prev_kind = cur.kind; advance (); continue; }
                 if (cur.kind == TokKind.KW_FUNCTION) {
+                    bool is_asi_start = cur.had_newline_before && (
+                        prev_kind == TokKind.IDENT || prev_kind == TokKind.NUMBER ||
+                        prev_kind == TokKind.STRING || prev_kind == TokKind.REGEXP_LIT ||
+                        prev_kind == TokKind.RPAREN || prev_kind == TokKind.RBRACKET ||
+                        prev_kind == TokKind.KW_TRUE || prev_kind == TokKind.KW_FALSE ||
+                        prev_kind == TokKind.KW_NULL || prev_kind == TokKind.KW_THIS ||
+                        prev_kind == TokKind.PLUSPLUS || prev_kind == TokKind.MINUSMINUS ||
+                        prev_kind == TokKind.TEMPLATE_TAIL
+                    );
                     advance ();
                     if (cur.kind == TokKind.STAR) advance ();
-                    if (is_func_body && fc.parent != null && brace_depth == 0 && paren_depth == 0 && cur.kind == TokKind.IDENT) {
+                    if (is_func_body && fc.parent != null && brace_depth == 0 && paren_depth == 0 && (stmt_start || is_asi_start) && cur.kind == TokKind.IDENT) {
                         int fn_atom = ctx.atoms.intern (cur.text);
-                        if (fc.find_func_var (fn_atom) < 0) {
+                        if (!fc.has_func_param_or_var (fn_atom)) {
                             fc.declare_var_at_depth (fn_atom, false, 0);
                         }
                     }
@@ -439,6 +456,8 @@ namespace PJS {
                             advance ();
                         }
                     }
+                    stmt_start = (stmt_start || is_asi_start) && (brace_depth == 0 && paren_depth == 0);
+                    prev_kind = TokKind.RBRACE;
                     continue;
                 }
                 if (is_func_body && cur.kind == TokKind.KW_VAR) {
@@ -527,8 +546,12 @@ namespace PJS {
                         if (cur.kind == TokKind.COMMA) { advance (); continue; }
                         break;
                     }
+                    prev_kind = cur.kind;
+                    stmt_start = (cur.kind == TokKind.SEMI && brace_depth == 0 && paren_depth == 0);
                     continue;
                 }
+                prev_kind = cur.kind;
+                stmt_start = (cur.kind == TokKind.SEMI && brace_depth == 0 && paren_depth == 0);
                 advance ();
             }
             lex.pos = s_pos; lex.line = s_line; lex.col = s_col;
@@ -1894,6 +1917,8 @@ namespace PJS {
         }
 
         private void parse_if () {
+            LoopCtx? if_lc = null;
+            if (pending_label.length > 0) if_lc = push_loop_ctx ();
             advance (); // 'if'
             expect (TokKind.LPAREN, "Expected '('");
             parse_expression ();
@@ -1907,6 +1932,10 @@ namespace PJS {
                 patch_jump (j_end);
             } else {
                 patch_jump (j_false);
+            }
+            if (if_lc != null) {
+                patch_loop ((!) if_lc, fc.bc.code_len, fc.bc.code_len);
+                fc.current_loop = ((!) if_lc).parent;
             }
         }
 

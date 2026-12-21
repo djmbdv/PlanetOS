@@ -746,6 +746,30 @@ namespace PJS {
             return JSValue.from_object (arr);
         }
 
+        private static void append_expanded_repl (StringBuilder sb, string tmpl, string src, MatchInfo info, int spos, int epos) {
+            int n = tmpl.length;
+            int cnt = info.get_match_count ();
+            for (int i = 0; i < n; i++) {
+                if (tmpl[i] == '$' && i + 1 < n) {
+                    uint8 nc = tmpl[i + 1];
+                    if (nc == '$') { sb.append_c ('$'); i++; continue; }
+                    if (nc == '&') { sb.append (src.substring (spos, epos - spos)); i++; continue; }
+                    if (nc == '`') { sb.append (src.substring (0, spos)); i++; continue; }
+                    if (nc == '\'') { sb.append (src.substring (epos)); i++; continue; }
+                    if (nc >= '1' && nc <= '9') {
+                        int g = (int) (nc - '0');
+                        if (g < cnt) {
+                            string? cap = info.fetch (g);
+                            if (cap != null) sb.append ((!) cap);
+                        }
+                        i++;
+                        continue;
+                    }
+                }
+                sb.append_c ((char) tmpl[i]);
+            }
+        }
+
         private static JSValue js_str_replace (JSContext ctx, JSValue this_val, JSValue[] args) {
             string s = this_val.to_js_string ();
             var search_v = arg_at (args, 0);
@@ -778,7 +802,12 @@ namespace PJS {
                         if (r.is_exception ()) return r;
                         sb.append (r.to_js_string ());
                     } else {
-                        sb.append (repl_v.to_js_string ());
+                        string rtmpl = repl_v.to_js_string ();
+                        if (rtmpl.index_of_char ('$') >= 0) {
+                            append_expanded_repl (sb, rtmpl, s, info, spos, epos);
+                        } else {
+                            sb.append (rtmpl);
+                        }
                     }
                     last_end = epos;
                     if (!is_global) break;
@@ -1987,6 +2016,75 @@ namespace PJS {
             def_fn (ctx, obj_ctor, "values", js_object_values);
             def_fn (ctx, obj_ctor, "entries", js_object_entries);
             def_fn (ctx, obj_ctor, "assign", js_object_assign);
+            def_fn (ctx, obj_ctor, "freeze", (c, tv, a) => {
+                var v = Builtins.arg_at (a, 0);
+                if (v.is_object ()) {
+                    var o = (!) v.obj_val;
+                    o.extensible = false;
+                    if (o.prop_flags != null) {
+                        var pf = (!) o.prop_flags;
+                        int np = o.own_prop_count ();
+                        for (int i = 0; i < np; i++) {
+                            pf[i] = (uint8) (pf[i] & ~((uint8) JSPropFlags.WRITABLE | (uint8) JSPropFlags.CONFIGURABLE));
+                        }
+                    }
+                }
+                return v;
+            });
+            def_fn (ctx, obj_ctor, "seal", (c, tv, a) => {
+                var v = Builtins.arg_at (a, 0);
+                if (v.is_object ()) {
+                    var o = (!) v.obj_val;
+                    o.extensible = false;
+                    if (o.prop_flags != null) {
+                        var pf = (!) o.prop_flags;
+                        int np = o.own_prop_count ();
+                        for (int i = 0; i < np; i++) {
+                            pf[i] = (uint8) (pf[i] & ~(uint8) JSPropFlags.CONFIGURABLE);
+                        }
+                    }
+                }
+                return v;
+            });
+            def_fn (ctx, obj_ctor, "preventExtensions", (c, tv, a) => {
+                var v = Builtins.arg_at (a, 0);
+                if (v.is_object ()) ((!) v.obj_val).extensible = false;
+                return v;
+            });
+            def_fn (ctx, obj_ctor, "isExtensible", (c, tv, a) => {
+                var v = Builtins.arg_at (a, 0);
+                return JSValue.from_bool (v.is_object () ? ((!) v.obj_val).extensible : false);
+            });
+            def_fn (ctx, obj_ctor, "isFrozen", (c, tv, a) => {
+                var v = Builtins.arg_at (a, 0);
+                if (!v.is_object ()) return JSValue.from_bool (true);
+                var o = (!) v.obj_val;
+                if (o.extensible) return JSValue.from_bool (false);
+                if (o.prop_flags != null) {
+                    var pf = (!) o.prop_flags;
+                    int np = o.own_prop_count ();
+                    for (int i = 0; i < np; i++) {
+                        if ((pf[i] & ((uint8) JSPropFlags.WRITABLE | (uint8) JSPropFlags.CONFIGURABLE)) != 0)
+                            return JSValue.from_bool (false);
+                    }
+                }
+                return JSValue.from_bool (true);
+            });
+            def_fn (ctx, obj_ctor, "isSealed", (c, tv, a) => {
+                var v = Builtins.arg_at (a, 0);
+                if (!v.is_object ()) return JSValue.from_bool (true);
+                var o = (!) v.obj_val;
+                if (o.extensible) return JSValue.from_bool (false);
+                if (o.prop_flags != null) {
+                    var pf = (!) o.prop_flags;
+                    int np = o.own_prop_count ();
+                    for (int i = 0; i < np; i++) {
+                        if ((pf[i] & (uint8) JSPropFlags.CONFIGURABLE) != 0)
+                            return JSValue.from_bool (false);
+                    }
+                }
+                return JSValue.from_bool (true);
+            });
             def_fn (ctx, obj_ctor, "create", js_object_create);
             def_fn (ctx, obj_ctor, "getPrototypeOf", js_object_get_proto);
             def_fn (ctx, obj_ctor, "setPrototypeOf", js_object_set_proto);
@@ -2057,6 +2155,20 @@ namespace PJS {
             num_ctor.set_own_property (ctx.atoms.intern ("MAX_SAFE_INTEGER"), JSValue.from_double (9007199254740991.0), 0);
             num_ctor.set_own_property (ctx.atoms.intern ("MIN_SAFE_INTEGER"), JSValue.from_double (-9007199254740991.0), 0);
             ctx.global_obj.set_own_property (ctx.atoms.intern ("Number"), JSValue.from_object (num_ctor));
+
+            // Boolean (ECMA-262 §20.3)
+            var bool_ctor = JSObject.new_native_func ("Boolean", (c, tv, a) => {
+                return JSValue.from_bool (Builtins.arg_at (a, 0).to_boolean ());
+            }, ctx.function_proto);
+            bool_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (ctx.boolean_proto), 0);
+            ctx.boolean_proto.set_own_property (ctx.atoms.atom_constructor, JSValue.from_object (bool_ctor), 0);
+            def_fn (ctx, ctx.boolean_proto, "toString", (c, tv, a) => {
+                return JSValue.from_string (tv.to_boolean () ? "true" : "false");
+            });
+            def_fn (ctx, ctx.boolean_proto, "valueOf", (c, tv, a) => {
+                return JSValue.from_bool (tv.to_boolean ());
+            });
+            ctx.global_obj.set_own_property (ctx.atoms.intern ("Boolean"), JSValue.from_object (bool_ctor));
 
             // BigInt (ES2020 §20.2)
             def_fn (ctx, ctx.bigint_proto, "toString", js_bigint_to_string);
@@ -2360,6 +2472,27 @@ namespace PJS {
             re_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (ctx.regexp_proto), 0);
             ctx.global_obj.set_own_property (ctx.atoms.intern ("RegExp"), JSValue.from_object (re_ctor));
             def_fn (ctx, ctx.string_proto, "match", js_str_match);
+            def_fn (ctx, ctx.string_proto, "search", (c, tv, a) => {
+                string s = tv.to_js_string ();
+                var arg0 = Builtins.arg_at (a, 0);
+                JSObject re_obj;
+                if (arg0.is_object () && ((!) arg0.obj_val).class_id == JSClassId.REGEXP) {
+                    re_obj = (!) arg0.obj_val;
+                } else {
+                    string pat = arg0.is_undefined () ? "" : arg0.to_js_string ();
+                    var rv = Builtins.js_regexp_ctor (c, JSValue.undefined (), JSValue.arr1 (JSValue.from_string (pat)));
+                    if (rv.is_exception ()) return rv;
+                    re_obj = (!) rv.obj_val;
+                }
+                if (re_obj.aux == null || ((!) re_obj.aux).regex_val == null) return JSValue.from_int (-1);
+                MatchInfo? mi = null;
+                if (((!) ((!) re_obj.aux).regex_val).match (s, out mi) && mi != null) {
+                    int sp = 0; int ep = 0;
+                    ((!) mi).fetch_pos (0, out sp, out ep);
+                    return JSValue.from_int (sp);
+                }
+                return JSValue.from_int (-1);
+            });
 
             // Promise (§25.4)
             def_fn (ctx, ctx.promise_proto, "then", js_promise_then);
@@ -2390,6 +2523,26 @@ namespace PJS {
             def_fn (ctx, ctx.date_proto, "getUTCMonth", js_date_utc_month);
             def_fn (ctx, ctx.date_proto, "getUTCDate", js_date_utc_date);
             def_fn (ctx, ctx.date_proto, "getUTCDay", js_date_utc_day);
+            def_fn (ctx, ctx.date_proto, "setTime", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).class_id != JSClassId.DATE) return JSValue.from_double (double.NAN);
+                double ms = Builtins.arg_at (a, 0).to_number ();
+                ((!) tv.obj_val).aux.date_ms = ms;
+                return JSValue.from_double (ms);
+            });
+            def_fn (ctx, ctx.date_proto, "setFullYear", (c, tv, a) => Builtins.js_date_set_part (tv, a, 0));
+            def_fn (ctx, ctx.date_proto, "setUTCFullYear", (c, tv, a) => Builtins.js_date_set_part (tv, a, 0));
+            def_fn (ctx, ctx.date_proto, "setMonth", (c, tv, a) => Builtins.js_date_set_part (tv, a, 1));
+            def_fn (ctx, ctx.date_proto, "setUTCMonth", (c, tv, a) => Builtins.js_date_set_part (tv, a, 1));
+            def_fn (ctx, ctx.date_proto, "setDate", (c, tv, a) => Builtins.js_date_set_part (tv, a, 2));
+            def_fn (ctx, ctx.date_proto, "setUTCDate", (c, tv, a) => Builtins.js_date_set_part (tv, a, 2));
+            def_fn (ctx, ctx.date_proto, "setHours", (c, tv, a) => Builtins.js_date_set_part (tv, a, 3));
+            def_fn (ctx, ctx.date_proto, "setUTCHours", (c, tv, a) => Builtins.js_date_set_part (tv, a, 3));
+            def_fn (ctx, ctx.date_proto, "setMinutes", (c, tv, a) => Builtins.js_date_set_part (tv, a, 4));
+            def_fn (ctx, ctx.date_proto, "setUTCMinutes", (c, tv, a) => Builtins.js_date_set_part (tv, a, 4));
+            def_fn (ctx, ctx.date_proto, "setSeconds", (c, tv, a) => Builtins.js_date_set_part (tv, a, 5));
+            def_fn (ctx, ctx.date_proto, "setUTCSeconds", (c, tv, a) => Builtins.js_date_set_part (tv, a, 5));
+            def_fn (ctx, ctx.date_proto, "setMilliseconds", (c, tv, a) => Builtins.js_date_set_part (tv, a, 6));
+            def_fn (ctx, ctx.date_proto, "setUTCMilliseconds", (c, tv, a) => Builtins.js_date_set_part (tv, a, 6));
             def_fn (ctx, ctx.date_proto, "getUTCHours", js_date_utc_hours);
             def_fn (ctx, ctx.date_proto, "getUTCMinutes", js_date_utc_minutes);
             def_fn (ctx, ctx.date_proto, "getUTCSeconds", js_date_utc_seconds);
@@ -3359,6 +3512,52 @@ namespace PJS {
             return JSValue.from_double (date_parse_iso (args[0].to_js_string ()));
         }
 
+        private static JSValue js_date_set_part (JSValue this_val, JSValue[] args, int part) {
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.DATE) {
+                return JSValue.from_double (double.NAN);
+            }
+            var obj = (!) this_val.obj_val;
+            double cur_ms = obj.aux.date_ms;
+            if (cur_ms != cur_ms || args.length == 0) return JSValue.from_double (double.NAN);
+            int64 sec = (int64) Math.floor (cur_ms / 1000.0);
+            int ms = (int) (cur_ms - (double) sec * 1000.0);
+            var dt = DateTime.from_unix_utc (sec);
+            int y = dt.get_year ();
+            int mo = dt.get_month ();
+            int da = dt.get_day_of_month ();
+            int ho = dt.get_hour ();
+            int mi = dt.get_minute ();
+            int se = dt.get_second ();
+            int v = args[0].to_int32 ();
+            if (part == 0) {
+                y = v;
+                if (args.length > 1) mo = args[1].to_int32 () + 1;
+                if (args.length > 2) da = args[2].to_int32 ();
+            } else if (part == 1) {
+                mo = v + 1;
+                if (args.length > 1) da = args[1].to_int32 ();
+            } else if (part == 2) {
+                da = v;
+            } else if (part == 3) {
+                ho = v;
+                if (args.length > 1) mi = args[1].to_int32 ();
+                if (args.length > 2) se = args[2].to_int32 ();
+                if (args.length > 3) ms = args[3].to_int32 ();
+            } else if (part == 4) {
+                mi = v;
+                if (args.length > 1) se = args[1].to_int32 ();
+                if (args.length > 2) ms = args[2].to_int32 ();
+            } else if (part == 5) {
+                se = v;
+                if (args.length > 1) ms = args[1].to_int32 ();
+            } else if (part == 6) {
+                ms = v;
+            }
+            double next_ms = civil_to_ms (y, mo, da, ho, mi, se, ms);
+            obj.aux.date_ms = next_ms;
+            return JSValue.from_double (next_ms);
+        }
+
         private static JSValue js_date_utc (JSContext ctx, JSValue this_val, JSValue[] args) {
             if (args.length == 0) return JSValue.from_double (double.NAN);
             int y = args[0].to_int32 ();
@@ -3379,6 +3578,8 @@ namespace PJS {
             } else if (args.length == 1) {
                 if (args[0].is_string ()) {
                     d.aux.date_ms = date_parse_iso (args[0].str_val);
+                } else if (args[0].is_object () && ((!) args[0].obj_val).class_id == JSClassId.DATE) {
+                    d.aux.date_ms = ((!) args[0].obj_val).aux.date_ms;
                 } else {
                     d.aux.date_ms = args[0].to_number ();
                 }

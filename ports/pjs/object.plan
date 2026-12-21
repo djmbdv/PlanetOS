@@ -731,6 +731,10 @@ namespace PJS {
             job_queue.add (new JSJobItem (fn));
         }
 
+        public int job_queue_len () {
+            return job_queue.length;
+        }
+
         // Non-blocking event loop step for GUI/browser integration (GLib.MainLoop).
         // Returns ms until next timer, or -1 if no pending timers.
         public int64 step_jobs () {

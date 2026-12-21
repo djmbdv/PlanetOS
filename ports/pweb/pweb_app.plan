@@ -485,8 +485,10 @@ namespace PWebApp {
 
         private void begin_phase_images () {
             stage_ticks = 0;
+            log_step ("[img] preparing");
             var img_batch = wv.prepare_images ();
             active_img_batch = img_batch;
+            log_step ("[img] relayout");
             wv.relayout ();
             cache_dirty = true;
             canvas.queue_draw ();

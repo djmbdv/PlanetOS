@@ -4525,9 +4525,10 @@ namespace PWeb {
 
         public int64 step_timers () {
             if (!js_ready) return -1;
+            int prev_jobs = js.ctx.job_queue_len ();
             int64 next = js.step_jobs ();
             clear_sticky_js_exception ();
-            css_dirty = true;
+            if (prev_jobs > 0 || next >= 0) css_dirty = true;
             return next;
         }
 
