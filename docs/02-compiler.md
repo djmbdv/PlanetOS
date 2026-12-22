@@ -4,7 +4,7 @@ It is the central artifact. Everything else depends on it. This document defines
 
 ## 1. Compiler scope
 
-`planc` takes Vala sources (`.vala`) and interface descriptors (`.vapi`) and produces ELF64 objects and executables for x86_64. It does not generate C at any point, neither as an intermediate step nor as debug output.
+`planc` takes Plan/Vala sources (`.plan`, `.vala`) and interface descriptors (`.hlib`, `.vapi`) and produces ELF64 objects and executables for x86_64, Windows PE32+ `.exe`, and SPIR-V 1.0 fragment shader modules. It does not generate C at any point, neither as an intermediate step nor as debug output.
 
 It has **two backend targets that share one IR**:
 
@@ -369,8 +369,8 @@ SSA with basic blocks and `phi` nodes.
 | Runtime | `ref`, `unref`, `alloc`, `free`, `error.set`, `error.check`, `signal.emit` |
 
 Optimizations included:
-- **`-O1` (`opt.vala`)**: constant folding, copy propagation, dead code elimination, algebraic simplifications, CFG simplification, loop-invariant code motion (LICM, including through integer casts), AST inlining of small functions (including `[AlwaysInline]`), scalar replacement of aggregates (SRA), and canonical loop bounds-check elimination (BCE).
-- **`-O2` (`puzzle_ra.vala`)**: adds the Pereira & Palsberg puzzle-solving register allocator over a 3-address IR with stack-array promotion, class/object support, CHA and speculative devirtualization, IR inlining, loop unswitching, loop-invariant scalar field promotion (`optimize_loop_fields`), rotation/divmod/shift-immediate lowering, and AVX2 vector array loops ([§19](#19-default-safety-enforcement-static-bounds-checking-and--o2-puzzlera-optimizations)).
+- **`-O1` (`opt.plan`)**: constant folding, copy propagation, dead code elimination, algebraic simplifications, CFG simplification, loop-invariant code motion (LICM, including through integer casts and `[Pure]` calls), AST inlining of small functions (including `[AlwaysInline]`), scalar replacement of aggregates (SRA), and canonical loop bounds-check elimination (BCE).
+- **`-O2` (`puzzle_ra.plan`)**: adds the Pereira & Palsberg puzzle-solving register allocator over a 3-address IR with stack-array promotion, class/object support, CHA and speculative devirtualization, IR inlining, loop unswitching, loop-invariant scalar field promotion (`optimize_loop_fields`), rotation/divmod/shift-immediate lowering, and AVX2 vector array loops ([§19](#19-default-safety-enforcement-static-bounds-checking-and--o2-puzzlera-optimizations)).
 
 ## 10. Backend
 
@@ -395,7 +395,7 @@ Table-driven mapping from IR operations to x86_64 sequences. Cases that require 
 
 ### 10.2 Register allocation
 
-*Linear scan* / puzzle-solving allocation: `-O0` and `-O1` use stack/linear allocation in `codegen.vala`, while `-O2` routes eligible functions through `PuzzleRA` ([puzzle_ra.vala](../planc/src/puzzle_ra.vala)), Pereira & Palsberg's (PLDI 2008) puzzle-solving register allocator with GPR and SSE classes and *spilling* to stack slots. Constraints: registers fixed by the ABI, `rax`/`rdx` reserved around `div`/`MULHI`, `rcx` for variable shifts.
+*Linear scan* / puzzle-solving allocation: `-O0` and `-O1` use stack/linear allocation in `codegen.plan`, while `-O2` routes eligible functions through `PuzzleRA` ([puzzle_ra.plan](../planc/src/puzzle_ra.plan)), Pereira & Palsberg's (PLDI 2008) puzzle-solving register allocator with GPR and SSE classes and *spilling* to stack slots. Constraints: registers fixed by the ABI, `rax`/`rdx` reserved around `div`/`MULHI`, `rcx` for variable shifts.
 
 Division and modulo by a power-of-two constant are lowered before allocation (see [slice 56](planc/slice-56-operators.md)), so the `rax`/`rdx` constraint only appears for a variable or non-power-of-two divisor. Other constant divisors use a reciprocal (`MULHI` + shift) whose exactness is proved by the Granlund–Montgomery bound, which keeps the `rax`/`rdx` clobber local to one instruction.
 
@@ -418,7 +418,7 @@ The second backend target. It consumes the same SSA IR and emits a **SPIR-V bina
 | Inputs/outputs | function parameters and return value (or an `in`/`out` struct) annotated `[Location(n)]` → interface variables |
 | Determinism | byte-identical module for the same input (TC-05 applies identically); no timestamps, the generator word is fixed |
 
-The implemented fragment subset is straight-line and scalar: `frag_coord_x/y/z/w`, `uniform_time/width/height`, `uniform_p0()..uniform_p3()` (an 8-float push-constant block), `+ - * /`, and the `GLSL.std.450` scalar builtins `abs`, `floor`, `fract`, `sqrt`, `min`, `max`, `clamp`, `mix`, `step` and `smoothstep`. Modules import the extended instruction set only when one of those is used, and [stdlib/spirv_compat.vala](../../stdlib/spirv_compat.vala) evaluates exactly this subset, which is what lets `Gsk.ShaderNode` paint a render node from the same module the compositor bakes.
+The implemented fragment subset is straight-line and scalar: `frag_coord_x/y/z/w`, `uniform_time/width/height`, `uniform_p0()..uniform_p3()` (an 8-float push-constant block), `+ - * /`, and the `GLSL.std.450` scalar builtins `abs`, `floor`, `fract`, `sqrt`, `min`, `max`, `clamp`, `mix`, `step` and `smoothstep`. Modules import the extended instruction set only when one of those is used, and [stdlib/spirv_compat.plan](../stdlib/spirv_compat.plan) evaluates exactly this subset, which is what lets `Gsk.ShaderNode` paint a render node from the same module the compositor bakes.
 
 The shader dialect is a **restricted subset**, not an extension: what SPIR-V's execution models cannot express is rejected at compile time with a positioned diagnostic (TC-12), following the same rule as the measured Vala rejections in [E-01](experiments/E01-dialect.md):
 
@@ -575,26 +575,26 @@ Consequences that must be respected:
 
 - **Pointer-integer conversion (`uintptr`)**: `uintptr.from_pointer (void*)` / `uintptr_t.from_pointer (void*)` extracts the raw address (offset `24` of `__PlancPtr`, or `0` for `null`), and `(uintptr).to_pointer ()` wraps a non-zero integer in a `__PlancPtr` (`ptr:void`). `ValaType.POINTER` equality (`==` / `!=`) compares underlying addresses.
 - **Inline `char` / `unichar` methods**: `isalnum`, `isalpha`, `iscntrl`, `isdigit`, `isgraph`, `islower`, `isprint`, `ispunct`, `isspace`, `isupper`, `isxdigit`, `tolower`, `toupper`, `digit_value`, `xdigit_value`, plus `unichar.validate ()` (rejecting surrogates `0xD800..0xDFFF` and `> 0x10FFFF`) and `unichar.totitle ()`, emitted as inline x86-64 range checks without heap allocations.
-- **Parser & property codegen**: `parser.vala` checks for `]` after `[` before treating a delegate-named identifier as an array type suffix in statements/casts; `codegen.vala` lowers compound assignments (`op=`) on custom properties that define both getter and setter.
-- **Static-field `++` / `--`**: `codegen.vala` detects `Klass.field++` (the member target is a bare type name) with `is_type_name ()` and lowers it through the static-global lvalue path instead of calling `expr_type_full ()` on the type name. Using `is_type_name ()` rather than a plain `find_class ()` lookup keeps locals, globals, fields and consts that shadow a type name on the instance-field/property path (a local `Foo Foo` with a property `n` still goes through the getter/setter).
+- **Parser & property codegen**: `parser.plan` checks for `]` after `[` before treating a delegate-named identifier as an array type suffix in statements/casts; `codegen.plan` lowers compound assignments (`op=`) on custom properties that define both getter and setter.
+- **Static-field `++` / `--`**: `codegen.plan` detects `Klass.field++` (the member target is a bare type name) with `is_type_name ()` and lowers it through the static-global lvalue path instead of calling `expr_type_full ()` on the type name. Using `is_type_name ()` rather than a plain `find_class ()` lookup keeps locals, globals, fields and consts that shadow a type name on the instance-field/property path (a local `Foo Foo` with a property `n` still goes through the getter/setter).
 
 ## 18. Windows PE32+ Target, Native Self-Hosting, and SPIR-V/GSK Updates
 
-- **Windows PE32+ backend (`--target=windows`)**: [pe.vala](../planc/src/pe.vala) emits 4-section PE32+ executables (`.text`, `.rdata`, `.data`, `.idata`) importing `KERNEL32.dll` (`ExitProcess`, `GetStdHandle`, `WriteFile`, `VirtualAlloc`, `GetCommandLineA`, `CreateFileA`, `ReadFile`, `GetFileSizeEx`, `CloseHandle`, `GetSystemInfo`, `CreateThread`, `WaitForSingleObject`) with fixed `ImageBase` (`0x140000000`) and `NX_COMPAT`.
-- **Win64 host runtime (`emitter.vala` + `host_native.vala`)**:
+- **Windows PE32+ backend (`--target=windows`)**: [pe.plan](../planc/src/pe.plan) emits 4-section PE32+ executables (`.text`, `.rdata`, `.data`, `.idata`) importing `KERNEL32.dll` (`ExitProcess`, `GetStdHandle`, `WriteFile`, `VirtualAlloc`, `GetCommandLineA`, `CreateFileA`, `ReadFile`, `GetFileSizeEx`, `CloseHandle`, `GetSystemInfo`, `CreateThread`, `WaitForSingleObject`) with fixed `ImageBase` (`0x140000000`) and `NX_COMPAT`.
+- **Win64 host runtime (`emitter.plan` + `host_native.plan`)**:
   - `emit_rt_build_args_win32()` parses `GetCommandLineA()` (with quoted-argument handling) into a `planc` `string[]` for `main(string[] args)`.
   - `emit_rt_read_file_win32()`, `emit_rt_write_file_win32()`, and `emit_rt_eprint()` implement `Host` file I/O and stderr output via Win32 handles.
   - `emit_rt_cpu_count()`, `emit_rt_thread_spawn()`, and `emit_rt_thread_join()` provide Win32 `CreateThread` / `WaitForSingleObject` / `CloseHandle` support while keeping `cpu_count()` at `1` on Windows for deterministic single-threaded self-hosting.
-- **Native Windows self-hosting**: `planc.exe` (stage 0 via `valac`) compiles `planc2.exe` (`--target=windows` + `host_native.vala`), which compiles `planc3.exe`, which compiles `planc4.exe` with bit-for-bit fixed point (`sha256(planc3.exe) == sha256(planc4.exe)`), with no dependency on GLib, `valac`, or WSL.
+- **Native Windows self-hosting**: `planc.exe` (stage 0 via `valac` + `plan2vala`) compiles `planc2.exe` (`--target=windows` + `host_native.plan`), which compiles `planc3.exe`, which compiles `planc4.exe` with bit-for-bit fixed point (`sha256(planc3.exe) == sha256(planc4.exe)`), with no dependency on GLib, `valac`, or WSL.
 - **Cross-platform compiler test runner (`planc/tests/run.sh`)**: Auto-detects Windows (`MINGW*`/`MSYS*`/`CYGWIN*`), selects `planc.exe`, defaults to `RUN_MODE=windows` (`--target=windows`, PE header verification, no WSL required), and supports `PLANC_TEST_TARGET=linux` for WSL ELF verification. QEMU integration tests on Windows are run through `tests/qemu.py`.
 - **Semantic & register allocator fixes**:
   - `PuzzleRA.emit_setcc()` encodes `setcc`/`movzx` directly into the destination register without clobbering `%rax` when `%rax` holds a live value across short-circuit `||` / `&&` (R-35).
   - `check_struct_cycles()` checks struct-typed fields before full type resolution, and `expr_type_full()` preserves `elem_type_name` for `ValaType.STRUCT` and `ValaType.DELEGATE` in `ArrayNewExpr` (`new Pair[n]`).
-- **SPIR-V & GSK (`spirv.vala`, `spirv_compat.vala`, `gsk/nodes.vala`, `gsk/renderer.vala`)**:
+- **SPIR-V & GSK (`spirv.plan`, `spirv_compat.plan`, `gsk/nodes.plan`, `gsk/renderer.plan`)**:
   - `SpirvBackend` registers `gl_FragCoord` lazily only when `frag_coord_*()` is used, exposes `sin`/`cos`/`tan`/`pow`/`exp`/`log`/`exp2`/`log2` (`GLSL.std.450`), and supports `%` (`OpSMod`/`OpFMod`).
   - `Spv.Module` pre-decodes constants/variables/entry offset once in `evaluate()`, restricts output color updates in `OpStore` to `output_id`, copies vector components in `OpLoad`, and implements `OpConvertSToF`, `OpSNegate`, `OpFNegate`, `OpIAdd`, `OpISub`, `OpIMul`, `OpSDiv`, `OpSMod`, and `OpFMod`.
   - `Gsk.ShaderNode` reuses its block buffer, clips `draw_cairo()` to the active clip rect (with a `draw_rgba()` fast path when `step == 1`), and `Gsk.VulkanRenderer` caches Venus shader modules/pipelines per `Spv.Module`.
-- **Numeric & parsing intrinsics (`codegen.vala`, `emitter.vala`)**:
+- **Numeric & parsing intrinsics (`codegen.plan`, `emitter.plan`)**:
   - `double` and `float` support `is_nan ()` (`ucomisd`/`ucomiss xmm0, xmm0` + `setp`), `is_finite ()`, `is_infinity ()` (`1` for `+inf`, `-1` for `-inf`, `0` otherwise), and `abs ()` both as instance methods (`x.is_nan ()`) and static-style type calls (`double.is_nan (x)`).
   - Signed integer types (`int`, `int64`, `int32`, `int16`, `int8`, `short`, `long`, `ssize_t`, etc.) support `abs ()` both as instance (`x.abs ()`) and static-style (`int.abs (x)`) calls via branchless `cqo; xor rax, rdx; sub rax, rdx` (unsigned types are a no-op).
   - `int.parse ()` (`__planc_str_to_int`) skips all C `isspace` ASCII whitespace (`' '` and `'\t'`..`'\r'`, codes `9..13`) and stops at trailing non-digits, matching C `atoi` / `c_atoi` semantics, and `expr_type_full ()` preserves the exact integer `tname` for `<inttype>.parse ()` and `<inttype>.abs ()` (e.g., `uint64.parse ()` stays unsigned).
@@ -604,15 +604,15 @@ Consequences that must be respected:
 
 - **Default visibility enforcement (`--enforce-visibility` on by default)**:
   - Access modifiers (`private`, `protected`, `internal`, `public`) are enforced by default in `planc` (`enforce_visibility = true`), with `--no-enforce-visibility` available as opt-out and `--strict-visibility` to downgrade rejections to warnings when explicitly requested.
-  - Synthesized lambda closures and free delegate thunks inherit `Function.access_class` from their enclosing/owning class so private members remain accessible within lambdas, and cross-class AST inlining (`opt.vala`) marks inlined expressions (`skip_visibility_check`) after validating visibility at the original call site.
+  - Synthesized lambda closures and free delegate thunks inherit `Function.access_class` from their enclosing/owning class so private members remain accessible within lambdas, and cross-class AST inlining (`opt.plan`) marks inlined expressions (`skip_visibility_check`) after validating visibility at the original call site.
 - **Default strict ownership (`--strict-ownership` on by default)**:
   - `strict_ownership` defaults to `true` (`--no-strict-ownership` to disable), rejecting dangling `unowned` borrows initialized from or rebound to temporaries, `&local` escapes, `weak` escapes, and passing unowned/borrowed slots to owned `ref`/`out` parameters.
   - Refined rules allow forwarding `ref`/`out` parameters (`local_by_ref`) to compatible `ref`/`out` arguments, passing borrows to `out unowned` / `ref unowned` parameters, returning borrowed values when the function returns owned (where `ReturnStatement` retains a reference via `__planc_ref`), assigning `this`/borrows into `weak` fields, and recursing `is_borrowing_temporary` through `MemberAccessExpr`/`IndexExpr`/`DerefExpr` targets so field reads on non-temporary receivers (such as `program.classes[ci]` or `cd.ctor`) remain valid `unowned` borrows.
-- **Compile-time static bounds checking & `--strict-bounds` (`codegen.vala`)**:
+- **Compile-time static bounds checking & `--strict-bounds` (`codegen.plan`)**:
   - `check_static_bounds_func()` performs intraprocedural interval/relational range tracking (`SBBound`) using array literals/`new T[n]`, `arr.resize(n)` range updates (invalidating stale `lt_arr`/`le_arr` relations and propagating `sb_eval_range(n)`), `if` guards (including `else` early-exit retention of `then_vars`), `&&`/`||` branch conditions, `requires (...)` contracts, and canonical `for` headers (`for (int i = 0; i < arr.length; i++)`) to reject statically guaranteed negative indices, out-of-bounds constants, and off-by-one `<= arr.length` loop bounds at compile time (unless `--no-bounds-check` is passed).
   - Under `--strict-bounds`, any array index whose `[0, arr.length)` safety cannot be statically proven outside `!` error functions or `try` blocks is rejected at compile time.
   - Inside lightweight `!` error functions (`emit_bounds_branch_at()`), runtime out-of-bounds checks raise a lightweight error (`err_prop_slot = 1`, jump to error exit, running `errdefer`/`defer`) instead of aborting the process with a panic.
-- **`-O2` `PuzzleRA` backend ([puzzle_ra.vala](../planc/src/puzzle_ra.vala))**:
+- **`-O2` `PuzzleRA` backend ([puzzle_ra.plan](../planc/src/puzzle_ra.plan))**:
   - **Leak-free class & object lowering**: Supports scalar class fields (`FLD_LOAD`, `FLD_STORE`), `null` checks (`NULL_CHECK`), local `ClassNewExpr` instantiation (`CLS_NEW` with `__planc_init_*` / constructor), and class methods/constructors/vtable calls without heap reference leaks, tracking `ref_locals` and destructor/ARC invariants.
   - **Devirtualization & IR inlining**: Class Hierarchy Analysis (`find_cha_monomorphic_target`) devirtualizes calls when only one instantiated concrete class implements a `vtable_slot`; polymorphic virtual calls use speculative vtable pointer guards (`find_speculative_target` / `VPTR_CMP_JMP_FALSE`) paired with IR inlining (`inline_function_body`, bounded by `inline_depth`).
   - **Loop optimizations**: Loop unswitching (`try_lower_unswitched_loop`) hoists speculative vtable dispatch out of loops (`bb_fast` / `bb_slow`); `optimize_loop_fields ()` promotes loop-invariant/loop-local scalar class fields into registers across the loop; `while (true)`, `loop`, and `do..while` lower natively with rotated condition/back-edge jumps.

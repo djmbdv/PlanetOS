@@ -100,17 +100,17 @@ namespace Planet.Kernel {
 ```
 kernel/
 ├── src/
-│   ├── arranque.vala        ← _start, planet_iniciar
-│   ├── cpu/                 ← gdt, idt, tss, msr, puertos, apic
-│   ├── mm/                  ← pmm, vmm, slab, copia_usuario
-│   ├── sched/               ← hilo, proceso, cambio_contexto [AsmBody]
-│   ├── syscall/             ← tabla, despacho, validación
-│   ├── vfs/                 ← nodo, archivo, montaje, ramfs
+│   ├── boot.plan            ← _start, planet_init
+│   ├── cpu/                 ← gdt, idt, tss, msr, ports, apic
+│   ├── mm/                  ← pmm, vmm, slab, user_copy
+│   ├── sched/               ← thread, process, context_switch [AsmBody]
+│   ├── syscall/             ← table, dispatch, validation
+│   ├── vfs/                 ← node, file, mount, ramfs
 │   ├── ipc/                 ← message channels
 │   └── log/                 ← log backend for the kernel profile
 ├── hal/                     ← [AsmBody] bodies
 ├── drivers/
-└── enlace.plan              ← memory layout for the linker
+└── layout.plan              ← memory layout for the linker
 ```
 
 ## 3. CPU

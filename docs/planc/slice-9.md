@@ -15,7 +15,7 @@ Requirements demonstrated: **I1**, **I2**, **I3**, **TC-02**, **TC-05**,
 
 ---
 
-## 1. Generics & compile-time monomorphization (Decision 1 — Opción A, `VL-15`)
+## 1. Generics & compile-time monomorphization (Decision 1 — Option A, `VL-15`)
 
 - **Template specialization (`Program.request_instantiation` / `Program.monomorphize_all`):**
   - Generic `class` and `struct` declarations (`Box<T>`, `Pair<K, V>`, `Span<T>`)
@@ -34,7 +34,7 @@ Requirements demonstrated: **I1**, **I2**, **I3**, **TC-02**, **TC-05**,
 
 ---
 
-## 2. Interfaces & `.rodata` `itable` dispatch (Decision 2 — Opción B, `VL-01`)
+## 2. Interfaces & `.rodata` `itable` dispatch (Decision 2 — Option B, `VL-01`)
 
 - **Object representation:** Interface-typed variables, parameters, return
   values, fields, and `IFoo[]` arrays carry the standard 8-byte `obj_ptr`
@@ -59,7 +59,7 @@ Requirements demonstrated: **I1**, **I2**, **I3**, **TC-02**, **TC-05**,
 
 ---
 
-## 3. Delegates, lambdas, and closures (Decision 3 — Opción A, `VL-13`)
+## 3. Delegates, lambdas, and closures (Decision 3 — Option A, `VL-13`)
 
 - **16-byte `{ #code, #env }` representation:**
   - `delegate` declarations register a 2-slot value struct (`is_delegate = true`)

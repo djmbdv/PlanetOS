@@ -1,20 +1,21 @@
 # The Plan Language (`.plan` / `.vala`)
 
-**Plan** is the primary systems-oriented language of PlanetOS, evolved from Vala and compiled directly by `planc` to native x86-64 machine code (Linux ELF64, PlanetOS ELF, Windows PE32+ `.exe`) and Vulkan SPIR-V. Stage-0 bootstrap compatibility with `valac` is preserved through `tools/plan2vala` (`.plan` -> `.vala`), Vala-compatible attributes (`[...]`), and the preprocessor symbol `PLANC`.
+**Plan** is the primary systems-oriented language of PlanetOS, evolved from Vala and compiled directly by the self-hosted `planc` compiler (`planc/src/*.plan`) to native x86-64 machine code (Linux ELF64, PlanetOS ELF, Windows PE32+ `.exe`) and a deterministic SPIR-V 1.0 scalar fragment shader subset. Stage-0 bootstrap compatibility with `valac` is preserved through `tools/plan2vala` (`.plan` -> `.vala`), Vala-compatible attributes (`[...]`), and the preprocessor symbol `PLANC`.
 
 ---
 
 ## 1. `.plan` File Extension & Stage-0 Translation (`plan2vala`)
 
-### Source Extensions
-`.plan` is the canonical extension for Plan source files; `planc` accepts both **`.plan`** and **`.vala`** source files interchangeably:
+### Source Extensions & Dialect Gating
+`.plan` is the canonical extension for Plan source files; `planc` accepts both **`.plan`** and **`.vala`** source files in the same invocation:
 ```sh
 planc --target=windows -O2 app.plan -o app.exe
 planc -O2 module.plan helper.vala -o app
 ```
+> **Note (dialect gating):** The file extension is **not** purely cosmetic today. `planc/src/main.plan` sets `Parser.is_plan = true` for `.plan` and `.hlib` files and `false` for `.vala`. Features marked **`.plan` Only** below (ASI / optional semicolons, extended `const`, `variant`, `comptime`, `readonly`, `span`, `new T[n] (val)`, `new T[] {}`) are only enabled when `is_plan` is true. Renaming a file between `.vala` and `.plan` can therefore change which syntax is accepted or how newlines are parsed.
 
 ### Stage-0 Translator (`tools/plan2vala`)
-`plan2vala` translates Plan-specific syntax (`loop`, `loop (n)`, `inverse_foreach`, `swap`, `view<T>`, `[Packed]`, etc.) into standard Vala backed by `tools/plan2vala/plan_stage0_rt.vala`, allowing Stage-0 bootstrap builds with `valac`:
+`plan2vala` translates Plan-specific syntax (`loop`, `loop (n)`, `inverse_foreach`, `swap`, `view<T>`, `[Packed]`, `hstring`, etc.) into standard Vala backed by `tools/plan2vala/plan_stage0_rt.vala`, allowing Stage-0 bootstrap builds with `valac` (used by `planc/build.sh` and verified by `planc/bootstrap.sh` with a SHA-256 fixed point between `planc2` and `planc3`):
 ```sh
 plan2vala app.plan -o app.stage0.vala
 ```
@@ -33,7 +34,7 @@ int fast_add (int a, int b) {
 > **Tip:** `valac` ignores unknown attributes, though it emits an `Attribute '...' never used` warning unless guarded with `#if PLANC` when compiling shared stage-0 sources.
 
 ### Stage-0 Compatibility Helpers (`planc/stage0/plan_compat.vala`)
-[plan_compat.vala](file:///c:/Users/Lenovo/PlanetOS/planc/stage0/plan_compat.vala) provides `Planc.PlanMath` fallback helpers (`wrapping_add_u32`, `wrapping_sub_u32`, `wrapping_mul_u32`, `wrapping_add_i64`, `wrapping_sub_i64`, `wrapping_mul_i64`) so stage-0 builds with `valac` match modular arithmetic semantics.
+[plan_compat.vala](../planc/stage0/plan_compat.vala) provides `Planc.PlanMath` fallback helpers (`wrapping_add_u32`, `wrapping_sub_u32`, `wrapping_mul_u32`, `wrapping_add_i64`, `wrapping_sub_i64`, `wrapping_mul_i64`) so stage-0 builds with `valac` match modular arithmetic semantics.
 
 ---
 
@@ -53,7 +54,7 @@ int bad_fn () {
     return tmp.length;
 }
 ```
-If a `[NoAlloc]` function calls any helper that allocates on the heap, `planc` rejects it at compile time.
+If a `[NoAlloc]` function calls any helper that allocates on the heap, `planc` rejects it at compile time. Note that the BFS scan only inspects reachable functions that have bodies in the current compilation unit; bodyless `extern` / `.hlib` declarations are not verified inside the consumer.
 
 ### Exhaustive `enum` `switch` Checking
 When a `switch` statement inspects an `enum` without a `default:` branch, `planc` verifies that every enum member is handled and emits a compiler warning for any missing member:
@@ -117,8 +118,8 @@ int read_at (int[] arr, int idx)
     return arr[idx]; // Bounds check eliminated inside the body
 }
 ```
-- **Entry validation**: when bounds checking is enabled, `requires` preconditions are checked once on function entry (in both `-O0` `codegen.vala` and `-O2` `PuzzleRA`).
-- **Bounds-Check Elimination (BCE)**: proven invariants of the form `idx >= 0 && idx < arr.length` (when neither `idx` nor `arr` is mutated in the body) are fed into the BCE tables of both `codegen.vala` and `PuzzleRA` (`-O2`), removing redundant per-access bounds checks inside the function.
+- **Entry validation**: when bounds checking is enabled, `requires` preconditions are checked once on function entry (in both `-O0` `codegen.plan` and `-O2` `puzzle_ra.plan`).
+- **Bounds-Check Elimination (BCE)**: proven invariants of the form `idx >= 0 && idx < arr.length` (when neither `idx` nor `arr` is mutated in the body) are fed into the BCE tables of both `codegen.plan` and `puzzle_ra.plan` (`-O2`), removing redundant per-access bounds checks inside the function. Shared element-layout and side-effect rules live in `elem_layout.plan` and `effects.plan`.
 
 ### `in` Read-Only Borrowing Parameters
 Parameters marked `in` borrow their argument as read-only (`is_unowned = true`) without transferring ownership or incrementing/decrementing reference counts:
@@ -129,7 +130,7 @@ int measure (in Animal a) {
 ```
 
 ### `[AlwaysInline]` & `[Arena]`
-- **`[AlwaysInline]`**: raises the multi-statement inlining limit in `opt.vala` from 8 to 32 statements for performance-critical helpers.
+- **`[AlwaysInline]`**: raises the multi-statement inlining limit in `opt.plan` from 8 to 32 statements for performance-critical helpers.
 - **`[Arena]`**: uses a linear bump-pointer arena allocator for bounded temporary allocations within the function, freed together on exit without per-object atomic refcounting.
 
 ---
@@ -271,12 +272,13 @@ uint8[] buf = new uint8[16]
     hdr.size = 128u
 }
 ```
-- **Zero-copy semantics:** For `T[]` targets, `name` aliases the underlying buffer at `offset` bytes with `name.length == (src_bytes - offset) / sizeof (T)` (runtime bounds-checked). For POD `struct` targets, `name` is a by-reference alias (`local_by_ref`) at `src_ptr + offset` (bounds-checked for `offset + sizeof (Struct) <= src_bytes`).
+- **Zero-copy semantics:** For `T[]` targets, `name` aliases the underlying buffer at `offset` bytes with `name.length == (src_bytes - offset) / stride (T)` (runtime bounds-checked). For POD `struct` targets, `name` is a by-reference alias (`local_by_ref`) at `src_ptr + offset` (bounds-checked for `offset + stride (Struct) <= src_bytes`).
+  > **Known caveat (`[Packed]`):** `view_elem_stride_bytes` in `planc/src/codegen.plan` currently delegates to `elem_stride_bytes`, which returns `storage_bytes` (`sizeof`, 8-byte aligned) rather than `packed_bytes` (`packed_size`) for `[Packed]` structs. For a 7-byte `[Packed]` header, `@(PackedHdr h = buf)` checks `avail_bytes >= 8` and `@(PackedHdr[] arr = buf)` strides by 8 bytes.
 - **Compile-time safety:** Source and target must be POD (no reference types, `string`, structs containing strings/classes, or 2D arrays). Views cannot escape their `@(...)` scope (e.g. via `return` or outer assignment), and the source variable is pinned against reassignment while a view is active.
 - **`plan2vala` lowering:** [tools/plan2vala/translator.vala](../tools/plan2vala/translator.vala) lowers `@(Type name = src[, off])` to `unowned` slices (for `T[]`) or `Type*` pointers with `.` -> `->` rewriting (for POD `struct`) for `valac`.
 
 ### Extended `const` Support (`.plan` Only)
-When compiling `.plan` sources (`Parser.is_plan = true`), `planc` extends `const` beyond `.vala` scalars while preserving full `.vala` compatibility:
+When compiling `.plan` (or `.hlib`) sources (`Parser.is_plan = true`), `planc` extends `const` beyond `.vala` scalars while preserving full `.vala` compatibility:
 - **`.rodata` `const` arrays & structs (namespace, `class`, `struct` scope):**
   ```plan
   struct Pair { public int a; public int b; }
@@ -286,18 +288,18 @@ When compiling `.plan` sources (`Parser.is_plan = true`), `planc` extends `const
   const string[] NAMES = { "uno", "dos" }
   const Pair ORIGIN = Pair () { a = 7, b = 9 }
   ```
-  `codegen.vala` materializes `const` arrays (with the 16-byte ABI header and immortal `refcount = 0`, using packed element widths for `uint8`/`int8`/`uint16`/`int16`/`uint32`/`int32`) and `const` structs directly in `.rodata` (loaded via `lea rax, [rip + disp32]`) with zero heap allocation and zero runtime initialization.
+  `codegen.plan` materializes `const` arrays (with the 16-byte ABI header and immortal `refcount = 0`, using packed element widths for `uint8`/`int8`/`uint16`/`int16`/`uint32`/`int32`) and `const` structs directly in `.rodata` (loaded via `lea rax, [rip + disp32]`) with zero heap allocation and zero runtime initialization.
 - **Local `const` & `const var` (function scope):**
   ```plan
   const int limit = compute_limit ()
   const var label = "ok"
   ```
-  Local `const` declarations require an initializer and are tracked via `local_is_const` in `codegen.vala`.
+  Local `const` declarations require an initializer and are tracked via `local_is_const` in `codegen.plan`.
 - **Compile-time immutability:** Reassigning a `const` local, taking a mutable address/`ref`/`out` (`gen_lvalue_addr`), or mutating elements/fields of any `const` array or `const` struct (`check_target_not_const`) is rejected as a semantic error.
 - **`plan2vala` lowering:** Top-level/member `const` arrays/structs/scalars are preserved as `const` for `valac`, while local `const` and `const var` strip the `const` keyword in stage-0 output.
 
 ### Optional Semicolons & ASI Rules (`.plan` Only)
-In `.plan` files, trailing `;` may be omitted at the end of a line (`expect_semi`), with newline-aware Automatic Semicolon Insertion (ASI) rules in `parser.vala` (and aligned in `plan2vala`):
+In `.plan` files, trailing `;` may be omitted at the end of a line (`expect_semi`), with newline-aware Automatic Semicolon Insertion (ASI) rules in `parser.plan` (and aligned in `plan2vala`):
 - `return` and `yield` followed by a newline terminate as void `return;` / `yield;` instead of consuming the next line as an expression.
 - Outside parentheses/brackets (`paren_depth == 0`), a newline before `(`, `[`, `++`, `--`, `+`, `-`, or `*` does not merge the next line into the previous expression; fluent `.member` and `?.member` chaining continues across newlines.
 
@@ -314,7 +316,9 @@ In `.plan` files, trailing `;` may be omitted at the end of a line (`expect_semi
 
 ## 5. Hashed Strings (`hstring`)
 
-`hstring` (and nullable `hstring?`) is a first-class immutable string type in Plan designed for **O(1) inequality checks** and **O(1) hash-table lookups** on x86-64-v3 (`SSE4.2` + `SSE2`), without penalizing plain `string` allocations.
+`hstring` (and nullable `hstring?`) is a first-class immutable string type in Plan designed for **O(1) inequality checks** and **O(1) hash-table lookups** on x86-64 with **SSE4.2** + **SSE2**, without penalizing plain `string` allocations.
+
+> **Hardware requirement (current limitation):** `emit_crc32c_edx_rsi_rcx` in `planc/src/emitter.plan` currently emits hardware SSE4.2 `crc32q`/`crc32b` instructions unconditionally, with **no** runtime `cpuid` dispatch or software fallback. Pre-SSE4.2 x86-64 CPUs (e.g. plain QEMU `qemu64` without `+sse4.2`) will trap with `SIGILL` on runtime `hstring` hashing or concatenation.
 
 ### Memory Layout (16-Byte Header)
 `hstring` shares the same 16-byte header size and ARC/allocator metadata as `string`, splitting the 8-byte metadata slot at `+8` into two 32-bit fields:
@@ -335,7 +339,7 @@ In `.plan` files, trailing `;` may be omitted at the end of a line (`expect_semi
 ### `string` Interop, Concatenation & `HashTable<hstring, V>`
 - **Implicit conversion & casts:** `hstring` converts seamlessly to/from `string` in assignments, returns, function arguments, `(hstring) s`, `(string) h`, and `h == s` comparisons (`__planc_hstr_from_str`, `__planc_str_from_hstr`, `__planc_hstr_eq_str`).
 - **Concatenation (`h1 + h2`, `h + "lit"`):** `__planc_hstr_concat` copies both operands, seeds `edx` with `h1.hash`, and extends the CRC32C over `h2`'s bytes via hardware `crc32q`/`crc32b` without re-reading `h1`.
-- **Hash tables (`stdlib/glib/hashtable.vala`):** Use `new HashTable<hstring, V> (hstr_hash, hstr_equal)` for O(1) `hstr_hash` (`(uint) s.hash`) and 64-bit tag fast-path equality.
+- **Hash tables (`stdlib/glib/hashtable.plan`):** Use `new HashTable<hstring, V> (hstr_hash, hstr_equal)` for O(1) `hstr_hash` (`(uint) s.hash`) and 64-bit tag fast-path equality.
 - **`plan2vala` Stage-0 support:** `tools/plan2vala` lowers `hstring` / `hstring?` / `hstring[]` to `string` / `string?` / `string[]` and `h.hash` to `GLib.str_hash (h)` for `valac` compatibility.
 
 ```plan
@@ -363,23 +367,44 @@ planc --target=windows -O2 output.plan -o output.exe
 
 ## 7. New Safety, Layout & Type-System Features
 
-- **`[Pure]` (transitive purity check):** Lazy BFS verification mirroring `[NoAlloc]`. Rejects I/O (`print`, `exit`, `lock`), writes to globals/non-locals, mutating fields/elements of parameters (including rebound locals), raw pointers (`&`, `*`), `ref`/`out`, lambdas, `yield`, bodyless/extern declarations, `[AsmBody]`, `async`, and transitive calls to impure functions.
+- **`[Pure]` (transitive purity check):** Lazy BFS verification mirroring `[NoAlloc]`. Rejects I/O (`print`, `exit`, `lock`), writes to globals/non-locals, mutating fields/elements of parameters (including rebound locals), raw pointers (`&`, `*`), `ref`/`out`, lambdas, `yield`, bodyless/extern declarations (conservatively marked impure), `[AsmBody]`, `async`, and transitive calls to impure functions.
 - **Explicit struct layout (`[Size (N)]`, `[Offset (M)]`, `offsetof (T, field)`):** Extends `[Packed]` for POD non-union structs with compile-time overlap and size checks (`check_struct_layouts`). `N` and `M` accept constant integer expressions.
 - **`bitset<Enum>`:** Zero-allocation 64-bit bitset over defined enums with `<= 64` members. Construct with `bitset<Perm> (Perm.READ, Perm.WRITE)` or `bitset<Perm> ()`, test with `Perm.READ in p`, and compose with bitwise `|`, `&`, `^`, `~`.
-- **`concurrent_foreach (var x in arr)`:** Companion to `inverse_foreach` declaring independent iteration order; rejects `iterator ()` and checks loop-body independence via `pure_scan_stmt` (including slice collections).
+- **`concurrent_foreach (var x in arr)`:** Companion to `inverse_foreach` declaring **order independence** (it does **not** spawn threads automatically); rejects `iterator ()` and checks loop-body independence via `pure_scan_stmt` (including slice collections).
 - **Subrange type aliases (`type Percent = 0..100`):** Zero-ABI-change `ValaType.INT` aliases (`range<lo..hi>`) that reject out-of-range constant initializers and seed `SBBound` intervals for `check_static_bounds_func` and `--strict-bounds`.
 - **Literal union type aliases:** `type Bit = 0 | 1` (`lit_int<...>`) and `type Axis = "x" | "y" | "z"` (`lit_str<...>`) validated against constant initializers.
 - **`is` → non-null narrowing:** Extends existing `nullable_narrowing` so `if (a is T)` automatically narrows `a` to non-nullable in the `then` branch.
 - **`variant` (discriminated unions):** `variant Result { Ok (int value); Err (int code); Empty }` desugars into `enum ResultTag` (inheriting exhaustive `switch` checking) and `struct Result` with static factory constructors (`Result.Ok (42)`).
-- **`[Comptime]` type-selection functions:** Bounded compile-time functions (`[Comptime] type word (int bits) { if (bits <= 32) return uint32; return uint64; }`) evaluated deterministically in `parser.vala` via `comptime (word (32))` in `type` aliases and `struct` field declarations.
+- **`[Comptime]` type-selection functions:** Bounded compile-time functions (`[Comptime] type word (int bits) { if (bits <= 32) return uint32; return uint64; }`) evaluated deterministically in `parser.plan` via `comptime (word (32))` in `type` aliases and `struct` field declarations.
 
 ---
 
-## 8. Summary of Targets
+## 8. Concurrency & Runtime Primitives
+
+While `concurrent_foreach` is only an order-independence assertion, PlanetOS and `stdlib/glib` do provide real concurrency primitives:
+- **Threads & synchronization (`stdlib/glib/thread.plan`):** `Thread`, `Mutex`, `Cond`, and `ThreadPool`, backed by kernel SMP/scheduling (`kernel/smp.plan`, `kernel/sched.plan`) or host threads.
+- **Atomics & lock-free queues:** `AtomicInt` and `AtomicPointer` (`stdlib/glib/atomic.plan`), `AsyncQueue<G>` (`stdlib/glib/queue.plan`), and `ThreadedSocketService` (`stdlib/gio/net.plan`).
+- **Known scaling bottleneck:** The runtime allocator still uses a single global spinlock (no per-thread TLS arena yet). See [slice-57-threading.md](planc/slice-57-threading.md) for measurements on `planc --threads=N` and why parallel codegen currently stays gated on single-threaded targets and generic/tuple programs.
+
+---
+
+## 9. Summary of Targets
 
 | Target Flag | Output Format | Runtime / Imports |
 |---|---|---|
 | *(default)* | Linux x86-64 ELF64 | Direct Linux syscalls (no libc) |
-| `--target=windows` | Windows x86-64 PE32+ `.exe` | `KERNEL32.dll` (`ExitProcess`, `GetStdHandle`, `WriteFile`, `VirtualAlloc`) |
-| `--target=planetos` | PlanetOS x86-64 ELF | PlanetOS syscalls / `.dlib` imports |
-| `--target=spirv` | SPIR-V shader binary | Vulkan / Venus compatible |
+| `--target=windows` | Windows x86-64 PE32+ `.exe` | `KERNEL32.dll` (`ExitProcess`, `GetStdHandle`, `WriteFile`, `VirtualAlloc`, etc.) |
+| `--target=planetos` | PlanetOS x86-64 ELF | PlanetOS syscalls / `.dlib`+`.hlib` imports ([10-dynamic-libraries.md](10-dynamic-libraries.md)) |
+| `--target=spirv` | SPIR-V 1.0 shader binary | Deterministic **scalar fragment shader** subset (`planc/src/spirv.plan`, mirrored by `stdlib/spirv_compat.plan`); Vulkan / Venus compatible |
+
+> **Scope note on `--target=spirv`:** The SPIR-V backend currently targets straight-line scalar fragment shaders (`frag_coord_*`, `uniform_*`, scalar arithmetic, and `GLSL.std.450` math builtins). It does **not** yet lower general `Simd.u32x4` / `i32x4` / `f32x4` kernels to SPIR-V.
+
+---
+
+## 10. Current Gaps & Known Limitations
+
+- **Two codegen paths (`codegen.plan` vs `puzzle_ra.plan`):** `-O0`/`-O1` lower directly in `codegen.plan` while `-O2` routes eligible functions through `puzzle_ra.plan` and falls back to `codegen.plan` for unsupported constructs. In `planc/tests/run.sh`, the full `valid/*.vala` sweep currently runs at default `-O0`; only a targeted subset is also executed under `-O1`/`-O2`.
+- **Module boundaries for `[Pure]` / `[NoAlloc]`:** `[Pure]` rejects bodyless/extern declarations conservatively; `[NoAlloc]` only scans reachable functions with bodies in the current compilation unit.
+- **No native C ABI FFI:** `tools/c2plan` translates C source into `.plan`; `.dlib`/`.hlib` libraries use the PlanetOS `PLAN` format ([10-dynamic-libraries.md](10-dynamic-libraries.md)), not arbitrary external `.so`/`.a` C libraries.
+- **Lossy lightweight errors:** `!` error functions carry a single `int` error code in `rdx` with no built-in error message or stack/context payload.
+- **No declarative build/package manager:** `planc` takes source files on the command line (assisted by scripts such as `tools/inc_build.sh`).

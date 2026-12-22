@@ -1,200 +1,202 @@
-# Memoria segura en `planc`: runtime, ownership y extensiones
+# Memory Safety in `planc`: Runtime, Ownership, and Extensions
 
-Status: **implemented (2026-12-12).** Este documento describe la capa de seguridad de
-memoria del dialecto `planc` y las restricciones que impone frente a Vala estándar.
+Status: **implemented (2026-12-12).** This document describes the memory-safety
+layer of the `planc` dialect and the restrictions it imposes compared to
+standard Vala.
 
-El objetivo es que `planc` sea un *dialecto más seguro* de Vala: cuando una
-construcción no se puede verificar, se rechaza (o se degrada a una forma segura)
-aunque eso implique omitirla. El catálogo completo de lo que el dialecto acepta y
-rechaza está en [dialect.md](dialect.md).
+The goal is for `planc` to be a *safer dialect* of Vala: when a construct cannot
+be verified, it is rejected (or lowered to a safe form) even if that means
+omitting it. The full catalog of what the dialect accepts and rejects is in
+[dialect.md](dialect.md).
 
 ---
 
-## 1. Modelo de objetos y ABI del runtime
+## 1. Object Model and Runtime ABI
 
-Cada bloque del heap lleva una cabecera de 16 bytes delante de los datos:
+Every heap block carries a 16-byte header ahead of its payload data:
 
-| Offset | Campo | Contenido |
-|--------|-------|-----------|
-| `+0` | `refcount` | `u32`; `0` = bloque liberado, `0xDEADDEAD` = envenenado, `0xFFFFFFFE` = *dying* |
-| `+4` | `kind` | `0` array de bytes, `1` array de referencias, `2` instancia de clase, `3` `[Compact]` |
-| `+5` | `class` | clase de tamaño `0..7` (32…4096 bytes) o `255` para bloques grandes |
+| Offset | Field | Contents |
+|--------|-------|----------|
+| `+0` | `refcount` | `u32`; `0` = freed block, `0xDEADDEAD` = poisoned, `0xFFFFFFFE` = *dying* |
+| `+4` | `kind` | `0` byte array, `1` reference array, `2` class instance, `3` `[Compact]` |
+| `+5` | `class` | size class `0..7` (32…4096 bytes) or `255` for large blocks |
 | `+6` | `magic` | `0x504C` (`"PL"`) |
-| `+8` | `len` / `vtable` / next | longitud para arrays, puntero a vtable para clases, enlace de la lista libre una vez liberado |
-| `+12` | `pages` | sólo bloques grandes: páginas reservadas, para poder reutilizar el bloque |
+| `+8` | `len` / `vtable` / next | length for arrays, vtable pointer for classes, free-list link once freed |
+| `+12` | `pages` | large blocks only: reserved pages, allowing reuse |
 
-Los bloques de hasta 4096 bytes se reciclan en ocho *free lists* por clase de
-tamaño. Los bloques mayores se encadenan en una lista LIFO cuyo tamaño se guarda
-en `+12`; una asignación grande reutiliza el primer bloque con al menos las
-páginas necesarias (búsqueda acotada a 64 entradas). Sin ese reciclaje, cada
-array de más de 4 KiB perdía sus páginas para siempre.
+Blocks up to 4096 bytes are recycled through eight per-size-class *free lists*.
+Larger blocks are chained on a LIFO list whose page count is stored at `+12`; a
+large allocation reuses the first block with at least the required pages
+(search capped at 64 entries). Without this recycling, every array larger than
+4 KiB leaked its pages permanently.
 
-Cuando no hay memoria, el runtime aborta con `planc: panic: out of memory`, un
-diagnóstico distinto del de doble `free` o bloque corrupto.
+When out of memory, the runtime aborts with `planc: panic: out of memory`, a
+distinct diagnostic from double `free` or corrupted block.
 
-Los datos empiezan en `+16`, por lo que `sizeof` de `planc` es un slot de 8 bytes
-por escalar (no el tamaño de C).
+Payload data begins at `+16`, so `planc`'s `sizeof` is an 8-byte slot per
+scalar (not the C size).
 
-`__planc_unref` realiza, en orden: descarte de `null`, de `[Compact]` y de
-`refcount == 0`; **panics** ante `0xDEADDEAD` (*double free*) o `magic` inválido
-(bloque corrupto); `lock dec`; y, al llegar a cero, liberación directa (kind `0`),
-ejecución del destructor (kind `2`) o envenenado + `unref` de los elementos +
-liberación (kind `1`).
+`__planc_unref` checks, in order: ignore `null`, `[Compact]`, and
+`refcount == 0`; **panic** on `0xDEADDEAD` (*double free*) or invalid `magic`
+(corrupted block); `lock dec`; and, on reaching zero, free directly (kind `0`),
+run the destructor (kind `2`), or poison + `unref` elements + free (kind `1`).
 
-## 2. Detección de errores de memoria: `--debug-memory`
+## 2. Memory Error Detection: `--debug-memory`
 
-`planc --debug-memory` cambia tres cosas en el binario generado:
+`planc --debug-memory` changes three things in the generated binary:
 
-1. El asignador **nunca recicla** bloques liberados (sin *free lists*), de modo que
-   un bloque reutilizado no puede ocultar un *use after free*.
-2. Los arrays liberados se rellenan con `0xDD` (`rep stosb`), así que una lectura
-   después del `free` devuelve datos reconocibles en lugar de datos válidos.
-3. Se inserta `__planc_check_ref` en cada desreferencia de un tipo referencia
-   (lecturas y escrituras de campo, vía `emit_null_check_if_nullable` y
-   `gen_lvalue_addr`). El chequeo acepta `null`, cabeceras con `magic` correcto y
-   objetos estáticos de `.rodata` (cabecera a cero) y, en cualquier otro caso,
-   dispara `use after free`.
+1. The allocator **never recycles** freed blocks (no *free lists*), so a reused
+   block cannot hide a *use after free*.
+2. Freed arrays are filled with `0xDD` (`rep stosb`), so reading after `free`
+   returns recognizable garbage instead of valid data.
+3. `__planc_check_ref` is inserted on every dereference of a reference type
+   (field reads and writes, via `emit_null_check_if_nullable` and
+   `gen_lvalue_addr`). The check accepts `null`, headers with valid `magic`, and
+   static `.rodata` objects (zeroed header), and otherwise triggers
+   `use after free`.
 
-### Estado *dying*
+### *Dying* State
 
-Antes de ejecutar el destructor de una clase se escribe `0xFFFFFFFE` en el
-`refcount`. Cualquier `__planc_ref` sobre un objeto en ese estado significaría
-resucitar un objeto que se libera en cuanto el destructor retorna, así que se
-rechaza en **todas** las builds (el panic reutiliza el diagnóstico genérico de
-memoria). `__planc_unref` sobre un objeto *dying* sí se acepta y se ignora: es el
-caso normal de una referencia soltada durante la destrucción.
+Before executing a class destructor, `0xFFFFFFFE` is written to `refcount`. Any
+`__planc_ref` on an object in that state would resurrect an object about to be
+freed as soon as the destructor returns, so it is rejected in **all** builds (the
+panic reuses the generic memory diagnostic). `__planc_unref` on a *dying* object
+is accepted and ignored: that is the normal case for a reference released during
+destruction.
 
-## 3. Ownership estricto: `--strict-ownership` (activo por defecto)
+## 3. Strict Ownership: `--strict-ownership` (enabled by default)
 
-**Activo por defecto** (`strict_ownership = true`; usa `--no-strict-ownership`
-para desactivarlo en compilaciones heredadas). También `--enforce-visibility`
-está activo por defecto (`--no-enforce-visibility` para desactivar).
+**Enabled by default** (`strict_ownership = true`; pass `--no-strict-ownership`
+to disable it for legacy builds). `--enforce-visibility` is also enabled by
+default (`--no-enforce-visibility` to disable).
 
-### 3.1 `unowned` y *borrows*
+### 3.1 `unowned` and *Borrows*
 
-* `unowned T x = <variable>` registra un *borrow* del dueño: si el dueño se
-  reasigna o sale de ámbito, el borrow queda marcado como muerto
-  (`local_borrow_dead`) y su uso posterior se diagnostica.
-* `unowned T x = <temporal>` (resultado de una llamada que devuelve owned, `new`,
-  literal, concatenación `+`, interpolación, …) se **rechaza**: el runtime libera
-  ese valor al final de la sentencia, así que el borrow colgaría de inmediato.
-  Con `--no-strict-ownership` la declaración se promociona a local con
-  ownership propio (comportamiento previo, seguro).
-* Reasignar un `unowned` a un temporal se rechaza por el mismo motivo.
-* Un `unowned T x = <acceso a miembro/índice>` (`a.field`, `a[i].field`, `*p`)
-  hereda la condición de temporal recursivamente de su receptor (`is_borrowing_temporary`):
-  si el receptor es un temporal (`make ().field`) se rechaza como temporal; si el
-  receptor es una variable, campo o parámetro (p. ej. `program.classes[ci]` o `cd.ctor`)
-  el borrow es válido.
-* Reasignar un borrow (`u = otro`) **no libera** el objetivo anterior ni toma
-  ownership del nuevo: un borrow no posee nada. Si el nuevo valor es un temporal,
-  conserva su referencia para no dejar un puntero colgado (se filtra en lugar de
-  corromper) y el modo estricto lo rechaza de todos modos.
-* Un `unowned` no toma referencia al declararse ni la libera al salir de ámbito:
-  nunca puede provocar un *double free*, solo (si se abusa) un valor colgante, que
-  es exactamente lo que detectan las reglas anteriores.
+* `unowned T x = <variable>` records a *borrow* from the owner: if the owner is
+  reassigned or leaves scope, the borrow is marked dead (`local_borrow_dead`)
+  and subsequent use is diagnosed.
+* `unowned T x = <temporary>` (result of an owned-returning call, `new`,
+  literal, `+` concatenation, interpolation, …) is **rejected**: the runtime
+  frees that value at the end of the statement, so the borrow would dangle
+  immediately. With `--no-strict-ownership`, the declaration is promoted to an
+  owned local (previous safe behavior).
+* Reassigning an `unowned` local to a temporary is rejected for the same reason.
+* `unowned T x = <member/index access>` (`a.field`, `a[i].field`, `*p`) inherits
+  temporary status recursively from its receiver (`is_borrowing_temporary`): if
+  the receiver is a temporary (`make ().field`) it is rejected as a temporary;
+  if the receiver is a variable, field, or parameter (e.g. `program.classes[ci]`
+  or `cd.ctor`) the borrow is valid.
+* Reassigning a borrow (`u = other`) **does not free** the previous target and
+  does not take ownership of the new one: a borrow owns nothing. If the new
+  value is a temporary, it retains its reference to avoid leaving a dangling
+  pointer (leaks instead of corrupting), and strict mode rejects it anyway.
+* An `unowned` local neither takes a reference on declaration nor releases it on
+  scope exit: it can never cause a *double free*, only (if misused) a dangling
+  value, which is exactly what the rules above catch.
 
 ### 3.2 Escapes
 
-`check_borrow_escape` rechaza que un valor prestado (`&local`, parámetro
-`ref`/`out`, `unowned` o `weak`) escape a través de:
+`check_borrow_escape` forbids a borrowed value (`&local`, `ref`/`out` parameter,
+`unowned`, or `weak`) from escaping through:
 
-* un campo fuerte (`this.campo = ...`) — asignarlo a un campo `weak` (p. ej.
-  `node.parent = this` en `GLib.Node<T>`) **sí** está permitido para valores
-  prestados/`unowned`;
-* una variable global;
-* una asignación a través de un parámetro `ref`/`out`;
-* el valor de retorno de la función si retorna un tipo `unowned` (`return_unowned`)
-  y el valor es `weak` o un `unowned` prestado de una variable local (`local_borrow_src >= 0`).
-  En funciones con retorno owned normal (`!return_unowned`), `ReturnStatement`
-  retiene automáticamente el resultado vía `__planc_ref`.
+* a strong field (`this.field = ...`) — assigning it to a `weak` field (e.g.
+  `node.parent = this` in `GLib.Node<T>`) **is** allowed for borrowed/`unowned`
+  values;
+* a global variable;
+* assignment through a `ref`/`out` parameter;
+* the function's return value if it returns an `unowned` type (`return_unowned`)
+  and the value is `weak` or an `unowned` borrowed from a local variable
+  (`local_borrow_src >= 0`). In normal owned-returning functions
+  (`!return_unowned`), `ReturnStatement` automatically retains the result via
+  `__planc_ref`.
 
-### 3.3 `ref`/`out` de tipos de referencia
+### 3.3 `ref`/`out` on Reference Types
 
-Pasar un valor prestado (`unowned`, `weak`, o un `local_unmanaged` que no sea
-reenvío `local_by_ref`, o un campo cuyo dueño es prestado) como argumento
-`ref`/`out` se rechaza cuando el parámetro destino es **owned** (`!p.is_unowned`):
-el callee escribiría una referencia con ownership dentro de un slot que este
-ámbito no posee, lo que provoca fugas o *double free*. En cambio, reenviar un
-parámetro `ref`/`out` a otro `ref`/`out` o pasar un borrow a un parámetro
-`out unowned` / `ref unowned` está permitido.
+Passing a borrowed value (`unowned`, `weak`, a `local_unmanaged` that is not a
+forwarded `local_by_ref`, or a field whose owner is borrowed) as a `ref`/`out`
+argument is rejected when the target parameter is **owned** (`!p.is_unowned`):
+the callee would write an owned reference into a slot this scope does not own,
+causing leaks or *double free*. Forwarding a `ref`/`out` parameter to another
+`ref`/`out`, or passing a borrow to an `out unowned` / `ref unowned` parameter,
+is allowed.
 
-## 4. Bounds estáticos, `--strict-bounds` y errores ligeros en `!`
+## 4. Static Bounds, `--strict-bounds`, and Lightweight `!` Errors
 
-Además del chequeo dinámico activo por defecto (`planc: panic: index out of bounds`),
-`check_static_bounds_func` ejecuta un análisis estático de rangos (`SBBound`) por
-función (cuando `--no-bounds-check` no está activo):
+In addition to the runtime check enabled by default
+(`planc: panic: index out of bounds`), `check_static_bounds_func` runs a
+per-function static range analysis (`SBBound`) whenever `--no-bounds-check` is
+not set:
 
-* **Rechazo estático de errores seguros**: detecta en compilación índices constantes
-  negativos, accesos donde `index >= len` sobre tamaños conocidos o `requires`,
-  y errores *off-by-one* (`i <= arr.length` en bucles).
-* **`--strict-bounds`**: exige que todo acceso indexado pueda probarse dentro de
-  `[0, arr.length)` a partir de guardas `if`, `&&`/`||`, `requires (...)` o
-  cabeceras `for` canónicas, **salvo** que el acceso viva dentro de un bloque `try`
-  o de una función con errores ligeros (`!`).
-* **Errores ligeros de rango (`!`)**: dentro de funciones marcadas con `!`
-  (`emit_bounds_branch_at`), una violación de rango en ejecución no aborta el
-  proceso; asigna código `1` al error ligero y salta a la salida de error
-  (ejecutando `errdefer` y `defer`).
+* **Static rejection of guaranteed errors**: catches constant negative indices,
+  accesses where `index >= len` against known sizes or `requires`, and
+  off-by-one loops (`i <= arr.length`) at compile time.
+* **`--strict-bounds`**: requires every indexed access to be proven within
+  `[0, arr.length)` from `if` guards, `&&`/`||`, `requires (...)`, or canonical
+  `for` headers, **unless** the access lives inside a `try` block or a
+  lightweight-error (`!`) function.
+* **Lightweight bounds errors (`!`)**: inside functions marked with `!`
+  (`emit_bounds_branch_at`), a runtime bounds violation does not abort the
+  process; it sets the light error code to `1` and jumps to the error exit
+  (running `errdefer` and `defer`).
 
-## 5. `[AsmBody]`: asm solo en código confiable
+## 5. `[AsmBody]`: Inline Asm Only in Trusted Code
 
-`[AsmBody(@"...")]` solo se acepta en ficheros de `stdlib/`, `kernel/`,
-`planetrt/` y en cabeceras `.hlib` precompiladas. `--allow-asm-anywhere` desactiva
-la restricción y existe únicamente para los tests del propio compilador
-(marcador `*.allow_asm`).
+`[AsmBody(@"...")]` is accepted only in files under `stdlib/`, `kernel/`,
+`planetrt/`, and precompiled `.hlib` headers. `--allow-asm-anywhere` disables
+this restriction and exists solely for the compiler's own tests
+(`*.allow_asm` marker).
 
-Las rutinas que necesitan instrucciones que el ensamblador de `planc` no emite se
-escriben con `.byte` en `stdlib/`, nunca en código de usuario.
+Routines needing instructions that `planc`'s assembler does not encode are
+written using `.byte` inside `stdlib/`, never in user code.
 
-## 6. Extensiones seguras de GLib
+## 6. Safe GLib Extensions
 
 ### 6.1 `stdlib/glib/arena.plan`
 
-`ArenaHandle` es un identificador opaco `{ offset, len, generation }`. La API es
-total: ninguna operación puede leer fuera de la región ni reutilizar memoria
-liberada sin detectarlo.
+`ArenaHandle` is an opaque handle `{ offset, len, generation }`. The API is
+total: no operation can read out of bounds or silently reuse freed memory.
 
-* `alloc (n)` devuelve `ArenaHandle?`; `n` negativo, cero o mayor que el espacio
-  libre devuelve `null` (nunca un panic ni un desbordamiento).
-* Cada `free ()` incrementa la *generation* de la región; un handle con
-  generación obsoleta (`rejected = true`) no se puede leer ni escribir.
-* Los accesos (`get_u64`, `set_u64`, `slice`) validan `offset + len` contra el
-  tamaño de la región y la generación antes de tocar memoria.
+* `alloc (n)` returns `ArenaHandle?`; negative, zero, or oversized `n` returns
+  `null` (never a panic or overflow).
+* Every `free ()` increments the region's *generation*; a handle with a stale
+  generation (`rejected = true`) cannot be read or written.
+* Accessors (`get_u64`, `set_u64`, `slice`) validate `offset + len` against the
+  region size and generation before touching memory.
 
 ### 6.2 `stdlib/glib/simd.plan`
 
-`popcount`, `sum_u8`, `avg_u8` son las únicas puertas de entrada a SIMD; los
-kernels (`[AsmBody]` privados) viven en la stdlib. La ABI de un array en asm es
-`rdi` = puntero a la cabecera, datos en `+16`. Las funciones validan longitud
-negativa y arrays vacíos antes de ejecutar el kernel.
+`popcount`, `sum_u8`, and `avg_u8` are the only entry points into SIMD; the
+kernels (private `[AsmBody]`) live in stdlib. The array ABI in asm is `rdi` =
+pointer to header, payload at `+16`. Functions validate negative lengths and
+empty arrays before invoking the kernel.
 
-`stdlib/planet_math_kernels.plan` sigue el mismo patrón para SSE4.1/AVX2/FMA3: los
-kernels son funciones libres en el namespace `Planet` y `mathlib` solo reenvía.
+`stdlib/planet_math_kernels.plan` follows the same pattern for
+SSE4.1/AVX2/FMA3: kernels are free functions in the `Planet` namespace and
+`mathlib` simply forwards to them.
 
-## 7. Autohospedaje verificado
+## 7. Verified Self-Hosting
 
-`planc.elf` compila y ejecuta dentro de PlanetOS con el runtime endurecido:
-`planc.elf --target=planetos utf8.vala -o t1.elf` + `t1.elf` produce
-`chars=5 valid=1` / `cp0=0xF1 cp1=0x20AC cp2=0x1F680`, y lo mismo con
+`planc.elf` compiles and runs inside PlanetOS with the hardened runtime:
+`planc.elf --target=planetos utf8.vala -o t1.elf` + `t1.elf` produces
+`chars=5 valid=1` / `cp0=0xF1 cp1=0x20AC cp2=0x1F680`, and similarly for
 `class_basic.vala` (`ops=24`).
 
-Ese caso destapó el bug que el chequeo de `0xDEADDEAD`/`magic` había convertido en
-panic: reasignar un `unowned` liberaba el objetivo prestado (el slot se comportaba
-como poseído en la ruta de asignación) y dejaba caer el `refcount` del dueño a
-cero. Ahora un slot prestado no libera ni toma ownership en la asignación, así que
-el compilador auto-hospedado vuelve a funcionar y el patrón ya no puede corromper
-memoria.
+That case uncovered the bug that the `0xDEADDEAD`/`magic` check turned into a
+panic: reassigning an `unowned` local freed the borrowed target (the slot behaved
+as owned in the assignment path) and dropped the owner's `refcount` to zero. Now
+a borrowed slot neither releases nor takes ownership on assignment, so the
+self-hosted compiler works again and the pattern can no longer corrupt memory.
 
 ## 8. Tests
 
-Ejecución actual en host (`planc/tests/run.sh`, `--target=windows`): **361 casos, 361 pasan, 0 fallan**.
+Recorded host run (`planc/tests/run.sh`, `--target=windows`): **361 cases, 361
+passing, 0 failing**.
 
-| Sección de `planc/tests/run.sh` | Qué cubre |
+| Section of `planc/tests/run.sh` | What it covers |
 |---|---|
-| `ownership/` | asm confinado, escape de `&local`, de `ref`/`out`, de `unowned`, borrow de temporal, rebind a temporal, borrow obsoleto, caso correcto |
-| `valid/unowned_*` | rebind de `unowned` sin liberar el objetivo (release) y borrow de un campo de un temporal |
-| `debugmem/` | `--debug-memory`: programa correcto, lectura UAF, escritura UAF, doble `free`, `ref` a objeto *dying* |
-| `safe_ext/` | `ArenaHandle` (alloc/uso/liberación) y kernels SIMD |
+| `ownership/` | confined asm, escapes of `&local`, `ref`/`out`, and `unowned`, borrow from temporary, rebind to temporary, stale borrow, valid case |
+| `valid/unowned_*` | rebinding `unowned` without freeing the target (release) and borrowing a field from a temporary |
+| `debugmem/` | `--debug-memory`: valid program, UAF read, UAF write, double `free`, `ref` to *dying* object |
+| `safe_ext/` | `ArenaHandle` (alloc/use/free) and SIMD kernels |
 | `visibility/` | `--strict-visibility` / `--enforce-visibility` |
-| `bounds/` | panics de rango, tamaños negativos y overflow de `n*stride` |
+| `bounds/` | bounds panics, negative sizes, and `n*stride` overflow |

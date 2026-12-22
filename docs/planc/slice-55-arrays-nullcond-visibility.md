@@ -1,146 +1,146 @@
-# Slice 55 — Arrays avanzados, operador `?.` y visibilidad en tiempo de compilación
+# Slice 55 — Advanced Arrays, `?.` Operator, and Compile-Time Visibility
 
-Status: **implemented as a safe subset (2026-11-25); see “Estado de implementación”.**
+Status: **implemented as a safe subset (2026-11-25); see "Implementation Status".**
 
-Este documento define el plan de implementación por fases para cerrar tres brechas del dialecto Vala en `planc`, ordenadas por prioridad e incorporando criterios de **rendimiento** y **seguridad** desde el diseño.
-
----
-
-## Prioridad 1 — Manejo y operadores de arrays
-
-### 1.1 Operador `in` como expresión booleana (`x in arr`, `sub in str`)
-- **Alcance**: `x in arr` sobre arrays 1D (`T[]`), `sub in str` sobre `string`, y (opcional) tipos con método `contains ()`.
-- **Parser ([parser.vala](../../planc/src/parser.vala))**:
-  - Añadir `in` como operador binario relacional en `parse_relational ()` (`BinaryExpr { op = "in" }`), manteniendo `foreach (... in ...)` sin ambigüedad.
-- **Codegen ([codegen.vala](../../planc/src/codegen.vala))**:
-  - `expr_type_full ()` devuelve `ValaType.BOOL`.
-  - Para `T[]`: emitir bucle inline comparando por valor (`==` para escalares/referencias, `__planc_str_eq` para `string`), con salida temprana en la primera coincidencia.
-  - Para `string`: reutilizar `__planc_str_index_of != -1` (misma ruta que `str.contains ()`).
-- **Seguridad y rendimiento**:
-  - Guarda de `null` en el operando derecho (`emit_null_check_if_nullable`), sin asignaciones en heap ni llamadas indirectas.
-
-### 1.2 Métodos `arr.resize (n)` y `arr.move (src, dst, len)`
-- **Codegen ([codegen.vala](../../planc/src/codegen.vala))**:
-  - Registrar `resize` y `move` sobre `ValaType.ARRAY` en `is_builtin_method_call ()` y `check_builtin_method_args ()`.
-  - `resize (int new_len)`: exige receptor asignable (*lvalue*: variable local, parámetro `ref` o campo); valida `new_len >= 0` (dispara *bounds panic* si es negativo); asigna nuevo bloque, copia `0..min(old_len, new_len)-1`, inicializa a cero los nuevos elementos y ajusta `ref`/`unref` en elementos de tipo referencia si se encoge o reemplaza.
-  - `move (int src, int dst, int len)`: valida `len >= 0`, `src >= 0`, `dst >= 0`, `src + len <= arr.length` y `dst + len <= arr.length` antes de copiar (usando copia segura ante solapamiento tipo `memmove` y limpiando los huecos liberados sin doble `unref`).
-
-### 1.3 Arrays multidimensionales rectangulares (`int[,]`, `new int[r, c]`, `a[i, j]`)
-- **AST y Parser ([ast.vala](../../planc/src/ast.vala), [parser.vala](../../planc/src/parser.vala))**:
-  - Añadir `rank` (`dims >= 2`) a la representación de tipo array, lista de dimensiones en `ArrayNewExpr` y lista de índices en `IndexExpr` / `IndexAssignStatement`.
-- **Layout y Codegen ([codegen.vala](../../planc/src/codegen.vala))**:
-  - Bloque contiguo *row-major* con dimensiones almacenadas en cabecera para lectura de `a.length[d]` en $O(1)$.
-  - Cálculo de índice lineal `((i * dim1) + j) * elem_size` con **comprobación de límites independiente por cada dimensión** (`0 <= i < dim0`, `0 <= j < dim1`) para impedir lecturas/escrituras cruzadas entre filas aunque el índice lineal cayera dentro del buffer total.
+This document defines the phased implementation plan to close three Vala dialect
+gaps in `planc`, ordered by priority and incorporating **performance** and
+**safety** criteria from the outset.
 
 ---
 
-## Prioridad 2 — Operador *null-conditional* (`?.`)
+## Priority 1 — Array Handling and Operators
 
-- **Lexer ([lexer.vala](../../planc/src/lexer.vala))**:
-  - Añadir `TokenKind.QUESTION_DOT` (`?.`), distinguiéndolo del operador ternario `?` (solo se emite `QUESTION_DOT` cuando `?` va seguido inmediatamente de `.` y no de un literal numérico `.5`).
-- **AST y Parser ([ast.vala](../../planc/src/ast.vala), [parser.vala](../../planc/src/parser.vala))**:
-  - Añadir `bool is_null_cond` en `MemberAccessExpr` y `MethodCallExpr`.
-  - Soportar encadenamiento en `parse_postfix ()` (`a?.b?.c ()`).
-- **Codegen ([codegen.vala](../../planc/src/codegen.vala))**:
-  - Evaluar el receptor **una sola vez** en `rax` (sin duplicar efectos secundarios).
-  - Emitir `test rax, rax; je l_is_null`; si no es `null`, evaluar el acceso/llamada y saltar a `l_done`; en `l_is_null`, devolver `null`/`0` **en cortocircuito** sin evaluar los argumentos de `method (args)`.
-  - Si el tipo del miembro/retorno no es nullable, promover el resultado de `expr_type_full ()` a nullable (`T?` en referencias) o rechazar si es un tipo valor incompatible sin `?`.
+### 1.1 Boolean `in` Operator (`x in arr`, `sub in str`)
+- **Scope**: `x in arr` on 1D arrays (`T[]`), `sub in str` on `string`, and (optionally) types with a `contains ()` method.
+- **Parser ([parser.plan](../../planc/src/parser.plan))**:
+  - Add `in` as a relational binary operator in `parse_relational ()` (`BinaryExpr { op = "in" }`), keeping `foreach (... in ...)` unambiguous.
+- **Codegen ([codegen.plan](../../planc/src/codegen.plan))**:
+  - `expr_type_full ()` returns `ValaType.BOOL`.
+  - For `T[]`: emit an inline loop comparing by value (`==` for scalars/references, `__planc_str_eq` for `string`), exiting early on the first match.
+  - For `string`: reuse `__planc_str_index_of != -1` (same path as `str.contains ()`).
+- **Safety and performance**:
+  - `null` guard on the right-hand operand (`emit_null_check_if_nullable`), with zero heap allocations or indirect calls.
 
----
+### 1.2 `arr.resize (n)` and `arr.move (src, dst, len)` Methods
+- **Codegen ([codegen.plan](../../planc/src/codegen.plan))**:
+  - Register `resize` and `move` on `ValaType.ARRAY` in `is_builtin_method_call ()` and `check_builtin_method_args ()`.
+  - `resize (int new_len)`: requires an assignable receiver (*lvalue*: local variable, `ref` parameter, or field); validates `new_len >= 0` (triggers a bounds panic if negative); allocates a new block, copies `0..min(old_len, new_len)-1`, zeroes new elements, and adjusts `ref`/`unref` on reference-typed elements when shrinking or replacing.
+  - `move (int src, int dst, int len)`: validates `len >= 0`, `src >= 0`, `dst >= 0`, `src + len <= arr.length`, and `dst + len <= arr.length` before copying (overlap-safe `memmove`-style copy, clearing vacated slots without double `unref`).
 
-## Prioridad 3 — Visibilidad real en tiempo de compilación (`private`, `protected`, `internal`, `public`)
-
-El objetivo es hacer cumplir la visibilidad **100 % en tiempo de compilación** (costo cero en runtime), manteniendo compatibilidad con `stdlib/` y `user/`.
-
-- **AST y Parser ([ast.vala](../../planc/src/ast.vala), [parser.vala](../../planc/src/parser.vala))**:
-  - Guardar `Visibility { PUBLIC, PRIVATE, PROTECTED, INTERNAL }` explícitamente en declaraciones de clases, structs, enums, interfaces, métodos, campos, propiedades, señales y constantes (respetando los valores por defecto de Vala 0.56).
-- **Verificación semántica ([codegen.vala](../../planc/src/codegen.vala))**:
-  - Centralizar un helper `check_member_visibility (Visibility vis, string owner_type, string member, int line, int col)`:
-    - `PUBLIC`: permitido siempre.
-    - `PRIVATE`: permitido solo dentro de `owner_type`.
-    - `PROTECTED`: permitido dentro de `owner_type` y sus subclases (`is_subclass_of ()`).
-    - `INTERNAL`: permitido dentro de la misma unidad/compilación (bloqueado para símbolos importados vía `.hlib`).
-  - Aplicarlo en `MemberAccessExpr`, `MethodCallExpr`, constructores (`ClassNewExpr`), propiedades, señales y accesos estáticos (`Tipo.miembro`).
-- **Despliegue seguro**:
-  - Introducir primero un modo de diagnóstico (`--strict-visibility` / warnings) para detectar miembros en `stdlib/` y `user/` que dependían de la relajación actual, corregirlos a `public`/`protected`, y luego activar el rechazo por defecto con pruebas en `planc/tests/invalid/`.
+### 1.3 Rectangular Multidimensional Arrays (`int[,]`, `new int[r, c]`, `a[i, j]`)
+- **AST and Parser ([ast.plan](../../planc/src/ast.plan), [parser.plan](../../planc/src/parser.plan))**:
+  - Add `rank` (`dims >= 2`) to array type representation, dimension list to `ArrayNewExpr`, and index list to `IndexExpr` / `IndexAssignStatement`.
+- **Layout and Codegen ([codegen.plan](../../planc/src/codegen.plan))**:
+  - Contiguous *row-major* block storing dimensions in the header for O(1) `a.length[d]` reads.
+  - Linear index `((i * dim1) + j) * elem_size` with **independent bounds checks per dimension** (`0 <= i < dim0`, `0 <= j < dim1`) to prevent cross-row reads/writes even when the linear index would stay within the total buffer.
 
 ---
 
-## Plan de verificación
+## Priority 2 — Null-Conditional Operator (`?.`)
 
-- **Pruebas válidas (`planc/tests/valid/`)**: casos para `in`, `resize`/`move`, arrays `[,]`, `?.` encadenado con cortocircuito de efectos secundarios, y acceso válido a `protected`/`private`.
-- **Pruebas inválidas (`planc/tests/invalid/`)**: índices fuera de rango por dimensión en `[,]`, `resize(-1)`, acceso indebido a `private`/`protected` desde fuera de la clase/subclase.
-- **Regresión**: `planc/tests/run.sh`, compilación de `stdlib/` (`.dlib`) y *self-hosting* (`valac` stage 0).
+- **Lexer ([lexer.plan](../../planc/src/lexer.plan))**:
+  - Add `TokenKind.QUESTION_DOT` (`?.`), distinguished from the ternary `?` operator (only emit `QUESTION_DOT` when `?` is immediately followed by `.` and not a numeric literal `.5`).
+- **AST and Parser ([ast.plan](../../planc/src/ast.plan), [parser.plan](../../planc/src/parser.plan))**:
+  - Add `bool is_null_cond` on `MemberAccessExpr` and `MethodCallExpr`.
+  - Support chaining in `parse_postfix ()` (`a?.b?.c ()`).
+- **Codegen ([codegen.plan](../../planc/src/codegen.plan))**:
+  - Evaluate the receiver **exactly once** into `rax` (no duplicate side effects).
+  - Emit `test rax, rax; je l_is_null`; if non-null, evaluate the access/call and jump to `l_done`; at `l_is_null`, return `null`/`0` **short-circuited** without evaluating `method (args)` arguments.
+  - If the member/return type is non-nullable, promote `expr_type_full ()` to nullable (`T?` for references) or reject incompatible value types without `?`.
 
 ---
 
-## Estado de implementación (2026-11-25)
+## Priority 3 — Real Compile-Time Visibility (`private`, `protected`, `internal`, `public`)
 
-La prioridad de seguridad se aplicó por encima del alcance original: las
-funciones que no podían garantizar seguridad de memoria se restringieron o se
-rechazan con un diagnóstico posicionado.
+The goal is **100% compile-time** visibility enforcement (zero runtime cost) while keeping compatibility with `stdlib/` and `user/`.
 
-### 1.1 `in` — implementado
-- `x in arr` (arrays 1D de enteros, flotantes, bytes, strings y referencias) y
-  `sub in str` (`__planc_str_index_of`), con evaluación única de ambos operandos.
-- `NaN` nunca coincide; arrays multidimensionales se rechazan.
-- Pruebas: `valid/in_operator`, `invalid/in_operator_type`.
+- **AST and Parser ([ast.plan](../../planc/src/ast.plan), [parser.plan](../../planc/src/parser.plan))**:
+  - Store `Visibility { PUBLIC, PRIVATE, PROTECTED, INTERNAL }` explicitly on declarations of classes, structs, enums, interfaces, methods, fields, properties, signals, and constants (matching Vala 0.56 defaults).
+- **Semantic verification ([codegen.plan](../../planc/src/codegen.plan))**:
+  - Centralize a `check_member_visibility (Visibility vis, string owner_type, string member, int line, int col)` helper:
+    - `PUBLIC`: always allowed.
+    - `PRIVATE`: allowed only inside `owner_type`.
+    - `PROTECTED`: allowed inside `owner_type` and its subclasses (`is_subclass_of ()`).
+    - `INTERNAL`: allowed within the same compilation unit (blocked for symbols imported via `.hlib`).
+  - Apply it to `MemberAccessExpr`, `MethodCallExpr`, constructors (`ClassNewExpr`), properties, signals, and static accesses (`Type.member`).
+- **Safe rollout**:
+  - Introduce a diagnostic mode first (`--strict-visibility` / warnings) to find members in `stdlib/` and `user/` that relied on the previous relaxation, fix them to `public`/`protected`, and then enable rejection by default with tests in `planc/tests/invalid/`.
 
-### 1.2 `resize`/`move` — implementado con límites
-- `resize(n)` acepta variables, campos y elementos como receptor; copia con
-  retención de elementos de referencia, rellena strings no anulables con `""` y
-  libera el array anterior.
-- **Guardas de seguridad**: longitud negativa → panic; longitud por encima de
-  `(INT64_MAX-16)/stride` → panic (evita overflow en `n*stride`); arrays de
-  structs, `[Compact]` y multidimensionales se rechazan.
-- `move(src, dst, len)` valida cada argumento y ambos extremos, copia con
-  solapamiento y limpia los huecos de origen en arrays de referencias.
-- Pruebas: `valid/array_resize_move`, `bounds/array_resize_negative`,
+---
+
+## Verification Plan
+
+- **Valid tests (`planc/tests/valid/`)**: cases for `in`, `resize`/`move`, `[,]` arrays, chained `?.` with side-effect short-circuiting, and valid `protected`/`private` access.
+- **Invalid tests (`planc/tests/invalid/`)**: per-dimension out-of-bounds indices on `[,]`, `resize(-1)`, and invalid `private`/`protected` access outside the class/subclass.
+- **Regression**: `planc/tests/run.sh`, `stdlib/` (`.dlib`) build, and self-hosting (`valac` stage 0).
+
+---
+
+## Implementation Status (2026-11-25)
+
+Safety took priority over the original scope: features that could not guarantee
+memory safety were restricted or rejected with a positioned diagnostic.
+
+### 1.1 `in` — implemented
+- `x in arr` (1D arrays of integers, floats, bytes, strings, and references) and
+  `sub in str` (`__planc_str_index_of`), with single evaluation of both operands.
+- `NaN` never matches; multidimensional arrays are rejected.
+- Tests: `valid/in_operator`, `invalid/in_operator_type`.
+
+### 1.2 `resize`/`move` — implemented with limits
+- `resize(n)` accepts variables, fields, and elements as receiver; copies with
+  retention of reference elements, fills non-nullable strings with `""`, and
+  frees the old array.
+- **Safety guards**: negative length → panic; length above
+  `(INT64_MAX-16)/stride` → panic (prevents `n*stride` overflow); struct,
+  `[Compact]`, and multidimensional arrays are rejected.
+- `move(src, dst, len)` validates every argument and both bounds, copies with
+  overlap handling, and clears vacated source slots in reference arrays.
+- Tests: `valid/array_resize_move`, `bounds/array_resize_negative`,
   `bounds/array_resize_overflow`, `bounds/array_move_oob`,
   `invalid/array_resize_lvalue`, `invalid/array_resize_compact`.
 
-### 1.3 Arrays multidimensionales — implementado (solo rango 2, representación jagged)
-- `T[,]`, `new T[r,c]`, `a[i,j]` y `a.length[d]`.
-- **Desviación de seguridad**: la representación es `T[][]` (filas
-  independientes), no un bloque contiguo. Cada dimensión conserva su propia
-  comprobación de límites y ninguna multiplicación de índices puede desbordar;
-  a cambio se pierde la contigüidad row-major.
-- **Restricciones**: solo rango 2; se rechazan elementos struct/delegate/array,
-  clases `[Compact]`, strings anulables, `resize()`, `move()`, `in` y el
-  `.length` sin dimensión. `new` valida ambas extensiones (negativas y overflow)
-  y `length[d]` comprueba la dimensión y la ausencia de fila 0.
-- Pruebas: `valid/multidim_2d`, `bounds/multidim_oob_row`,
+### 1.3 Multidimensional arrays — implemented (rank 2 only, jagged representation)
+- `T[,]`, `new T[r,c]`, `a[i,j]`, and `a.length[d]`.
+- **Safety deviation**: backed by `T[][]` (independent rows), not a contiguous
+  block. Each dimension retains its own bounds check and no index multiplication
+  can overflow; the trade-off is losing row-major contiguity.
+- **Restrictions**: rank 2 only; struct/delegate/array elements, `[Compact]`
+  classes, nullable strings, `resize()`, `move()`, `in`, and bare `.length`
+  without a dimension are rejected. `new` checks both extents (negative and
+  overflow), and `length[d]` checks the dimension and absence of row 0.
+- Tests: `valid/multidim_2d`, `bounds/multidim_oob_row`,
   `bounds/multidim_oob_col`, `bounds/multidim_negative_dim`,
   `bounds/multidim_overflow`, `invalid/multidim_*`.
 
-### 2. `?.` — implementado con restricciones
-- Acceso a miembro y llamada a método con evaluación única del receptor y
-  cortocircuito total (los argumentos no se evalúan si el receptor es nulo).
-- **Restricciones de seguridad**: el receptor debe ser un tipo referencia; el
-  receptor se cachea en un temporal **no poseído** (sin `ref`/`unref` extra);
-  `?.` se rechaza sobre `resize()` porque reasigna el receptor.
-- Pruebas: `valid/null_cond_operator`, `invalid/null_cond_struct_receiver`,
+### 2. `?.` — implemented with restrictions
+- Member access and method call with single receiver evaluation and full
+  short-circuiting (arguments are not evaluated if the receiver is null).
+- **Safety restrictions**: receiver must be a reference type; receiver is cached
+  in an **unowned** temporary (no extra `ref`/`unref`); `?.` is rejected on
+  `resize()` because it reassigns the receiver.
+- Tests: `valid/null_cond_operator`, `invalid/null_cond_struct_receiver`,
   `invalid/null_cond_resize`.
 
-### 3. Visibilidad — implementada y activa por defecto (`--enforce-visibility`)
-- Se almacenan `private`/`protected`/`internal`/`public` en funciones y campos
-  de clase/struct; `private` solo dentro del tipo, `protected` también en
-  subclases; `internal` se trata dentro del mismo ámbito de compilación/unidad.
-- `--enforce-visibility` ahora está **activo por defecto** (con
-  `--no-enforce-visibility` para desactivar y `--strict-visibility` para emitir
-  warnings en lugar de errores). Los closures sintéticos propagan `access_class`
-  y el inlining en `opt.vala` conserva la comprobación original mediante
+### 3. Visibility — implemented and enabled by default (`--enforce-visibility`)
+- Stores `private`/`protected`/`internal`/`public` on functions and class/struct
+  fields; `private` inside the type only, `protected` also in subclasses,
+  `internal` within the same compilation unit.
+- `--enforce-visibility` is now **enabled by default** (with
+  `--no-enforce-visibility` to disable and `--strict-visibility` to emit
+  warnings instead of errors). Synthetic closures propagate `access_class` and
+  inlining in `opt.plan` preserves the original check via
   `skip_visibility_check`.
-- Cobertura: lecturas/escrituras de campos, llamadas a métodos y constructores.
-- Pruebas: `planc/tests/visibility/` (integrado en `run.sh`).
+- Coverage: field reads/writes, method calls, and constructors.
+- Tests: `planc/tests/visibility/` (integrated into `run.sh`).
 
-### Revisión de seguridad aplicada
-Se corrigieron cuatro hallazgos de la revisión del diff: doble `unref` del
-receptor de `?.`, overflow de `n*stride` en `resize`/`new T[n]`, `?.resize`
-reasignando sobre el temporal, y receptores struct aceptados en `?.`; además se
-rechaza `resize` sobre arrays de clases `[Compact]`.
+### Security review fixes applied
+Four findings from the diff review were fixed: double `unref` on the `?.`
+receiver, `n*stride` overflow in `resize`/`new T[n]`, `?.resize` reassigning
+through the temporary, and struct receivers accepted by `?.`; `resize` on
+`[Compact]` class arrays is also rejected.
 
-### Verificación
-`planc/tests/run.sh`: **260 casos, 259 pasan**. El único fallo
-(`struct_union_delegate_arrays`, array literal de delegates) es preexistente y
-ya fallaba antes de esta slice.
+### Verification
+`planc/tests/run.sh`: **260 cases, 259 passing** (at the time this slice
+landed). The single failure (`struct_union_delegate_arrays`, delegate array
+literal) was pre-existing prior to this slice.
