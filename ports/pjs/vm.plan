@@ -1301,6 +1301,16 @@ namespace PJS {
                             stack[sp++] = ((!) gobj.prop_vals)[gidx];
                         }
                         break;
+                    case OpCode.DEF_GLOBAL:
+                        {
+                            int atom = (int) (int32) ((uint32) code[pc] | ((uint32) code[pc + 1] << 8) | ((uint32) code[pc + 2] << 16) | ((uint32) code[pc + 3] << 24));
+                            pc += 4;
+                            var gobj = ctx.global_obj;
+                            if (gobj.find_own_index (atom) < 0) {
+                                gobj.set_own_property (atom, JSValue.undefined ());
+                            }
+                        }
+                        break;
                     case OpCode.SET_GLOBAL:
                         {
                             int ic_pc = pc - 1;

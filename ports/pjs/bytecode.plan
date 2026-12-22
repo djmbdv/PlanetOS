@@ -106,7 +106,8 @@ namespace PJS {
         BIT_AND_IMM,    // i32 imm (stack[-1] & imm)
         POST_INC_LOCAL, // u16 idx
         POST_DEC_LOCAL, // u16 idx
-        JGE_IMM         // i32 imm, i32 rel_offset (pops a, jumps if !(a < imm))
+        JGE_IMM,        // i32 imm, i32 rel_offset (pops a, jumps if !(a < imm))
+        DEF_GLOBAL      // i32 atom (creates global property as undefined if absent)
     }
 
     public sealed class JSClosureVarDef : Object {

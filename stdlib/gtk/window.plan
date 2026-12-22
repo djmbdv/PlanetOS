@@ -649,6 +649,8 @@ namespace Gtk {
                     if (!main_ctx.iteration (false))
                         break
                 }
+                if (gdk_win == null)
+                    break
                 loop {
                     var ev = gdk_win.poll_event ()
                     if (ev.type == EventType.NONE)

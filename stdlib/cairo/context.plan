@@ -1491,41 +1491,33 @@ namespace Cairo {
                 }
                 return;
             }
+            // Scaled blit: gather each row with 16.16 fixed-point stepping
+            // (no integer division per pixel) into a scratch row, then blend the
+            // entire row through the AVX2/SSE4.1 __c_blend_bgra_row kernel.
+            int du = (src.width << 16) / w
+            int u_start = ((x0 - dx) * src.width << 16) / w
+            int max_sx = src.width - 1
+            uint8[] row_buf = new uint8[cw * 4]
+            int row_buf_addr = Sys.byte_arr_addr (row_buf)
+            int last_sy = -1
             for (int ry = y0; ry < y1; ry++) {
                 int sy = ((ry - dy) * src.height) / h
                 if (sy < 0 || sy >= src.height)
                     continue
-                int src_row = src.buf_addr + (sy * src.width) * 4
-                int dst_row = surf.buf_addr + (ry * surf.width) * 4
-                for (int rx = x0; rx < x1; rx++) {
-                    int sx = ((rx - dx) * src.width) / w
-                    if (sx < 0 || sx >= src.width)
-                        continue
-                    int sp = __c_peek32 (src_row + sx * 4)
-                    int sa = (sp >> 24) & 0xFF
-                    if (sa == 0) continue;
-                    if (alpha_scale < 255) {
-                        sa = (sa * alpha_scale + 128) >> 8
-                        if (sa == 0) continue;
-                    }
-                    int dst_addr = dst_row + rx * 4
-                    if (sa >= 255) {
-                        __c_poke32 (dst_addr, sp | (int) 0xFF000000)
-                    } else {
-                        int inv = 255 - sa
-                        int dp = __c_peek32 (dst_addr)
-                        int sb = sp & 0xFF
-                        int sg = (sp >> 8) & 0xFF
-                        int sr = (sp >> 16) & 0xFF
-                        int db = dp & 0xFF
-                        int dg = (dp >> 8) & 0xFF
-                        int dr = (dp >> 16) & 0xFF
-                        int ob = (sb * sa + db * inv + 128) >> 8
-                        int og = (sg * sa + dg * inv + 128) >> 8
-                        int or_ = (sr * sa + dr * inv + 128) >> 8
-                        __c_poke32 (dst_addr, (int) 0xFF000000 | (or_ << 16) | (og << 8) | ob)
+                if (sy != last_sy) {
+                    last_sy = sy
+                    int src_row = src.buf_addr + (sy * src.width) * 4
+                    int u = u_start
+                    for (int i = 0; i < cw; i++) {
+                        int sx = u >> 16
+                        if (sx < 0) sx = 0
+                        else if (sx > max_sx) sx = max_sx
+                        __c_poke32 (row_buf_addr + i * 4, __c_peek32 (src_row + sx * 4))
+                        u += du
                     }
                 }
+                int dst_row = surf.buf_addr + (ry * surf.width + x0) * 4
+                __c_blend_bgra_row (dst_row, row_buf_addr, cw, alpha_scale)
             }
         }
 

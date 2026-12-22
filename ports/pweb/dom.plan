@@ -232,6 +232,10 @@ namespace PWeb {
             return (attrs != null) ? ((!) attrs).lookup (lower_name) : null;
         }
 
+        public bool has_attr_exact (hstring lower_name) {
+            return attrs != null && ((!) attrs).contains (lower_name);
+        }
+
         public string? get_attribute (string name) {
             return (attrs != null) ? ((!) attrs).lookup (ascii_lower (name)) : null;
         }

@@ -468,7 +468,10 @@ namespace PJS {
                     while (cur.kind != TokKind.EOF) {
                         if (cur.kind == TokKind.IDENT) {
                             int atom = ctx.atoms.intern (cur.text);
-                            if (!fc.has_func_param_or_var (atom)) {
+                            if (fc.parent == null) {
+                                fc.bc.emit_op (OpCode.DEF_GLOBAL);
+                                fc.bc.emit_i32 ((int32) atom);
+                            } else if (!fc.has_func_param_or_var (atom)) {
                                 fc.declare_var_at_depth (atom, false, 0);
                             }
                             advance ();
@@ -1240,21 +1243,27 @@ namespace PJS {
                     }
                     int atom = ctx.atoms.intern (cur.text);
                     advance ();
+                    bool is_global_var = (is_var && fc.parent == null);
                     int slot_idx = -1;
                     int param_idx = -1;
-                    if (is_var) {
-                        slot_idx = fc.find_func_var (atom);
-                        if (slot_idx < 0) {
-                            param_idx = fc.find_param (atom);
-                            if (param_idx < 0) slot_idx = fc.declare_var_at_depth (atom, false, 0);
+                    if (!is_global_var) {
+                        if (is_var) {
+                            slot_idx = fc.find_func_var (atom);
+                            if (slot_idx < 0) {
+                                param_idx = fc.find_param (atom);
+                                if (param_idx < 0) slot_idx = fc.declare_var_at_depth (atom, false, 0);
+                            }
+                        } else {
+                            slot_idx = fc.find_block_var (atom, fc.scope_depth);
+                            if (slot_idx < 0) slot_idx = fc.declare_var (atom, false, is_const);
                         }
-                    } else {
-                        slot_idx = fc.find_block_var (atom, fc.scope_depth);
-                        if (slot_idx < 0) slot_idx = fc.declare_var (atom, false, is_const);
                     }
                     if (match (TokKind.ASSIGN)) {
                         parse_assign ();
-                        if (param_idx >= 0) {
+                        if (is_global_var) {
+                            fc.bc.emit_op (OpCode.SET_GLOBAL);
+                            fc.bc.emit_i32 ((int32) atom);
+                        } else if (param_idx >= 0) {
                             fc.bc.emit_op (OpCode.SET_ARG);
                             fc.bc.emit_u16 ((uint16) param_idx);
                         } else {

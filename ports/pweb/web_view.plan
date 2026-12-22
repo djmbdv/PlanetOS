@@ -206,6 +206,9 @@ namespace PWeb {
         internal GenericArray<int> pending_task_idx;
         internal int applied_count = 0;
         public bool cancelled = false;
+        public bool budget_exhausted = false;
+        public bool assets_done = false;
+        public bool fonts_loaded = false;
 
         internal ImageBatch () {
             tasks = new GenericArray<FetchTask> ();
@@ -3799,15 +3802,20 @@ namespace PWeb {
         }
 
         private static uint8[] fetch_bytes! (Soup.Session sess, string url, Cancellable? cancellable = null) {
+            Soup.Message? msg = null;
+            Bytes? body = null;
             try {
-                var msg = new Soup.Message ("GET", url);
-                var body = sess.send_and_read (msg, cancellable);
-                if (msg.status_code < 200 || msg.status_code >= 400) throws -2;
-                if (body.get_size () == 0) throws -3;
-                return body.get_data ();
+                var m = new Soup.Message ("GET", url);
+                var b = sess.send_and_read (m, cancellable);
+                msg = m;
+                body = b;
             } catch (IOError e) {
                 throws -1;
             }
+            if (msg == null || body == null) throws -1;
+            if (((!) msg).status_code < 200 || ((!) msg).status_code >= 400) throws -2;
+            if (((!) body).get_size () == 0) throws -3;
+            return ((!) body).get_data ();
         }
 
         private static void run_fetch_tasks (GenericArray<FetchTask> tasks, Soup.Session? single_sess = null,
@@ -3960,10 +3968,13 @@ namespace PWeb {
             return (true, mime, is_b64, s.substring (comma + 1));
         }
 
-        private static ImageSurface create_surface_from_argb! (int[] argb, int w, int h) {
-            if (w <= 0 || h <= 0 || w > 16384 || h > 16384) throws -1;
+        private static bool compute_target_dims (int w, int h, out int dw, out int dh, out int step) {
+            dw = 0;
+            dh = 0;
+            step = 1;
+            if (w <= 0 || h <= 0 || w > 16384 || h > 16384) return false;
             int64 total_px = (int64) w * (int64) h;
-            int step = (total_px > 1048576) ? 2 : 1;
+            step = (total_px > 1048576) ? 2 : 1;
             while (true) {
                 int cand_w = (w + step - 1) / step;
                 int cand_h = (h + step - 1) / step;
@@ -3972,12 +3983,20 @@ namespace PWeb {
                     break;
                 }
                 step++;
-                if (step > 64) throws -2;
+                if (step > 64) return false;
             }
-            int dw = (w + step - 1) / step;
-            int dh = (h + step - 1) / step;
+            dw = (w + step - 1) / step;
+            dh = (h + step - 1) / step;
             if (dw < 1) dw = 1;
             if (dh < 1) dh = 1;
+            return true;
+        }
+
+        private static ImageSurface create_surface_from_argb! (int[] argb, int w, int h) {
+            int dw = 0;
+            int dh = 0;
+            int step = 1;
+            if (!compute_target_dims (w, h, out dw, out dh, out step)) throws -1;
             var surf = new ImageSurface (Format.ARGB32, dw, dh);
             errdefer surf.destroy ();
             if (!surf.is_valid () || surf.buf_addr == 0) throws -3;
@@ -4004,9 +4023,16 @@ namespace PWeb {
             if (task.img_surface != null) return task.img_surface;
             if (task.svg_text != null) {
                 defer task.svg_text = null;
+                if (owned_image_pixels >= MAX_PAGE_IMAGE_PIXELS) {
+                    task.error = "page image pixel budget exhausted";
+                    return null;
+                }
                 var s = SvgRenderer.render_to_surface ((!) task.svg_text);
                 if (s != null) {
-                    if (!retain_image_surface ((!) s)) return null;
+                    if (!retain_image_surface ((!) s)) {
+                        task.error = "page image pixel budget exceeded";
+                        return null;
+                    }
                     task.img_w = ((!) s).get_width ();
                     task.img_h = ((!) s).get_height ();
                     task.img_surface = s;
@@ -4016,9 +4042,24 @@ namespace PWeb {
             }
             if (task.argb_data != null) {
                 defer task.argb_data = null;
+                int dw = 0;
+                int dh = 0;
+                int step = 1;
+                if (!compute_target_dims (task.img_w, task.img_h, out dw, out dh, out step)) {
+                    task.error = "invalid image dimensions";
+                    return null;
+                }
+                int64 proj_pixels = (int64) dw * (int64) dh;
+                if (proj_pixels <= 0 || proj_pixels > MAX_PAGE_IMAGE_PIXELS - owned_image_pixels) {
+                    task.error = "page image pixel budget exceeded";
+                    return null;
+                }
                 try {
                     var surf = create_surface_from_argb! ((!) task.argb_data, task.img_w, task.img_h);
-                    if (!retain_image_surface (surf)) return null;
+                    if (!retain_image_surface (surf)) {
+                        task.error = "page image pixel budget exceeded";
+                        return null;
+                    }
                     task.img_surface = surf;
                     return surf;
                 } catch {}
@@ -4047,6 +4088,7 @@ namespace PWeb {
                     snode.img_surface = cached_svg;
                     continue;
                 }
+                if (owned_image_pixels >= MAX_PAGE_IMAGE_PIXELS) continue;
                 var svg_surf = SvgRenderer.render_to_surface (svg_xml);
                 if (svg_surf != null && retain_image_surface ((!) svg_surf)) {
                     snode.img_surface = svg_surf;
@@ -4073,12 +4115,14 @@ namespace PWeb {
                 var (is_data, mime, is_b64, payload) = parse_data_uri (s);
                 if (is_data) {
                     if (mime == "image/svg+xml") {
-                        string svg_raw = is_b64 ? TextCodec.decode (Base64.decode (payload), "utf-8") : payload;
-                        var svg_surf = SvgRenderer.render_to_surface (svg_raw);
-                        if (svg_surf != null) {
-                            if (retain_image_surface ((!) svg_surf)) {
-                                node.img_surface = svg_surf;
-                                img_cache.insert (s, svg_surf);
+                        if (owned_image_pixels < MAX_PAGE_IMAGE_PIXELS) {
+                            string svg_raw = is_b64 ? TextCodec.decode (Base64.decode (payload), "utf-8") : payload;
+                            var svg_surf = SvgRenderer.render_to_surface (svg_raw);
+                            if (svg_surf != null) {
+                                if (retain_image_surface ((!) svg_surf)) {
+                                    node.img_surface = svg_surf;
+                                    img_cache.insert (s, svg_surf);
+                                }
                             }
                         }
                     } else if (is_b64) {
@@ -4152,7 +4196,12 @@ namespace PWeb {
             if (idx < 0 || idx >= batch.tasks.length) return;
             var task = batch.tasks[idx];
             defer task.done = true;
-            if (batch.cancelled) return;
+            if (batch.cancelled || batch.budget_exhausted) {
+                if (batch.budget_exhausted && task.error == null) {
+                    task.error = "page image pixel budget exhausted";
+                }
+                return;
+            }
             string u = task.url;
             if (u.has_prefix ("http://") || u.has_prefix ("https://")) {
                 try {
@@ -4160,7 +4209,7 @@ namespace PWeb {
                     var msg = new Soup.Message ("GET", u);
                     var body = wsess.send_and_read (msg, cancellable);
                     task.http_status = (int) msg.status_code;
-                    if (batch.cancelled) return;
+                    if (batch.cancelled || batch.budget_exhausted) return;
                     if (msg.status_code < 200 || msg.status_code >= 400) {
                         task.error = @"HTTP $(msg.status_code) $(msg.reason_phrase)";
                         return;
@@ -4173,6 +4222,7 @@ namespace PWeb {
             } else {
                 uint8[] fdata;
                 if (FileUtils.get_data (u, out fdata)) {
+                    if (batch.cancelled || batch.budget_exhausted) return;
                     decode_image_into_task (fdata, u, task);
                 } else {
                     task.error = "file not found";
@@ -4197,6 +4247,11 @@ namespace PWeb {
                         append_debug (@"[img] OK $(task.img_w)x$(task.img_h) ($(task.byte_len) B) $(task.url)");
                     } else {
                         string em = (task.error != null) ? (!) task.error : "surface/budget limit";
+                        if (owned_image_pixels >= MAX_PAGE_IMAGE_PIXELS
+                            || em == "page image pixel budget exhausted"
+                            || em == "page image pixel budget exceeded") {
+                            batch.budget_exhausted = true;
+                        }
                         append_debug (@"[img] FAIL ($(em), HTTP $(task.http_status)) $(task.url)");
                     }
                     task.applied = true;
@@ -4214,7 +4269,20 @@ namespace PWeb {
                     }
                 }
             }
+            for (int i = 0; i < batch.tasks.length; i++) {
+                if (batch.tasks[i].applied) {
+                    batch.tasks[i].img_surface = null;
+                }
+            }
             return changed;
+        }
+
+        public int64 get_owned_image_pixels () {
+            return owned_image_pixels;
+        }
+
+        public int get_owned_image_count () {
+            return owned_images.length;
         }
 
         private void load_images (DomNode doc) {
@@ -4391,12 +4459,14 @@ namespace PWeb {
                     loaded_font_urls.insert (key, true);
                     try {
                         uint8[] fbytes = fetch_bytes! (use_sess, resolved, cancellable);
+                        if (cancellable != null && ((!) cancellable).is_cancelled ()) break;
                         if (fbytes.length > 0 && register_web_font (ff, fbytes)) {
                             loaded_any = true;
                             debug_lines.add (@"FONT @font-face $(ff.family) loaded ($(fbytes.length)B)");
                             debug_seq++;
                         }
                     } catch (int code) {
+                        if (cancellable != null && ((!) cancellable).is_cancelled ()) break;
                         debug_lines.add (@"FONT @font-face $(ff.family) failed code=$(code)");
                         debug_seq++;
                     }

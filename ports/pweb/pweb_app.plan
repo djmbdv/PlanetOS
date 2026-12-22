@@ -220,8 +220,9 @@ namespace PWebApp {
         public int hist_idx = -1;
         public GenericArray<Thread> retired_threads;
         public ImageBatch? active_img_batch = null;
-        private bool bg_assets_done = true;
-        private bool bg_fonts_loaded = false;
+        private int imgs_since_relayout = 0;
+        public string[]? nav_queue = null;
+        public int nav_queue_idx = 0;
         private int anim_ticks = 0;
         private uint32 nav_timer_id = 0;
         private uint32 js_timer_id = 0;
@@ -501,22 +502,21 @@ namespace PWebApp {
                 var threads = new GenericArray<Thread> ();
                 var cancellable = nav_cancellable;
                 var shared_sess = wv.session;
-                bg_assets_done = false;
-                bg_fonts_loaded = false;
+                imgs_since_relayout = 0;
                 for (int w = 0; w < workers; w++) {
                     int wid = w;
                     var t = new Thread ("pweb_img", () => {
                         var wsess = (workers == 1 && wid == 0) ? shared_sess : new Soup.Session ();
                         if (need_fonts && wid == 0) {
                             if (wv.load_pending_fonts_bg (wsess, cancellable)) {
-                                bg_fonts_loaded = true;
+                                if (!img_batch.cancelled) img_batch.fonts_loaded = true;
                             }
                         }
                         for (int idx = wid; idx < total_imgs; idx += workers) {
                             if (img_batch.cancelled || (cancellable != null && ((!) cancellable).is_cancelled ())) break;
                             WebView.fetch_image_task (img_batch, idx, wsess, cancellable);
                         }
-                        if (wid == 0) bg_assets_done = true;
+                        if (wid == 0) img_batch.assets_done = true;
                     });
                     threads.add (t);
                 }
@@ -539,6 +539,22 @@ namespace PWebApp {
             else win.set_title (@"$(nav_url) - PWeb");
             cache_dirty = true;
             canvas.queue_draw ();
+            if (nav_queue != null) {
+                var nq = (!) nav_queue;
+                if (nav_queue_idx < nq.length) {
+                    string next_u = nq[nav_queue_idx];
+                    nav_queue_idx++;
+                    log_step (@"[nav-seq] -> $(next_u)");
+                    weak BrowserState? self_weak = this;
+                    GLib.timeout_add (200, () => {
+                        if (self_weak != null) ((!) self_weak).start_async_navigate (next_u);
+                        return false;
+                    });
+                } else {
+                    log_step ("[nav-seq] ALL DONE");
+                    win.close ();
+                }
+            }
         }
 
         private bool step_async_navigate () {
@@ -682,7 +698,9 @@ namespace PWebApp {
                 sync_debug_console ();
                 if (changed) {
                     stage_ticks = 0;
-                    if ((stage_ticks % 5) == 0) {
+                    imgs_since_relayout++;
+                    if (imgs_since_relayout >= 5) {
+                        imgs_since_relayout = 0;
                         wv.relayout ();
                     }
                     cache_dirty = true;
@@ -701,7 +719,7 @@ namespace PWebApp {
                         if (!warr[i].is_finished ()) dead = false;
                     }
                 }
-                bool complete = batch.is_finished () && bg_assets_done;
+                bool complete = batch.is_finished () && batch.assets_done;
                 if (!complete) {
                     if (!dead && stage_ticks <= STAGE_TIMEOUT_TICKS) return true;
                     log_step (dead
@@ -719,7 +737,8 @@ namespace PWebApp {
                     }
                     img_threads = null;
                 }
-                if (wv.apply_ready_images (batch) || bg_fonts_loaded) {
+                if (wv.apply_ready_images (batch) || batch.fonts_loaded || imgs_since_relayout > 0) {
+                    imgs_since_relayout = 0;
                     wv.relayout ();
                 }
                 finish_navigation ();
@@ -788,10 +807,18 @@ namespace PWebApp {
         string start_url = "about:home";
         string env_url = Sys.getenv ("PWEB_URL");
         if (env_url.length > 0) start_url = env_url;
+        string[]? nav_seq = null;
         for (int i = 1; i < args.length; i++) {
             if (args[i] == "--once") once = true;
             else if (args[i] == "--log") show_log = true;
+            else if (args[i] == "--nav-seq" && i + 1 < args.length) {
+                nav_seq = args[i + 1].split (",");
+                i++;
+            }
             else if (!args[i].has_prefix ("-")) start_url = args[i];
+        }
+        if (nav_seq != null && ((!) nav_seq).length > 0) {
+            start_url = ((!) nav_seq)[0];
         }
 
         Gtk.init (args);
@@ -1081,6 +1108,10 @@ namespace PWebApp {
         vbox.pack_start (debug_panel);
 
         bs.record_history (start_url);
+        if (nav_seq != null && ((!) nav_seq).length > 1) {
+            bs.nav_queue = nav_seq;
+            bs.nav_queue_idx = 1;
+        }
         win.add (vbox);
         if (start_url == "about:home") {
             PWebApp.navigate (wv, url_entry, win, canvas, start_url);

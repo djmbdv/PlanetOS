@@ -286,6 +286,37 @@ namespace Gdk {
             if (in_defs > 0 || st.hidden) return;
 
             if (elem == "svg") {
+                if (surface != null) {
+                    double nx = parse_num (find_attr (anames, avals, "x"), 0.0);
+                    double ny = parse_num (find_attr (anames, avals, "y"), 0.0);
+                    double nw = parse_num (find_attr (anames, avals, "width"), 0.0);
+                    double nh = parse_num (find_attr (anames, avals, "height"), 0.0);
+                    double nvx = 0.0, nvy = 0.0, nvw = 0.0, nvh = 0.0;
+                    string? nvb = find_attr (anames, avals, "viewBox");
+                    if (nvb != null) {
+                        var nums = parse_num_list ((!) nvb);
+                        if (nums.length >= 4) {
+                            nvx = nums[0]; nvy = nums[1]; nvw = nums[2]; nvh = nums[3];
+                        }
+                    }
+                    if (nw > 0.0 && nh > 0.0 && nvw > 0.0 && nvh > 0.0) {
+                        double sx_sub = nw / nvw;
+                        double sy_sub = nh / nvh;
+                        double s_uni = (sx_sub < sy_sub) ? sx_sub : sy_sub;
+                        double ox_sub = nx + (nw - nvw * s_uni) * 0.5 - nvx * s_uni;
+                        double oy_sub = ny + (nh - nvh * s_uni) * 0.5 - nvy * s_uni;
+                        st.m_e += st.m_a * ox_sub + st.m_c * oy_sub;
+                        st.m_f += st.m_b * ox_sub + st.m_d * oy_sub;
+                        st.m_a *= s_uni;
+                        st.m_b *= s_uni;
+                        st.m_c *= s_uni;
+                        st.m_d *= s_uni;
+                    } else if (nx != 0.0 || ny != 0.0) {
+                        st.m_e += st.m_a * nx + st.m_c * ny;
+                        st.m_f += st.m_b * nx + st.m_d * ny;
+                    }
+                    return;
+                }
                 double w = parse_num (find_attr (anames, avals, "width"), 0.0);
                 double h = parse_num (find_attr (anames, avals, "height"), 0.0);
                 string? vb = find_attr (anames, avals, "viewBox");
@@ -447,7 +478,7 @@ namespace Gdk {
                         buf = nbuf;
                         cap = ncap;
                     }
-                    buf[cnt++] = double.parse (s.substring (start, p - start));
+                    buf[cnt++] = parse_num_span (s, start, p);
                 } else {
                     p++;
                 }
@@ -617,6 +648,56 @@ namespace Gdk {
             }
         }
 
+        [NoAlloc]
+        private static double parse_num_span (string s, int start, int end) {
+            int i = start;
+            double sign = 1.0;
+            if (i < end && (s[i] == '+' || s[i] == '-')) {
+                if (s[i] == '-') sign = -1.0;
+                i++;
+            }
+            double val = 0.0;
+            while (i < end && s[i] >= '0' && s[i] <= '9') {
+                val = val * 10.0 + (double) (s[i] - '0');
+                i++;
+            }
+            if (i < end && s[i] == '.') {
+                i++;
+                double frac = 0.1;
+                while (i < end && s[i] >= '0' && s[i] <= '9') {
+                    val += (double) (s[i] - '0') * frac;
+                    frac *= 0.1;
+                    i++;
+                }
+            }
+            if (i < end && (s[i] == 'e' || s[i] == 'E')) {
+                i++;
+                int esign = 1;
+                if (i < end && (s[i] == '+' || s[i] == '-')) {
+                    if (s[i] == '-') esign = -1;
+                    i++;
+                }
+                int exp = 0;
+                while (i < end && s[i] >= '0' && s[i] <= '9') {
+                    if (exp < 308) exp = exp * 10 + (int) (s[i] - '0');
+                    i++;
+                }
+                if (exp != 0) {
+                    double p10 = 1.0;
+                    double base10 = 10.0;
+                    int e = exp;
+                    while (e > 0) {
+                        if ((e & 1) != 0) p10 *= base10;
+                        e >>= 1;
+                        if (e > 0) base10 *= base10;
+                    }
+                    if (esign > 0) val *= p10;
+                    else val /= p10;
+                }
+            }
+            return sign * val;
+        }
+
         private static double read_path_num (string s, ref int p) {
             while (p < s.length && (s[p] == ' ' || s[p] == ',' || s[p] == '\t' || s[p] == '\n' || s[p] == '\r')) p++;
             int start = p;
@@ -631,7 +712,7 @@ namespace Gdk {
                 if (p < s.length) p++;
                 return 0.0;
             }
-            return double.parse (s.substring (start, p - start));
+            return parse_num_span (s, start, p);
         }
     }
 }

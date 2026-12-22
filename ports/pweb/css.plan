@@ -83,6 +83,9 @@ namespace PWeb {
         public double translate_x = 0.0;
         public double translate_y = 0.0;
         public string bg_image_url = "";
+        public double bg_pos_x = 0.0;
+        public double bg_pos_y = 0.0;
+        public double text_indent = 0.0;
         public string before_content = "";
         public string after_content = "";
         public hstring position = "static";
@@ -191,6 +194,7 @@ namespace PWeb {
                 st.visibility_hidden = p.visibility_hidden;
                 st.text_transform = p.text_transform;
                 st.text_overflow = p.text_overflow;
+                st.text_indent = p.text_indent;
                 st.list_style_type = p.list_style_type;
             }
             return st;
@@ -1750,8 +1754,13 @@ namespace PWeb {
             if (p == "display") {
                 st.display = DomNode.ascii_lower (v);
             } else if (p == "color") {
-                if (DomNode.ascii_lower (v.strip ()) == "inherit" && st.parent_style != null) {
+                string vl = DomNode.ascii_lower (v.strip ());
+                if (vl == "inherit" && st.parent_style != null) {
                     st.color = ((!) st.parent_style).color;
+                } else if (vl == "transparent") {
+                    var c = new RGBA ();
+                    c.red = 0.0f; c.green = 0.0f; c.blue = 0.0f; c.alpha = 0.0f;
+                    st.color = c;
                 } else {
                     var c = new RGBA ();
                     if (parse_css_color (v, out c, st.color)) st.color = c;
@@ -1912,6 +1921,18 @@ namespace PWeb {
                 string vl = DomNode.ascii_lower (v);
                 st.text_underline = (vl.index_of ("underline") >= 0);
                 st.text_strikethrough = (vl.index_of ("line-through") >= 0);
+            } else if (p == "background-position") {
+                var toks = split_ws_tokens (v);
+                if (toks.length >= 1) {
+                    st.bg_pos_x = parse_px (toks[0], 0.0, st.font_size, -1.0, vw, vh);
+                    st.bg_pos_y = (toks.length >= 2) ? parse_px (toks[1], 0.0, st.font_size, -1.0, vw, vh) : 0.0;
+                }
+            } else if (p == "background-position-x") {
+                st.bg_pos_x = parse_px (v, 0.0, st.font_size, -1.0, vw, vh);
+            } else if (p == "background-position-y") {
+                st.bg_pos_y = parse_px (v, 0.0, st.font_size, -1.0, vw, vh);
+            } else if (p == "text-indent") {
+                st.text_indent = parse_px (v, 0.0, st.font_size, -1.0, vw, vh);
             } else if (p == "white-space") {
                 string vl = DomNode.ascii_lower (v.strip ());
                 if (vl == "pre" || vl == "pre-wrap" || vl == "nowrap" || vl == "normal") st.white_space = vl;
@@ -2349,6 +2370,8 @@ namespace PWeb {
             return (!) slot;
         }
 
+        private static GenericArray<CssRule>? matched_buf;
+
         private static void apply_recursive (DomNode node, CssStyle? parent_style, CssRuleIndex index, double vw = 800.0, double vh = 600.0) {
             if (node.node_type == NodeType.TEXT || node.node_type == NodeType.COMMENT) {
                 node.computed_style = parent_style;
@@ -2362,6 +2385,8 @@ namespace PWeb {
                 if (t == "head" || t == "script" || t == "style" || t == "meta" || t == "link"
                     || t == "title" || t == "base" || t == "template" || t == "noscript") {
                     st.display = "none";
+                    node.computed_style = st;
+                    return;
                 } else if (t == "table") {
                     st.display = "table";
                 } else if (t == "thead" || t == "tbody" || t == "tfoot") {
@@ -2375,10 +2400,10 @@ namespace PWeb {
                 } else {
                     st.display = "inline";
                 }
-                if (node.has_attribute ("hidden")) {
+                if (node.has_attr_exact ("hidden")) {
                     st.display = "none";
                 }
-                if (t == "details" && !node.has_attribute ("open")) {
+                if (t == "details" && !node.has_attr_exact ("open")) {
                     st.details_closed = true;
                 }
                 if (parent_style != null && ((!) parent_style).details_closed && t != "summary") {
@@ -2532,9 +2557,11 @@ namespace PWeb {
                     }
                 }
 
-                // Collect matching rules via indexed Gee.HashMap buckets and sort by (specificity, order)
-                var matched = new GenericArray<CssRule> ();
-                string? nid = node.get_attribute ("id");
+                // Collect matching rules via indexed HashTable buckets and sort by (specificity, order)
+                if (matched_buf == null) matched_buf = new GenericArray<CssRule> ();
+                var matched = (!) matched_buf;
+                matched.length = 0;
+                string? nid = node.get_attr_exact ("id");
                 if (nid != null && ((!) nid).length > 0) {
                     var br = index.by_id.lookup ((!) nid);
                     if (br != null) {
@@ -2544,7 +2571,7 @@ namespace PWeb {
                         }
                     }
                 }
-                string? ncls = node.get_attribute ("class");
+                string? ncls = node.get_attr_exact ("class");
                 if (ncls != null && ((!) ncls).length > 0) {
                     string cs = (!) ncls;
                     int s0 = 0;
@@ -2644,7 +2671,7 @@ namespace PWeb {
                 }
 
                 // Inline style="..."
-                string? inl = node.get_attribute ("style");
+                string? inl = node.get_attr_exact ("style");
                 if (inl != null && ((!) inl).length > 0) {
                     var idecls = parse_decls ((!) inl);
                     for (int k = 0; k < idecls.length; k++) {
@@ -2656,6 +2683,7 @@ namespace PWeb {
                 }
             }
             node.computed_style = st;
+            if (st.display == "none") return;
             for (int i = 0; i < node.children.length; i++) {
                 apply_recursive (node.children[i], st, index, vw, vh);
             }

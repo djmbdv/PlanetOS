@@ -1781,6 +1781,37 @@ window.__t39 = fe.tagName + ',' + le.tagName + ',' + (ne === le) + ',' + (pe ===
             failed++;
         }
 
+        // 40. Multi-image stress, cache deduplication, budget short-circuit, and cleanup on nav
+        var wv40 = new WebView ();
+        var sb40 = new StringBuilder ("<html><body>");
+        for (int i = 0; i < 24; i++) {
+            int col = (i % 6) * 40;
+            sb40.append (@"<svg width=\"64\" height=\"64\"><rect width=\"64\" height=\"64\" fill=\"rgb($(col),80,160)\"/></svg>");
+        }
+        sb40.append ("</body></html>");
+        wv40.load_html (sb40.str, "http://test/multi_img1");
+        int img_cnt40 = wv40.get_owned_image_count ();
+        int64 img_px40 = wv40.get_owned_image_pixels ();
+        bool dedup_ok40 = (img_cnt40 == 6 && img_px40 == 6 * 64 * 64);
+
+        var b40 = new ImageBatch ();
+        b40.budget_exhausted = true;
+        b40.tasks.add (new FetchTask ("/nonexistent/skip.png"));
+        WebView.fetch_image_task (b40, 0);
+        bool short_circuit40 = (b40.tasks[0].done
+            && b40.tasks[0].error == "page image pixel budget exhausted");
+
+        wv40.load_html ("<html><body><p>clean</p></body></html>", "http://test/multi_img2");
+        bool reset_ok40 = (wv40.get_owned_image_count () == 0 && wv40.get_owned_image_pixels () == 0);
+
+        if (dedup_ok40 && short_circuit40 && reset_ok40) {
+            print ("PASS [pweb_multi_image_stress_and_budget]\n");
+            passed++;
+        } else {
+            print (@"FAIL [pweb_multi_image_stress_and_budget] cnt=$(img_cnt40) px=$(img_px40) sc=$(short_circuit40) reset=$(reset_ok40)\n");
+            failed++;
+        }
+
         print (@"PWeb Test Suite: $(passed) passed, $(failed) failed\n");
         if (failed == 0) {
             print ("ALL PWEB TESTS PASSED\n");
