@@ -206,17 +206,17 @@ namespace PWeb {
                         int bga8 = (int) (op * 255.0);
                         if (bga8 < 0) bga8 = 0;
                         if (bga8 > 255) bga8 = 255;
-                        bool is_sprite = (bgs.height > (int) (box.height * 2.5)
-                            || bgs.width > (int) (box.width * 2.5)
-                            || st.bg_pos_x != 0.0 || st.bg_pos_y != 0.0);
-                        if (is_sprite) {
+                        bool has_pos = (st.bg_pos_x != 0.0 || st.bg_pos_y != 0.0);
+                        bool is_oversized = (bgs.height > (int) (box.height * 2.5)
+                            || bgs.width > (int) (box.width * 2.5));
+                        if (has_pos) {
                             cr.save ();
                             cr.rectangle (px, py, box.width, box.height);
                             cr.clip ();
                             cr.blit_surface_blend (bgs, (int) (px + st.bg_pos_x), (int) (py + st.bg_pos_y),
                                                    bgs.width, bgs.height, bga8);
                             cr.restore ();
-                        } else {
+                        } else if (!is_oversized) {
                             cr.blit_surface_blend (bgs, (int) px, (int) py, (int) box.width, (int) box.height, bga8);
                         }
                     }
