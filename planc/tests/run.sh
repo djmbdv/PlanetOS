@@ -181,8 +181,8 @@ PYEOF
 }
 
 echo "== valid (mode=$RUN_MODE) =="
-for src in "$HERE"/valid/*.vala; do
-    name=$(basename "$src" .vala)
+for src in "$HERE"/valid/*.plan; do
+    name=$(basename "$src" .plan)
     if [ "$RUN_MODE" = "windows" ]; then
         case "$name" in
             async_goroutines|channels_and_mutex|bounded_channels|sync_no_async)
@@ -228,8 +228,8 @@ for src in "$HERE"/valid/*.vala; do
 done
 
 echo "== invalid =="
-for src in "$HERE"/invalid/*.vala; do
-    name=$(basename "$src" .vala)
+for src in "$HERE"/invalid/*.plan; do
+    name=$(basename "$src" .plan)
     binary="$WORK/reject_$name"
 
     "$PLANC" "$src" -o "$binary" 2>"$WORK/$name.err"
@@ -262,9 +262,9 @@ for src in "$HERE"/invalid/*.vala; do
 done
 
 echo "== visibility =="
-for src in "$HERE"/visibility/*.vala; do
+for src in "$HERE"/visibility/*.plan; do
     [ -e "$src" ] || continue
-    name=$(basename "$src" .vala)
+    name=$(basename "$src" .plan)
     binary="$WORK/vis_$name$BIN_EXT"
     case "$name" in
         ok_*)
@@ -321,9 +321,9 @@ done
 ROOT=$(cd "$HERE/../.." && pwd)
 
 echo "== safe extensions =="
-for src in "$HERE"/safe_ext/*.vala; do
+for src in "$HERE"/safe_ext/*.plan; do
     [ -e "$src" ] || continue
-    name=$(basename "$src" .vala)
+    name=$(basename "$src" .plan)
     binary="$WORK/sx_$name$BIN_EXT"
     mods=""
     case "$name" in
@@ -351,9 +351,9 @@ for src in "$HERE"/safe_ext/*.vala; do
 done
 
 echo "== ownership =="
-for src in "$HERE"/ownership/*.vala; do
+for src in "$HERE"/ownership/*.plan; do
     [ -e "$src" ] || continue
-    name=$(basename "$src" .vala)
+    name=$(basename "$src" .plan)
     binary="$WORK/own_$name$BIN_EXT"
     case "$name" in
         ok_*)
@@ -394,9 +394,9 @@ for src in "$HERE"/ownership/*.vala; do
 done
 
 echo "== debug memory =="
-for src in "$HERE"/debugmem/*.vala; do
+for src in "$HERE"/debugmem/*.plan; do
     [ -e "$src" ] || continue
-    name=$(basename "$src" .vala)
+    name=$(basename "$src" .plan)
     binary="$WORK/dmem_$name$BIN_EXT"
     if ! "$PLANC" $TARGET_FLAGS --debug-memory "$src" -o "$binary" 2>"$WORK/$name.err"; then
         ko "$name" "compile failed: $(cat "$WORK/$name.err")"
@@ -435,8 +435,8 @@ for src in "$HERE"/debugmem/*.vala; do
 done
 
 echo "== bounds =="
-for src in "$HERE"/bounds/*.vala; do
-    name=$(basename "$src" .vala)
+for src in "$HERE"/bounds/*.plan; do
+    name=$(basename "$src" .plan)
     binary="$WORK/bounds_${name}${BIN_EXT}"
 
     if ! "$PLANC" $TARGET_FLAGS "$src" -o "$binary" 2>"$WORK/$name.err"; then
@@ -461,9 +461,9 @@ for src in "$HERE"/bounds/*.vala; do
     ok "$name"
 done
 
-if [ -f "$HERE/valid/string_index.vala" ]; then
+if [ -f "$HERE/valid/string_index.plan" ]; then
     nb_bin="$WORK/string_index_nobc${BIN_EXT}"
-    if ! "$PLANC" $TARGET_FLAGS --no-bounds-check "$HERE/valid/string_index.vala" -o "$nb_bin" 2>"$WORK/nobc.err"; then
+    if ! "$PLANC" $TARGET_FLAGS --no-bounds-check "$HERE/valid/string_index.plan" -o "$nb_bin" 2>"$WORK/nobc.err"; then
         ko "no_bounds_check" "compile failed: $(cat "$WORK/nobc.err")"
     elif ! check_elf "no_bounds_check" "$nb_bin"; then
         :
@@ -492,7 +492,7 @@ for base_name in array_int array_string string_concat template_value refcount_lo
                 ;;
         esac
     fi
-    src="$HERE/valid/$base_name.vala"
+    src="$HERE/valid/$base_name.plan"
     bin="$WORK/leaks_${base_name}${BIN_EXT}"
     case_name="check_leaks_$base_name"
     asm_opt=""
@@ -535,7 +535,7 @@ for base_name in array_int array_string string_concat template_value refcount_lo
 done
 
 echo "== null_and_cast =="
-cat >"$WORK/null_deref.vala" <<'EOF'
+cat >"$WORK/null_deref.plan" <<'EOF'
 class Box {
     public int x;
 }
@@ -544,7 +544,7 @@ int main() {
     return b.x;
 }
 EOF
-if ! "$PLANC" $TARGET_FLAGS "$WORK/null_deref.vala" -o "$WORK/null_deref${BIN_EXT}" 2>"$WORK/null_deref.err"; then
+if ! "$PLANC" $TARGET_FLAGS "$WORK/null_deref.plan" -o "$WORK/null_deref${BIN_EXT}" 2>"$WORK/null_deref.err"; then
     ko "null_deref_panic" "compile failed: $(cat "$WORK/null_deref.err")"
 elif ! check_elf "null_deref_panic" "$WORK/null_deref${BIN_EXT}"; then
     :
@@ -560,7 +560,7 @@ else
     fi
 fi
 
-if ! "$PLANC" $TARGET_FLAGS --no-null-check "$WORK/null_deref.vala" -o "$WORK/null_deref_nnc${BIN_EXT}" 2>"$WORK/nnc.err"; then
+if ! "$PLANC" $TARGET_FLAGS --no-null-check "$WORK/null_deref.plan" -o "$WORK/null_deref_nnc${BIN_EXT}" 2>"$WORK/nnc.err"; then
     ko "no_null_check" "compile failed: $(cat "$WORK/nnc.err")"
 elif ! check_elf "no_null_check" "$WORK/null_deref_nnc${BIN_EXT}"; then
     :
@@ -570,7 +570,7 @@ else
     ok "no_null_check"
 fi
 
-if "$PLANC" $TARGET_FLAGS --strict-null "$WORK/null_deref.vala" -o "$WORK/null_deref_sn${BIN_EXT}" 2>"$WORK/sn.err"; then
+if "$PLANC" $TARGET_FLAGS --strict-null "$WORK/null_deref.plan" -o "$WORK/null_deref_sn${BIN_EXT}" 2>"$WORK/sn.err"; then
     ko "strict_null_reject" "expected compile error for unguarded T?"
 elif ! grep -q "cannot dereference nullable" "$WORK/sn.err"; then
     ko "strict_null_reject" "unexpected error: $(cat "$WORK/sn.err")"
@@ -578,7 +578,7 @@ else
     ok "strict_null_reject"
 fi
 
-cat >"$WORK/strict_null_ok.vala" <<'EOF'
+cat >"$WORK/strict_null_ok.plan" <<'EOF'
 class Box { public int x = 7; }
 int main () {
     Box? b = new Box ();
@@ -587,7 +587,7 @@ int main () {
     return 1;
 }
 EOF
-if ! "$PLANC" $TARGET_FLAGS --strict-null "$WORK/strict_null_ok.vala" -o "$WORK/strict_null_ok${BIN_EXT}" 2>"$WORK/sn_ok.err"; then
+if ! "$PLANC" $TARGET_FLAGS --strict-null "$WORK/strict_null_ok.plan" -o "$WORK/strict_null_ok${BIN_EXT}" 2>"$WORK/sn_ok.err"; then
     ko "strict_null_narrowed" "compile failed: $(cat "$WORK/sn_ok.err")"
 elif ! run_bin "$WORK/strict_null_ok${BIN_EXT}"; then
     ko "strict_null_narrowed" "non-zero exit"
@@ -595,14 +595,14 @@ else
     ok "strict_null_narrowed"
 fi
 
-cat >"$WORK/null_del_call.vala" <<'EOF'
+cat >"$WORK/null_del_call.plan" <<'EOF'
 delegate int Fn (int x);
 int main () {
     Fn? f = null;
     return f (5);
 }
 EOF
-if ! "$PLANC" $TARGET_FLAGS "$WORK/null_del_call.vala" -o "$WORK/null_del_call${BIN_EXT}" 2>"$WORK/ndc.err"; then
+if ! "$PLANC" $TARGET_FLAGS "$WORK/null_del_call.plan" -o "$WORK/null_del_call${BIN_EXT}" 2>"$WORK/ndc.err"; then
     ko "nullable_delegate_panic" "compile failed: $(cat "$WORK/ndc.err")"
 elif ! check_elf "nullable_delegate_panic" "$WORK/null_del_call${BIN_EXT}"; then
     :
@@ -618,7 +618,7 @@ else
     fi
 fi
 
-if "$PLANC" $TARGET_FLAGS --strict-null "$WORK/null_del_call.vala" -o "$WORK/null_del_sn${BIN_EXT}" 2>"$WORK/ndsn.err"; then
+if "$PLANC" $TARGET_FLAGS --strict-null "$WORK/null_del_call.plan" -o "$WORK/null_del_sn${BIN_EXT}" 2>"$WORK/ndsn.err"; then
     ko "nullable_delegate_strict_null_reject" "expected compile error for unguarded Fn?"
 elif ! grep -q "cannot dereference nullable" "$WORK/ndsn.err"; then
     ko "nullable_delegate_strict_null_reject" "unexpected error: $(cat "$WORK/ndsn.err")"
@@ -626,7 +626,7 @@ else
     ok "nullable_delegate_strict_null_reject"
 fi
 
-cat >"$WORK/null_del_sn_ok.vala" <<'EOF'
+cat >"$WORK/null_del_sn_ok.plan" <<'EOF'
 delegate int Fn (int x);
 int main () {
     Fn? f = (x) => x + 1;
@@ -636,7 +636,7 @@ int main () {
     return (r1 == 5 && r2 == 10) ? 0 : 1;
 }
 EOF
-if ! "$PLANC" $TARGET_FLAGS --strict-null "$WORK/null_del_sn_ok.vala" -o "$WORK/null_del_sn_ok${BIN_EXT}" 2>"$WORK/ndsn_ok.err"; then
+if ! "$PLANC" $TARGET_FLAGS --strict-null "$WORK/null_del_sn_ok.plan" -o "$WORK/null_del_sn_ok${BIN_EXT}" 2>"$WORK/ndsn_ok.err"; then
     ko "nullable_delegate_strict_null_ok" "compile failed: $(cat "$WORK/ndsn_ok.err")"
 elif ! run_bin "$WORK/null_del_sn_ok${BIN_EXT}"; then
     ko "nullable_delegate_strict_null_ok" "non-zero exit"
@@ -644,7 +644,7 @@ else
     ok "nullable_delegate_strict_null_ok"
 fi
 
-cat >"$WORK/planc_extra_features.vala" <<'EOF'
+cat >"$WORK/planc_extra_features.plan" <<'EOF'
 delegate int Fn (int x, int y);
 struct @struct {
     public int @do;
@@ -674,7 +674,7 @@ int main () {
     return (sum == 68 && ga.length == 12) ? 0 : 1;
 }
 EOF
-if ! "$PLANC" $TARGET_FLAGS "$WORK/planc_extra_features.vala" -o "$WORK/planc_extra_features${BIN_EXT}" 2>"$WORK/pef.err"; then
+if ! "$PLANC" $TARGET_FLAGS "$WORK/planc_extra_features.plan" -o "$WORK/planc_extra_features${BIN_EXT}" 2>"$WORK/pef.err"; then
     ko "planc_extra_features" "compile failed: $(cat "$WORK/pef.err")"
 elif ! check_elf "planc_extra_features" "$WORK/planc_extra_features${BIN_EXT}"; then
     :
@@ -686,7 +686,7 @@ else
     ok "planc_extra_features"
 fi
 
-cat >"$WORK/bad_cast.vala" <<'EOF'
+cat >"$WORK/bad_cast.plan" <<'EOF'
 abstract class Base {
     public abstract int kind();
 }
@@ -702,7 +702,7 @@ int main() {
     return b.kind();
 }
 EOF
-if ! "$PLANC" $TARGET_FLAGS "$WORK/bad_cast.vala" -o "$WORK/bad_cast${BIN_EXT}" 2>"$WORK/bad_cast.err"; then
+if ! "$PLANC" $TARGET_FLAGS "$WORK/bad_cast.plan" -o "$WORK/bad_cast${BIN_EXT}" 2>"$WORK/bad_cast.err"; then
     ko "bad_cast_panic" "compile failed: $(cat "$WORK/bad_cast.err")"
 elif ! check_elf "bad_cast_panic" "$WORK/bad_cast${BIN_EXT}"; then
     :
@@ -720,7 +720,7 @@ fi
 
 echo "== compact double free =="
 
-cat >"$WORK/compact_double_free.vala" <<'EOF'
+cat >"$WORK/compact_double_free.plan" <<'EOF'
 [Compact]
 class Buf {
     public int n;
@@ -733,7 +733,7 @@ int main () {
     return 0;
 }
 EOF
-if ! "$PLANC" $TARGET_FLAGS "$WORK/compact_double_free.vala" -o "$WORK/compact_double_free${BIN_EXT}" 2>"$WORK/compact_double_free.err"; then
+if ! "$PLANC" $TARGET_FLAGS "$WORK/compact_double_free.plan" -o "$WORK/compact_double_free${BIN_EXT}" 2>"$WORK/compact_double_free.err"; then
     ko "compact_double_free_panic" "compile failed: $(cat "$WORK/compact_double_free.err")"
 elif ! check_elf "compact_double_free_panic" "$WORK/compact_double_free${BIN_EXT}"; then
     :
@@ -751,7 +751,7 @@ fi
 
 echo "== multifile =="
 
-cat >"$WORK/multi_a.vala" <<'EOF'
+cat >"$WORK/multi_a.plan" <<'EOF'
 using Models;
 
 void describe(User u, out string summary) {
@@ -772,7 +772,7 @@ int main() {
     return 0;
 }
 EOF
-cat >"$WORK/multi_b.vala" <<'EOF'
+cat >"$WORK/multi_b.plan" <<'EOF'
 namespace Models {
     public errordomain AuthError {
         EMPTY_NAME
@@ -791,7 +791,7 @@ namespace Models {
     }
 }
 EOF
-if ! "$PLANC" $TARGET_FLAGS --check-leaks "$WORK/multi_a.vala" "$WORK/multi_b.vala" -o "$WORK/multifile_bin${BIN_EXT}" 2>"$WORK/multifile.err"; then
+if ! "$PLANC" $TARGET_FLAGS --check-leaks "$WORK/multi_a.plan" "$WORK/multi_b.plan" -o "$WORK/multifile_bin${BIN_EXT}" 2>"$WORK/multifile.err"; then
     ko "multifile" "compile failed: $(cat "$WORK/multifile.err")"
 elif ! check_elf "multifile" "$WORK/multifile_bin${BIN_EXT}"; then
     :
@@ -854,7 +854,7 @@ done
 echo "== stdlib_float_rt_and_math =="
 for opt_f in "" "-O2"; do
     tag="stdlib_float_rt${opt_f}"
-    if ! "$PLANC" $TARGET_FLAGS $opt_f --check-leaks "$HERE/../../stdlib/glib/float_rt.plan" "$HERE/valid/double_format.vala" -o "$WORK/dbl_fmt${opt_f}${BIN_EXT}" 2>"$WORK/flt.err"; then
+    if ! "$PLANC" $TARGET_FLAGS $opt_f --check-leaks "$HERE/../../stdlib/glib/float_rt.plan" "$HERE/valid/double_format.plan" -o "$WORK/dbl_fmt${opt_f}${BIN_EXT}" 2>"$WORK/flt.err"; then
         ko "$tag" "compile failed: $(cat "$WORK/flt.err")"
     else
         run_bin "$WORK/dbl_fmt${opt_f}${BIN_EXT}" >"$WORK/flt.out" 2>"$WORK/flt.runerr"
@@ -922,9 +922,9 @@ fi
 echo "== dwarf =="
 if command -v readelf >/dev/null 2>&1; then
     dw_bin="$WORK/dwarf_rec"
-    if ! "$PLANC" "$HERE/valid/recursion.vala" -o "$dw_bin" 2>"$WORK/dw.err"; then
+    if ! "$PLANC" "$HERE/valid/recursion.plan" -o "$dw_bin" 2>"$WORK/dw.err"; then
         ko "dwarf_info" "compile failed: $(cat "$WORK/dw.err")"
-    elif ! readelf --debug-dump=decodedline "$dw_bin" 2>/dev/null | grep -q "recursion.vala" \
+    elif ! readelf --debug-dump=decodedline "$dw_bin" 2>/dev/null | grep -q "recursion.plan" \
          || ! readelf --debug-dump=info "$dw_bin" 2>/dev/null | grep -q "DW_TAG_subprogram"; then
         ko "dwarf_info" "missing DWARF line/subprogram entries"
     else
@@ -941,7 +941,7 @@ echo "== determinism =="
 # register-allocating backend and bodies that long are not inlined, so both the
 # loop-invariant hoisting and the DWARF names it creates survive into the image.
 if [ "$IS_WIN" = "0" ]; then
-    det_src="$WORK/det_o2.vala"
+    det_src="$WORK/det_o2.plan"
     det_a="$WORK/det_o2a.elf"
     det_b="$WORK/det_o2b.elf"
     {
@@ -1013,7 +1013,7 @@ if [ "$IS_WIN" = "0" ] && command -v qemu-system-x86_64 >/dev/null 2>&1; then
     elif ! "$PLANC" --target=planetos "$ROOT/stdlib/planet_sys.plan" "$ROOT/stdlib/planet_unsafe.plan" "$ROOT/stdlib/cairo/surface.plan" "$ROOT/stdlib/cairo/context.plan" "$ROOT/stdlib/gdk/rgba.plan" "$ROOT/stdlib/gdk/event.plan" "$ROOT/stdlib/gdk/window.plan" "$ROOT/stdlib/gdk/clipboard.plan" "$ROOT/stdlib/gdk/display.plan" "$ROOT/user/cairo_demo.plan" -o "$cd_bin" 2>"$WORK/cd.err"; then
         ko "freestanding_qemu" "user cairo_demo compile failed: $(cat "$WORK/cd.err")"
     elif ! "$PLANC" --target=spirv "$ROOT/user/frag_planet.plan" -o "$sp_bin" 2>"$WORK/sp.err"; then
-        ko "freestanding_qemu" "frag_planet.vala compile failed: $(cat "$WORK/sp.err")"
+        ko "freestanding_qemu" "frag_planet.plan compile failed: $(cat "$WORK/sp.err")"
     elif ! "$PLANC" --target=planetos "$ROOT/stdlib/planet_sys.plan" "$ROOT/stdlib/planet_unsafe.plan" "$ROOT/stdlib/glib/math.plan" "$ROOT/stdlib/spirv_compat.plan" "$ROOT/stdlib/cairo/surface.plan" "$ROOT/stdlib/cairo/context.plan" "$ROOT/stdlib/gdk/rgba.plan" "$ROOT/stdlib/gdk/event.plan" "$ROOT/stdlib/gdk/window.plan" "$ROOT/stdlib/gdk/clipboard.plan" "$ROOT/stdlib/gdk/display.plan" "$ROOT/user/spv_demo.plan" -o "$sd_bin" 2>"$WORK/sd.err"; then
         ko "freestanding_qemu" "user spv_demo compile failed: $(cat "$WORK/sd.err")"
     elif ! "$PLANC" --target=planetos --image-base=0xA00000 "$ROOT/stdlib/planet_sys.plan" "$ROOT/stdlib/glib/core.plan" "$ROOT/stdlib/glib/utils.plan" "$ROOT/stdlib/glib/atomic.plan" "$ROOT/stdlib/glib/memory.plan" "$ROOT/stdlib/glib/hashtable.plan" "$ROOT/stdlib/glib/keyfile.plan" "$ROOT/stdlib/glib/test_option.plan" "$ROOT/stdlib/glib/mainloop.plan" "$ROOT/stdlib/glib/regex.plan" "$ROOT/stdlib/gee/base.plan" "$ROOT/stdlib/gee/lists.plan" "$ROOT/stdlib/gee/maps.plan" "$ROOT/stdlib/gee/queues.plan" "$ROOT/user/shell.plan" -o "$s_bin" 2>"$WORK/s.err"; then
@@ -1170,7 +1170,7 @@ PYEOF
     if ! "$PLANC" --target=planetos --image-base=0xC00000 "$ROOT/stdlib/planet_sys.plan" "$ROOT/planc/src/buffer.plan" "$ROOT/planc/src/host_planetos.plan" "$ROOT/planc/src/ast.plan" "$ROOT/planc/src/diag.plan" "$ROOT/planc/src/preproc.plan" "$ROOT/planc/src/lexer.plan" "$ROOT/planc/src/parser.plan" "$ROOT/planc/src/asm.plan" "$ROOT/planc/src/emitter.plan" "$ROOT/planc/src/elf.plan" "$ROOT/planc/src/dwarf.plan" "$ROOT/planc/src/spirv.plan" "$ROOT/planc/src/opt.plan" "$ROOT/planc/src/pe.plan" "$ROOT/planc/src/elem_layout.plan" "$ROOT/planc/src/effects.plan" "$ROOT/planc/src/puzzle_ra.plan" "$ROOT/planc/src/codegen.plan" "$ROOT/planc/src/main.plan" -o "$p_elf" 2>"$WORK/p_elf.err"; then
         ko "planetos_planc_qemu" "planc.elf compile failed: $(cat "$WORK/p_elf.err")"
     else
-    python3 - "$p_disk" "$s_bin" "$p_elf" "$HERE/valid/utf8.vala" "$HERE/valid/class_basic.vala" << 'PYEOF'
+    python3 - "$p_disk" "$s_bin" "$p_elf" "$HERE/valid/utf8.plan" "$HERE/valid/class_basic.plan" << 'PYEOF'
 import struct, sys
 sh_bytes = open(sys.argv[2], "rb").read()
 pl_bytes = open(sys.argv[3], "rb").read()
@@ -1208,8 +1208,8 @@ entries = [
     (b"hello.txt", 65, b"xfs:hello\n", b_hello, 0x81A4),
     (b"shell.elf", 66, sh_bytes, b_shell, 0x81ED),
     (b"planc.elf", 67, pl_bytes, b_planc, 0x81ED),
-    (b"utf8.vala", 68, t1_bytes, b_t1, 0x81A4),
-    (b"class_basic.vala", 69, t2_bytes, b_t2, 0x81A4),
+    (b"utf8.plan", 68, t1_bytes, b_t1, 0x81A4),
+    (b"class_basic.plan", 69, t2_bytes, b_t2, 0x81A4),
 ]
 img[df + 0] = len(entries); img[df + 1] = 0
 struct.pack_into(">I", img, df + 4, 64)
@@ -1230,7 +1230,7 @@ for name, child, data, sblk, mode in entries:
 
 open(sys.argv[1], "wb").write(img)
 PYEOF
-    printf '\nexec planc.elf --nostdlib --target=planetos utf8.vala -o utf8.elf\nexec utf8.elf\nexec planc.elf --nostdlib --target=planetos class_basic.vala -o cls.elf\nexec cls.elf\nexit 0\n' | timeout 15 qemu-system-x86_64 -cpu max -kernel "$k_bin" -drive file="$p_disk",format=raw,if=ide -display none -serial stdio -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 >"$p_ser" 2>/dev/null
+    printf '\nexec planc.elf --nostdlib --target=planetos utf8.plan -o utf8.elf\nexec utf8.elf\nexec planc.elf --nostdlib --target=planetos class_basic.plan -o cls.elf\nexec cls.elf\nexit 0\n' | timeout 15 qemu-system-x86_64 -cpu max -kernel "$k_bin" -drive file="$p_disk",format=raw,if=ide -display none -serial stdio -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 >"$p_ser" 2>/dev/null
     qcode=$?
     if [ "$qcode" != "1" ]; then
         ko "planetos_planc_qemu" "qemu exit $qcode, expected 1 ($(tail -n 10 "$p_ser"))"
@@ -1242,7 +1242,7 @@ PYEOF
     fi
 
     echo "== spirv =="
-    cat >"$WORK/frag_planet.vala" <<'EOF'
+    cat >"$WORK/frag_planet.plan" <<'EOF'
 void main () {
     float r = 0.22;
     float g = 0.74;
@@ -1251,14 +1251,14 @@ void main () {
     frag_color (r * 1.0, g + 0.0, b, a);
 }
 EOF
-    cat >"$WORK/bad_shader.vala" <<'EOF'
+    cat >"$WORK/bad_shader.plan" <<'EOF'
 void main () {
     print ("nope\n");
 }
 EOF
-    if ! "$PLANC" --target=spirv "$WORK/frag_planet.vala" -o "$WORK/frag1.spv" 2>"$WORK/spv.err"; then
+    if ! "$PLANC" --target=spirv "$WORK/frag_planet.plan" -o "$WORK/frag1.spv" 2>"$WORK/spv.err"; then
         ko "spirv_shader" "compile failed: $(cat "$WORK/spv.err")"
-    elif ! "$PLANC" --target=spirv "$WORK/frag_planet.vala" -o "$WORK/frag2.spv" 2>/dev/null; then
+    elif ! "$PLANC" --target=spirv "$WORK/frag_planet.plan" -o "$WORK/frag2.spv" 2>/dev/null; then
         ko "spirv_shader" "second compile failed"
     elif ! files_equal "$WORK/frag1.spv" "$WORK/frag2.spv"; then
         ko "spirv_shader" "non-deterministic .spv output"
@@ -1273,7 +1273,7 @@ assert words[3] > 5
 PYEOF
     then
         ko "spirv_shader" "invalid SPIR-V header"
-    elif "$PLANC" --target=spirv "$WORK/bad_shader.vala" -o "$WORK/bad.spv" 2>/dev/null; then
+    elif "$PLANC" --target=spirv "$WORK/bad_shader.plan" -o "$WORK/bad.spv" 2>/dev/null; then
         ko "spirv_shader" "expected GX-04 rejection of print() in shader"
     else
         ok "spirv_shader"
@@ -1282,7 +1282,7 @@ fi
 
 echo
 echo "== --trace-alloc =="
-if ! "$PLANC" $TARGET_FLAGS --trace-alloc=1024 "$HERE/trace_alloc.vala" -o "$WORK/trace_alloc_bin${BIN_EXT}" 2>"$WORK/trace_alloc.err"; then
+if ! "$PLANC" $TARGET_FLAGS --trace-alloc=1024 "$HERE/trace_alloc.plan" -o "$WORK/trace_alloc_bin${BIN_EXT}" 2>"$WORK/trace_alloc.err"; then
     ko "trace_alloc" "compile failed: $(cat "$WORK/trace_alloc.err")"
 elif ! run_bin "$WORK/trace_alloc_bin${BIN_EXT}" >"$WORK/trace_alloc.stdout" 2>&1; then
     ko "trace_alloc" "non-zero exit"
@@ -1294,7 +1294,7 @@ fi
 
 echo
 echo "== -O1 optimization =="
-if ! "$PLANC" $TARGET_FLAGS -O1 "$HERE/valid/opt_o1.vala" -o "$WORK/opt_o1_bin${BIN_EXT}" 2>"$WORK/opt_o1.err"; then
+if ! "$PLANC" $TARGET_FLAGS -O1 "$HERE/valid/opt_o1.plan" -o "$WORK/opt_o1_bin${BIN_EXT}" 2>"$WORK/opt_o1.err"; then
     ko "opt_o1_flag" "compile failed: $(cat "$WORK/opt_o1.err")"
 elif ! run_bin "$WORK/opt_o1_bin${BIN_EXT}" >"$WORK/opt_o1.stdout" 2>&1; then
     ko "opt_o1_flag" "non-zero exit"
@@ -1304,7 +1304,7 @@ else
     ok "opt_o1_flag"
 fi
 
-if ! "$PLANC" $TARGET_FLAGS -O2 "$HERE/valid/opt_o2.vala" -o "$WORK/opt_o2_bin${BIN_EXT}" 2>"$WORK/opt_o2.err"; then
+if ! "$PLANC" $TARGET_FLAGS -O2 "$HERE/valid/opt_o2.plan" -o "$WORK/opt_o2_bin${BIN_EXT}" 2>"$WORK/opt_o2.err"; then
     ko "opt_o2_flag" "compile failed: $(cat "$WORK/opt_o2.err")"
 elif ! run_bin "$WORK/opt_o2_bin${BIN_EXT}" >"$WORK/opt_o2.stdout" 2>&1; then
     ko "opt_o2_flag" "non-zero exit"
@@ -1317,7 +1317,7 @@ fi
 # Folding, inlining and dead-loop deletion must not make the unused-variable
 # check fire on a local the source reads. Only the one unused local in the
 # fixture may be reported.
-if ! "$PLANC" $TARGET_FLAGS -O2 "$HERE/valid/unused_after_opt.vala" -o "$WORK/unused_opt_bin${BIN_EXT}" 2>"$WORK/unused_opt.err"; then
+if ! "$PLANC" $TARGET_FLAGS -O2 "$HERE/valid/unused_after_opt.plan" -o "$WORK/unused_opt_bin${BIN_EXT}" 2>"$WORK/unused_opt.err"; then
     ko "unused_after_opt" "compile failed: $(cat "$WORK/unused_opt.err")"
 elif [ "$(grep -c 'unused variable' "$WORK/unused_opt.err")" != "1" ]; then
     ko "unused_after_opt" "expected one unused-variable warning, got: $(cat "$WORK/unused_opt.err")"
@@ -1332,7 +1332,7 @@ else
 fi
 
 for lv in 1 2; do
-    if ! "$PLANC" $TARGET_FLAGS "-O$lv" "$HERE/valid/unsigned_ints.vala" -o "$WORK/uint_o${lv}${BIN_EXT}" 2>"$WORK/uint_o$lv.err"; then
+    if ! "$PLANC" $TARGET_FLAGS "-O$lv" "$HERE/valid/unsigned_ints.plan" -o "$WORK/uint_o${lv}${BIN_EXT}" 2>"$WORK/uint_o$lv.err"; then
         ko "unsigned_ints_o$lv" "compile failed: $(cat "$WORK/uint_o$lv.err")"
     elif ! run_bin "$WORK/uint_o${lv}${BIN_EXT}" >"$WORK/uint_o$lv.stdout" 2>&1; then
         ko "unsigned_ints_o$lv" "non-zero exit"
@@ -1346,7 +1346,7 @@ done
 # Constant division/modulo is strength-reduced to shifts: the values must match
 # the idiv path at every level, including the register-allocated one.
 for lv in 1 2; do
-    if ! "$PLANC" $TARGET_FLAGS "-O$lv" "$HERE/valid/divmod_constants.vala" -o "$WORK/divmod_o${lv}${BIN_EXT}" 2>"$WORK/divmod_o$lv.err"; then
+    if ! "$PLANC" $TARGET_FLAGS "-O$lv" "$HERE/valid/divmod_constants.plan" -o "$WORK/divmod_o${lv}${BIN_EXT}" 2>"$WORK/divmod_o$lv.err"; then
         ko "divmod_constants_o$lv" "compile failed: $(cat "$WORK/divmod_o$lv.err")"
     elif ! run_bin "$WORK/divmod_o${lv}${BIN_EXT}" >"$WORK/divmod_o$lv.stdout" 2>&1; then
         ko "divmod_constants_o$lv" "non-zero exit"
@@ -1362,7 +1362,7 @@ done
 # the caller (or the other name) still used them.
 for name in array_return array_alias_local; do
     for lv in 1 2; do
-        if ! "$PLANC" $TARGET_FLAGS "-O$lv" "$HERE/valid/$name.vala" -o "$WORK/${name}_o${lv}${BIN_EXT}" 2>"$WORK/${name}_o$lv.err"; then
+        if ! "$PLANC" $TARGET_FLAGS "-O$lv" "$HERE/valid/$name.plan" -o "$WORK/${name}_o${lv}${BIN_EXT}" 2>"$WORK/${name}_o$lv.err"; then
             ko "${name}_o$lv" "compile failed: $(cat "$WORK/${name}_o$lv.err")"
         elif ! run_bin "$WORK/${name}_o${lv}${BIN_EXT}" >"$WORK/${name}_o$lv.stdout" 2>&1; then
             ko "${name}_o$lv" "non-zero exit"
@@ -1378,7 +1378,7 @@ done
 # the -O0 output at every level, including the register-allocated backend.
 for name in packed_arrays bce_loops resize_in_loop inline_cast_params; do
     for lv in 1 2; do
-        if ! "$PLANC" $TARGET_FLAGS "-O$lv" "$HERE/valid/$name.vala" -o "$WORK/${name}_o${lv}${BIN_EXT}" 2>"$WORK/${name}_o$lv.err"; then
+        if ! "$PLANC" $TARGET_FLAGS "-O$lv" "$HERE/valid/$name.plan" -o "$WORK/${name}_o${lv}${BIN_EXT}" 2>"$WORK/${name}_o$lv.err"; then
             ko "${name}_o$lv" "compile failed: $(cat "$WORK/${name}_o$lv.err")"
         elif ! run_bin "$WORK/${name}_o${lv}${BIN_EXT}" >"$WORK/${name}_o$lv.stdout" 2>&1; then
             ko "${name}_o$lv" "non-zero exit"
@@ -1391,7 +1391,7 @@ for name in packed_arrays bce_loops resize_in_loop inline_cast_params; do
 done
 
 # A long operator chain must not exhaust the compiler stack either.
-if ! "$PLANC" $TARGET_FLAGS -O2 "$HERE/valid/deep_expr_chain.vala" -o "$WORK/deep_o2${BIN_EXT}" 2>"$WORK/deep_o2.err"; then
+if ! "$PLANC" $TARGET_FLAGS -O2 "$HERE/valid/deep_expr_chain.plan" -o "$WORK/deep_o2${BIN_EXT}" 2>"$WORK/deep_o2.err"; then
     ko "deep_expr_chain_o2" "compile failed: $(cat "$WORK/deep_o2.err")"
 elif ! run_bin "$WORK/deep_o2${BIN_EXT}" >"$WORK/deep_o2.stdout" 2>&1; then
     ko "deep_expr_chain_o2" "non-zero exit"
@@ -1402,7 +1402,7 @@ fi
 # Condition-code selection dispatches on op[0]: every comparison must keep its
 # meaning for signed and unsigned operands, as a value and as a branch.
 for lv in 1 2; do
-    if ! "$PLANC" $TARGET_FLAGS "-O$lv" "$HERE/valid/comparison_operators.vala" -o "$WORK/cmpops_o${lv}${BIN_EXT}" 2>"$WORK/cmpops_o$lv.err"; then
+    if ! "$PLANC" $TARGET_FLAGS "-O$lv" "$HERE/valid/comparison_operators.plan" -o "$WORK/cmpops_o${lv}${BIN_EXT}" 2>"$WORK/cmpops_o$lv.err"; then
         ko "comparison_operators_o$lv" "compile failed: $(cat "$WORK/cmpops_o$lv.err")"
     elif ! run_bin "$WORK/cmpops_o${lv}${BIN_EXT}" >"$WORK/cmpops_o$lv.stdout" 2>&1; then
         ko "comparison_operators_o$lv" "non-zero exit"
@@ -1416,7 +1416,7 @@ done
 # Reciprocal division has to survive register pressure: the multiplier vreg can
 # land in rax, which `mul` clobbers.
 for lv in 1 2; do
-    if ! "$PLANC" $TARGET_FLAGS "-O$lv" "$HERE/valid/divmod_regpressure.vala" -o "$WORK/regp_o${lv}${BIN_EXT}" 2>"$WORK/regp_o$lv.err"; then
+    if ! "$PLANC" $TARGET_FLAGS "-O$lv" "$HERE/valid/divmod_regpressure.plan" -o "$WORK/regp_o${lv}${BIN_EXT}" 2>"$WORK/regp_o$lv.err"; then
         ko "divmod_regpressure_o$lv" "compile failed: $(cat "$WORK/regp_o$lv.err")"
     elif ! run_bin "$WORK/regp_o${lv}${BIN_EXT}" >"$WORK/regp_o$lv.stdout" 2>&1; then
         ko "divmod_regpressure_o$lv" "non-zero exit"
