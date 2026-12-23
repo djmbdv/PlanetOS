@@ -1,0 +1,34 @@
+using Gee;
+
+namespace ExperimentJs
+{
+    public class ExperimentJs
+    {
+        public string name { get; set; }
+        public string description { get; set; }
+        public ArrayList<ExperimentJsRule> rules { get; set; }
+
+        public ExperimentJs(string name, string description)
+        {
+            rules = new ArrayList<ExperimentJsRule>();
+            this.name = name;
+            this.description = description;
+            print(@"ExperimentJs '{name}' initialized with description: {description}");
+        }
+    }
+
+    public class ExperimentJsRule
+    {
+        public string Pattern { get; set; }
+        public string TokenType { get; set; }
+    }
+}
+
+static void main(string[] args)
+{
+    var experiment = new ExperimentJs("Sample Experiment", "This is a sample experiment for demonstration purposes.");
+    experiment.rules.add(new ExperimentJsRule() { Pattern = @"\\d+", TokenType = "Number" });
+    experiment.rules.add(new ExperimentJsRule() { Pattern = @"[a-zA-Z]+", TokenType = "Identifier" });
+
+    print(@"Experiment '{experiment.name}' has {experiment.rules.Count} rules defined.");
+}

@@ -106,6 +106,18 @@ private int self_test_run (Compositor comp) {
     int dockx = DOCK_X0 + (DOCK_BTN_W + DOCK_BTN_GAP) + 10;
     check (kb.pointer_press (dockx, SCREEN_H - 10) == ACT_DOCK, "dock-button-hit");
     check (kb.focus_id () == k2, "dock-focuses-second");
+    // Minimize/restore via taskbar button and caption button
+    check (kb.pointer_press (dockx, SCREEN_H - 10) == ACT_DOCK, "dock-toggle-minimize");
+    check (kb.minimized (k2), "window-is-minimized");
+    check (kb.focus_id () != k2, "minimize-moves-focus");
+    check (kb.pointer_press (dockx, SCREEN_H - 10) == ACT_DOCK, "dock-toggle-restore");
+    check (!kb.minimized (k2) && kb.focus_id () == k2, "restore-regains-focus");
+    int mxp = kb.wx (k2) + kb.ww (k2) - BORDER - BTN_GAP - BTN - BTN_GAP - BTN - BTN_GAP - BTN + 2;
+    int myp = kb.wy (k2) + BORDER + (TITLE_H - BTN) / 2 + 2;
+    check (kb.pointer_press (mxp, myp) == ACT_MINIMIZE, "minimize-button-hit");
+    check (kb.minimized (k2), "minimize-button-hides");
+    kb.focus (k2);
+    check (!kb.minimized (k2) && kb.focus_id () == k2, "focus-restores-minimized");
     kb.key_press ('c');
     check (!kb.alive (k2) && kb.count () == 2, "key-closes-focused");
 
@@ -212,12 +224,43 @@ private int self_test_run (Compositor comp) {
     check (!mod.alive (m2), "alt-q-closes-focused");
     check (mod.focus_id () != m2, "alt-q-moves-focus");
 
-    // quit handling
+    // quit handling + Start Menu dismiss
     var qq = new Compositor ();
     qq.add ("x", 10, 40, 200, 150, Kind.NOTES);
     check (!qq.quit_requested (), "no-quit-by-default");
+    check (qq.pointer_press (START_X0 + 10, SCREEN_H - 10) == ACT_START, "start-btn-opens");
+    check (qq.start_menu_open (), "start-menu-open-state");
+    qq.key_press (27);
+    check (!qq.start_menu_open () && !qq.quit_requested (), "esc-closes-start-first");
     qq.key_press (27);
     check (qq.quit_requested (), "esc-quits");
+
+    // 8-direction resize edge detection
+    var rzw = new Win (99, "rz", 100, 100, 300, 200, Kind.NOTES);
+    check (rzw.resize_edge (101, 150) == EDGE_LEFT, "resize-edge-left");
+    check (rzw.resize_edge (398, 150) == EDGE_RIGHT, "resize-edge-right");
+    check (rzw.resize_edge (200, 101) == EDGE_TOP, "resize-edge-top");
+    check (rzw.resize_edge (200, 298) == EDGE_BOTTOM, "resize-edge-bottom");
+    check (rzw.resize_edge (101, 101) == (EDGE_LEFT | EDGE_TOP), "resize-edge-nw");
+    check (rzw.resize_edge (395, 295) == (EDGE_RIGHT | EDGE_BOTTOM), "resize-edge-se");
+    check (rzw.resize_edge (200, 200) == 0, "resize-edge-interior");
+
+    // desktop icons & right-click context menu
+    var dkc = new Compositor ();
+    check (dkc.desktop_icon_at (32, TOP_H + 30) == 0, "desktop-icon-hit-first");
+    check (dkc.desktop_icon_at (500, 400) == -1, "desktop-icon-miss-empty");
+    check (dkc.pointer_press (32, TOP_H + 30) == ACT_DESKTOP, "desktop-icon-select-click");
+    check (dkc.selected_desktop_icon () == 0, "desktop-icon-selected");
+    check (dkc.pointer_press (500, 400) == ACT_NONE, "desktop-empty-clears-selection");
+    check (dkc.selected_desktop_icon () == -1, "desktop-selection-cleared");
+    check (dkc.pointer_right_press (500, 300) == ACT_CTX_MENU, "desktop-ctx-open");
+    check (dkc.context_menu_open (), "desktop-ctx-is-open");
+    dkc.key_press (27);
+    check (!dkc.context_menu_open () && !dkc.quit_requested (), "esc-closes-ctx-first");
+    int smid = dkc.add ("Task Manager", 180, 90, 460, 340, Kind.SYSMON);
+    check (dkc.alive (smid), "sysmon-window-alive");
+    dkc.flush (new Context (surf), 200, 200);
+    check (dkc.alive (smid), "sysmon-render-survives");
 
     // GTK window widget click + entry typing
     var gtkc = new Compositor ();
@@ -375,6 +418,8 @@ private int self_test_run (Compositor comp) {
     shc.close_win (swid);
     shc.poll_ext ();
     check (shw == null || shw.ext_shm == 0, "shm-block-released");
+    check (shc.retired_pending () == 0, "shm-retired-empty");
+    check (SharedSurface.OFF_EPOCH_ACK == SharedSurface.OFF_EPOCH + 4, "shm-epoch-layout");
 
     // --- wake word ---------------------------------------------------------
     // A queued event bumps OFF_EV_WAKE even when it coalesces into a slot, so
@@ -848,8 +893,14 @@ private void make_calendar_checks (Compositor comp, ImageSurface shared) {
     comp.render (ccr, 10, 10);
     check (csurf.width == SCREEN_W, "calendar-render");
 
-    // The painted calendar must contain the accent (today's cell and the
-    // footer) over its Slate Atmosphere background.
+    // The painted calendar must contain the theme accent (today's cell and
+    // footer) over its theme panel background.
+    int acc_er = (int) (Theme.red (Slot.ACCENT) * 255.0);
+    int acc_eg = (int) (Theme.green (Slot.ACCENT) * 255.0);
+    int acc_eb = (int) (Theme.blue (Slot.ACCENT) * 255.0);
+    int pan_er = (int) (Theme.red (Slot.PANEL) * 255.0);
+    int pan_eg = (int) (Theme.green (Slot.PANEL) * 255.0);
+    int pan_eb = (int) (Theme.blue (Slot.PANEL) * 255.0);
     int accent_hits = 0;
     int slate_hits = 0;
     for (int py = 90; py < 380; py += 4) {
@@ -858,9 +909,9 @@ private void make_calendar_checks (Compositor comp, ImageSurface shared) {
             int pr = (argb >> 16) & 0xFF;
             int pg = (argb >> 8) & 0xFF;
             int pb = argb & 0xFF;
-            if (pb > 200 && pr < 120 && pg > 100 && pg < 200)
+            if ((pr - acc_er).abs () < 24 && (pg - acc_eg).abs () < 24 && (pb - acc_eb).abs () < 24)
                 accent_hits = accent_hits + 1;
-            if (pr < 40 && pg < 48 && pb < 60)
+            if ((pr - pan_er).abs () < 24 && (pg - pan_eg).abs () < 24 && (pb - pan_eb).abs () < 24)
                 slate_hits = slate_hits + 1;
         }
     }

@@ -130,26 +130,31 @@ internal void render_snapshot (ProcSample[] cur, ProcSample[]? prev, uint64 tota
         sum_task_ticks += cur[i].ticks
     }
 
-    // Compute per-task delta ticks if we have a previous sample
+    // Compute per-task delta ticks and memory page deltas if we have a previous sample
     var d_ticks = new uint64[cur.length]
+    var d_mem = new int[cur.length]
     uint64 d_sum = 0
     if (prev != null) {
         var p = (!) prev
         for (int i = 0; i < cur.length; i++) {
             uint64 prev_t = 0
+            uint64 prev_m = cur[i].mem_pages
             for (int j = 0; j < p.length; j++) {
                 if (p[j].tid == cur[i].tid) {
                     prev_t = p[j].ticks
+                    prev_m = p[j].mem_pages
                     break
                 }
             }
             uint64 dt = (cur[i].ticks >= prev_t) ? (cur[i].ticks - prev_t) : 0
             d_ticks[i] = dt
+            d_mem[i] = (int) cur[i].mem_pages - (int) prev_m
             d_sum += dt
         }
     } else {
         for (int i = 0; i < cur.length; i++) {
             d_ticks[i] = cur[i].ticks
+            d_mem[i] = 0
             d_sum += cur[i].ticks
         }
     }
@@ -182,12 +187,48 @@ internal void render_snapshot (ProcSample[] cur, ProcSample[]? prev, uint64 tota
     int free_mib = (free_frames > 0) ? ((free_frames * 4) / 1024) : 0
     int used_mib = (used_frames > 0) ? ((used_frames * 4) / 1024) : 0
 
+    var stats_buf = new uint8[96]
+    int stats_len = Sys.mem_stats_ext (stats_buf)
+    bool has_stats = (stats_len >= 64)
+    bool has_ext = (stats_len >= 96)
+    uint64 st_min_free = 0
+    uint64 st_alloc = 0
+    uint64 st_free = 0
+    uint64 st_double = 0
+    uint64 st_invalid = 0
+    uint64 st_phys_own = 0
+    uint64 st_arena_own = 0
+    uint64 st_grants = 0
+    uint64 st_denied = 0
+    if (has_stats) {
+        @(uint64[] u64s = stats_buf, 0) {
+            st_min_free = u64s[4]
+            st_alloc = u64s[5]
+            st_free = u64s[6]
+            st_double = u64s[7] & 0xFFFFFFFFUL
+            st_invalid = (u64s[7] >> 32) & 0xFFFFFFFFUL
+            if (has_ext) {
+                st_phys_own = u64s[8]
+                st_arena_own = u64s[9]
+                st_grants = u64s[10]
+                st_denied = u64s[11]
+            }
+        }
+    }
+
     var out_sb = new StringBuilder ()
     if (clear_screen)
         out_sb.append ("\x1b[2J\x1b[H")
     out_sb.append (@"PlanetOS top - tasks: $(cur.length) ($running running, $ready ready, $blocked blocked, $zombie zombie) | ticks: $sys_ticks\n")
-    out_sb.append (@"Mem: $total_mib MiB total, $used_mib MiB used, $free_mib MiB free ($free_frames free pages)\n\n")
-    out_sb.append ("  TID  PPID  STATE     %CPU       TICKS         MEM  NAME\n")
+    out_sb.append (@"Mem: $total_mib MiB total, $used_mib MiB used, $free_mib MiB free ($free_frames free pages)\n")
+    if (has_stats) {
+        int net_pages = (int) st_alloc - (int) st_free
+        out_sb.append (@"PMM: min_free=$st_min_free alloc=$st_alloc free=$st_free net=$net_pages | safety: double_free=$st_double invalid_free=$st_invalid\n")
+    }
+    if (has_ext) {
+        out_sb.append (@"Own: phys=$st_phys_own arena=$st_arena_own grants=$st_grants denied=$st_denied\n")
+    }
+    out_sb.append ("\n  TID  PPID  STATE     %CPU       TICKS         MEM  DPG  NAME\n")
 
     for (int k = 0; k < cur.length; k++) {
         var p = cur[order[k]]
@@ -197,7 +238,9 @@ internal void render_snapshot (ProcSample[] cur, ProcSample[]? prev, uint64 tota
         string s_cpu = format_pct_tenths (d_ticks[order[k]], cpu_den)
         string s_ticks = pad_left (@"$(p.ticks)", 10)
         string s_mem = format_mem_kib (p.mem_pages)
-        out_sb.append (@"$s_tid $s_ppid  $s_state $s_cpu $s_ticks  $s_mem  $(p.name)\n")
+        int dm = d_mem[order[k]]
+        string s_dpg = (dm > 0) ? pad_left (@"+$dm", 4) : pad_left (@"$dm", 4)
+        out_sb.append (@"$s_tid $s_ppid  $s_state $s_cpu $s_ticks  $s_mem $s_dpg  $(p.name)\n")
     }
     if (clear_screen)
         out_sb.append ("\n[q / Esc / Ctrl+C to quit]\n")

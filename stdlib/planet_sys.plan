@@ -665,6 +665,25 @@ namespace Planet {
             return __sys4 (78, 0, 0, 0, 0);
         }
 
+        // Writes 8 x uint64 (64 bytes) of PMM leak and safety counters:
+        // [0] total, [1] free, [2] free_low, [3] free_high,
+        // [4] min_free, [5] alloc_ops, [6] free_ops,
+        // [7] double_free_count | (invalid_free_count << 32).
+        public static int mem_stats (uint8[] buf) {
+            if (!range_ok (buf, 64))
+                return -1;
+            return __sys4 (83, __arr_data (buf), 64, 0, 0);
+        }
+
+        // Extended PlanetMem v2 stats (96 bytes: 12 x uint64).
+        // Adds [8] phys_tracked, [9] arena_tracked, [10] live_grants,
+        // [11] owner_denied_count.
+        public static int mem_stats_ext (uint8[] buf) {
+            if (!range_ok (buf, 96))
+                return -1;
+            return __sys4 (83, __arr_data (buf), 96, 0, 0);
+        }
+
         public static int set_stdio (int in_fd, int out_fd) {
             // Handles are opaque values (`index | generation << 8`), so the
             // only local check is the -1 sentinel; the kernel validates them.

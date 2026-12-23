@@ -23,7 +23,8 @@ namespace Gtk {
     }
 
     public class Theme : Object {
-        private static bool is_dark = true;
+        private static bool is_dark = false;
+        private static bool classic_mode = true;
         private static bool accent_custom = false;
         private static double acc_r = 0.0;
         private static double acc_g = 0.0;
@@ -33,12 +34,24 @@ namespace Gtk {
             return is_dark;
         }
 
-        // Switches between the dark and the light palette.
+        // Switches between the dark and the light palette (exits Classic 98 mode).
         public static void set_dark (bool d) {
             is_dark = d;
+            classic_mode = false;
         }
 
-        // Overrides the accent colour of both palettes (r, g, b in 0..1).
+        public static bool get_classic () {
+            return classic_mode;
+        }
+
+        // Enables or disables the Windows 98-inspired classic palette.
+        public static void set_classic (bool c) {
+            classic_mode = c;
+            if (c)
+                is_dark = false;
+        }
+
+        // Overrides the accent colour of all palettes (r, g, b in 0..1).
         public static void set_accent (double r, double g, double b) {
             accent_custom = true;
             acc_r = r;
@@ -54,6 +67,24 @@ namespace Gtk {
         public static double red (Slot s) {
             if (accent_custom && s == Slot.ACCENT)
                 return acc_r;
+            if (classic_mode) {
+                switch (s) {
+                    case Slot.BASE: return 1.000;        // #FFFFFF
+                    case Slot.PANEL: return 0.784;       // #C8C8C8 soft silver
+                    case Slot.RAISED: return 0.855;      // #DADADA highlight face
+                    case Slot.LINE: return 0.502;        // #808080 bevel shadow
+                    case Slot.LINE_HI: return 0.960;     // #F5F5F5 bevel light
+                    case Slot.DISABLED: return 0.480;    // #7A7A7A
+                    case Slot.CONTROL: return 0.753;     // #C0C0C0 button face
+                    case Slot.SUBTLE: return 0.300;      // #4D4D4D
+                    case Slot.TEXT: return 0.060;        // #0F0F0F
+                    case Slot.TEXT_ACTIVE: return 0.000; // #000000
+                    case Slot.ACCENT: return 0.000;      // #000080 classic navy
+                    case Slot.WARN: return 0.880;
+                    case Slot.WARN_DIM: return 0.680;
+                    default: return 0.0;
+                }
+            }
             if (is_dark) {
                 switch (s) {
                     case Slot.BASE: return 0.090;
@@ -94,6 +125,24 @@ namespace Gtk {
         public static double green (Slot s) {
             if (accent_custom && s == Slot.ACCENT)
                 return acc_g;
+            if (classic_mode) {
+                switch (s) {
+                    case Slot.BASE: return 1.000;
+                    case Slot.PANEL: return 0.776;
+                    case Slot.RAISED: return 0.850;
+                    case Slot.LINE: return 0.502;
+                    case Slot.LINE_HI: return 0.960;
+                    case Slot.DISABLED: return 0.480;
+                    case Slot.CONTROL: return 0.745;
+                    case Slot.SUBTLE: return 0.300;
+                    case Slot.TEXT: return 0.060;
+                    case Slot.TEXT_ACTIVE: return 0.000;
+                    case Slot.ACCENT: return 0.080;      // classic navy-blue tint
+                    case Slot.WARN: return 0.580;
+                    case Slot.WARN_DIM: return 0.440;
+                    default: return 0.0;
+                }
+            }
             if (is_dark) {
                 switch (s) {
                     case Slot.BASE: return 0.090;
@@ -134,6 +183,24 @@ namespace Gtk {
         public static double blue (Slot s) {
             if (accent_custom && s == Slot.ACCENT)
                 return acc_b;
+            if (classic_mode) {
+                switch (s) {
+                    case Slot.BASE: return 1.000;
+                    case Slot.PANEL: return 0.760;       // slightly warm Win98 gray
+                    case Slot.RAISED: return 0.835;
+                    case Slot.LINE: return 0.502;
+                    case Slot.LINE_HI: return 0.960;
+                    case Slot.DISABLED: return 0.480;
+                    case Slot.CONTROL: return 0.730;
+                    case Slot.SUBTLE: return 0.300;
+                    case Slot.TEXT: return 0.070;
+                    case Slot.TEXT_ACTIVE: return 0.000;
+                    case Slot.ACCENT: return 0.502;      // #000080 navy
+                    case Slot.WARN: return 0.060;
+                    case Slot.WARN_DIM: return 0.040;
+                    default: return 0.0;
+                }
+            }
             if (is_dark) {
                 switch (s) {
                     case Slot.BASE: return 0.094;
@@ -178,6 +245,70 @@ namespace Gtk {
         [NoAlloc]
         public static void use_alpha (Context cr, Slot s, double a) {
             cr.set_source_rgba (red (s), green (s), blue (s), a);
+        }
+
+        // Draws a subtle, elegant raised bevel border (Win98-inspired).
+        public static void draw_bevel_raised (Context cr, int x, int y, int w, int h) {
+            if (w < 3 || h < 3)
+                return;
+            // Top & left soft highlight
+            if (classic_mode)
+                cr.set_source_rgb (0.960, 0.960, 0.950);
+            else
+                use_alpha (cr, Slot.LINE_HI, 0.85);
+            cr.rectangle (x, y, w - 1, 1);
+            cr.fill ();
+            cr.rectangle (x, y, 1, h - 1);
+            cr.fill ();
+            // Bottom & right refined shadow
+            if (classic_mode)
+                cr.set_source_rgb (0.460, 0.460, 0.480);
+            else
+                use_alpha (cr, Slot.LINE, 0.95);
+            cr.rectangle (x, y + h - 1, w, 1);
+            cr.fill ();
+            cr.rectangle (x + w - 1, y, 1, h);
+            cr.fill ();
+            // Hairline inner bottom/right tone for gentle depth
+            if (classic_mode && w >= 6 && h >= 6) {
+                cr.set_source_rgb (0.680, 0.680, 0.670);
+                cr.rectangle (x + 1, y + h - 2, w - 2, 1);
+                cr.fill ();
+                cr.rectangle (x + w - 2, y + 1, 1, h - 2);
+                cr.fill ();
+            }
+        }
+
+        // Draws a subtle, elegant sunken bevel border (fields, tray, active task).
+        public static void draw_bevel_sunken (Context cr, int x, int y, int w, int h) {
+            if (w < 3 || h < 3)
+                return;
+            // Top & left refined shadow
+            if (classic_mode)
+                cr.set_source_rgb (0.480, 0.480, 0.500);
+            else
+                use_alpha (cr, Slot.LINE, 0.95);
+            cr.rectangle (x, y, w - 1, 1);
+            cr.fill ();
+            cr.rectangle (x, y, 1, h - 1);
+            cr.fill ();
+            // Bottom & right soft highlight
+            if (classic_mode)
+                cr.set_source_rgb (0.955, 0.955, 0.945);
+            else
+                use_alpha (cr, Slot.LINE_HI, 0.85);
+            cr.rectangle (x, y + h - 1, w, 1);
+            cr.fill ();
+            cr.rectangle (x + w - 1, y, 1, h);
+            cr.fill ();
+            // Hairline inner top/left tone for gentle depth
+            if (classic_mode && w >= 6 && h >= 6) {
+                cr.set_source_rgb (0.720, 0.720, 0.710);
+                cr.rectangle (x + 1, y + 1, w - 3, 1);
+                cr.fill ();
+                cr.rectangle (x + 1, y + 1, 1, h - 3);
+                cr.fill ();
+            }
         }
     }
 }

@@ -21,6 +21,7 @@ namespace Wm {
         public int h;
         public int z;
         public bool alive = true;
+        public bool minimized = false;
         public bool maximized = false;
         public int layout_state = 0;
         public int rx;
@@ -174,7 +175,7 @@ namespace Wm {
 
                 var paned = new Paned (Orientation.HORIZONTAL);
                 paned.set_position (120);
-                paned.set_size_request (w - 30, h - 100);
+                paned.set_size_request (w - 30, h - 122);
                 var side = new ListBox ();
                 var r0 = new Box (Orientation.HORIZONTAL, 4);
                 r0.pack_start (new Image.from_icon_name ("folder", 14));
@@ -316,6 +317,8 @@ namespace Wm {
         [NoAlloc]
         public int max_x () { return x + w - BORDER - BTN_GAP - BTN - BTN_GAP - BTN; }
         [NoAlloc]
+        public int min_x () { return x + w - BORDER - BTN_GAP - BTN - BTN_GAP - BTN - BTN_GAP - BTN; }
+        [NoAlloc]
         public int btn_y () { return y + BORDER + (TITLE_H - BTN) / 2; }
 
         [NoAlloc]
@@ -333,8 +336,37 @@ namespace Wm {
         }
 
         [NoAlloc]
+        public bool in_min (int px, int py) {
+            int bx = min_x ();
+            int by = btn_y ();
+            return px >= bx && px < bx + BTN && py >= by && py < by + BTN;
+        }
+
+        [NoAlloc]
+        public int resize_edge (int px, int py) {
+            if (maximized || minimized)
+                return 0;
+            if (px < x || px >= x + w || py < y || py >= y + h)
+                return 0;
+            int g = 6;
+            int mask = 0;
+            if (px < x + g)
+                mask |= EDGE_LEFT;
+            else if (px >= x + w - g)
+                mask |= EDGE_RIGHT;
+            if (py < y + g)
+                mask |= EDGE_TOP;
+            else if (py >= y + h - g)
+                mask |= EDGE_BOTTOM;
+            // Generous bottom-right grab corner (14x14)
+            if (mask == 0 && px >= x + w - 14 && py >= y + h - 14)
+                mask = EDGE_RIGHT | EDGE_BOTTOM;
+            return mask;
+        }
+
+        [NoAlloc]
         public bool in_resize (int px, int py) {
-            return !maximized && px >= x + w - 14 && px < x + w && py >= y + h - 14 && py < y + h;
+            return resize_edge (px, py) != 0;
         }
 
         [NoAlloc]

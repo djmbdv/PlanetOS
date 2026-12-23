@@ -92,6 +92,11 @@ namespace Gdk {
         public const int OFF_APP_LEN = 2408
         public const int OFF_APP_ID = 2412
         public const int APP_ID_BYTES = 64
+        // PlanetMem v2 Phase C: explicit epoch-based reclamation for resize
+        // swaps. Compositor writes OFF_EPOCH on the new block; client writes
+        // OFF_EPOCH_ACK after switching mappings in apply_configure().
+        public const int OFF_EPOCH = 2476
+        public const int OFF_EPOCH_ACK = 2480
 
         // Cursor shapes (OFF_CURSOR), matching Gdk.Cursor.
         public const int CURSOR_ARROW = 0
@@ -996,8 +1001,16 @@ namespace Gdk {
             Unsafe.mfence ()
             Unsafe.poke32 (shm + SharedSurface.OFF_EV_ACK, written)
             if (cfg_shm > 0) {
-                if (apply_configure (cfg_shm, cfg_w, cfg_h))
+                if (apply_configure (cfg_shm, cfg_w, cfg_h)) {
+                    if (comp_shm > 0) {
+                        int ep = Unsafe.peek32 (comp_shm + SharedSurface.OFF_EPOCH)
+                        if (ep > 0) {
+                            Unsafe.mfence ()
+                            Unsafe.poke32 (comp_shm + SharedSurface.OFF_EPOCH_ACK, ep)
+                        }
+                    }
                     return new Event ()
+                }
             }
             if (ev_q_pos < ev_q_len)
                 return pop_comp_event ()

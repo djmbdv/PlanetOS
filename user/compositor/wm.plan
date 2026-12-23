@@ -58,8 +58,44 @@ namespace Wm {
         private int drag_id = 0;
         private bool resizing = false;
         private int resize_id = 0;
+        private int resize_edges = 0;
+        private int resize_ox = 0;
+        private int resize_oy = 0;
+        private int resize_ow = 0;
+        private int resize_oh = 0;
+        private int resize_px0 = 0;
+        private int resize_py0 = 0;
         private int drag_ox = 0;
         private int drag_oy = 0;
+        private int last_title_click_id = 0;
+        private int last_title_click_tick = -1000;
+        private bool start_open = false;
+        private int start_hover = -1;
+        private const int START_MENU_W = 196;
+        private const int START_BANNER_W = 24;
+        private const int START_ITEM_H = 26;
+        private const int START_MENU_ITEMS = 9;
+        private const int START_SEP_H = 8;
+        // Desktop icons grid (Win98-inspired left column)
+        private const int ICON_X0 = 16;
+        private const int ICON_Y0 = TOP_H + 16;
+        private const int ICON_W = 76;
+        private const int ICON_H = 68;
+        private const int ICON_GAP_Y = 12;
+        private const int ICON_COUNT = 5;
+        private int selected_icon = -1;
+        private int last_icon_click = -1;
+        private int last_icon_tick = -1000;
+        // Right-click desktop context menu
+        private bool ctx_open = false;
+        private int ctx_x = 0;
+        private int ctx_y = 0;
+        private int ctx_hover = -1;
+        private int ctx_icon_idx = -1;
+        private const int CTX_W = 168;
+        private const int CTX_ITEM_H = 24;
+        private const int CTX_ITEMS = 6;
+        private const int CTX_SEP_H = 8;
         private int last_ptr_x = 0;
         private int last_ptr_y = 0;
         private bool quit = false;
@@ -139,6 +175,8 @@ namespace Wm {
         private int[] ret_pages;
         private int[] ret_grant;
         private int[] ret_until;
+        private int[] ret_epoch;
+        private int ret_epoch_reclaims = 0;
         // Newest block of the window that owned the retired one: as soon as the
         // client publishes a frame there it is provably off the old block, so
         // the frames can go back to the pool without waiting out the grace.
@@ -167,6 +205,7 @@ namespace Wm {
             ret_pages = new int[RETIRE_SLOTS];
             ret_grant = new int[RETIRE_SLOTS];
             ret_until = new int[RETIRE_SLOTS];
+            ret_epoch = new int[RETIRE_SLOTS];
             ret_ack = new int[RETIRE_SLOTS];
             pctx = new PangoContext ();
             title_lay = new Layout (pctx);
@@ -613,8 +652,9 @@ namespace Wm {
                 if (w.kind == Kind.FILES && w.pcm4_state != null)
                     w.pcm4_state.cancel_cli ();
                 if (w.kind == Kind.EXT && w.ext_tid > 0) {
-                    Sys.kill (w.ext_tid);
-                    w.ext_tid = -1;
+                    Sys.kill_tree (w.ext_tid, 15);
+                    if (Sys.wait_nb (w.ext_tid) != -2)
+                        w.ext_tid = -1;
                 }
                 release_shared (w);
             }
@@ -663,7 +703,10 @@ namespace Wm {
                         pointer_motion (mot_x, mot_y);
                         had_motion = false;
                     }
-                    pointer_press (ev.x, ev.y);
+                    if (ev.button == 3)
+                        pointer_right_press (ev.x, ev.y);
+                    else
+                        pointer_press (ev.x, ev.y);
                 } else if (ev.type == EventType.BUTTON_RELEASE) {
                     if (had_motion) {
                         pointer_motion (mot_x, mot_y);
@@ -1025,7 +1068,7 @@ namespace Wm {
             // The array is creation-ordered, not z-ordered, so every window is
             // still visited; newest first matches the order windows are added.
             inverse_foreach (var w in wins) {
-                if (!w.alive)
+                if (!w.alive || w.minimized)
                     continue;
                 if (w.z > bestz) {
                     bestz = w.z;
@@ -1092,7 +1135,7 @@ namespace Wm {
             int bestz = -1;
             int modal_root = active_modal ();
             inverse_foreach (var w in wins) {
-                if (!w.alive)
+                if (!w.alive || w.minimized)
                     continue;
                 // A modal window swallows everything outside its own chain, so a
                 // click on the parent behind it is not routed at all.
@@ -1123,6 +1166,34 @@ namespace Wm {
         public int wh (int id) { var (_x, _y, _w, h) = rect (id); return h; }
         public bool alive (int id) { var w = find (id); return (w != null) ? w.alive : false; }
         public bool maximized (int id) { var w = find (id); return (w != null) ? w.maximized : false; }
+        public bool minimized (int id) { var w = find (id); return (w != null) ? w.minimized : false; }
+
+        public void minimize (int id) {
+            var w = find (id);
+            if (w == null || !w.alive || w.minimized)
+                return;
+            w.minimized = true;
+            if (dragging && drag_id == id) {
+                dragging = false;
+                drag_id = 0;
+            }
+            if (resizing && resize_id == id) {
+                resizing = false;
+                resize_id = 0;
+            }
+            if (focused_id == id) {
+                if (w.kind == Kind.EXT)
+                    w.push_ext_event (SharedSurface.EV_FOCUS_OUT, 0, 0, 0);
+                focused_id = 0;
+                var t = top_win ();
+                if (t != null) {
+                    focused_id = t.id;
+                    if (t.kind == Kind.EXT)
+                        t.push_ext_event (SharedSurface.EV_FOCUS_IN, 0, 0, 0);
+                }
+            }
+            damage_full ();
+        }
 
         public int add (string title, int x, int y, int w, int h, Kind kind) {
             // A window is created inside the work area: the top bar and the dock
@@ -1185,6 +1256,9 @@ namespace Wm {
                 if (next != null && next.kind == Kind.EXT)
                     next.push_ext_event (SharedSurface.EV_FOCUS_IN, 0, 0, 0);
             }
+            var target = find (id);
+            if (target != null)
+                target.minimized = false;
             focused_id = id;
             raise (id);
         }
@@ -1214,7 +1288,8 @@ namespace Wm {
             // modal cannot outlive the button that opened it.
             close_children (id);
             begin_close_win ((!) w);
-            if (focused_id == id) {
+            var fw = find (focused_id);
+            if (focused_id == id || fw == null || !fw.alive) {
                 focused_id = 0;
                 var t = top_win ();
                 if (t != null)
@@ -1485,6 +1560,8 @@ namespace Wm {
                 Unsafe.poke8 (shm + SharedSurface.OFF_APP_ID + alen, 0);
             }
             Unsafe.poke32 (shm + SharedSurface.OFF_APP_LEN, alen);
+            Unsafe.poke32 (shm + SharedSurface.OFF_EPOCH, w.ext_confs + 1);
+            Unsafe.poke32 (shm + SharedSurface.OFF_EPOCH_ACK, 0);
             Unsafe.mfence ();
         }
 
@@ -1533,16 +1610,19 @@ namespace Wm {
             clear_ret_ack (ret_shm[i]);
             if (ret_grant[i] > 0)
                 Sys.close (ret_grant[i]);
-            for (int p = 0; p < ret_pages[i]; p++)
-                Sys.free_page (ret_shm[i] + p * 4096);
+            if (ret_pages[i] > 0) {
+                for (int p = 0; p < ret_pages[i]; p++)
+                    Sys.free_page (ret_shm[i] + p * 4096);
+            }
             ret_shm[i] = 0;
             ret_pages[i] = 0;
             ret_grant[i] = 0;
             ret_until[i] = 0;
+            ret_epoch[i] = 0;
             ret_ack[i] = 0;
         }
 
-        private void retire_block (int shm, int pages, int grant, int ack_shm) {
+        private void retire_block (int shm, int pages, int grant, int ack_shm, int epoch) {
             if (shm == 0)
                 return;
             int i = ret_pos % RETIRE_SLOTS;
@@ -1551,8 +1631,20 @@ namespace Wm {
             ret_pages[i] = pages;
             ret_grant[i] = grant;
             ret_until[i] = frames + RETIRE_GRACE;
+            ret_epoch[i] = epoch;
             ret_ack[i] = ack_shm;
             ret_pos = ret_pos + 1;
+        }
+
+        public int retired_epoch_reclaims () { return ret_epoch_reclaims; }
+
+        public int retired_pending () {
+            int n = 0;
+            for (int i = 0; i < RETIRE_SLOTS; i++) {
+                if (ret_shm[i] != 0)
+                    n++;
+            }
+            return n;
         }
 
         private void reap_retired () {
@@ -1560,9 +1652,14 @@ namespace Wm {
                 if (ret_shm[i] == 0)
                     continue;
                 if (ret_ack[i] != 0
-                    && Unsafe.peek32 (ret_ack[i] + SharedSurface.OFF_SEQ) > 0) {
-                    release_retired_at (i);
-                    continue;
+                    && Unsafe.peek32 (ret_ack[i] + SharedSurface.OFF_MAGIC) == SharedSurface.MAGIC) {
+                    int ack_ep = Unsafe.peek32 (ret_ack[i] + SharedSurface.OFF_EPOCH_ACK);
+                    int ack_seq = Unsafe.peek32 (ret_ack[i] + SharedSurface.OFF_SEQ);
+                    if ((ret_epoch[i] > 0 && ack_ep >= ret_epoch[i]) || ack_seq > 0) {
+                        ret_epoch_reclaims = ret_epoch_reclaims + 1;
+                        release_retired_at (i);
+                        continue;
+                    }
                 }
                 if (frames >= ret_until[i])
                     release_retired_at (i);
@@ -1640,7 +1737,7 @@ namespace Wm {
             w.ext_shm_surf = w.ext_shm_surf0;
             if (planes > 1)
                 w.ext_shm_surf1 = new ImageSurface.wrap (px + dw * dh * 4, dw, dh);
-            retire_block (old_shm, old_pages, old_grant, shm);
+            retire_block (old_shm, old_pages, old_grant, shm, w.ext_confs + 1);
             w.ext_confs = w.ext_confs + 1;
             return true;
         }
@@ -1732,8 +1829,10 @@ namespace Wm {
             if (w.ext_grant > 0)
                 Sys.close (w.ext_grant);
             w.ext_grant = 0;
-            for (int p = 0; p < w.ext_shm_pages; p++)
-                Sys.free_page (w.ext_shm + p * 4096);
+            if (w.ext_shm != 0 && w.ext_shm_pages > 0) {
+                for (int p = 0; p < w.ext_shm_pages; p++)
+                    Sys.free_page (w.ext_shm + p * 4096);
+            }
             w.ext_shm = 0;
             w.ext_shm_px = 0;
             w.ext_shm_pages = 0;
@@ -1773,27 +1872,25 @@ namespace Wm {
                 var w = wins[i];
                 if (w.alive)
                     continue;
-                if (w.ext_shm == 0) {
-                    forget_window (i);
-                    i = i - 1;
-                    continue;
-                }
                 if (w.ext_tid > 0) {
-                    if (Sys.wait_nb (w.ext_tid) == -2) {
+                    int rc = Sys.wait_nb (w.ext_tid);
+                    if (rc == -2) {
                         // Still running: a polite EV_CLOSE gets a grace period,
-                        // then the process is killed because it keeps the frames
-                        // mapped in its own address space.
-                        if (w.closing && frames > w.close_deadline) {
-                            Sys.kill (w.ext_tid);
-                            w.ext_tid = -1;
-                        } else {
-                            continue;
+                        // then the whole process tree is killed and waited for
+                        // before its shared pages can safely return to the pool.
+                        if (!w.closing || frames > w.close_deadline) {
+                            Sys.kill_tree (w.ext_tid, 15);
+                            if (Sys.wait_nb (w.ext_tid) != -2)
+                                w.ext_tid = -1;
                         }
+                        if (w.ext_tid > 0)
+                            continue;
                     } else {
                         w.ext_tid = -1;
                     }
                 }
-                release_shared (w);
+                if (w.ext_shm != 0)
+                    release_shared (w);
                 forget_window (i);
                 i = i - 1;
             }
@@ -1995,6 +2092,11 @@ namespace Wm {
                                                 focus (id);
                                                 damage_window (id);
                                             } else {
+                                                print (@"compositor: open failed tid=$tid $(cw)x$(ch) (nomem or grant)\n");
+                                                string apath_tmp = @"$(display_dir)/atmp.$(tid)";
+                                                string apath = @"$(display_dir)/ack.$(tid)";
+                                                FileUtils.set_contents (apath_tmp, "ERR nomem\n");
+                                                Sys.rename (apath_tmp, apath);
                                                 w.alive = false;
                                             }
                                         }
@@ -2236,15 +2338,288 @@ namespace Wm {
             }
         }
 
+        public bool start_menu_open () { return start_open; }
+        public int selected_desktop_icon () { return selected_icon; }
+        public bool context_menu_open () { return ctx_open; }
+
+        [NoAlloc]
+        private int icon_y_at (int idx) {
+            return ICON_Y0 + idx * (ICON_H + ICON_GAP_Y);
+        }
+
+        [NoAlloc]
+        public int desktop_icon_at (int px, int py) {
+            if (px < ICON_X0 || px >= ICON_X0 + ICON_W)
+                return -1;
+            for (int i = 0; i < ICON_COUNT; i++) {
+                int iy = icon_y_at (i);
+                if (py >= iy && py < iy + ICON_H)
+                    return i;
+            }
+            return -1;
+        }
+
+        private void launch_desktop_icon (int idx) {
+            selected_icon = -1;
+            damage_full ();
+            switch (idx) {
+                case 0:
+                    add ("My PC", 120, 80, 620, 380, Kind.FILES);
+                    break;
+                case 1:
+                    add ("Terminal", 90, 70, 560, 340, Kind.TERMINAL);
+                    break;
+                case 2:
+                    add ("Notes", 180, 120, 380, 260, Kind.NOTES);
+                    break;
+                case 3:
+                    add ("Calendar", 260, 110, 380, 320, Kind.CALENDAR);
+                    break;
+                case 4:
+                    add ("Places", 210, 100, 400, 280, Kind.PLACES);
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        [NoAlloc]
+        private int ctx_h () {
+            return CTX_ITEMS * CTX_ITEM_H + CTX_SEP_H + 6;
+        }
+
+        private void close_context_menu () {
+            if (!ctx_open)
+                return;
+            ctx_open = false;
+            ctx_hover = -1;
+            ctx_icon_idx = -1;
+            damage_full ();
+        }
+
+        private void open_context_menu (int px, int py, int icon_idx) {
+            start_open = false;
+            start_hover = -1;
+            ctx_open = true;
+            ctx_hover = -1;
+            ctx_icon_idx = icon_idx;
+            int mh = ctx_h ();
+            ctx_x = (px + CTX_W > SCREEN_W) ? (SCREEN_W - CTX_W) : px;
+            ctx_y = (py + mh > SCREEN_H - DOCK_H) ? (SCREEN_H - DOCK_H - mh) : py;
+            if (ctx_x < 0) ctx_x = 0;
+            if (ctx_y < TOP_H) ctx_y = TOP_H;
+            damage_full ();
+        }
+
+        [NoAlloc]
+        private int ctx_item_at (int px, int py) {
+            if (px < ctx_x + 2 || px >= ctx_x + CTX_W - 2)
+                return -1;
+            int ry = py - (ctx_y + 3);
+            if (ry < 0)
+                return -1;
+            int sep_top = 4 * CTX_ITEM_H;
+            if (ry < sep_top)
+                return ry / CTX_ITEM_H;
+            if (ry < sep_top + CTX_SEP_H)
+                return -1;
+            int idx = 4 + (ry - sep_top - CTX_SEP_H) / CTX_ITEM_H;
+            return (idx < CTX_ITEMS) ? idx : -1;
+        }
+
+        private void minimize_all () {
+            for (int i = 0; i < wins.length; i++) {
+                var w = wins[i];
+                if (w.alive && !w.minimized)
+                    minimize (w.id);
+            }
+        }
+
+        private void activate_ctx_item (int idx) {
+            int icon_idx = ctx_icon_idx;
+            close_context_menu ();
+            switch (idx) {
+                case 0:
+                    if (icon_idx >= 0)
+                        launch_desktop_icon (icon_idx);
+                    else
+                        damage_full ();
+                    break;
+                case 1:
+                    add ("Terminal", 90, 70, 560, 340, Kind.TERMINAL);
+                    break;
+                case 2:
+                    add ("Notes", 180, 120, 380, 260, Kind.NOTES);
+                    break;
+                case 3:
+                    selected_icon = -1;
+                    damage_full ();
+                    break;
+                case 4:
+                    minimize_all ();
+                    break;
+                case 5:
+                    damage_full ();
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        public int pointer_right_press (int px, int py) {
+            if (start_open) {
+                start_open = false;
+                start_hover = -1;
+            }
+            if (py >= SCREEN_H - DOCK_H || py < TOP_H)
+                return ACT_NONE;
+            var w = top_at (px, py);
+            if (w != null) {
+                close_context_menu ();
+                return ACT_NONE;
+            }
+            int ic = desktop_icon_at (px, py);
+            selected_icon = ic;
+            open_context_menu (px, py, ic);
+            return ACT_CTX_MENU;
+        }
+
+        [NoAlloc]
+        private int start_menu_h () {
+            return START_MENU_ITEMS * START_ITEM_H + START_SEP_H + 8;
+        }
+
+        [NoAlloc]
+        private int start_menu_x () { return START_X0; }
+
+        [NoAlloc]
+        private int start_menu_y () { return SCREEN_H - DOCK_H - start_menu_h (); }
+
+        [NoAlloc]
+        private bool in_start_btn (int px, int py) {
+            return px >= START_X0 && px < START_X0 + START_W
+                && py >= SCREEN_H - DOCK_H && py < SCREEN_H;
+        }
+
+        [NoAlloc]
+        private int start_item_at (int px, int py) {
+            int mx = start_menu_x ();
+            int my = start_menu_y ();
+            int mh = start_menu_h ();
+            if (px < mx + START_BANNER_W + 2 || px >= mx + START_MENU_W - 2)
+                return -1;
+            if (py < my + 4 || py >= my + mh - 4)
+                return -1;
+            int ry = py - (my + 4);
+            int sep_top = 7 * START_ITEM_H;
+            if (ry < sep_top)
+                return ry / START_ITEM_H;
+            if (ry < sep_top + START_SEP_H)
+                return -1;
+            int idx = 7 + (ry - sep_top - START_SEP_H) / START_ITEM_H;
+            return (idx < START_MENU_ITEMS) ? idx : -1;
+        }
+
+        private void activate_start_item (int idx) {
+            start_open = false;
+            start_hover = -1;
+            damage_full ();
+            switch (idx) {
+                case 0:
+                    add ("Terminal", 80, 70, 560, 340, Kind.TERMINAL);
+                    break;
+                case 1:
+                    add ("Files", 120, 90, 640, 400, Kind.FILES);
+                    break;
+                case 2:
+                    add ("Calendar", 260, 120, 380, 320, Kind.CALENDAR);
+                    break;
+                case 3:
+                    add ("Places", 200, 110, 400, 280, Kind.PLACES);
+                    break;
+                case 4:
+                    add ("Notes", 160, 130, 380, 260, Kind.NOTES);
+                    break;
+                case 5:
+                    add ("GTK Demo", 140, 100, 420, 300, Kind.GTK);
+                    break;
+                case 6:
+                    add ("Task Manager", 180, 90, 460, 340, Kind.SYSMON);
+                    break;
+                case 7:
+                    if (focused_id != 0)
+                        close_win (focused_id);
+                    break;
+                case 8:
+                    quit = true;
+                    break;
+                default:
+                    break;
+            }
+        }
+
         public int pointer_press (int px, int py) {
             // A click cancels a drag that never made it to a release (a crashed
             // client, or a drop over the desktop), so no stale source lingers.
             drag_src = 0;
-            if (py >= SCREEN_H - DOCK_H)
+            if (ctx_open) {
+                int citem = ctx_item_at (px, py);
+                if (citem >= 0) {
+                    activate_ctx_item (citem);
+                    return ACT_CTX_MENU;
+                }
+                close_context_menu ();
+            }
+            if (start_open) {
+                int item = start_item_at (px, py);
+                if (item >= 0) {
+                    activate_start_item (item);
+                    return ACT_START;
+                }
+                int mx = start_menu_x ();
+                int my = start_menu_y ();
+                int mh = start_menu_h ();
+                if (px >= mx && px < mx + START_MENU_W && py >= my && py < my + mh)
+                    return ACT_START;
+                start_open = false;
+                start_hover = -1;
+                damage_full ();
+                if (in_start_btn (px, py))
+                    return ACT_START;
+            }
+            if (py >= SCREEN_H - DOCK_H) {
+                if (in_start_btn (px, py)) {
+                    start_open = !start_open;
+                    start_hover = -1;
+                    damage_full ();
+                    return ACT_START;
+                }
                 return dock_press (px);
+            }
             var w = top_at (px, py);
-            if (w == null)
+            if (w == null) {
+                int ic = desktop_icon_at (px, py);
+                if (ic >= 0) {
+                    int now_tick = Sys.ticks ();
+                    if (last_icon_click == ic && (now_tick - last_icon_tick) <= 45) {
+                        last_icon_click = -1;
+                        last_icon_tick = -1000;
+                        launch_desktop_icon (ic);
+                        return ACT_DESKTOP;
+                    }
+                    last_icon_click = ic;
+                    last_icon_tick = now_tick;
+                    selected_icon = ic;
+                    damage (ICON_X0, icon_y_at (ic), ICON_W, ICON_H);
+                    return ACT_DESKTOP;
+                }
+                if (selected_icon >= 0) {
+                    int prev_ic = selected_icon;
+                    selected_icon = -1;
+                    damage (ICON_X0, icon_y_at (prev_ic), ICON_W, ICON_H);
+                }
                 return ACT_NONE;
+            }
             int id = w.id;
             if (w.in_close (px, py)) {
                 close_win (id);
@@ -2255,20 +2630,44 @@ namespace Wm {
                 maximize (id);
                 return ACT_MAXIMIZE;
             }
+            if (w.in_min (px, py)) {
+                minimize (id);
+                return ACT_MINIMIZE;
+            }
             focus (id);
             last_ptr_x = px;
             last_ptr_y = py;
-            if (w.in_title (px, py) && !w.maximized) {
-                dragging = true;
-                drag_id = id;
-                drag_ox = px - w.x;
-                drag_oy = py - w.y;
-                return ACT_DRAG;
-            }
-            if (w.in_resize (px, py)) {
+            int redge = w.resize_edge (px, py);
+            if (redge != 0) {
                 resizing = true;
                 resize_id = id;
+                resize_edges = redge;
+                resize_ox = w.x;
+                resize_oy = w.y;
+                resize_ow = w.w;
+                resize_oh = w.h;
+                resize_px0 = px;
+                resize_py0 = py;
                 return ACT_DRAG;
+            }
+            if (w.in_title (px, py)) {
+                int now_tick = Sys.ticks ();
+                if (last_title_click_id == id && (now_tick - last_title_click_tick) <= 45) {
+                    last_title_click_id = 0;
+                    last_title_click_tick = -1000;
+                    maximize (id);
+                    return ACT_MAXIMIZE;
+                }
+                last_title_click_id = id;
+                last_title_click_tick = now_tick;
+                if (!w.maximized) {
+                    dragging = true;
+                    drag_id = id;
+                    drag_ox = px - w.x;
+                    drag_oy = py - w.y;
+                    return ACT_DRAG;
+                }
+                return ACT_FOCUS;
             }
             if ((w.kind == Kind.GTK || w.kind == Kind.FILES) && w.gtk_root != null) {
                 if (w.gtk_root.on_pointer_press (px, py, 1)) {
@@ -2314,6 +2713,20 @@ namespace Wm {
                 damage (px - 4, py - 4, 236, 40);
                 damage (last_mx - 4, last_my - 4, 236, 40);
             }
+            if (start_open) {
+                int nh = start_item_at (px, py);
+                if (nh != start_hover) {
+                    start_hover = nh;
+                    damage (start_menu_x (), start_menu_y (), START_MENU_W, start_menu_h ());
+                }
+            }
+            if (ctx_open) {
+                int ch = ctx_item_at (px, py);
+                if (ch != ctx_hover) {
+                    ctx_hover = ch;
+                    damage (ctx_x, ctx_y, CTX_W, ctx_h ());
+                }
+            }
             if (dragging) {
                 drag_to (px, py);
                 return;
@@ -2322,22 +2735,52 @@ namespace Wm {
                 var rw = find (resize_id);
                 if (rw != null && !rw.maximized) {
                     damage_window (resize_id);
-                    // The client's advertised limits bound the drag: a dialog
-                    // that asked for 320x240 cannot be stretched to 900px.
-                    int nw = px - rw.x;
-                    int nh = py - rw.y;
-                    if (nw < 220) nw = 220;
-                    if (nh < 140) nh = 140;
-                    if (rw.min_w > 0 && nw < rw.min_w + 2 * BORDER)
-                        nw = rw.min_w + 2 * BORDER;
-                    if (rw.min_h > 0 && nh < rw.min_h + TITLE_H + 2 * BORDER)
-                        nh = rw.min_h + TITLE_H + 2 * BORDER;
-                    if (rw.max_w > 0 && nw > rw.max_w + 2 * BORDER)
-                        nw = rw.max_w + 2 * BORDER;
-                    if (rw.max_h > 0 && nh > rw.max_h + TITLE_H + 2 * BORDER)
-                        nh = rw.max_h + TITLE_H + 2 * BORDER;
-                    if (rw.x + nw > SCREEN_W) nw = SCREEN_W - rw.x;
-                    if (rw.y + nh > SCREEN_H - DOCK_H) nh = SCREEN_H - DOCK_H - rw.y;
+                    int min_ww = 220;
+                    int min_hh = 140;
+                    if (rw.min_w > 0 && min_ww < rw.min_w + 2 * BORDER)
+                        min_ww = rw.min_w + 2 * BORDER;
+                    if (rw.min_h > 0 && min_hh < rw.min_h + TITLE_H + 2 * BORDER)
+                        min_hh = rw.min_h + TITLE_H + 2 * BORDER;
+                    int max_ww = (rw.max_w > 0) ? (rw.max_w + 2 * BORDER) : SCREEN_W;
+                    int max_hh = (rw.max_h > 0) ? (rw.max_h + TITLE_H + 2 * BORDER) : WORK_H;
+                    int dx = px - resize_px0;
+                    int dy = py - resize_py0;
+                    int nx = resize_ox;
+                    int ny = resize_oy;
+                    int nw = resize_ow;
+                    int nh = resize_oh;
+                    if ((resize_edges & EDGE_RIGHT) != 0)
+                        nw = resize_ow + dx;
+                    if ((resize_edges & EDGE_BOTTOM) != 0)
+                        nh = resize_oh + dy;
+                    if ((resize_edges & EDGE_LEFT) != 0) {
+                        nw = resize_ow - dx;
+                        if (nw < min_ww) nw = min_ww;
+                        if (nw > max_ww) nw = max_ww;
+                        nx = resize_ox + (resize_ow - nw);
+                        if (nx < 0) {
+                            nw = nw + nx;
+                            nx = 0;
+                        }
+                    }
+                    if ((resize_edges & EDGE_TOP) != 0) {
+                        nh = resize_oh - dy;
+                        if (nh < min_hh) nh = min_hh;
+                        if (nh > max_hh) nh = max_hh;
+                        ny = resize_oy + (resize_oh - nh);
+                        if (ny < TOP_H) {
+                            nh = nh - (TOP_H - ny);
+                            ny = TOP_H;
+                        }
+                    }
+                    if (nw < min_ww) nw = min_ww;
+                    if (nh < min_hh) nh = min_hh;
+                    if (nw > max_ww) nw = max_ww;
+                    if (nh > max_hh) nh = max_hh;
+                    if (nx + nw > SCREEN_W) nw = SCREEN_W - nx;
+                    if (ny + nh > SCREEN_H - DOCK_H) nh = SCREEN_H - DOCK_H - ny;
+                    rw.x = nx;
+                    rw.y = ny;
                     rw.w = nw;
                     rw.h = nh;
                     // Reallocating a surface is not free, so a drag only follows
@@ -2407,6 +2850,7 @@ namespace Wm {
             drag_id = 0;
             resizing = false;
             resize_id = 0;
+            resize_edges = 0;
             var fw = find (focused_id);
             if (fw != null && (fw.kind == Kind.GTK || fw.kind == Kind.FILES) && fw.gtk_root != null) {
                 if (fw.gtk_root.on_pointer_release (last_ptr_x, last_ptr_y, 1))
@@ -2447,7 +2891,10 @@ namespace Wm {
             var w = nth (idx);
             if (w == null)
                 return ACT_NONE;
-            focus (w.id);
+            if (w.id == focused_id && !w.minimized)
+                minimize (w.id);
+            else
+                focus (w.id);
             return ACT_DOCK;
         }
 
@@ -2504,6 +2951,16 @@ namespace Wm {
                 }
             }
             if (k == 27) {
+                if (ctx_open) {
+                    close_context_menu ();
+                    return;
+                }
+                if (start_open) {
+                    start_open = false;
+                    start_hover = -1;
+                    damage_full ();
+                    return;
+                }
                 quit = true;
                 return;
             }
@@ -2819,11 +3276,15 @@ namespace Wm {
                 bg_occluded = clip_covered (cr);
             if (bg_occluded)
                 bg_skips = bg_skips + 1;
-            else
+            else {
                 draw_background (cr);
+                draw_desktop_icons (cr);
+            }
             draw_windows (cr);
             draw_dock (cr);
             draw_top_bar (cr);
+            draw_start_menu (cr);
+            draw_context_menu (cr);
             draw_toast (cr);
             draw_drag_ghost (cr);
             if (!hw_cursor)
@@ -2920,17 +3381,17 @@ namespace Wm {
             int bands = 24;
             for (int i = 0; i < bands; i++) {
                 double t = (double) i / (double) (bands - 1);
-                // Obsidian Orbit (#0F1419) to Slate Atmosphere (#182028)
-                double r = 0.085 + 0.045 * t;
-                double g = 0.085 + 0.045 * t;
-                double b = 0.090 + 0.048 * t;
+                // Win98-inspired deep teal desktop (#008080 -> #005B6B)
+                double r = 0.000 + 0.015 * t;
+                double g = 0.502 - 0.145 * t;
+                double b = 0.502 - 0.080 * t;
                 cr.set_source_rgb (r, g, b);
                 cr.rectangle (0, (double) (i * SCREEN_H) / (double) bands, SCREEN_W,
                               (double) SCREEN_H / (double) bands + 1.0);
                 cr.fill ();
             }
-            cr.set_source_rgba (acc_r, acc_g, acc_b, 0.14);
-            cr.rectangle (0, TOP_H, SCREEN_W, 2);
+            cr.set_source_rgba (0.0, 0.0, 0.0, 0.18);
+            cr.rectangle (0, TOP_H, SCREEN_W, 1);
             cr.fill ();
         }
 
@@ -2947,33 +3408,38 @@ namespace Wm {
         private void draw_top_bar (Context cr) {
             if (!rect_hits (cr, 0, 0, SCREEN_W, TOP_H))
                 return;
-            // Obsidian Orbit (#0F1419)
-            cr.set_source_rgb (0.090, 0.090, 0.094);
+            // Win98-inspired silver header strip
+            cr.set_source_rgb (0.784, 0.776, 0.760);
             cr.rectangle (0, 0, SCREEN_W, TOP_H);
             cr.fill ();
-            cr.set_source_rgb (acc_r, acc_g, acc_b);
-            cr.rectangle (0, TOP_H - 2, SCREEN_W, 2);
+            cr.set_source_rgb (1.0, 1.0, 1.0);
+            cr.rectangle (0, 0, SCREEN_W, 1);
+            cr.fill ();
+            cr.set_source_rgb (0.502, 0.502, 0.502);
+            cr.rectangle (0, TOP_H - 1, SCREEN_W, 1);
             cr.fill ();
 
-            // Lunar White (#F0F4F8)
-            cr.set_source_rgb (0.920, 0.920, 0.925);
-            TextHelper.draw_text (cr, "PlanetOS", 14, 6, 15.0);
+            // Navy badge for PlanetOS brand
+            cr.set_source_rgb (0.000, 0.080, 0.502);
+            cr.rectangle (6, 4, 88, TOP_H - 8);
+            cr.fill ();
+            cr.set_source_rgb (1.0, 1.0, 1.0);
+            TextHelper.draw_text (cr, "PlanetOS", 14, 6, 13.0);
 
-            string t = "desktop";
+            string t = "Desktop";
             var w = find (focused_id);
-            if (w != null)
+            if (w != null && !w.minimized)
                 t = w.title;
-            cr.set_source_rgb (acc_r, acc_g, acc_b);
-            TextHelper.draw_text (cr, t, 110, 6, 15.0);
+            cr.set_source_rgb (0.060, 0.060, 0.080);
+            TextHelper.draw_text (cr, t, 108, 6, 13.0);
 
-            // Titanium Mist (#8B9BB0)
-            cr.set_source_rgb (0.600, 0.600, 0.615);
-            TextHelper.draw_mono (cr, @"$(count ()) win", SCREEN_W - 190, 6, 14.0);
+            cr.set_source_rgb (0.280, 0.280, 0.300);
+            TextHelper.draw_mono (cr, @"$(count ()) win", SCREEN_W - 190, 6, 13.0);
             // Wall-clock date and time in the configured zone (TZ/PLANET_TZ).
             int now_s = (int) get_real_time_seconds ();
             var dt = DateTime.now_utc ().to_timezone (zone);
             string stamp = @"$(dt.format ("%a %d %b %H:%M:%S")) $(zone.get_abbreviation (now_s))";
-            TextHelper.draw_mono (cr, stamp, SCREEN_W - 420, 6, 14.0);
+            TextHelper.draw_mono (cr, stamp, SCREEN_W - 420, 6, 13.0);
         }
 
         private void draw_windows (Context cr) {
@@ -2994,6 +3460,11 @@ namespace Wm {
                 }
                 if (pick == null)
                     break;
+                if (pick.minimized) {
+                    lastz = pickz;
+                    drawn = drawn + 1;
+                    continue;
+                }
                 if (!rect_hits (cr, pick.x - 1, pick.y - 1, pick.w + SHADOW + 2, pick.h + SHADOW + 2)) {
                     lastz = pickz;
                     drawn = drawn + 1;
@@ -3016,7 +3487,7 @@ namespace Wm {
         private bool covered (Win w) {
             for (int i = 0; i < wins.length; i++) {
                 var o = wins[i];
-                if (!o.alive || o.id == w.id || o.z <= w.z)
+                if (!o.alive || o.minimized || o.id == w.id || o.z <= w.z)
                     continue;
                 if (o.x <= w.x && o.y <= w.y
                     && o.x + o.w + SHADOW >= w.x + w.w + SHADOW
@@ -3031,17 +3502,12 @@ namespace Wm {
         private void draw_window (Context cr, Win w) {
             bool foc = (w.id == focused_id);
 
-            // Subtle flat 2px drop shadow (opaque for fast SSE2 fill)
-            cr.set_source_rgb (0.035, 0.047, 0.060);
-            cr.rectangle (w.x + w.w, w.y + SHADOW, SHADOW, w.h);
-            cr.fill ();
-            cr.rectangle (w.x + SHADOW, w.y + w.h, w.w, SHADOW);
-            cr.fill ();
-
-            // Window body: Slate Atmosphere (#182028)
-            cr.set_source_rgb (0.130, 0.130, 0.135);
+            // Classic window face: warm Win98 silver (#C8C6C2)
+            cr.set_source_rgb (0.784, 0.776, 0.760);
             cr.rectangle (w.x, w.y, w.w, w.h);
             cr.fill ();
+            // Draw outer 3D bevel behind content so client pixels at BORDER are untouched
+            Theme.draw_bevel_raised (cr, w.x, w.y, w.w, w.h);
 
             // Clip content cleanly inside window frame
             cr.save ();
@@ -3050,58 +3516,71 @@ namespace Wm {
             draw_content (cr, w);
             cr.restore ();
 
-            // Title bar: Elevated Surface (#212B36) focused, Slate Atmosphere (#182028) unfocused
-            if (foc) {
-                cr.set_source_rgb (0.175, 0.175, 0.182);
-            } else {
-                cr.set_source_rgb (0.130, 0.130, 0.135);
+            // Title bar: single solid color (classic navy active, gray inactive)
+            int tb_x = w.x + 2;
+            int tb_y = w.y + 2;
+            int tb_w = w.w - 4;
+            int tb_h = TITLE_H - 2;
+            if (tb_w > 0 && tb_h > 0) {
+                if (foc)
+                    cr.set_source_rgb (0.000, 0.060, 0.490);
+                else
+                    cr.set_source_rgb (0.502, 0.502, 0.520);
+                cr.rectangle (tb_x, tb_y, tb_w, tb_h);
+                cr.fill ();
             }
-            cr.rectangle (w.x + 1, w.y + 1, w.w - 2, TITLE_H);
-            cr.fill ();
 
-            // 1px titlebar bottom separator: Stratosphere Line (#26323F)
-            cr.set_source_rgb (0.210, 0.210, 0.218);
-            cr.rectangle (w.x + 1, w.y + TITLE_H, w.w - 2, 1);
-            cr.fill ();
-
-            // Title text: Lunar White (#F0F4F8) focused, Titanium Mist (#8B9BB0) unfocused
+            // Title text: crisp white on active, soft light gray on inactive
             if (foc)
-                cr.set_source_rgb (0.920, 0.920, 0.925);
+                cr.set_source_rgb (1.0, 1.0, 1.0);
             else
-                cr.set_source_rgb (0.600, 0.600, 0.615);
-            TextHelper.draw_text (cr, w.title, w.x + 12, w.y + BORDER + 4, 15.0);
+                cr.set_source_rgb (0.860, 0.860, 0.860);
+            TextHelper.draw_text (cr, w.title, w.x + 10, w.y + BORDER + 4, 14.0);
 
             int by = w.btn_y ();
-            // Maximize: Elevated Surface (#212B36), Close: Crimson Alert (#EF4444)
-            cr.set_source_rgb (0.175, 0.175, 0.182);
-            cr.rectangle (w.max_x (), by, BTN, BTN);
-            cr.fill ();
-            cr.set_source_rgb (0.937, 0.267, 0.267);
-            cr.rectangle (w.close_x (), by, BTN, BTN);
-            cr.fill ();
+            // Classic raised silver caption buttons: Minimize, Maximize, Close
+            int[] btns = { w.min_x (), w.max_x (), w.close_x () };
+            for (int bi = 0; bi < 3; bi++) {
+                int bx = btns[bi];
+                cr.set_source_rgb (0.784, 0.776, 0.760);
+                cr.rectangle (bx, by, BTN, BTN);
+                cr.fill ();
+                Theme.draw_bevel_raised (cr, bx, by, BTN, BTN);
+            }
 
-            // Crisp 1px border: Celestial Cerulean (#3897F0) focused, Stratosphere Line (#26323F) unfocused
-            if (foc)
-                cr.set_source_rgb (0.450, 0.455, 0.470);
-            else
-                cr.set_source_rgb (0.210, 0.210, 0.218);
+            // Caption glyphs: dark charcoal/black
+            cr.set_source_rgb (0.060, 0.060, 0.060);
             cr.set_line_width (1);
-            cr.rectangle (w.x, w.y, w.w, w.h);
-            cr.stroke ();
-            // Button icons: Lunar White (#F0F4F8)
-            cr.set_source_rgb (0.920, 0.920, 0.925);
-            cr.set_line_width (1);
+            // Minimize (_)
+            int nx0 = w.min_x () + 4;
+            cr.rectangle (nx0, by + 10, 7, 2);
+            cr.fill ();
+            // Maximize (□)
             int mx0 = w.max_x () + 4;
-            cr.rectangle (mx0, by + 4, 8, 8);
+            cr.rectangle (mx0, by + 3, 8, 2);
+            cr.fill ();
+            cr.rectangle (mx0, by + 3, 8, 9);
             cr.stroke ();
-
+            // Close (×)
             int cx0 = w.close_x () + 4;
             cr.move_to (cx0, by + 4);
-            cr.line_to (cx0 + 8, by + 12);
+            cr.line_to (cx0 + 7, by + 11);
             cr.stroke ();
-            cr.move_to (cx0 + 8, by + 4);
-            cr.line_to (cx0, by + 12);
+            cr.move_to (cx0 + 7, by + 4);
+            cr.line_to (cx0, by + 11);
             cr.stroke ();
+
+            // Crisp 1px outer frame edge (never covers BORDER content pixels)
+            cr.set_source_rgb (0.200, 0.200, 0.210);
+            cr.rectangle (w.x, w.y + w.h - 1, w.w, 1);
+            cr.fill ();
+            cr.rectangle (w.x + w.w - 1, w.y, 1, w.h);
+            cr.fill ();
+            cr.set_source_rgb (1.0, 1.0, 1.0);
+            cr.rectangle (w.x, w.y, w.w - 1, 1);
+            cr.fill ();
+            cr.rectangle (w.x, w.y, 1, w.h - 1);
+            cr.fill ();
         }
 
         private static int clock_radius (int cw, int ch) {
@@ -3139,15 +3618,13 @@ namespace Wm {
             if (w.kind == Kind.TERMINAL && w.term != null) {
                 w.term.draw (cr, cx, cy, cw, ch, w.id == focused_id, acc_r, acc_g, acc_b);
             } else if (w.kind == Kind.CLOCK) {
-                // Slate Atmosphere (#182028)
-                cr.set_source_rgb (0.130, 0.130, 0.135);
+                Theme.use (cr, Slot.PANEL);
                 cr.rectangle (cx, cy, cw, ch);
                 cr.fill ();
                 int rad = clock_radius (cw, ch);
                 int ccx = cx + cw / 2;
                 int ccy = cy + ch / 2;
-                // Stratosphere Line (#26323F)
-                cr.set_source_rgb (0.210, 0.210, 0.218);
+                Theme.use (cr, Slot.LINE);
                 cr.set_line_width (2);
                 cr.arc (ccx, ccy, rad, 0, 6.28);
                 cr.stroke ();
@@ -3159,48 +3636,43 @@ namespace Wm {
                 int total = Sys.ticks () / 100;
                 int sec = total % 60;
                 int min = (total / 60) % 60;
-                // minute hand: 6 degrees per minute (Lunar White #F0F4F8)
+                // minute hand: 6 degrees per minute
                 int ang = min * 6;
                 int hx = hand_x (ccx, ang, rad - 10);
                 int hy = hand_y (ccy, ang, rad - 10);
-                cr.set_source_rgb (0.920, 0.920, 0.925);
+                Theme.use (cr, Slot.TEXT);
                 cr.set_line_width (2);
                 cr.move_to (ccx, ccy);
                 cr.line_to (hx, hy);
                 cr.stroke ();
                 int sx = hand_x (ccx, sec * 6, rad - 5);
                 int sy = hand_y (ccy, sec * 6, rad - 5);
-                cr.set_source_rgb (acc_r, acc_g, acc_b);
+                Theme.use (cr, Slot.ACCENT);
                 cr.set_line_width (1);
                 cr.move_to (ccx, ccy);
                 cr.line_to (sx, sy);
                 cr.stroke ();
-                cr.set_source_rgb (0.920, 0.920, 0.925);
+                Theme.use (cr, Slot.TEXT);
                 cr.arc (ccx, ccy, 3, 0, 6.28);
                 cr.fill ();
 
-                // Titanium Mist (#8B9BB0)
-                cr.set_source_rgb (0.600, 0.600, 0.615);
+                Theme.use (cr, Slot.SUBTLE);
                 TextHelper.draw_mono (cr, @"T+$(pad2 (min)):$(pad2 (sec))", cx + 12, cy + ch - 28, 15.0);
             } else if (w.kind == Kind.SHADER) {
-                // Slate Atmosphere (#182028)
-                cr.set_source_rgb (0.130, 0.130, 0.135);
+                Theme.use (cr, Slot.PANEL);
                 cr.rectangle (cx, cy, cw, ch);
                 cr.fill ();
                 cr.set_source_rgb (acc_r, acc_g, acc_b);
                 cr.rectangle (cx + 14, cy + 16, 56, 56);
                 cr.fill ();
                 cr.set_line_width (1);
-                // Stratosphere Line (#26323F)
-                cr.set_source_rgb (0.210, 0.210, 0.218);
+                Theme.use (cr, Slot.LINE);
                 cr.rectangle (cx + 14, cy + 16, 56, 56);
                 cr.stroke ();
 
-                // Lunar White (#F0F4F8)
-                cr.set_source_rgb (0.920, 0.920, 0.925);
+                Theme.use (cr, Slot.TEXT);
                 TextHelper.draw_text (cr, "spir-v frag", cx + 84, cy + 18, 16.0);
-                // Titanium Mist (#8B9BB0)
-                cr.set_source_rgb (0.600, 0.600, 0.615);
+                Theme.use (cr, Slot.SUBTLE);
                 if (shader_ok)
                     TextHelper.draw_mono (cr, @"words $(shader.words)", cx + 84, cy + 38, 14.0);
                 else
@@ -3223,14 +3695,13 @@ namespace Wm {
                     gmsg = "gpu: virtio-gpu 2d + spv/simd";
                 TextHelper.draw_mono (cr, gmsg, cx + 14, cy + 116, 14.0);
             } else if ((w.kind == Kind.GTK || w.kind == Kind.FILES) && w.gtk_root != null) {
-                // Slate Atmosphere (#182028)
-                cr.set_source_rgb (0.130, 0.130, 0.135);
+                Theme.use (cr, Slot.PANEL);
                 cr.rectangle (cx, cy, cw, ch);
                 cr.fill ();
-                int gx = cx + 12;
-                int gy = cy + 12;
-                int gw = (cw > 24) ? (cw - 24) : 0;
-                int gh = (ch > 24) ? (ch - 24) : 0;
+                int gx = cx + 10;
+                int gy = cy + 10;
+                int gw = (cw > 20) ? (cw - 20) : 0;
+                int gh = (ch > 20) ? (ch - 20) : 0;
                 // Only lay the tree out when its rectangle moved or resized; the
                 // scrolled containers re-check their own content on draw.
                 if (gx != w.gtk_alloc_x || gy != w.gtk_alloc_y
@@ -3246,32 +3717,30 @@ namespace Wm {
                 if (w.ext_shm_surf != null) {
                     int s = (w.scale > 1) ? w.scale : 1;
                     if (w.ext_shm_surf.width / s < cw || w.ext_shm_surf.height / s < ch) {
-                        cr.set_source_rgb (0.130, 0.130, 0.135);
+                        Theme.use (cr, Slot.PANEL);
                         cr.rectangle (cx, cy, cw, ch);
                         cr.fill ();
                     }
                     cr.blit_surface_scaled (w.ext_shm_surf, cx, cy, cw, ch, w.scale);
                 } else {
-                    // Slate Atmosphere (#182028)
-                    cr.set_source_rgb (0.130, 0.130, 0.135);
+                    Theme.use (cr, Slot.PANEL);
                     cr.rectangle (cx, cy, cw, ch);
                     cr.fill ();
-                    // Titanium Mist (#8B9BB0)
-                    cr.set_source_rgb (0.600, 0.600, 0.615);
+                    Theme.use (cr, Slot.SUBTLE);
                     TextHelper.draw_mono (cr, "Starting GUI app...", cx + 16, cy + 20, 14.0);
                 }
             } else if (w.kind == Kind.CALENDAR) {
                 draw_calendar (cr, w, cx, cy, cw, ch);
             } else if (w.kind == Kind.PLACES) {
                 draw_places (cr, w, cx, cy, cw, ch);
+            } else if (w.kind == Kind.SYSMON) {
+                draw_sysmon (cr, cx, cy, cw, ch);
             } else {
-                // Slate Atmosphere (#182028)
-                cr.set_source_rgb (0.130, 0.130, 0.135);
+                Theme.use (cr, Slot.BASE);
                 cr.rectangle (cx, cy, cw, ch);
                 cr.fill ();
                 // One Pango layout with a colour attribute run on the last line.
-                // Titanium Mist (#8B9BB0)
-                cr.set_source_rgb (0.600, 0.600, 0.615);
+                Theme.use (cr, Slot.TEXT);
                 show_layout_at (cr, notes_lay, cx + 14, cy + 12);
             }
         }
@@ -3282,7 +3751,7 @@ namespace Wm {
         // date/time in the configured zone (GLib.TimeZone + GLib.DateTime).
         private void draw_calendar (Context cr, Win w, int cx, int cy, int cw, int ch) {
             // Slate Atmosphere (#182028)
-            cr.set_source_rgb (0.130, 0.130, 0.135);
+            Theme.use (cr, Slot.PANEL);
             cr.rectangle (cx, cy, cw, ch);
             cr.fill ();
             if (cw < 220 || ch < 190)
@@ -3298,18 +3767,15 @@ namespace Wm {
                 year = year - 1;
             }
 
-            // Lunar White (#F0F4F8)
-            cr.set_source_rgb (0.920, 0.920, 0.925);
+            Theme.use (cr, Slot.TEXT);
             TextHelper.draw_text (cr, @"$(month_name (mon)) $(year)", cx + 12, cy + 8, 16.0);
-            // Titanium Mist (#8B9BB0)
-            cr.set_source_rgb (0.600, 0.600, 0.615);
+            Theme.use (cr, Slot.SUBTLE);
             TextHelper.draw_mono (cr, @"$(zone.get_identifier ()) $(zone.offset_string (now_s))", cx + 12, cy + 30, 13.0);
 
             int grid_x = cx + 12;
             int grid_y = cy + 56;
             int cell_w = (cw - 24) / 7;
-            // Stratosphere Line (#26323F)
-            cr.set_source_rgb (0.210, 0.210, 0.218);
+            Theme.use (cr, Slot.SUBTLE);
             for (int i = 0; i < 7; i++)
                 TextHelper.draw_mono (cr, CAL_DAY_LABELS[i], grid_x + i * cell_w + 4, grid_y, 12.0);
 
@@ -3328,20 +3794,18 @@ namespace Wm {
                 if (cyy > cy + ch - 36)
                     break;
                 if (day == today) {
-                    cr.set_source_rgb (acc_r, acc_g, acc_b);
+                    Theme.use (cr, Slot.ACCENT);
                     cr.rectangle (grid_x + col * cell_w, cyy - 3, cell_w - 2, 21);
                     cr.fill ();
-                    // Obsidian Orbit (#0F1419) for contrast on the accent.
-                    cr.set_source_rgb (0.090, 0.090, 0.094);
+                    cr.set_source_rgb (1.0, 1.0, 1.0);
                 } else {
-                    // Lunar White
-                    cr.set_source_rgb (0.827, 0.851, 0.878);
+                    Theme.use (cr, Slot.TEXT);
                 }
                 TextHelper.draw_mono (cr, day.to_string (), cxx, cyy, 13.0);
             }
 
             // Footer: full date, time and zone abbreviation.
-            cr.set_source_rgb (acc_r, acc_g, acc_b);
+            Theme.use (cr, Slot.ACCENT);
             string footer = @"$(now.format ("%a %d %b %Y %H:%M:%S")) $(zone.get_abbreviation (now_s))";
             TextHelper.draw_mono (cr, footer, cx + 12, cy + ch - 26, 13.0);
         }
@@ -3349,10 +3813,10 @@ namespace Wm {
         // Places list read from `places.gbk` (GLib.BookmarkFile); the path
         // shown is the one GLib.Uri extracts from the bookmark's file URI.
         private void draw_places (Context cr, Win w, int cx, int cy, int cw, int ch) {
-            cr.set_source_rgb (0.130, 0.130, 0.135);
+            Theme.use (cr, Slot.PANEL);
             cr.rectangle (cx, cy, cw, ch);
             cr.fill ();
-            cr.set_source_rgb (0.920, 0.920, 0.925);
+            Theme.use (cr, Slot.TEXT);
             string head = places_signed ? "Places (hmac ok)" : "Places";
             TextHelper.draw_text (cr, head, cx + 12, cy + 8, 15.0);
             var uris = places.get_uris ();
@@ -3372,14 +3836,105 @@ namespace Wm {
                 } catch (UriError e) {
                     path = uris[i];
                 }
-                cr.set_source_rgb (acc_r, acc_g, acc_b);
+                Theme.use (cr, Slot.ACCENT);
                 TextHelper.draw_mono (cr, @"$(i + 1)", cx + 12, y, 13.0);
-                cr.set_source_rgb (0.827, 0.851, 0.878);
+                Theme.use (cr, Slot.TEXT);
                 TextHelper.draw_mono (cr, path, cx + 36, y, 13.0);
-                // Titanium Mist (#8B9BB0)
-                cr.set_source_rgb (0.600, 0.600, 0.615);
+                Theme.use (cr, Slot.SUBTLE);
                 TextHelper.draw_mono (cr, title, cx + 200, y, 13.0);
                 y += 20;
+            }
+        }
+
+        private void draw_sysmon (Context cr, int cx, int cy, int cw, int ch) {
+            Theme.use (cr, Slot.PANEL);
+            cr.rectangle (cx, cy, cw, ch);
+            cr.fill ();
+            Theme.use (cr, Slot.TEXT);
+            TextHelper.draw_text (cr, "PlanetMem v2 — Task & Memory Monitor", cx + 10, cy + 8, 13.0);
+
+            // Live PMM + ownership telemetry (SYS_MEM_STATS 96B)
+            var sbuf = new uint8[96];
+            int slen = Sys.mem_stats_ext (sbuf);
+            int y = cy + 28;
+            if (slen >= 64) {
+                uint64 total = 0;
+                uint64 free_p = 0;
+                uint64 min_f = 0;
+                uint64 aops = 0;
+                uint64 fops = 0;
+                uint64 dfree = 0;
+                uint64 ifree = 0;
+                uint64 phys_o = 0;
+                uint64 arena_o = 0;
+                uint64 grants = 0;
+                uint64 denied = 0;
+                @(uint64[] u64s = sbuf, 0) {
+                    total = u64s[0];
+                    free_p = u64s[1];
+                    min_f = u64s[4];
+                    aops = u64s[5];
+                    fops = u64s[6];
+                    dfree = u64s[7] & 0xFFFFFFFFUL;
+                    ifree = (u64s[7] >> 32) & 0xFFFFFFFFUL;
+                    if (slen >= 96) {
+                        phys_o = u64s[8];
+                        arena_o = u64s[9];
+                        grants = u64s[10];
+                        denied = u64s[11];
+                    }
+                }
+                int used = (total > free_p) ? (int) (total - free_p) : 0;
+                int pct = (total > 0) ? (int) ((uint64) used * 100 / total) : 0;
+                // Sunken memory summary box
+                Theme.use (cr, Slot.BASE);
+                cr.rectangle (cx + 10, y, cw - 20, 66);
+                cr.fill ();
+                Theme.draw_bevel_sunken (cr, cx + 10, y, cw - 20, 66);
+                Theme.use (cr, Slot.TEXT);
+                TextHelper.draw_mono (cr, @"RAM: $(used)/$(total) pages ($pct%)  min_free=$min_f", cx + 18, y + 6, 11.0);
+                Theme.use (cr, Slot.SUBTLE);
+                TextHelper.draw_mono (cr, @"Ops: alloc=$aops free=$fops  double=$dfree invalid=$ifree", cx + 18, y + 24, 11.0);
+                TextHelper.draw_mono (cr, @"Own: phys=$phys_o arena=$arena_o grants=$grants denied=$denied", cx + 18, y + 42, 11.0);
+                y += 74;
+            }
+            // Compositor epoch reclamation status
+            Theme.use (cr, Slot.SUBTLE);
+            TextHelper.draw_mono (cr, @"SHM retired_pending=$(retired_pending ()) epoch_reclaims=$(ret_epoch_reclaims)", cx + 12, y, 11.0);
+            y += 18;
+
+            // Process list box
+            int list_h = cy + ch - y - 10;
+            if (list_h < 40)
+                return;
+            Theme.use (cr, Slot.BASE);
+            cr.rectangle (cx + 10, y, cw - 20, list_h);
+            cr.fill ();
+            Theme.draw_bevel_sunken (cr, cx + 10, y, cw - 20, list_h);
+            Theme.use (cr, Slot.ACCENT);
+            TextHelper.draw_mono (cr, "TID  PAGES  NAME", cx + 18, y + 5, 11.0);
+            int ry = y + 21;
+            var pbuf = new uint8[32 * 64];
+            int pcnt = Sys.proc_info (pbuf, 32);
+            for (int i = 0; i < pcnt && ry + 15 < y + list_h; i++) {
+                int off = i * 64;
+                int tid = 0;
+                uint64 mp = 0;
+                @(int32[] i32s = pbuf, off) {
+                    tid = (int) i32s[0];
+                }
+                @(uint64[] u64s = pbuf, off + 16) {
+                    mp = u64s[1];
+                }
+                var nsb = new StringBuilder ();
+                for (int c = 0; c < 24; c++) {
+                    uint8 chb = pbuf[off + 32 + c];
+                    if (chb == 0) break;
+                    nsb.append_c ((char) chb);
+                }
+                Theme.use (cr, Slot.TEXT);
+                TextHelper.draw_mono (cr, @"$tid    $mp    $(nsb.str)", cx + 18, ry, 11.0);
+                ry += 16;
             }
         }
 
@@ -3409,75 +3964,302 @@ namespace Wm {
             int y0 = SCREEN_H - DOCK_H;
             if (!rect_hits (cr, 0, y0, SCREEN_W, DOCK_H))
                 return;
-            // Dock surface: Slate Atmosphere (#182028)
-            cr.set_source_rgb (0.130, 0.130, 0.135);
+            // Win98-inspired silver taskbar
+            cr.set_source_rgb (0.784, 0.776, 0.760);
             cr.rectangle (0, y0, SCREEN_W, DOCK_H);
             cr.fill ();
-            // 1px divider: Stratosphere Line (#26323F)
-            cr.set_source_rgb (0.210, 0.210, 0.218);
+            // Top raised highlight line
+            cr.set_source_rgb (1.0, 1.0, 1.0);
             cr.rectangle (0, y0, SCREEN_W, 1);
             cr.fill ();
+            cr.set_source_rgb (0.875, 0.875, 0.860);
+            cr.rectangle (0, y0 + 1, SCREEN_W, 1);
+            cr.fill ();
+
+            // Start button (Win98-inspired)
+            int sbx = START_X0;
+            int sby = y0 + 5;
+            int sbh = DOCK_H - 10;
+            cr.set_source_rgb (0.784, 0.776, 0.760);
+            cr.rectangle (sbx, sby, START_W, sbh);
+            cr.fill ();
+            if (start_open)
+                Theme.draw_bevel_sunken (cr, sbx, sby, START_W, sbh);
+            else
+                Theme.draw_bevel_raised (cr, sbx, sby, START_W, sbh);
+            // Small classic 2x2 emblem
+            cr.set_source_rgb (0.000, 0.060, 0.490);
+            cr.rectangle (sbx + 7, sby + 6, 5, 5);
+            cr.fill ();
+            cr.set_source_rgb (0.000, 0.502, 0.502);
+            cr.rectangle (sbx + 13, sby + 6, 5, 5);
+            cr.fill ();
+            cr.set_source_rgb (0.760, 0.220, 0.140);
+            cr.rectangle (sbx + 7, sby + 12, 5, 5);
+            cr.fill ();
+            cr.set_source_rgb (0.820, 0.640, 0.080);
+            cr.rectangle (sbx + 13, sby + 12, 5, 5);
+            cr.fill ();
+            cr.set_source_rgb (0.060, 0.060, 0.070);
+            TextHelper.draw_text (cr, "Start", sbx + 23, sby + 5, 13.0);
 
             int n = count ();
             for (int i = 0; i < n; i++) {
                 var w = nth (i);
                 if (w == null)
                     continue;
-                bool foc = (w.id == focused_id);
+                bool active_btn = (w.id == focused_id && !w.minimized);
                 int bx = DOCK_X0 + i * (DOCK_BTN_W + DOCK_BTN_GAP);
                 int by = y0 + 5;
-                if (foc)
-                    // Elevated Surface (#212B36)
-                    cr.set_source_rgb (0.175, 0.175, 0.182);
-                else
-                    // Obsidian Orbit (#0F1419)
-                    cr.set_source_rgb (0.090, 0.090, 0.094);
-                cr.rectangle (bx, by, DOCK_BTN_W, DOCK_H - 10);
-                cr.fill ();
-                if (foc) {
-                    // Celestial Cerulean (#3897F0)
-                    cr.set_source_rgb (0.450, 0.455, 0.470);
-                    cr.rectangle (bx, by + DOCK_H - 12, DOCK_BTN_W, 2);
+                int bh = DOCK_H - 10;
+                if (active_btn) {
+                    cr.set_source_rgb (0.875, 0.872, 0.860);
+                    cr.rectangle (bx, by, DOCK_BTN_W, bh);
                     cr.fill ();
+                    Theme.draw_bevel_sunken (cr, bx, by, DOCK_BTN_W, bh);
+                } else {
+                    cr.set_source_rgb (0.784, 0.776, 0.760);
+                    cr.rectangle (bx, by, DOCK_BTN_W, bh);
+                    cr.fill ();
+                    Theme.draw_bevel_raised (cr, bx, by, DOCK_BTN_W, bh);
                 }
-                cr.set_font_size (16);
-                if (foc)
-                    // Lunar White (#F0F4F8)
-                    cr.set_source_rgb (0.920, 0.920, 0.925);
+                if (w.minimized)
+                    cr.set_source_rgb (0.360, 0.360, 0.380);
                 else
-                    // Titanium Mist (#8B9BB0)
-                    cr.set_source_rgb (0.600, 0.600, 0.615);
+                    cr.set_source_rgb (0.060, 0.060, 0.070);
                 draw_dock_label (cr, w.title, bx + 10, by + 5);
             }
 
-            // Right side of bottom bar: Network status icon + Clock
-            int nx = SCREEN_W - 154;
-            int ny = y0 + 12;
+            // Right side: sunken system tray (network status + clock)
+            int tray_x = SCREEN_W - 166;
+            int tray_y = y0 + 5;
+            int tray_w = 158;
+            int tray_h = DOCK_H - 10;
+            cr.set_source_rgb (0.760, 0.752, 0.736);
+            cr.rectangle (tray_x, tray_y, tray_w, tray_h);
+            cr.fill ();
+            Theme.draw_bevel_sunken (cr, tray_x, tray_y, tray_w, tray_h);
+
+            int nx = tray_x + 10;
+            int ny = y0 + 10;
             if (net_connected) {
-                cr.set_source_rgb (0.250, 0.780, 0.420);
+                cr.set_source_rgb (0.090, 0.560, 0.240);
             } else {
-                cr.set_source_rgb (0.780, 0.280, 0.280);
+                cr.set_source_rgb (0.720, 0.180, 0.180);
             }
             // 3 signal bars
-            cr.rectangle (nx + 0, ny + 10, 4, 6);
+            cr.rectangle (nx + 0, ny + 10, 4, 5);
             cr.fill ();
-            cr.rectangle (nx + 6, ny + 6, 4, 10);
+            cr.rectangle (nx + 6, ny + 6, 4, 9);
             cr.fill ();
-            cr.rectangle (nx + 12, ny + 2, 4, 14);
+            cr.rectangle (nx + 12, ny + 2, 4, 13);
             cr.fill ();
             if (!net_connected) {
                 cr.set_line_width (2);
-                cr.move_to (nx - 1, ny + 15);
+                cr.move_to (nx - 1, ny + 14);
                 cr.line_to (nx + 17, ny + 1);
                 cr.stroke ();
             }
-            cr.set_source_rgb (0.600, 0.600, 0.615);
-            TextHelper.draw_mono (cr, net_connected ? "NET" : "OFF", nx + 22, y0 + 12, 12.0);
+            cr.set_source_rgb (0.200, 0.200, 0.220);
+            TextHelper.draw_mono (cr, net_connected ? "NET" : "OFF", nx + 22, y0 + 11, 12.0);
 
             var dt = DateTime.now_utc ().to_timezone (zone);
             string tstr = dt.format ("%H:%M:%S");
-            cr.set_source_rgb (0.920, 0.920, 0.925);
-            TextHelper.draw_mono (cr, tstr, SCREEN_W - 92, y0 + 11, 14.0);
+            cr.set_source_rgb (0.060, 0.060, 0.080);
+            TextHelper.draw_mono (cr, tstr, tray_x + 82, y0 + 10, 13.0);
+        }
+
+        private void draw_start_menu (Context cr) {
+            if (!start_open)
+                return;
+            int mx = start_menu_x ();
+            int my = start_menu_y ();
+            int mw = START_MENU_W;
+            int mh = start_menu_h ();
+            if (!rect_hits (cr, mx, my, mw, mh))
+                return;
+            // Menu panel body
+            cr.set_source_rgb (0.784, 0.776, 0.760);
+            cr.rectangle (mx, my, mw, mh);
+            cr.fill ();
+            Theme.draw_bevel_raised (cr, mx, my, mw, mh);
+            // Solid navy side strip
+            cr.set_source_rgb (0.000, 0.060, 0.490);
+            cr.rectangle (mx + 2, my + 2, START_BANNER_W, mh - 4);
+            cr.fill ();
+            cr.set_source_rgb (0.880, 0.900, 0.960);
+            cr.rectangle (mx + 9, my + mh - 18, 10, 10);
+            cr.fill ();
+
+            string[] labels = {
+                "Terminal",
+                "Files",
+                "Calendar",
+                "Places",
+                "Notes",
+                "GTK Demo",
+                "Task Manager",
+                "Close Window",
+                "Exit"
+            };
+            int ry = my + 4;
+            int ix = mx + START_BANNER_W + 3;
+            int iw = mw - START_BANNER_W - 6;
+            for (int i = 0; i < START_MENU_ITEMS; i++) {
+                if (i == 7) {
+                    cr.set_source_rgb (0.502, 0.502, 0.502);
+                    cr.rectangle (ix + 4, ry + 3, iw - 8, 1);
+                    cr.fill ();
+                    cr.set_source_rgb (1.0, 1.0, 1.0);
+                    cr.rectangle (ix + 4, ry + 4, iw - 8, 1);
+                    cr.fill ();
+                    ry += START_SEP_H;
+                }
+                if (i == start_hover) {
+                    cr.set_source_rgb (0.000, 0.060, 0.490);
+                    cr.rectangle (ix, ry, iw, START_ITEM_H);
+                    cr.fill ();
+                    cr.set_source_rgb (1.0, 1.0, 1.0);
+                } else {
+                    cr.set_source_rgb (0.060, 0.060, 0.080);
+                }
+                TextHelper.draw_text (cr, labels[i], ix + 10, ry + 6, 13.0);
+                ry += START_ITEM_H;
+            }
+        }
+
+        private void draw_desktop_icons (Context cr) {
+            string[] names = { "My PC", "Terminal", "Notes", "Calendar", "Places" };
+            for (int i = 0; i < ICON_COUNT; i++) {
+                int ix = ICON_X0;
+                int iy = icon_y_at (i);
+                if (!rect_hits (cr, ix, iy, ICON_W, ICON_H))
+                    continue;
+                int gx = ix + (ICON_W - 32) / 2;
+                int gy = iy + 6;
+                // Retro geometric icon glyph (32x32)
+                if (i == 0) {
+                    // My PC: monitor + base
+                    cr.set_source_rgb (0.784, 0.776, 0.760);
+                    cr.rectangle (gx + 2, gy + 2, 28, 22);
+                    cr.fill ();
+                    Theme.draw_bevel_raised (cr, gx + 2, gy + 2, 28, 22);
+                    cr.set_source_rgb (0.000, 0.502, 0.502);
+                    cr.rectangle (gx + 6, gy + 6, 20, 14);
+                    cr.fill ();
+                    cr.set_source_rgb (0.502, 0.502, 0.502);
+                    cr.rectangle (gx + 10, gy + 25, 12, 4);
+                    cr.fill ();
+                } else if (i == 1) {
+                    // Terminal: dark screen with prompt
+                    cr.set_source_rgb (0.080, 0.090, 0.110);
+                    cr.rectangle (gx + 2, gy + 4, 28, 22);
+                    cr.fill ();
+                    Theme.draw_bevel_sunken (cr, gx + 2, gy + 4, 28, 22);
+                    cr.set_source_rgb (0.850, 0.900, 0.850);
+                    TextHelper.draw_mono (cr, ">_", gx + 6, gy + 8, 12.0);
+                } else if (i == 2) {
+                    // Notes: white sheet with lines
+                    cr.set_source_rgb (0.980, 0.980, 0.960);
+                    cr.rectangle (gx + 5, gy + 2, 22, 26);
+                    cr.fill ();
+                    cr.set_source_rgb (0.200, 0.200, 0.220);
+                    cr.set_line_width (1);
+                    cr.rectangle (gx + 5, gy + 2, 22, 26);
+                    cr.stroke ();
+                    cr.set_source_rgb (0.000, 0.060, 0.490);
+                    cr.rectangle (gx + 8, gy + 7, 16, 2);
+                    cr.fill ();
+                    cr.set_source_rgb (0.450, 0.450, 0.480);
+                    cr.rectangle (gx + 8, gy + 13, 14, 2);
+                    cr.fill ();
+                    cr.rectangle (gx + 8, gy + 19, 12, 2);
+                    cr.fill ();
+                } else if (i == 3) {
+                    // Calendar: red/navy header + grid box
+                    cr.set_source_rgb (0.980, 0.980, 0.960);
+                    cr.rectangle (gx + 3, gy + 3, 26, 24);
+                    cr.fill ();
+                    cr.set_source_rgb (0.720, 0.140, 0.140);
+                    cr.rectangle (gx + 3, gy + 3, 26, 7);
+                    cr.fill ();
+                    cr.set_source_rgb (0.200, 0.200, 0.220);
+                    cr.set_line_width (1);
+                    cr.rectangle (gx + 3, gy + 3, 26, 24);
+                    cr.stroke ();
+                    TextHelper.draw_mono (cr, "22", gx + 9, gy + 12, 12.0);
+                } else {
+                    // Places: classic folder
+                    cr.set_source_rgb (0.900, 0.760, 0.280);
+                    cr.rectangle (gx + 2, gy + 6, 12, 5);
+                    cr.fill ();
+                    cr.rectangle (gx + 2, gy + 9, 28, 19);
+                    cr.fill ();
+                    Theme.draw_bevel_raised (cr, gx + 2, gy + 9, 28, 19);
+                }
+                // Label (solid navy highlight when selected)
+                int lx = ix + 4;
+                int ly = iy + 42;
+                int lw = ICON_W - 8;
+                int lh = 20;
+                if (i == selected_icon) {
+                    cr.set_source_rgb (0.000, 0.060, 0.490);
+                    cr.rectangle (lx, ly, lw, lh);
+                    cr.fill ();
+                    cr.set_source_rgb (1.0, 1.0, 1.0);
+                } else {
+                    cr.set_source_rgb (0.0, 0.0, 0.0);
+                    TextHelper.draw_text (cr, names[i], lx + 7, ly + 4, 12.0);
+                    cr.set_source_rgb (1.0, 1.0, 1.0);
+                }
+                TextHelper.draw_text (cr, names[i], lx + 6, ly + 3, 12.0);
+            }
+        }
+
+        private void draw_context_menu (Context cr) {
+            if (!ctx_open)
+                return;
+            int mh = ctx_h ();
+            if (!rect_hits (cr, ctx_x, ctx_y, CTX_W, mh))
+                return;
+            cr.set_source_rgb (0.784, 0.776, 0.760);
+            cr.rectangle (ctx_x, ctx_y, CTX_W, mh);
+            cr.fill ();
+            Theme.draw_bevel_raised (cr, ctx_x, ctx_y, CTX_W, mh);
+
+            string item0 = (ctx_icon_idx >= 0) ? "Open" : "Refresh";
+            string[] labels = {
+                item0,
+                "New Terminal",
+                "New Notes",
+                "Clear Selection",
+                "Minimize All",
+                "Refresh Desktop"
+            };
+            int ry = ctx_y + 3;
+            int ix = ctx_x + 3;
+            int iw = CTX_W - 6;
+            for (int i = 0; i < CTX_ITEMS; i++) {
+                if (i == 4) {
+                    cr.set_source_rgb (0.502, 0.502, 0.502);
+                    cr.rectangle (ix + 4, ry + 3, iw - 8, 1);
+                    cr.fill ();
+                    cr.set_source_rgb (1.0, 1.0, 1.0);
+                    cr.rectangle (ix + 4, ry + 4, iw - 8, 1);
+                    cr.fill ();
+                    ry += CTX_SEP_H;
+                }
+                if (i == ctx_hover) {
+                    cr.set_source_rgb (0.000, 0.060, 0.490);
+                    cr.rectangle (ix, ry, iw, CTX_ITEM_H);
+                    cr.fill ();
+                    cr.set_source_rgb (1.0, 1.0, 1.0);
+                } else {
+                    cr.set_source_rgb (0.060, 0.060, 0.080);
+                }
+                TextHelper.draw_text (cr, labels[i], ix + 10, ry + 5, 13.0);
+                ry += CTX_ITEM_H;
+            }
         }
 
         private void draw_cursor (Context cr, int mx, int my) {

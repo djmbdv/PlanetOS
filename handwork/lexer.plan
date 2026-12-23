@@ -1,0 +1,24 @@
+using Gee;
+namespace ExperimentJs
+{
+    public class LexerPlan
+    {
+        public string name { get; set; }
+        public string description { get; set; }
+        public ArrayList<LexerRule> rules { get; set; }
+
+        public LexerPlan(string name, string description)
+        {
+            rules = new ArrayList<LexerRule>();
+            this.name = name;
+            this.description = description;
+            print(@"LexerPlan '{name}' initialized with description: {description}");
+        }
+    }
+
+    public class LexerRule
+    {   
+        public string Pattern { get; set; }
+        public string TokenType { get; set; }
+    }
+}

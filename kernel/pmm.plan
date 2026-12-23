@@ -90,6 +90,10 @@ namespace Planet.Kernel {
         private static int pmm_free_low = 0;
         private static int pmm_free_high = 0;
         private static int pmm_double_free_count = 0;
+        private static int pmm_invalid_free_count = 0;
+        private static int pmm_alloc_ops = 0;
+        private static int pmm_free_ops = 0;
+        private static int pmm_min_free = 0;
         private static uint64 pmm_ram_bytes = 0;
         private static int pmm_from_map = 0;
         private static uint64 pmm_meta_base = 0;
@@ -670,11 +674,17 @@ namespace Planet.Kernel {
         }
 
         public static void free_frame64 (uint64 phys) {
-            if (phys < KernelLayout.RESERVED_END || (phys & 4095) != 0)
+            if (phys == 0)
                 return;
+            if (phys < KernelLayout.RESERVED_END || (phys & 4095) != 0) {
+                pmm_invalid_free_count = pmm_invalid_free_count + 1;
+                return;
+            }
             uint64 f64 = phys / PAGE_SIZE;
-            if (f64 >= (uint64) pmm_total_frames)
+            if (f64 >= (uint64) pmm_total_frames) {
+                pmm_invalid_free_count = pmm_invalid_free_count + 1;
                 return;
+            }
             int frame = (int) f64;
             if (in_arena (frame)) {
                 uint64 saved_irq = cpu_irq_save ();
@@ -699,6 +709,7 @@ namespace Planet.Kernel {
             poison_frame_u64 (phys);
             int zone = zone_of (frame);
             pmm_free_count = pmm_free_count + 1;
+            pmm_free_ops = pmm_free_ops + 1;
             if (zone == ZONE_HIGH)
                 pmm_free_high = pmm_free_high + 1;
             else
@@ -749,6 +760,7 @@ namespace Planet.Kernel {
             list_insert (frame, order, is_root, lbc);
         }
 
+        [NoAlloc]
         private static int alloc_zone_pages (int zone, int num_pages) {
             int req_order = 0;
             while (req_order < MAX_ORDER && fib_size (req_order) < num_pages)
@@ -768,6 +780,9 @@ namespace Planet.Kernel {
 
             assign_split (frame, j, meta_is_root (m), meta_lbc (m), num_pages);
             pmm_free_count = pmm_free_count - num_pages;
+            pmm_alloc_ops = pmm_alloc_ops - (0 - num_pages);
+            if (pmm_min_free == 0 || pmm_free_count < pmm_min_free)
+                pmm_min_free = pmm_free_count;
             if (zone == ZONE_HIGH)
                 pmm_free_high = pmm_free_high - num_pages;
             else
@@ -841,6 +856,28 @@ namespace Planet.Kernel {
 
         public static int total_frames () {
             return pmm_total_frames;
+        }
+
+        public static int double_free_count () {
+            return pmm_double_free_count;
+        }
+
+        public static int invalid_free_count () {
+            return pmm_invalid_free_count;
+        }
+
+        [NoAlloc]
+        public static int alloc_count () {
+            return pmm_alloc_ops;
+        }
+
+        [NoAlloc]
+        public static int free_op_count () {
+            return pmm_free_ops;
+        }
+
+        public static int min_free_frames () {
+            return (pmm_min_free > 0) ? pmm_min_free : pmm_free_count;
         }
     }
 }

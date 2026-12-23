@@ -406,22 +406,17 @@ namespace Gtk {
                 return
             if (has_frame || hovered || pressed) {
                 if (pressed)
-                    Theme.use (cr, Slot.BASE)
+                    Theme.use (cr, Slot.RAISED)
                 else if (hovered)
                     Theme.use (cr, Slot.RAISED)
                 else
                     Theme.use (cr, Slot.PANEL)
                 cr.rectangle ((double) x, (double) y, (double) width, (double) height)
                 cr.fill ()
-                if (has_frame) {
-                    cr.set_line_width (1.0)
-                    if (hovered || pressed)
-                        Theme.use (cr, Slot.CONTROL)
-                    else
-                        Theme.use_alpha (cr, Slot.LINE_HI, 0.6)
-                    cr.rectangle ((double) x + 0.5, (double) y + 0.5, (double) (width - 1), (double) (height - 1))
-                    cr.stroke ()
-                }
+                if (pressed)
+                    Theme.draw_bevel_sunken (cr, x, y, width, height)
+                else
+                    Theme.draw_bevel_raised (cr, x, y, width, height)
             }
 
             if (child != null) {
@@ -787,19 +782,16 @@ namespace Gtk {
         public override void draw (Context cr) {
             if (!visible || width <= 12 || height <= 4)
                 return
-            if (focused)
-                Theme.use (cr, Slot.RAISED)
-            else
-                Theme.use (cr, Slot.BASE)
+            Theme.use (cr, Slot.BASE)
             cr.rectangle ((double) x, (double) y, (double) width, (double) height)
             cr.fill ()
-            cr.set_line_width (1.0)
-            if (focused)
-                Theme.use (cr, Slot.CONTROL)
-            else
-                Theme.use (cr, Slot.LINE)
-            cr.rectangle ((double) x, (double) y, (double) width, (double) height)
-            cr.stroke ()
+            Theme.draw_bevel_sunken (cr, x, y, width, height)
+            if (focused) {
+                cr.set_line_width (1.0)
+                Theme.use_alpha (cr, Slot.ACCENT, 0.45)
+                cr.rectangle ((double) x + 0.5, (double) y + 0.5, (double) (width - 1), (double) (height - 1))
+                cr.stroke ()
+            }
 
             int tw = 0
             int th = 0
@@ -1093,10 +1085,11 @@ namespace Gtk {
                 return
             int bx = x + 2
             int by = y + (height - 18) / 2
+            Theme.use (cr, Slot.BASE)
+            cr.rectangle ((double) bx, (double) by, 18.0, 18.0)
+            cr.fill ()
+            Theme.draw_bevel_sunken (cr, bx, by, 18, 18)
             if (active) {
-                Theme.use (cr, Slot.CONTROL)
-                cr.rectangle ((double) bx, (double) by, 18.0, 18.0)
-                cr.fill ()
                 Theme.use (cr, Slot.TEXT)
                 cr.set_line_width (2.0)
                 cr.move_to ((double) (bx + 4), (double) (by + 9))
@@ -1105,16 +1098,10 @@ namespace Gtk {
                 cr.move_to ((double) (bx + 8), (double) (by + 13))
                 cr.line_to ((double) (bx + 14), (double) (by + 5))
                 cr.stroke ()
-            } else {
-                Theme.use (cr, Slot.BASE)
-                cr.rectangle ((double) bx, (double) by, 18.0, 18.0)
-                cr.fill ()
+            } else if (hovered) {
                 cr.set_line_width (1.0)
-                if (hovered)
-                    Theme.use (cr, Slot.CONTROL)
-                else
-                    Theme.use_alpha (cr, Slot.LINE_HI, 0.6)
-                cr.rectangle ((double) bx, (double) by, 18.0, 18.0)
+                Theme.use_alpha (cr, Slot.ACCENT, 0.35)
+                cr.rectangle ((double) bx + 0.5, (double) by + 0.5, 17.0, 17.0)
                 cr.stroke ()
             }
             int tw = 0
@@ -1242,21 +1229,18 @@ namespace Gtk {
                 int pw = (width - 2) / 4
                 if (pw < 8) pw = 8
                 int px = x + 1 + (int) ((double) (width - 2 - pw) * (pulse_pos / 0.75))
-                Theme.use (cr, Slot.CONTROL)
+                Theme.use (cr, Slot.ACCENT)
                 cr.rectangle ((double) px, (double) (y + 1), (double) pw, (double) (height - 2))
                 cr.fill ()
             } else {
                 int fw = (int) ((double) (width - 2) * fraction)
                 if (fw > 2) {
-                    Theme.use (cr, Slot.CONTROL)
+                    Theme.use (cr, Slot.ACCENT)
                     cr.rectangle ((double) (x + 1), (double) (y + 1), (double) fw, (double) (height - 2))
                     cr.fill ()
                 }
             }
-            cr.set_line_width (1.0)
-            Theme.use (cr, Slot.LINE)
-            cr.rectangle ((double) x, (double) y, (double) width, (double) height)
-            cr.stroke ()
+            Theme.draw_bevel_sunken (cr, x, y, width, height)
             if (show_text && text.length > 0) {
                 int tw = 0
                 int th = 0
@@ -1844,6 +1828,68 @@ namespace Gtk {
             if (key == 0x81) { set_value (value + step); return true }
             if (key == 0x82) { set_value (value - step); return true }
             return false
+        }
+    }
+
+    /** Classic sunken bottom status bar with primary and optional secondary text. */
+    public class StatusBar : Widget {
+        public string text = ""
+        public string right_text = ""
+        public double font_size = 12.0
+
+        public StatusBar (string initial = "") {
+            text = initial
+            hexpand = true
+        }
+
+        public void set_text (string s) {
+            if (text == s) return
+            text = s
+            queue_draw ()
+        }
+
+        public void set_right_text (string s) {
+            if (right_text == s) return
+            right_text = s
+            queue_draw ()
+        }
+
+        public override void measure (out int min_w, out int min_h) {
+            min_w = 80
+            min_h = 22
+        }
+
+        public override void draw (Context cr) {
+            if (!visible || width <= 4 || height <= 4)
+                return
+            Theme.use (cr, Slot.PANEL)
+            cr.rectangle ((double) x, (double) y, (double) width, (double) height)
+            cr.fill ()
+
+            int pad = 2
+            int right_w = (right_text.length > 0) ? 108 : 0
+            if (right_w > width - 60)
+                right_w = 0
+            int left_w = width - pad * 2 - ((right_w > 0) ? (right_w + 3) : 0)
+            if (left_w > 4) {
+                Theme.draw_bevel_sunken (cr, x + pad, y + 1, left_w, height - 2)
+                if (text.length > 0) {
+                    int tw = 0
+                    int th = 0
+                    measure_text_cached (text, font_size, out tw, out th)
+                    Theme.use (cr, Slot.TEXT)
+                    TextHelper.draw_text (cr, text, x + pad + 6, y + (height - th) / 2, font_size)
+                }
+            }
+            if (right_w > 4) {
+                int rx = x + width - pad - right_w
+                Theme.draw_bevel_sunken (cr, rx, y + 1, right_w, height - 2)
+                int tw = 0
+                int th = 0
+                measure_text_cached (right_text, font_size, out tw, out th)
+                Theme.use (cr, Slot.SUBTLE)
+                TextHelper.draw_text (cr, right_text, rx + 6, y + (height - th) / 2, font_size)
+            }
         }
     }
 }

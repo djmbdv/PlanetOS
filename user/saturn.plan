@@ -500,12 +500,15 @@ private int lt_checks = 0;
     
     // Headless checks for Theme, Grid, Stack, Overlay, Expander and Statusbar.
     private int layout_test () {
-        // Theme: palettes switch and the accent can be overridden.
+        // Theme: palettes switch (dark/light/classic) and accent can be overridden.
+        Theme.set_dark (true);
         double dark_text = Theme.red (Slot.TEXT);
         Theme.set_dark (false);
         lt_check (Theme.red (Slot.TEXT) < dark_text, "theme-light-text-darker");
         Theme.set_dark (true);
         lt_check (Theme.red (Slot.TEXT) == dark_text, "theme-dark-restored");
+        Theme.set_classic (true);
+        lt_check (Theme.get_classic (), "theme-classic-enabled");
         Theme.set_accent (1.0, 0.0, 0.0);
         lt_check (Theme.red (Slot.ACCENT) == 1.0 && Theme.green (Slot.ACCENT) == 0.0, "theme-accent-override");
         Theme.reset_accent ();

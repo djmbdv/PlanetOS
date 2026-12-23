@@ -35,7 +35,9 @@ namespace Wm {
     public const int SHADOW = 2;
     public const int BTN = 16;
     public const int BTN_GAP = 4;
-    public const int DOCK_X0 = 10;
+    public const int START_X0 = 6;
+    public const int START_W = 68;
+    public const int DOCK_X0 = 80;
     public const int DOCK_BTN_W = 132;
     public const int DOCK_BTN_GAP = 6;
     public const int MOVE_STEP = 8;
@@ -50,6 +52,15 @@ namespace Wm {
     public const int ACT_CLOSE = 3;
     public const int ACT_MAXIMIZE = 4;
     public const int ACT_DOCK = 5;
+    public const int ACT_MINIMIZE = 6;
+    public const int ACT_START = 7;
+    public const int ACT_DESKTOP = 8;
+    public const int ACT_CTX_MENU = 9;
+
+    public const int EDGE_LEFT = 1;
+    public const int EDGE_RIGHT = 2;
+    public const int EDGE_TOP = 4;
+    public const int EDGE_BOTTOM = 8;
 
     public const int BACKEND_CAIRO = 0;
     public const int BACKEND_VULKAN = 1;
@@ -65,7 +76,7 @@ namespace Wm {
     public const int CLOSE_GRACE = 60;
     public const int PAT_STEP = 8;
 
-    public enum Kind { TERMINAL, CLOCK, SHADER, NOTES, GTK, FILES, EXT, CALENDAR, PLACES }
+    public enum Kind { TERMINAL, CLOCK, SHADER, NOTES, GTK, FILES, EXT, CALENDAR, PLACES, SYSMON }
 
     // True for the canonical PlanetOS binary extension and the legacy one.
     public static bool is_binary_name (string nm) {
@@ -753,7 +764,7 @@ namespace Wm {
 
         public void cancel_cli () {
             if (cli_tid > 0) {
-                Sys.kill (cli_tid);
+                Sys.kill_tree (cli_tid, 15);
                 cli_tid = -1;
             }
             if (cli_out_fd >= 0) {

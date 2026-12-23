@@ -155,7 +155,7 @@ int main (string[] args) {
         fails++;
     }
 
-    // 8. A handle belongs to the task that opened it: another task is denied
+    // 8. Threads of the same process (shared CR3) share open handles.
     int owned_fd = Sys.open ("/hello.txt");
     probe_fd = owned_fd;
     probe_rc = -2;
@@ -163,7 +163,7 @@ int main (string[] args) {
     int probe_tid = Sys.sys (27, Unsafe.entry_addr (fd_probe_worker), 0, 0);
     if (probe_tid > 0)
         Sys.wait (probe_tid);
-    if (owned_fd >= 3 && probe_rc == -1 && probe_err == Sys.EBADF)
+    if (owned_fd >= 3 && probe_rc >= 0)
         print ("fdguard=ok\n");
     else {
         print ("fdguard=FAIL\n");
