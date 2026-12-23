@@ -442,16 +442,29 @@ namespace Gio {
 
         private static void read_exact (InputStream ins, uint8[] dst, Cancellable? cancellable = null) throws IOError {
             int got = 0;
+            uint8[]? tmp = null;
             while (got < dst.length) {
                 if (cancellable != null && ((!) cancellable).is_cancelled ())
                     throw new IOError.CANCELLED ("DNS frame read cancelled");
-                var tmp = new uint8[dst.length - got];
-                int n = ins.read (tmp, cancellable);
+                if (got == 0) {
+                    int n = ins.read (dst, cancellable);
+                    if (n < 0)
+                        throw new IOError.FAILED ("DNS frame unexpected EOF");
+                    if (n == 0)
+                        throw new IOError.FAILED ("DNS frame truncated");
+                    got = n;
+                    continue;
+                }
+                int rem = dst.length - got;
+                if (tmp == null || ((!) tmp).length != rem)
+                    tmp = new uint8[rem];
+                var buf = (!) tmp;
+                int n = ins.read (buf, cancellable);
                 if (n < 0)
                     throw new IOError.FAILED ("DNS frame unexpected EOF");
                 if (n == 0)
                     throw new IOError.FAILED ("DNS frame truncated");
-                Memory.copy (Sys.byte_arr_addr (dst) + got, Sys.byte_arr_addr (tmp), (size_t) n);
+                Memory.copy (Sys.byte_arr_addr (dst) + got, Sys.byte_arr_addr (buf), (size_t) n);
                 got += n;
             }
         }
@@ -587,9 +600,11 @@ namespace Gio {
                 cache_entries = new GenericArray<DnsCacheEntry> ();
                 cache_idx = new HashTable<hstring, int> (hstr_hash, hstr_equal);
             }
+            // Clamp TTL to 24h so a maliciously huge TTL cannot overflow tick arithmetic.
+            uint32 clamped_ttl = (ttl_sec > 86400u) ? 86400u : ttl_sec;
             var ce = new DnsCacheEntry ();
             ce.addrs = safe_addrs;
-            ce.expires_tick = (int64) Sys.ticks () + (int64) ttl_sec * 100;
+            ce.expires_tick = (int64) Sys.ticks () + (int64) clamped_ttl * 100L;
             int idx = cache_entries.length;
             cache_entries.add (ce);
             cache_idx.insert (key, idx);

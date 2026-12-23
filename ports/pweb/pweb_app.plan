@@ -317,7 +317,9 @@ namespace PWebApp {
 
         private void reap_or_retire_thread (Thread? t) {
             if (t == null) return;
-            if (!((!) t).is_finished ())
+            if (((!) t).is_finished ())
+                ((!) t).join ();
+            else
                 retired_threads.add ((!) t);
         }
 
@@ -832,7 +834,10 @@ namespace PWebApp {
 
         var wv = new WebView ();
         var init_log = FileStream.open ("/tmp/pweb.log", "w");
-        if (init_log != null) ((!) init_log).flush ();
+        if (init_log != null) {
+            ((!) init_log).flush ();
+            ((!) init_log).close ();
+        }
         wv.log_file_path = "/tmp/pweb.log";
         wv.log_stdout = true;
         var vbox = new Box (Orientation.VERTICAL, 6);
@@ -955,13 +960,16 @@ namespace PWebApp {
             int ox = area.get_origin_x ();
             int oy = area.get_origin_y ();
             if (bs.page_cache == null || bs.cache_w != w || bs.cache_h != h) {
+                bs.cache_cr = null;
                 if (bs.page_cache != null) ((!) bs.page_cache).destroy ();
                 bs.page_cache = new ImageSurface (Format.ARGB32, w, h);
                 bs.cache_cr = (((!) bs.page_cache).is_valid ()) ? new Context ((!) bs.page_cache) : null;
                 bs.cache_w = w;
                 bs.cache_h = h;
                 bs.cache_dirty = true;
-                wv.append_debug (@"[ui] resize $(w)x$(h) cache_valid=$((((!) bs.page_cache).is_valid ()))");
+                if (!((!) bs.page_cache).is_valid ()) {
+                    wv.append_debug (@"[ui] resize $(w)x$(h) cache_valid=false");
+                }
             }
             if (bs.page_cache != null && ((!) bs.page_cache).is_valid ()) {
                 var pc = (!) bs.page_cache;

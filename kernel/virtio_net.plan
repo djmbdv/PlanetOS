@@ -37,6 +37,12 @@ namespace Planet.Kernel {
     ")]
     public extern int addr_isr_net ();
 
+    [AsmBody(@"
+        sfence
+        ret
+    ")]
+    public extern void virtio_net_wmb ();
+
     public static void virtio_net_irq_entry () {
         VirtioNet.irq_handler ();
         Hal.lapic_eoi ();
@@ -52,9 +58,10 @@ namespace Planet.Kernel {
         private static int net_rx_vq_page = 0;
         private static int net_tx_vq_page = 0;
         private static int net_tx_buf_page = 0;
-        private static int net_rx_buf_pages = 0; // 1 page = 2 * 2048 B slots
+        private static int net_rx_buf_pages = 0; // contiguous 2048 B slots (up to 32)
+        private static int net_tx_busy = 0;      // 1 while descriptor 0 may still be DMA-read by NIC
 
-        private static int net_rx_qsize = 2;
+        private static int net_rx_qsize = 32;
         private static int net_tx_qsize = 8;
         private static int net_rx_notify_off = 0;
         private static int net_tx_notify_off = 0;
@@ -72,6 +79,9 @@ namespace Planet.Kernel {
         private const int DEV_NET_MODERN = 0x1041;
         private const int DEV_NET_LEGACY = 0x1000;
         private const int HDR_SIZE = 12; // virtio_net_hdr_v1
+        private const int RX_MAX_QSIZE = 32;
+        private const int RX_BUF_PAGES = 16; // 32 * 2048 B
+        private const int LOCK_OFFSET = 2048; // lock word inside vq page
 
         private const int ST_ACK = 1;
         private const int ST_DRIVER = 2;
@@ -230,13 +240,18 @@ namespace Planet.Kernel {
             net_rx_vq_page = Pmm.alloc_frame ();
             net_tx_vq_page = Pmm.alloc_frame ();
             net_tx_buf_page = Pmm.alloc_frame ();
-            net_rx_buf_pages = Pmm.alloc_frame ();
+            net_rx_buf_pages = Pmm.alloc_contiguous (RX_BUF_PAGES);
+            if (net_rx_buf_pages == 0) {
+                net_rx_buf_pages = Pmm.alloc_frame ();
+                net_rx_qsize = 2;
+            }
             if (net_rx_vq_page == 0 || net_tx_vq_page == 0
                 || net_tx_buf_page == 0 || net_rx_buf_pages == 0)
                 return false;
             zero_page (net_rx_vq_page);
             zero_page (net_tx_vq_page);
             zero_page (net_tx_buf_page);
+            net_tx_busy = 0;
 
             // Queue 0: RX
             mmio_write16 (net_common_base + 22, 0);
@@ -290,7 +305,9 @@ namespace Planet.Kernel {
                 mmio_write16 (rx_avail + 4 + i * 2, i);
             }
             net_rx_avail_idx = net_rx_qsize;
+            virtio_net_wmb ();
             mmio_write16 (rx_avail + 2, net_rx_avail_idx & 0xFFFF);
+            virtio_net_wmb ();
             mmio_write16 (net_notify_base + net_rx_notify_off * net_notify_mult, 0);
 
             net_found = 1;
@@ -307,6 +324,11 @@ namespace Planet.Kernel {
         public static int rx (int buf, int max_len) {
             if (net_found == 0 || buf == 0 || max_len <= 0)
                 return 0;
+            uint64 irq = cpu_irq_save ();
+            defer cpu_irq_restore (irq);
+            spin_lock (net_rx_vq_page + LOCK_OFFSET);
+            defer spin_unlock (net_rx_vq_page + LOCK_OFFSET);
+
             int rx_used = net_rx_vq_page + 1024;
             int uidx = read_u16 (rx_used + 2);
             if (uidx == net_rx_last_used)
@@ -329,12 +351,14 @@ namespace Planet.Kernel {
             for (int i = 0; i < copy_len; i++)
                 mmio_write8 (buf + i, read_u8 (src + i));
 
-            // Re-post buffer to RX avail ring.
+            // Re-post buffer to RX avail ring with write barriers before notify.
             int rx_avail = net_rx_vq_page + 512;
             int aslot = net_rx_avail_idx % net_rx_qsize;
             mmio_write16 (rx_avail + 4 + aslot * 2, did);
+            virtio_net_wmb ();
             net_rx_avail_idx = (net_rx_avail_idx + 1) & 0xFFFF;
             mmio_write16 (rx_avail + 2, net_rx_avail_idx & 0xFFFF);
+            virtio_net_wmb ();
             mmio_write16 (net_notify_base + net_rx_notify_off * net_notify_mult, 0);
             return copy_len;
         }
@@ -345,13 +369,30 @@ namespace Planet.Kernel {
             int tx_desc = net_tx_vq_page;
             int tx_avail = net_tx_vq_page + 512;
             int tx_used = net_tx_vq_page + 1024;
+            int wake_addr = net_tx_buf_page + 2048;
+
+            // Acquire exclusive ownership of descriptor 0 and net_tx_buf_page.
+            uint64 irq = cpu_irq_save ();
+            spin_lock (net_tx_vq_page + LOCK_OFFSET);
+            if (net_tx_busy != 0) {
+                // Reclaim only if the NIC actually finished the prior timed-out TX.
+                if (read_u16 (tx_used + 2) != net_tx_last_used) {
+                    net_tx_last_used = read_u16 (tx_used + 2);
+                    net_tx_busy = 0;
+                } else {
+                    spin_unlock (net_tx_vq_page + LOCK_OFFSET);
+                    cpu_irq_restore (irq);
+                    return false;
+                }
+            }
+            net_tx_busy = 1;
 
             // Copy payload into identity-mapped TX buffer after 12-byte header.
             for (int i = 0; i < HDR_SIZE; i++)
                 mmio_write8 (net_tx_buf_page + i, 0);
             for (int i = 0; i < len; i++)
                 mmio_write8 (net_tx_buf_page + HDR_SIZE + i, read_u8 (buf + i));
-            mmio_write32 (net_tx_buf_page + 2048, 0);
+            mmio_write32 (wake_addr, 0);
 
             mmio_write64 (tx_desc + 0, net_tx_buf_page);
             mmio_write32 (tx_desc + 8, HDR_SIZE + len);
@@ -360,21 +401,41 @@ namespace Planet.Kernel {
 
             int aslot = net_tx_avail_idx % net_tx_qsize;
             mmio_write16 (tx_avail + 4 + aslot * 2, 0);
+            virtio_net_wmb ();
             net_tx_avail_idx = (net_tx_avail_idx + 1) & 0xFFFF;
             mmio_write16 (tx_avail + 2, net_tx_avail_idx & 0xFFFF);
+            virtio_net_wmb ();
             mmio_write16 (net_notify_base + net_tx_notify_off * net_notify_mult, 1);
+            spin_unlock (net_tx_vq_page + LOCK_OFFSET);
+            cpu_irq_restore (irq);
 
-            int wake_addr = net_tx_buf_page + 2048;
             int deadline = (int) mmio_read64 (KernelLayout.TICK) + 50;
-            while (mmio_read32 (wake_addr) == 0 && read_u16 (tx_used + 2) == net_tx_last_used) {
-                if ((int) mmio_read64 (KernelLayout.TICK) >= deadline)
+            for (;;) {
+                // Check completion with IF=0 and execute atomic sti; hlt to prevent lost wakeups.
+                uint64 wirq = cpu_irq_save ();
+                if (mmio_read32 (wake_addr) != 0 || read_u16 (tx_used + 2) != net_tx_last_used) {
+                    cpu_irq_restore (wirq);
+                    break;
+                }
+                if ((int) mmio_read64 (KernelLayout.TICK) >= deadline) {
+                    cpu_irq_restore (wirq);
+                    // Leave net_tx_busy = 1 so the next tx() does not overwrite
+                    // net_tx_buf_page while the NIC may still be DMA-reading it.
                     return false;
+                }
                 Sched.block_on (wake_addr, deadline);
                 cpu_sti ();
                 cpu_hlt ();
                 Sched.unblock_self ();
+                cpu_irq_restore (wirq);
             }
+
+            uint64 dirq = cpu_irq_save ();
+            spin_lock (net_tx_vq_page + LOCK_OFFSET);
             net_tx_last_used = read_u16 (tx_used + 2);
+            net_tx_busy = 0;
+            spin_unlock (net_tx_vq_page + LOCK_OFFSET);
+            cpu_irq_restore (dirq);
             return true;
         }
 

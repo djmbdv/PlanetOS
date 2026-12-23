@@ -9,6 +9,55 @@ namespace PWeb {
     public sealed class Painter : Object {
         private static Pango.Layout? cached_lay;
         private static FontDescription? cached_fd;
+        private static int[]? z_order_stack;
+        private static int z_order_top = 0;
+
+        private static int[] ensure_z_stack (int need) {
+            if (z_order_stack == null) {
+                int cap = (need > 64) ? need : 64;
+                z_order_stack = new int[cap];
+                return (!) z_order_stack;
+            }
+            var cur = (!) z_order_stack;
+            if (cur.length >= need) return cur;
+            int ncap = cur.length * 2;
+            while (ncap < need) ncap *= 2;
+            var next = new int[ncap];
+            for (int i = 0; i < z_order_top; i++) next[i] = cur[i];
+            z_order_stack = next;
+            return next;
+        }
+
+        private static bool is_all_ascii_upper (string s) {
+            for (int i = 0; i < s.length; i++) {
+                uint8 c = s[i];
+                if (c >= 'a' && c <= 'z') return false;
+            }
+            return true;
+        }
+
+        private static bool is_all_ascii_lower (string s) {
+            for (int i = 0; i < s.length; i++) {
+                uint8 c = s[i];
+                if (c >= 'A' && c <= 'Z') return false;
+            }
+            return true;
+        }
+
+        private static bool is_capitalized_words (string s) {
+            bool at_word_start = true;
+            for (int i = 0; i < s.length; i++) {
+                uint8 c = s[i];
+                if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+                    at_word_start = true;
+                } else {
+                    if (at_word_start && c >= 'a' && c <= 'z') return false;
+                    if (!at_word_start && c >= 'A' && c <= 'Z') return false;
+                    at_word_start = false;
+                }
+            }
+            return true;
+        }
 
         private static Pango.Layout get_layout () {
             if (cached_lay == null) cached_lay = new Pango.Layout (new PangoContext ());
@@ -264,7 +313,7 @@ namespace PWeb {
                             cr.arc (thumb_x, cy_t, thumb_r, 0.0, 6.283185307179586);
                             cr.fill ();
                         } else if (itype == "color") {
-                            var sw_col = new RGBA ();
+                            RGBA sw_col = CssStyle.get_def_bg ();
                             string? cval = in_node.get_attr_exact ("value");
                             if (cval == null || !CssEngine.parse_css_color ((!) cval, out sw_col)) {
                                 sw_col.parse ("#000000");
@@ -353,9 +402,13 @@ namespace PWeb {
                     fd.style = st.font_italic ? Style.ITALIC : Style.NORMAL;
                     lay.set_font_description (fd);
                     string draw_txt = box.text;
-                    if (st.text_transform == "uppercase") draw_txt = Str.ascii_up (draw_txt);
-                    else if (st.text_transform == "lowercase") draw_txt = Str.ascii_down (draw_txt);
-                    else if (st.text_transform == "capitalize") draw_txt = capitalize_words (draw_txt);
+                    if (st.text_transform == "uppercase") {
+                        if (!is_all_ascii_upper (draw_txt)) draw_txt = Str.ascii_up (draw_txt);
+                    } else if (st.text_transform == "lowercase") {
+                        if (!is_all_ascii_lower (draw_txt)) draw_txt = Str.ascii_down (draw_txt);
+                    } else if (st.text_transform == "capitalize") {
+                        if (!is_capitalized_words (draw_txt)) draw_txt = capitalize_words (draw_txt);
+                    }
                     if (st.text_overflow == "ellipsis" && st.overflow == "hidden" && box.node != null
                         && ((!) box.node).parent != null && ((!) ((!) box.node).parent).layout_box != null) {
                         double max_w = ((!) ((!) ((!) box.node).parent).layout_box).width;
@@ -366,6 +419,7 @@ namespace PWeb {
                             if (pw > (int) max_w && draw_txt.length > 0) {
                                 int lo = 0;
                                 int hi = draw_txt.length;
+                                var esb = new StringBuilder ();
                                 while (lo < hi) {
                                     int mid = (lo + hi + 1) / 2;
                                     while (mid > 0 && mid < draw_txt.length && ((uint8) draw_txt[mid] & 0xC0) == 0x80) {
@@ -376,7 +430,10 @@ namespace PWeb {
                                         while (mid < draw_txt.length && ((uint8) draw_txt[mid] & 0xC0) == 0x80) mid++;
                                         if (mid > hi) break;
                                     }
-                                    lay.set_text (draw_txt.substring (0, mid) + "...");
+                                    esb.truncate (0);
+                                    for (int k = 0; k < mid; k++) esb.append_c ((char) draw_txt[k]);
+                                    esb.append ("...");
+                                    lay.set_text (esb.str);
                                     lay.get_pixel_size (out pw, out ph);
                                     if (pw <= (int) max_w) lo = mid;
                                     else hi = mid - 1;
@@ -384,7 +441,10 @@ namespace PWeb {
                                 while (lo > 0 && lo < draw_txt.length && ((uint8) draw_txt[lo] & 0xC0) == 0x80) {
                                     lo--;
                                 }
-                                draw_txt = draw_txt.substring (0, lo) + "...";
+                                esb.truncate (0);
+                                for (int k = 0; k < lo; k++) esb.append_c ((char) draw_txt[k]);
+                                esb.append ("...");
+                                draw_txt = esb.str;
                             }
                         }
                     }
@@ -418,23 +478,27 @@ namespace PWeb {
                 }
             } else {
                 int n = box.children.length;
-                var order = new int[n];
-                for (int i = 0; i < n; i++) order[i] = i;
+                int base_idx = z_order_top;
+                var order = ensure_z_stack (base_idx + n);
+                z_order_top = base_idx + n;
+                for (int i = 0; i < n; i++) order[base_idx + i] = i;
                 for (int i = 1; i < n; i++) {
-                    int cur = order[i];
+                    int cur = order[base_idx + i];
                     int cur_z = (box.children[cur].style != null) ? ((!) box.children[cur].style).z_index : 0;
                     int j = i - 1;
                     while (j >= 0) {
-                        int jz = (box.children[order[j]].style != null) ? ((!) box.children[order[j]].style).z_index : 0;
+                        int jz = (box.children[order[base_idx + j]].style != null) ? ((!) box.children[order[base_idx + j]].style).z_index : 0;
                         if (jz <= cur_z) break;
-                        order[j + 1] = order[j];
+                        order[base_idx + j + 1] = order[base_idx + j];
                         j--;
                     }
-                    order[j + 1] = cur;
+                    order[base_idx + j + 1] = cur;
                 }
                 for (int i = 0; i < n; i++) {
-                    paint_box (lay, fd, box.children[order[i]], cr, use_ox, use_oy, vp_x, vp_y, vis_top, vis_bot);
+                    var stk = (!) z_order_stack;
+                    paint_box (lay, fd, box.children[stk[base_idx + i]], cr, use_ox, use_oy, vp_x, vp_y, vis_top, vis_bot);
                 }
+                z_order_top = base_idx;
             }
             if (clipped) {
                 cr.restore ();

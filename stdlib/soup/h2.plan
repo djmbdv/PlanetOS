@@ -52,79 +52,86 @@ namespace Soup {
             dyn_table = new GenericArray<HpackEntry> ();
         }
 
-        private static HpackEntry? get_static (int idx) {
+        private static bool get_static_pair (int idx, out string name, out string val) {
             switch (idx) {
-                case 1: return new HpackEntry (":authority", "");
-                case 2: return new HpackEntry (":method", "GET");
-                case 3: return new HpackEntry (":method", "POST");
-                case 4: return new HpackEntry (":path", "/");
-                case 5: return new HpackEntry (":path", "/index.html");
-                case 6: return new HpackEntry (":scheme", "http");
-                case 7: return new HpackEntry (":scheme", "https");
-                case 8: return new HpackEntry (":status", "200");
-                case 9: return new HpackEntry (":status", "204");
-                case 10: return new HpackEntry (":status", "206");
-                case 11: return new HpackEntry (":status", "304");
-                case 12: return new HpackEntry (":status", "400");
-                case 13: return new HpackEntry (":status", "404");
-                case 14: return new HpackEntry (":status", "500");
-                case 15: return new HpackEntry ("accept-charset", "");
-                case 16: return new HpackEntry ("accept-encoding", "gzip, deflate");
-                case 17: return new HpackEntry ("accept-language", "");
-                case 18: return new HpackEntry ("accept-ranges", "");
-                case 19: return new HpackEntry ("accept", "");
-                case 20: return new HpackEntry ("access-control-allow-origin", "");
-                case 21: return new HpackEntry ("age", "");
-                case 22: return new HpackEntry ("allow", "");
-                case 23: return new HpackEntry ("authorization", "");
-                case 24: return new HpackEntry ("cache-control", "");
-                case 25: return new HpackEntry ("content-disposition", "");
-                case 26: return new HpackEntry ("content-encoding", "");
-                case 27: return new HpackEntry ("content-language", "");
-                case 28: return new HpackEntry ("content-length", "");
-                case 29: return new HpackEntry ("content-location", "");
-                case 30: return new HpackEntry ("content-range", "");
-                case 31: return new HpackEntry ("content-type", "");
-                case 32: return new HpackEntry ("cookie", "");
-                case 33: return new HpackEntry ("date", "");
-                case 34: return new HpackEntry ("etag", "");
-                case 35: return new HpackEntry ("expect", "");
-                case 36: return new HpackEntry ("expires", "");
-                case 37: return new HpackEntry ("from", "");
-                case 38: return new HpackEntry ("host", "");
-                case 39: return new HpackEntry ("if-match", "");
-                case 40: return new HpackEntry ("if-modified-since", "");
-                case 41: return new HpackEntry ("if-none-match", "");
-                case 42: return new HpackEntry ("if-range", "");
-                case 43: return new HpackEntry ("if-unmodified-since", "");
-                case 44: return new HpackEntry ("last-modified", "");
-                case 45: return new HpackEntry ("link", "");
-                case 46: return new HpackEntry ("location", "");
-                case 47: return new HpackEntry ("max-forwards", "");
-                case 48: return new HpackEntry ("proxy-authenticate", "");
-                case 49: return new HpackEntry ("proxy-authorization", "");
-                case 50: return new HpackEntry ("range", "");
-                case 51: return new HpackEntry ("referer", "");
-                case 52: return new HpackEntry ("refresh", "");
-                case 53: return new HpackEntry ("retry-after", "");
-                case 54: return new HpackEntry ("server", "");
-                case 55: return new HpackEntry ("set-cookie", "");
-                case 56: return new HpackEntry ("strict-transport-security", "");
-                case 57: return new HpackEntry ("transfer-encoding", "");
-                case 58: return new HpackEntry ("user-agent", "");
-                case 59: return new HpackEntry ("vary", "");
-                case 60: return new HpackEntry ("via", "");
-                case 61: return new HpackEntry ("www-authenticate", "");
-                default: return null;
+                case 1: name = ":authority"; val = ""; return true;
+                case 2: name = ":method"; val = "GET"; return true;
+                case 3: name = ":method"; val = "POST"; return true;
+                case 4: name = ":path"; val = "/"; return true;
+                case 5: name = ":path"; val = "/index.html"; return true;
+                case 6: name = ":scheme"; val = "http"; return true;
+                case 7: name = ":scheme"; val = "https"; return true;
+                case 8: name = ":status"; val = "200"; return true;
+                case 9: name = ":status"; val = "204"; return true;
+                case 10: name = ":status"; val = "206"; return true;
+                case 11: name = ":status"; val = "304"; return true;
+                case 12: name = ":status"; val = "400"; return true;
+                case 13: name = ":status"; val = "404"; return true;
+                case 14: name = ":status"; val = "500"; return true;
+                case 15: name = "accept-charset"; val = ""; return true;
+                case 16: name = "accept-encoding"; val = "gzip, deflate"; return true;
+                case 17: name = "accept-language"; val = ""; return true;
+                case 18: name = "accept-ranges"; val = ""; return true;
+                case 19: name = "accept"; val = ""; return true;
+                case 20: name = "access-control-allow-origin"; val = ""; return true;
+                case 21: name = "age"; val = ""; return true;
+                case 22: name = "allow"; val = ""; return true;
+                case 23: name = "authorization"; val = ""; return true;
+                case 24: name = "cache-control"; val = ""; return true;
+                case 25: name = "content-disposition"; val = ""; return true;
+                case 26: name = "content-encoding"; val = ""; return true;
+                case 27: name = "content-language"; val = ""; return true;
+                case 28: name = "content-length"; val = ""; return true;
+                case 29: name = "content-location"; val = ""; return true;
+                case 30: name = "content-range"; val = ""; return true;
+                case 31: name = "content-type"; val = ""; return true;
+                case 32: name = "cookie"; val = ""; return true;
+                case 33: name = "date"; val = ""; return true;
+                case 34: name = "etag"; val = ""; return true;
+                case 35: name = "expect"; val = ""; return true;
+                case 36: name = "expires"; val = ""; return true;
+                case 37: name = "from"; val = ""; return true;
+                case 38: name = "host"; val = ""; return true;
+                case 39: name = "if-match"; val = ""; return true;
+                case 40: name = "if-modified-since"; val = ""; return true;
+                case 41: name = "if-none-match"; val = ""; return true;
+                case 42: name = "if-range"; val = ""; return true;
+                case 43: name = "if-unmodified-since"; val = ""; return true;
+                case 44: name = "last-modified"; val = ""; return true;
+                case 45: name = "link"; val = ""; return true;
+                case 46: name = "location"; val = ""; return true;
+                case 47: name = "max-forwards"; val = ""; return true;
+                case 48: name = "proxy-authenticate"; val = ""; return true;
+                case 49: name = "proxy-authorization"; val = ""; return true;
+                case 50: name = "range"; val = ""; return true;
+                case 51: name = "referer"; val = ""; return true;
+                case 52: name = "refresh"; val = ""; return true;
+                case 53: name = "retry-after"; val = ""; return true;
+                case 54: name = "server"; val = ""; return true;
+                case 55: name = "set-cookie"; val = ""; return true;
+                case 56: name = "strict-transport-security"; val = ""; return true;
+                case 57: name = "transfer-encoding"; val = ""; return true;
+                case 58: name = "user-agent"; val = ""; return true;
+                case 59: name = "vary"; val = ""; return true;
+                case 60: name = "via"; val = ""; return true;
+                case 61: name = "www-authenticate"; val = ""; return true;
+                default: name = ""; val = ""; return false;
             }
         }
 
-        private HpackEntry? get_indexed (int idx) {
-            if (idx <= 0) return null;
-            if (idx <= 61) return get_static (idx);
+        private bool get_indexed_pair (int idx, out string name, out string val) {
+            if (idx <= 0) { name = ""; val = ""; return false; }
+            if (idx <= 61) return get_static_pair (idx, out name, out val);
             int di = idx - 62;
-            if (di >= 0 && di < dyn_table.length) return dyn_table[dyn_table.length - 1 - di];
-            return null;
+            if (di >= 0 && di < dyn_table.length) {
+                var e = dyn_table[dyn_table.length - 1 - di];
+                name = e.name;
+                val = e.value;
+                return true;
+            }
+            name = "";
+            val = "";
+            return false;
         }
 
         private void add_dynamic (string name, string val) {
@@ -194,7 +201,12 @@ namespace Soup {
             int m = 0;
             while (pos < data.length) {
                 uint8 b = data[pos++];
-                val += ((int) (b & 0x7F)) << m;
+                if (m > 28) throws -3;
+                int chunk = (int) (b & 0x7F);
+                if (m == 28 && chunk > 7) throws -3;
+                int add = chunk << m;
+                if (val > 0x7FFFFFFF - add) throws -3;
+                val += add;
                 m += 7;
                 if ((b & 0x80) == 0) return val;
             }
@@ -205,6 +217,7 @@ namespace Soup {
             try {
                 return decode_int_fast! (data, ref pos, prefix_bits);
             } catch (int code) {
+                if (code == -3) throw new IOError.INVALID_DATA ("HPACK integer overflow");
                 throw new IOError.INVALID_DATA ((code == -1) ? "HPACK integer EOF" : "HPACK integer truncated");
             }
         }
@@ -289,18 +302,19 @@ namespace Soup {
                 uint8 b = block[pos];
                 if ((b & 0x80) != 0) {
                     int idx = decode_int (block, ref pos, 7);
-                    var e = get_indexed (idx);
-                    if (e == null) throw new IOError.INVALID_DATA ("Invalid HPACK index");
-                    var en = (!) e;
-                    if (en.name == ":status") status_code = (uint) int.parse (en.value);
-                    else if (!en.name.has_prefix (":")) out_headers.append (en.name, en.value);
+                    string ename = "";
+                    string eval = "";
+                    if (!get_indexed_pair (idx, out ename, out eval))
+                        throw new IOError.INVALID_DATA ("Invalid HPACK index");
+                    if (ename == ":status") status_code = (uint) int.parse (eval);
+                    else if (!ename.has_prefix (":")) out_headers.append (ename, eval);
                 } else if ((b & 0x40) != 0) {
                     int idx = decode_int (block, ref pos, 6);
                     string name;
                     if (idx > 0) {
-                        var e = get_indexed (idx);
-                        if (e == null) throw new IOError.INVALID_DATA ("Invalid HPACK index");
-                        name = ((!) e).name;
+                        string ignored_v = "";
+                        if (!get_indexed_pair (idx, out name, out ignored_v))
+                            throw new IOError.INVALID_DATA ("Invalid HPACK index");
                     } else {
                         name = decode_str (block, ref pos);
                     }
@@ -322,9 +336,9 @@ namespace Soup {
                     int idx = decode_int (block, ref pos, 4);
                     string name;
                     if (idx > 0) {
-                        var e = get_indexed (idx);
-                        if (e == null) throw new IOError.INVALID_DATA ("Invalid HPACK index");
-                        name = ((!) e).name;
+                        string ignored_v = "";
+                        if (!get_indexed_pair (idx, out name, out ignored_v))
+                            throw new IOError.INVALID_DATA ("Invalid HPACK index");
                     } else {
                         name = decode_str (block, ref pos);
                     }
@@ -350,6 +364,12 @@ namespace Soup {
 
         private bool complete = false;
         private bool goaway_received = false;
+        private int remote_initial_window = 65535;
+        private int conn_send_window = 65535;
+        private int stream_send_window = 65535;
+        private int remote_max_frame_size = 16384;
+        private uint8[]? pending_body = null;
+        private int pending_body_off = 0;
         private uint status_code = 0;
         private string reason_phrase = "";
         private MessageHeaders resp_headers;
@@ -410,6 +430,9 @@ namespace Soup {
             int sid = next_stream_id;
             next_stream_id += 2;
             active_stream_id = sid;
+            stream_send_window = remote_initial_window;
+            pending_body = null;
+            pending_body_off = 0;
 
             var hbuf = new ByteArray.sized (256);
             HpackCodec.encode_header (hbuf, ":method", msg.method);
@@ -432,17 +455,32 @@ namespace Soup {
             write_frame (H2FrameType.HEADERS, hflags, sid, hpay);
 
             if (has_body) {
-                uint8[] bdata = ((!) msg.request_body).get_data ();
-                int off = 0;
-                while (off < bdata.length) {
-                    int chunk = bdata.length - off;
-                    if (chunk > 16384) chunk = 16384;
-                    var slice = new uint8[chunk];
-                    Memory.copy (Sys.byte_arr_addr (slice), Sys.byte_arr_addr (bdata) + off, (size_t) chunk);
-                    uint8 dflags = (off + chunk >= bdata.length) ? H2Flags.END_STREAM : H2Flags.NONE;
-                    write_frame (H2FrameType.DATA, dflags, sid, slice);
-                    off += chunk;
-                }
+                pending_body = ((!) msg.request_body).get_data ();
+                pending_body_off = 0;
+                flush_pending_body ();
+            }
+        }
+
+        private void flush_pending_body () {
+            if (pending_body == null) return;
+            var bdata = (!) pending_body;
+            while (pending_body_off < bdata.length) {
+                int avail = (conn_send_window < stream_send_window) ? conn_send_window : stream_send_window;
+                if (avail <= 0) break;
+                int chunk = bdata.length - pending_body_off;
+                if (chunk > remote_max_frame_size) chunk = remote_max_frame_size;
+                if (chunk > avail) chunk = avail;
+                var slice = new uint8[chunk];
+                Memory.copy (Sys.byte_arr_addr (slice), Sys.byte_arr_addr (bdata) + pending_body_off, (size_t) chunk);
+                pending_body_off += chunk;
+                conn_send_window -= chunk;
+                stream_send_window -= chunk;
+                uint8 dflags = (pending_body_off >= bdata.length) ? H2Flags.END_STREAM : H2Flags.NONE;
+                write_frame (H2FrameType.DATA, dflags, active_stream_id, slice);
+            }
+            if (pending_body_off >= bdata.length) {
+                pending_body = null;
+                pending_body_off = 0;
             }
         }
 
@@ -481,7 +519,47 @@ namespace Soup {
         private void handle_frame (uint8 ftype, uint8 flags, int sid, int p_start, int len) throws IOError {
             if (ftype == H2FrameType.SETTINGS) {
                 if ((flags & H2Flags.ACK) == 0) {
+                    for (int off = 0; off + 6 <= len; off += 6) {
+                        int id = ((int) in_buf.buf[p_start + off] << 8)
+                               | (int) in_buf.buf[p_start + off + 1];
+                        uint32 val = ((uint32) in_buf.buf[p_start + off + 2] << 24)
+                                   | ((uint32) in_buf.buf[p_start + off + 3] << 16)
+                                   | ((uint32) in_buf.buf[p_start + off + 4] << 8)
+                                   | (uint32) in_buf.buf[p_start + off + 5];
+                        if (id == 4) { // SETTINGS_INITIAL_WINDOW_SIZE
+                            if (val > 0x7FFFFFFFu)
+                                throw new IOError.INVALID_DATA ("HTTP/2 INITIAL_WINDOW_SIZE overflow");
+                            int delta = (int) val - remote_initial_window;
+                            remote_initial_window = (int) val;
+                            stream_send_window += delta;
+                        } else if (id == 5) { // SETTINGS_MAX_FRAME_SIZE
+                            if (val < 16384u || val > 16777215u)
+                                throw new IOError.INVALID_DATA ("HTTP/2 invalid MAX_FRAME_SIZE");
+                            remote_max_frame_size = (int) val;
+                        }
+                    }
                     write_frame (H2FrameType.SETTINGS, H2Flags.ACK, 0, new uint8[0]);
+                    flush_pending_body ();
+                }
+                return;
+            }
+            if (ftype == H2FrameType.WINDOW_UPDATE && len == 4) {
+                uint32 inc = (((uint32) in_buf.buf[p_start] & 0x7Fu) << 24)
+                           | ((uint32) in_buf.buf[p_start + 1] << 16)
+                           | ((uint32) in_buf.buf[p_start + 2] << 8)
+                           | (uint32) in_buf.buf[p_start + 3];
+                if (inc == 0u)
+                    throw new IOError.INVALID_DATA ("HTTP/2 zero WINDOW_UPDATE increment");
+                if (sid == 0) {
+                    if ((int64) conn_send_window + (int64) inc > 0x7FFFFFFFL)
+                        throw new IOError.INVALID_DATA ("HTTP/2 connection flow-control overflow");
+                    conn_send_window += (int) inc;
+                    flush_pending_body ();
+                } else if (sid == active_stream_id) {
+                    if ((int64) stream_send_window + (int64) inc > 0x7FFFFFFFL)
+                        throw new IOError.INVALID_DATA ("HTTP/2 stream flow-control overflow");
+                    stream_send_window += (int) inc;
+                    flush_pending_body ();
                 }
                 return;
             }

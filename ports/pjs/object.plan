@@ -300,6 +300,25 @@ namespace PJS {
             return -1;
         }
 
+        [NoAlloc]
+        public bool has_own_prop (int atom) {
+            return find_own_index (atom) >= 0;
+        }
+
+        [NoAlloc]
+        public bool is_own_accessor_at (int idx) {
+            return prop_flags != null && ((((!) prop_flags)[idx] & (uint8) JSPropFlags.GETSET) != 0);
+        }
+
+        public JSAccessor? get_own_accessor (int atom) {
+            return (accessors != null) ? ((!) accessors).lookup (atom) : null;
+        }
+
+        [NoAlloc]
+        public JSValue get_own_val_at (int idx) {
+            return ((!) prop_vals)[idx];
+        }
+
         public JSPropertySlot? get_own_slot (int atom) {
             int idx = find_own_index (atom);
             if (idx < 0) return null;
@@ -443,9 +462,9 @@ namespace PJS {
             JSObject? cur = this;
             while (cur != null) {
                 var cv = (!) cur;
-                var slot = cv.get_own_slot (atom);
-                if (slot != null) {
-                    return ((!) slot).val;
+                int idx = cv.find_own_index (atom);
+                if (idx >= 0) {
+                    return ((!) cv.prop_vals)[idx];
                 }
                 cur = cv.proto;
             }
@@ -576,6 +595,8 @@ namespace PJS {
             prop_count = 0;
             prop_cap = 0;
             elements = null;
+            if (sparse_elems != null) ((!) sparse_elems).remove_all ();
+            sparse_elems = null;
             elem_count = 0;
             native_fn = null;
             js_func = null;
@@ -736,16 +757,24 @@ namespace PJS {
             return job_queue.length;
         }
 
+        private static JSValue[]? _empty_js_args;
+        private static JSValue[] empty_js_args () {
+            if (_empty_js_args == null) _empty_js_args = new JSValue[0];
+            return (!) _empty_js_args;
+        }
+
         // Non-blocking event loop step for GUI/browser integration (GLib.MainLoop).
         // Returns ms until next timer, or -1 if no pending timers.
         public int64 step_jobs () {
-            var empty = new JSValue[0];
-            int idx = 0;
-            while (idx < job_queue.length) {
-                var item = job_queue[idx++];
-                item.fn (this, JSValue.undefined (), empty);
+            var empty = empty_js_args ();
+            if (job_queue.length > 0) {
+                int idx = 0;
+                while (idx < job_queue.length) {
+                    var item = job_queue[idx++];
+                    item.fn (this, JSValue.undefined (), empty);
+                }
+                job_queue = new GenericArray<JSJobItem> ();
             }
-            job_queue = new GenericArray<JSJobItem> ();
 
             int64 now = (int64) Sys.ticks () * 10000L;
             while (true) {
@@ -766,12 +795,14 @@ namespace PJS {
                     var tr = (!) timer_runner;
                     tr (this, JSValue.from_object (t.fn), t.args);
                 }
-                int j2 = 0;
-                while (j2 < job_queue.length) {
-                    var item2 = job_queue[j2++];
-                    item2.fn (this, JSValue.undefined (), empty);
+                if (job_queue.length > 0) {
+                    int j2 = 0;
+                    while (j2 < job_queue.length) {
+                        var item2 = job_queue[j2++];
+                        item2.fn (this, JSValue.undefined (), empty);
+                    }
+                    job_queue = new GenericArray<JSJobItem> ();
                 }
-                job_queue = new GenericArray<JSJobItem> ();
             }
 
             int64 min_fire = -1;
@@ -786,7 +817,8 @@ namespace PJS {
         }
 
         public void drain_microtasks () {
-            var empty = new JSValue[0];
+            if (job_queue.length == 0) return;
+            var empty = empty_js_args ();
             while (job_queue.length > 0) {
                 int idx = 0;
                 while (idx < job_queue.length) {
@@ -913,6 +945,11 @@ namespace PJS {
             job_queue = new GenericArray<JSJobItem> ();
             timers = new GenericArray<JSTimerItem> ();
             call_stack = new GenericArray<string> ();
+            for (int i = 0; i < fast_call_depth && i < fast_call_stack.length; i++) {
+                fast_call_stack[i] = "";
+            }
+            fast_call_depth = 0;
+            last_err_loc = "";
             // Keep the frame stack: the VM grows it on demand, so reuse the
             // buffer across navigations instead of reallocating it each load.
             vm_sp = 0;
@@ -969,7 +1006,15 @@ namespace PJS {
             timers = new GenericArray<JSTimerItem> ();
             timer_runner = null;
             module_loader = null;
+            event_proto = null;
+            usp_proto = null;
+            array_push_fn = null;
+            map_get_fn = null;
+            map_set_fn = null;
             current_exception = JSValue.undefined ();
+            last_err_loc = "";
+            fast_call_stack = new string[0];
+            fast_call_depth = 0;
             // Release the large buffers too so a torn-down engine returns its
             // memory even if only the object shell is collected later.
             vm_stack = new JSValue[0];

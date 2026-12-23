@@ -222,8 +222,18 @@ namespace Soup {
         }
 
         public static string ascii_lower (string s) {
+            bool has_upper = false;
+            int n = s.length;
+            for (int i = 0; i < n; i++) {
+                uint8 c = s[i];
+                if (c >= 'A' && c <= 'Z') {
+                    has_upper = true;
+                    break;
+                }
+            }
+            if (!has_upper) return s;
             var sb = new StringBuilder ();
-            for (int i = 0; i < s.length; i++) {
+            for (int i = 0; i < n; i++) {
                 uint8 c = s[i];
                 if (c >= 'A' && c <= 'Z') c = (uint8) (c + 32);
                 sb.append_c ((char) c);

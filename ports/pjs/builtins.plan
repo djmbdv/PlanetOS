@@ -296,7 +296,7 @@ namespace PJS {
         private static JSValue js_object_has_own (JSContext ctx, JSValue this_val, JSValue[] args) {
             if (!this_val.is_object ()) return JSValue.from_bool (false);
             int atom = ctx.atoms.intern (arg_at (args, 0).to_js_string ());
-            return JSValue.from_bool (((!) this_val.obj_val).get_own_slot (atom) != null);
+            return JSValue.from_bool (((!) this_val.obj_val).has_own_prop (atom));
         }
 
         // ES7 §19.1.3.6 Object.prototype.toString ()
@@ -2104,7 +2104,7 @@ namespace PJS {
                     if (idx >= 0 && idx < obj.elem_count && idx.to_string () == key) return JSValue.from_bool (true);
                 }
                 int atom = c.atoms.intern (key);
-                return JSValue.from_bool (obj.get_own_slot (atom) != null);
+                return JSValue.from_bool (obj.has_own_prop (atom));
             });
             def_fn (ctx, obj_ctor, "is", (c, tv, a) => JSValue.from_bool (JSValue.same_value (Builtins.arg_at (a, 0), Builtins.arg_at (a, 1), false)), 2);
             ctx.global_obj.set_own_property (ctx.atoms.intern ("Object"), JSValue.from_object (obj_ctor));

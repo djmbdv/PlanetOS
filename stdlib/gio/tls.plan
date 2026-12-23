@@ -275,6 +275,7 @@ namespace Gio {
         public static void random_bytes (uint8[] out_buf) {
             while (!AtomicInt.compare_and_exchange (ref prng_spin, 0, 1))
                 Sys.sleep_ms (0);
+            defer AtomicInt.set (ref prng_spin, 0);
             if (prng_key == null)
                 prng_key = new uint8[32];
             var key = (!) prng_key;
@@ -309,7 +310,6 @@ namespace Gio {
                 zero_bytes (ks);
                 pos += take;
             }
-            AtomicInt.set (ref prng_spin, 0);
         }
 
         // --- SHA-256 & HMAC-SHA256 via GLib.Checksum / GLib.Hmac ---
@@ -540,9 +540,8 @@ namespace Gio {
             st[c] += st[d]; st[b] = rotl32 (st[b] ^ st[c], 7);
         }
 
-        [Wrap]
-        public static void chacha20_block_into (in uint8[] key32, uint32 counter, in uint8[] nonce12, uint8[] out_b) {
-            var st = new uint32[16];
+        private static void chacha20_block_scratch (in uint8[] key32, uint32 counter, in uint8[] nonce12,
+                                                    uint8[] out_b, uint32[] st, uint32[] w) {
             st[0] = 0x61707865U; st[1] = 0x3320646eU; st[2] = 0x79622d32U; st[3] = 0x6b206574U;
             for (int i = 0; i < 8; i++)
                 st[4 + i] = load_le32 (key32, i * 4);
@@ -550,7 +549,6 @@ namespace Gio {
             for (int i = 0; i < 3; i++)
                 st[13 + i] = load_le32 (nonce12, i * 4);
 
-            var w = new uint32[16];
             for (int i = 0; i < 16; i++) w[i] = st[i];
             loop (10) {
                 quarter_round (w, 0, 4, 8, 12);
@@ -569,6 +567,13 @@ namespace Gio {
                 out_b[i * 4 + 2] = (uint8) ((v >> 16) & 0xFF);
                 out_b[i * 4 + 3] = (uint8) ((v >> 24) & 0xFF);
             }
+        }
+
+        [Wrap]
+        public static void chacha20_block_into (in uint8[] key32, uint32 counter, in uint8[] nonce12, uint8[] out_b) {
+            var st = new uint32[16];
+            var w = new uint32[16];
+            chacha20_block_scratch (key32, counter, nonce12, out_b, st, w);
         }
 
         public static uint8[] chacha20_block (uint8[] key32, uint32 counter, uint8[] nonce12) {
@@ -604,8 +609,10 @@ namespace Gio {
             }
             if (pos < len) {
                 var ks = new uint8[64];
+                var st = new uint32[16];
+                var w = new uint32[16];
                 while (pos < len) {
-                    chacha20_block_into (key32, ctr++, nonce12, ks);
+                    chacha20_block_scratch (key32, ctr++, nonce12, ks, st, w);
                     int take = len - pos;
                     if (take > 64) take = 64;
                     for (int i = 0; i < take; i++)
@@ -1318,7 +1325,8 @@ namespace Gio {
         private static bool match_dns_pattern (string pat, string host) {
             string p = tls_ascii_lower (pat);
             string h = tls_ascii_lower (host);
-            if (p == h || p == "*") return true;
+            if (p.length == 0 || p == "*") return false;
+            if (p == h) return true;
             if (p.has_prefix ("*.")) {
                 string suf = p.substring (1); // ".example.com"
                 if (h.has_suffix (suf) && h.length > suf.length) {
@@ -1347,13 +1355,11 @@ namespace Gio {
             int ftr_start = this.certificate_pem.index_of ("-----END CERTIFICATE-----");
             if (hdr_end >= 0 && ftr_start > hdr_end + 27) {
                 string body = Str.strip (this.certificate_pem.substring (hdr_end + 27, ftr_start - (hdr_end + 27)));
-                if (cn < 0 && body.length > 0) {
+                if (body.length > 0) {
                     var der = Base64.decode (body);
                     this.certificate = new Bytes (der);
                 } else {
-                    var raw = new uint8[body.length];
-                    for (int i = 0; i < body.length; i++) raw[i] = (uint8) body[i];
-                    this.certificate = new Bytes (raw);
+                    this.certificate = new Bytes (new uint8[0]);
                 }
             } else {
                 this.certificate = new Bytes (new uint8[0]);
@@ -1517,6 +1523,7 @@ namespace Gio {
 
         private void read_exact! (uint8[] dst, Cancellable? cancellable = null) {
             int got = 0;
+            uint8[]? rem = null;
             int64 wait_start_ticks = (int64) Sys.ticks ();
             while (got < dst.length) {
                 if (cancellable != null && ((!) cancellable).is_cancelled ())
@@ -1526,10 +1533,14 @@ namespace Gio {
                     if (got == 0) {
                         n = raw_in.read (dst, cancellable);
                     } else {
-                        var rem = new uint8[dst.length - got];
-                        n = raw_in.read (rem, cancellable);
-                        if (n > 0)
-                            Memory.copy (Sys.byte_arr_addr (dst) + got, Sys.byte_arr_addr (rem), (size_t) n);
+                        int need = dst.length - got;
+                        if (rem == null || ((!) rem).length != need)
+                            rem = new uint8[need];
+                        var buf = (!) rem;
+                        n = raw_in.read (buf, cancellable);
+                        if (n > 0) {
+                            Memory.copy (Sys.byte_arr_addr (dst) + got, Sys.byte_arr_addr (buf), (size_t) n);
+                        }
                     }
                 } catch (IOError e) {
                     if (cancellable != null && ((!) cancellable).is_cancelled ())
@@ -1553,6 +1564,7 @@ namespace Gio {
 
         private bool read_header_or_eof! (uint8[] hdr, Cancellable? cancellable = null) {
             int got = 0;
+            uint8[]? rem = null;
             int64 wait_start_ticks = (int64) Sys.ticks ();
             while (got < hdr.length) {
                 if (cancellable != null && ((!) cancellable).is_cancelled ())
@@ -1562,10 +1574,14 @@ namespace Gio {
                     if (got == 0) {
                         n = raw_in.read (hdr, cancellable);
                     } else {
-                        var rem = new uint8[hdr.length - got];
-                        n = raw_in.read (rem, cancellable);
-                        if (n > 0)
-                            Memory.copy (Sys.byte_arr_addr (hdr) + got, Sys.byte_arr_addr (rem), (size_t) n);
+                        int need = hdr.length - got;
+                        if (rem == null || ((!) rem).length != need)
+                            rem = new uint8[need];
+                        var buf = (!) rem;
+                        n = raw_in.read (buf, cancellable);
+                        if (n > 0) {
+                            Memory.copy (Sys.byte_arr_addr (hdr) + got, Sys.byte_arr_addr (buf), (size_t) n);
+                        }
                     }
                 } catch (IOError e) {
                     if (cancellable != null && ((!) cancellable).is_cancelled ())
@@ -1592,6 +1608,7 @@ namespace Gio {
         }
 
         public (uint8, uint8[]) read_decrypted_record_t! (Cancellable? cancellable = null) {
+            int ccs_count = 0;
             loop {
                 var hdr = new uint8[5];
                 if (!read_header_or_eof! (hdr, cancellable)) {
@@ -1600,12 +1617,15 @@ namespace Gio {
                 }
                 int rlen = ((int) hdr[3] << 8) | (int) hdr[4];
                 if (hdr[0] == 0x14) { // ChangeCipherSpec (RFC 8446 §5 middlebox compat)
+                    if (++ccs_count > 4)
+                        throws ERR_BAD_RECORD;
                     if (rlen > 256)
                         throws ERR_RECORD_LEN;
                     if (rlen > 0)
                         read_exact! (new uint8[rlen], cancellable);
                     continue;
                 }
+                ccs_count = 0;
                 if (hdr[0] == 0x15) { // Plaintext alert from peer
                     if (rlen > 0 && rlen <= 256)
                         read_exact! (new uint8[rlen], cancellable);
@@ -1634,6 +1654,8 @@ namespace Gio {
                 while (inner_len > 0 && dec[inner_len] == 0)
                     inner_len--;
                 uint8 ctype = dec[inner_len];
+                if (ctype == 0)
+                    throws ERR_BAD_RECORD;
                 if (ctype == 0x15) { // Alert (close_notify)
                     peer_eof = true;
                     return ((uint8) 0x15, new uint8[0]);
@@ -1875,6 +1897,7 @@ namespace Gio {
         protected static void read_all! (InputStream ins, uint8[] buf, Cancellable? cancellable = null) {
             int got = 0;
             int tries = 0;
+            uint8[]? rem = null;
             while (got < buf.length) {
                 if (cancellable != null && ((!) cancellable).is_cancelled ())
                     throws HS_ERR_EOF;
@@ -1883,10 +1906,14 @@ namespace Gio {
                     if (got == 0) {
                         n = ins.read (buf, cancellable);
                     } else {
-                        var rem = new uint8[buf.length - got];
-                        n = ins.read (rem, cancellable);
-                        if (n > 0)
-                            Memory.copy (Sys.byte_arr_addr (buf) + got, Sys.byte_arr_addr (rem), (size_t) n);
+                        int need = buf.length - got;
+                        if (rem == null || ((!) rem).length != need)
+                            rem = new uint8[need];
+                        var tmp = (!) rem;
+                        n = ins.read (tmp, cancellable);
+                        if (n > 0) {
+                            Memory.copy (Sys.byte_arr_addr (buf) + got, Sys.byte_arr_addr (tmp), (size_t) n);
+                        }
                     }
                 } catch (IOError e) {
                     throws HS_ERR_EOF;
@@ -1905,6 +1932,7 @@ namespace Gio {
         }
 
         protected static (uint8, uint8[]) read_plain_record_t! (InputStream ins, Cancellable? cancellable = null) {
+            int ccs_count = 0;
             loop {
                 var hdr = new uint8[5];
                 read_all! (ins, hdr, cancellable);
@@ -1913,8 +1941,11 @@ namespace Gio {
                     throws HS_ERR_RECORD_LEN;
                 var body = new uint8[rlen];
                 read_all! (ins, body, cancellable);
-                if (hdr[0] == 0x14) // ChangeCipherSpec
+                if (hdr[0] == 0x14) { // ChangeCipherSpec
+                    if (++ccs_count > 4)
+                        throws HS_ERR_RECORD_LEN;
                     continue;
+                }
                 return (hdr[0], body);
             }
         }
@@ -1932,6 +1963,26 @@ namespace Gio {
                     throw new IOError.FAILED ("TLS handshake EOF");
                 throw new IOError.FAILED ("TLS invalid plaintext record length");
             }
+        }
+
+        protected static bool has_tls13_supported_version (uint8[] exts, int off, int len) {
+            int end = off + len;
+            if (end > exts.length)
+                return false;
+            int p = off;
+            while (p + 4 <= end) {
+                int etype = ((int) exts[p] << 8) | (int) exts[p + 1];
+                int elen = ((int) exts[p + 2] << 8) | (int) exts[p + 3];
+                p += 4;
+                if (p + elen > end)
+                    break;
+                if (etype == 0x002b && elen == 2) {
+                    int ver = ((int) exts[p] << 8) | (int) exts[p + 1];
+                    return ver == 0x0304;
+                }
+                p += elen;
+            }
+            return false;
         }
 
         protected static uint8[]? parse_x25519_key_share (uint8[] exts, int off, int len, bool is_server_hello) {
@@ -2139,11 +2190,19 @@ namespace Gio {
             negotiated_cipher = (uint16) cs;
             int ext_off = cs_off + 3;
             int ext_len = ((int) sh_hs[ext_off] << 8) | (int) sh_hs[ext_off + 1];
+            if (!has_tls13_supported_version (sh_hs, ext_off + 2, ext_len))
+                throw new TlsError.HANDSHAKE ("ServerHello did not negotiate TLS 1.3");
             uint8[]? srv_pub = parse_x25519_key_share (sh_hs, ext_off + 2, ext_len, true);
             if (srv_pub == null)
                 throw new TlsError.HANDSHAKE ("Missing X25519 key_share in ServerHello");
 
             var shared = TlsCrypto.x25519_scalarmult (priv, (!) srv_pub);
+            uint8 shared_or = 0;
+            for (int i = 0; i < shared.length; i++) shared_or |= shared[i];
+            if (shared_or == 0) {
+                TlsCrypto.zero_bytes (priv);
+                throw new TlsError.HANDSHAKE ("Invalid X25519 low-order peer key");
+            }
             var transcript = new ByteArray.sized (512);
             ba_append_u8 (transcript, ch_hs_bytes);
             ba_append_u8 (transcript, sh_hs);
@@ -2156,6 +2215,8 @@ namespace Gio {
             // Read encrypted server handshake flight until Finished (0x14)
             const int MAX_HANDSHAKE_BYTES = 131072;
             var hs_buf = new ByteArray.sized (2048);
+            bool got_cert = false;
+            bool got_cert_verify = false;
             bool got_sfin = false;
             while (!got_sfin) {
                 uint8 ict = 0;
@@ -2215,6 +2276,7 @@ namespace Gio {
                                     Memory.copy (Sys.byte_arr_addr (cder), Sys.byte_arr_addr (hb) + cpos, (size_t) cert_len);
                                     var pcert = new TlsCertificate.from_der (cder);
                                     peer_certificate = pcert;
+                                    got_cert = true;
                                     peer_certificate_errors = pcert.verify (server_identity, null);
                                     if ((validation_flags & TlsCertificateFlags.BAD_IDENTITY) != 0
                                         && (peer_certificate_errors & TlsCertificateFlags.BAD_IDENTITY) != 0) {
@@ -2223,7 +2285,11 @@ namespace Gio {
                                 }
                             }
                         }
+                    } else if (htype == 0x0f && hlen >= 4) { // CertificateVerify
+                        got_cert_verify = true;
                     } else if (htype == 0x14) { // Server Finished
+                        if (!got_cert || !got_cert_verify)
+                            throw new TlsError.HANDSHAKE ("Missing Certificate or CertificateVerify before Server Finished");
                         if (hlen != 32)
                             throw new TlsError.HANDSHAKE ("Invalid Finished length");
                         var thash_pre_fin = TlsCrypto.sha256 (ba_to_u8 (transcript));

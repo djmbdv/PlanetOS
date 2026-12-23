@@ -18,7 +18,9 @@ namespace PWeb {
         public hstring tag_name = "";
         public string tag_name_upper = "";
         public string text_content = "";
-        private HashTable<hstring, string>? attrs = null;
+        private hstring[]? attr_keys = null;
+        private string[]? attr_vals = null;
+        private int attr_count = 0;
         public GenericArray<DomNode> children;
         public weak DomNode? parent = null;
         public CssStyle? computed_style = null;
@@ -172,10 +174,12 @@ namespace PWeb {
         public DomNode clone_node (bool deep = false) {
             var copy = new DomNode (node_type, tag_name);
             copy.text_content = text_content;
-            if (attrs != null) {
-                ((!) attrs).foreach ((k, v) => {
-                    copy.set_attribute (k, v);
-                });
+            if (attr_keys != null && attr_vals != null) {
+                var aks = (!) attr_keys;
+                var avs = (!) attr_vals;
+                for (int i = 0; i < attr_count; i++) {
+                    copy.set_attribute (aks[i], avs[i]);
+                }
             }
             if (deep) {
                 for (int i = 0; i < children.length; i++) {
@@ -191,8 +195,12 @@ namespace PWeb {
             }
             children = new GenericArray<DomNode> ();
             parent = null;
+            attr_keys = null;
+            attr_vals = null;
+            attr_count = 0;
             layout_box = null;
             img_surface = null;
+            canvas_surface = null;
             js_wrapper = null;
             computed_style = null;
             id_index = null;
@@ -212,51 +220,140 @@ namespace PWeb {
 
         public void set_attribute (string name, string val) {
             hstring k = ascii_lower (name);
-            if (attrs == null) attrs = new HashTable<hstring, string> (hstr_hash, hstr_equal);
-            var at = (!) attrs;
-            string? old_id = (k == "id") ? at.lookup ("id") : null;
-            at.insert (k, val);
+            string? old_id = null;
+            if (attr_keys != null && attr_vals != null) {
+                var aks = (!) attr_keys;
+                var avs = (!) attr_vals;
+                for (int i = 0; i < attr_count; i++) {
+                    if (aks[i] == k) {
+                        if (k == "id") old_id = avs[i];
+                        avs[i] = val;
+                        if (k == "id") {
+                            DomNode cur = this;
+                            while (cur.parent != null) cur = (!) cur.parent;
+                            if (cur.id_index != null) {
+                                var idx = (!) cur.id_index;
+                                if (old_id != null && ((!) old_id).length > 0) idx.remove ((!) old_id);
+                                if (val.length > 0) idx.set (val, this);
+                            }
+                        }
+                        return;
+                    }
+                }
+                if (attr_count >= aks.length) {
+                    int nc = aks.length * 2;
+                    var nks = new hstring[nc];
+                    var nvs = new string[nc];
+                    for (int i = 0; i < attr_count; i++) {
+                        nks[i] = aks[i];
+                        nvs[i] = avs[i];
+                    }
+                    attr_keys = nks;
+                    attr_vals = nvs;
+                }
+            } else {
+                attr_keys = new hstring[2];
+                attr_vals = new string[2];
+                attr_count = 0;
+            }
+            ((!) attr_keys)[attr_count] = k;
+            ((!) attr_vals)[attr_count] = val;
+            attr_count++;
             if (k == "id") {
                 DomNode cur = this;
                 while (cur.parent != null) cur = (!) cur.parent;
                 if (cur.id_index != null) {
                     var idx = (!) cur.id_index;
-                    if (old_id != null && ((!) old_id).length > 0) idx.remove ((!) old_id);
                     if (val.length > 0) idx.set (val, this);
                 }
             }
         }
 
         [NoAlloc]
+        public bool has_any_attrs () {
+            return attr_count > 0;
+        }
+
+        [NoAlloc]
         public string? get_attr_exact (hstring lower_name) {
-            return (attrs != null) ? ((!) attrs).lookup (lower_name) : null;
+            if (attr_keys == null || attr_vals == null) return null;
+            var aks = (!) attr_keys;
+            var avs = (!) attr_vals;
+            for (int i = 0; i < attr_count; i++) {
+                if (aks[i] == lower_name) return avs[i];
+            }
+            return null;
         }
 
+        [NoAlloc]
         public bool has_attr_exact (hstring lower_name) {
-            return attrs != null && ((!) attrs).contains (lower_name);
+            if (attr_keys == null) return false;
+            var aks = (!) attr_keys;
+            for (int i = 0; i < attr_count; i++) {
+                if (aks[i] == lower_name) return true;
+            }
+            return false;
         }
 
+        [NoAlloc]
+        public string? get_attr_ci_slice (string src, int start, int len) {
+            if (attr_keys == null || attr_vals == null) return null;
+            var aks = (!) attr_keys;
+            var avs = (!) attr_vals;
+            for (int i = 0; i < attr_count; i++) {
+                if (str_eq_ci_slice (aks[i], src, start, len)) return avs[i];
+            }
+            return null;
+        }
+
+        [NoAlloc]
+        public bool has_attr_ci_slice (string src, int start, int len) {
+            if (attr_keys == null) return false;
+            var aks = (!) attr_keys;
+            for (int i = 0; i < attr_count; i++) {
+                if (str_eq_ci_slice (aks[i], src, start, len)) return true;
+            }
+            return false;
+        }
+
+        [NoAlloc]
         public string? get_attribute (string name) {
-            return (attrs != null) ? ((!) attrs).lookup (ascii_lower (name)) : null;
+            return get_attr_ci_slice (name, 0, name.length);
         }
 
+        [NoAlloc]
         public bool has_attribute (string name) {
-            return attrs != null && ((!) attrs).contains (ascii_lower (name));
+            return has_attr_ci_slice (name, 0, name.length);
         }
 
         public void remove_attribute (string name) {
-            if (attrs == null) return;
-            string k = ascii_lower (name);
-            ((!) attrs).remove (k);
-            if (k == "id") invalidate_root_id_index ();
+            if (attr_keys == null || attr_vals == null) return;
+            var aks = (!) attr_keys;
+            var avs = (!) attr_vals;
+            for (int i = 0; i < attr_count; i++) {
+                if (str_eq_ci_slice (aks[i], name, 0, name.length)) {
+                    bool was_id = (aks[i] == "id");
+                    int last = attr_count - 1;
+                    if (i < last) {
+                        aks[i] = aks[last];
+                        avs[i] = avs[last];
+                    }
+                    aks[last] = "";
+                    avs[last] = "";
+                    attr_count = last;
+                    if (was_id) invalidate_root_id_index ();
+                    return;
+                }
+            }
         }
 
         public GenericArray<string> get_attribute_names () {
             var names = new GenericArray<string> ();
-            if (attrs != null) {
-                ((!) attrs).foreach ((k, v) => {
-                    names.add (k);
-                });
+            if (attr_keys != null) {
+                var aks = (!) attr_keys;
+                for (int i = 0; i < attr_count; i++) {
+                    names.add (aks[i]);
+                }
             }
             return names;
         }
@@ -415,14 +512,16 @@ namespace PWeb {
             if (node_type == NodeType.ELEMENT) {
                 sb.append_c ('<');
                 sb.append (tag_name);
-                if (attrs != null) {
-                    ((!) attrs).foreach ((k, v) => {
+                if (attr_keys != null && attr_vals != null) {
+                    var aks = (!) attr_keys;
+                    var avs = (!) attr_vals;
+                    for (int i = 0; i < attr_count; i++) {
                         sb.append_c (' ');
-                        sb.append (k);
+                        sb.append (aks[i]);
                         sb.append ("=\"");
-                        DomNode.append_escaped_attr (sb, v);
+                        DomNode.append_escaped_attr (sb, avs[i]);
                         sb.append_c ('"');
-                    });
+                    }
                 }
                 sb.append_c ('>');
                 if (!HtmlParser.is_void_tag (tag_name)) {

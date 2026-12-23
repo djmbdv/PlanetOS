@@ -137,7 +137,7 @@ namespace PWeb {
             if (s_def_color == null) { var c = new RGBA (); c.parse ("#111111"); s_def_color = c; }
             return (!) s_def_color;
         }
-        private static RGBA get_def_bg () {
+        public static RGBA get_def_bg () {
             if (s_def_bg == null) s_def_bg = new RGBA ();
             return (!) s_def_bg;
         }
@@ -154,9 +154,9 @@ namespace PWeb {
             border_right_color = border_color;
             border_bottom_color = border_color;
             border_left_color = border_color;
-            shadow_color = new RGBA ();
-            grad_c1 = new RGBA ();
-            grad_c2 = new RGBA ();
+            shadow_color = background_color;
+            grad_c1 = background_color;
+            grad_c2 = background_color;
         }
 
         public void set_var (hstring name, string val) {
@@ -662,38 +662,109 @@ namespace PWeb {
             return diff <= 0 && ((-diff) % (-a)) == 0;
         }
 
-        private static bool match_attr_sel (DomNode node, string cond) {
-            int eq = cond.index_of_char ('=');
+        private static bool match_attr_sel_slice (DomNode node, string src, int c_start, int c_end) {
+            if (!node.has_any_attrs ()) return false;
+            int eq = -1;
+            for (int k = c_start; k < c_end; k++) {
+                if (src[k] == '=') { eq = k; break; }
+            }
             if (eq < 0) {
-                return node.has_attribute (cond.strip ());
+                int a = c_start;
+                int b = c_end;
+                while (a < b && (src[a] == ' ' || src[a] == '\t')) a++;
+                while (b > a && (src[b - 1] == ' ' || src[b - 1] == '\t')) b--;
+                if (b <= a) return false;
+                return node.has_attr_ci_slice (src, a, b - a);
             }
             char op = '\0';
             int name_end = eq;
-            if (eq > 0) {
-                uint8 prev = cond[eq - 1];
+            if (eq > c_start) {
+                uint8 prev = src[eq - 1];
                 if (prev == '^' || prev == '$' || prev == '*' || prev == '~' || prev == '|') {
                     op = (char) prev;
                     name_end = eq - 1;
                 }
             }
-            string aname = cond.substring (0, name_end).strip ();
-            string aval_want = unquote_css (cond.substring (eq + 1));
-            string? aval = node.get_attribute (aname);
+            int na = c_start;
+            int nb = name_end;
+            while (na < nb && (src[na] == ' ' || src[na] == '\t')) na++;
+            while (nb > na && (src[nb - 1] == ' ' || src[nb - 1] == '\t')) nb--;
+            if (nb <= na) return false;
+            string? aval = node.get_attr_ci_slice (src, na, nb - na);
             if (aval == null) return false;
+            int va = eq + 1;
+            int vb = c_end;
+            while (va < vb && (src[va] == ' ' || src[va] == '\t')) va++;
+            while (vb > va && (src[vb - 1] == ' ' || src[vb - 1] == '\t')) vb--;
+            if (vb - va >= 2) {
+                uint8 q = src[va];
+                if ((q == '"' || q == '\'') && src[vb - 1] == q) {
+                    va++; vb--;
+                    while (va < vb && (src[va] == ' ' || src[va] == '\t')) va++;
+                    while (vb > va && (src[vb - 1] == ' ' || src[vb - 1] == '\t')) vb--;
+                }
+            }
+            int wl = vb - va;
             string actual = (!) aval;
-            if (op == '\0') return actual == aval_want;
-            if (op == '^') return aval_want.length > 0 && actual.has_prefix (aval_want);
-            if (op == '$') return aval_want.length > 0 && actual.has_suffix (aval_want);
-            if (op == '*') return aval_want.length > 0 && actual.index_of (aval_want) >= 0;
-            if (op == '~') {
-                var parts = actual.split (" ");
-                for (int i = 0; i < parts.length; i++) {
-                    if (parts[i].strip () == aval_want) return true;
+            if (op == '\0') return DomNode.str_eq_slice (actual, src, va, wl);
+            if (wl <= 0) return false;
+            if (op == '^') {
+                if (actual.length < wl) return false;
+                for (int k = 0; k < wl; k++) {
+                    if (actual[k] != src[va + k]) return false;
+                }
+                return true;
+            }
+            if (op == '$') {
+                int al = actual.length;
+                if (al < wl) return false;
+                int off = al - wl;
+                for (int k = 0; k < wl; k++) {
+                    if (actual[off + k] != src[va + k]) return false;
+                }
+                return true;
+            }
+            if (op == '*') {
+                int al = actual.length;
+                for (int off = 0; off + wl <= al; off++) {
+                    bool ok = true;
+                    for (int k = 0; k < wl; k++) {
+                        if (actual[off + k] != src[va + k]) { ok = false; break; }
+                    }
+                    if (ok) return true;
                 }
                 return false;
             }
-            if (op == '|') return actual == aval_want || actual.has_prefix (aval_want + "-");
+            if (op == '~') {
+                int p = 0;
+                int al = actual.length;
+                while (p < al) {
+                    while (p < al && (actual[p] == ' ' || actual[p] == '\t' || actual[p] == '\n' || actual[p] == '\r')) p++;
+                    int st = p;
+                    while (p < al && actual[p] != ' ' && actual[p] != '\t' && actual[p] != '\n' && actual[p] != '\r') p++;
+                    if (p - st == wl) {
+                        bool ok = true;
+                        for (int k = 0; k < wl; k++) {
+                            if (actual[st + k] != src[va + k]) { ok = false; break; }
+                        }
+                        if (ok) return true;
+                    }
+                }
+                return false;
+            }
+            if (op == '|') {
+                int al = actual.length;
+                if (al < wl) return false;
+                for (int k = 0; k < wl; k++) {
+                    if (actual[k] != src[va + k]) return false;
+                }
+                return al == wl || actual[wl] == '-';
+            }
             return false;
+        }
+
+        private static bool match_attr_sel (DomNode node, string cond) {
+            return match_attr_sel_slice (node, cond, 0, cond.length);
         }
 
         private static bool match_pseudo_sel (DomNode node, string pname, string inner) {
@@ -786,55 +857,277 @@ namespace PWeb {
             return false;
         }
 
-        private static bool matches_compound (DomNode node, string comp) {
-            if (node.node_type != NodeType.ELEMENT || comp.length == 0) return false;
-            int i = 0;
-            int n = comp.length;
-            if (comp[0] == '*') {
-                i = 1;
-            } else if (is_ident_char (comp[0])) {
-                int j = 0;
-                while (j < n && is_ident_char (comp[j])) j++;
-                if (!DomNode.str_eq_ci_slice (node.tag_name, comp, 0, j)) return false;
+        private static bool match_pseudo_sel_slice (DomNode node, string src, int ns, int plen, bool has_inner, int inner_s, int inner_e) {
+            if (DomNode.str_eq_ci_slice ("before", src, ns, plen)
+                || DomNode.str_eq_ci_slice ("after", src, ns, plen)
+                || DomNode.str_eq_ci_slice ("hover", src, ns, plen)
+                || DomNode.str_eq_ci_slice ("active", src, ns, plen)
+                || DomNode.str_eq_ci_slice ("visited", src, ns, plen)
+                || DomNode.str_eq_ci_slice ("focus-visible", src, ns, plen)
+                || DomNode.str_eq_ci_slice ("focus-within", src, ns, plen)
+                || DomNode.str_eq_ci_slice ("backdrop", src, ns, plen)
+                || DomNode.str_eq_ci_slice ("target", src, ns, plen)
+                || DomNode.str_eq_ci_slice ("valid", src, ns, plen)
+                || DomNode.str_eq_ci_slice ("invalid", src, ns, plen)) {
+                return false;
+            }
+            if (plen >= 5 && src[ns] == '-') {
+                if ((plen >= 8 && DomNode.str_eq_ci_slice ("-webkit-", src, ns, 8))
+                    || DomNode.str_eq_ci_slice ("-moz-", src, ns, 5)) {
+                    return false;
+                }
+            }
+            if (has_inner && DomNode.str_eq_ci_slice ("not", src, ns, plen)) {
+                return match_pseudo_list_slice (node, src, inner_s, inner_e, true);
+            }
+            if (has_inner && (DomNode.str_eq_ci_slice ("is", src, ns, plen)
+                || DomNode.str_eq_ci_slice ("where", src, ns, plen))) {
+                return match_pseudo_list_slice (node, src, inner_s, inner_e, false);
+            }
+            if (DomNode.str_eq_ci_slice ("root", src, ns, plen)) return node.tag_name == "html";
+            if (DomNode.str_eq_ci_slice ("focus", src, ns, plen)) return node.is_focused;
+            if (DomNode.str_eq_ci_slice ("disabled", src, ns, plen)) return node.has_attr_exact ("disabled");
+            if (DomNode.str_eq_ci_slice ("checked", src, ns, plen)) return node.has_attr_exact ("checked");
+            if (DomNode.str_eq_ci_slice ("indeterminate", src, ns, plen)) return node.has_attr_exact ("indeterminate");
+            if (DomNode.str_eq_ci_slice ("link", src, ns, plen) || DomNode.str_eq_ci_slice ("any-link", src, ns, plen)) {
+                return (node.tag_name == "a" || node.tag_name == "area") && node.has_attr_exact ("href");
+            }
+            if (DomNode.str_eq_ci_slice ("empty", src, ns, plen)) {
+                for (int i = 0; i < node.children.length; i++) {
+                    var ch = node.children[i];
+                    if (ch.node_type == NodeType.ELEMENT) return false;
+                    if (ch.node_type == NodeType.TEXT && ch.text_content.strip ().length > 0) return false;
+                }
+                return true;
+            }
+            if (DomNode.str_eq_ci_slice ("enabled", src, ns, plen)) {
+                string t = node.tag_name;
+                return (t == "button" || t == "input" || t == "select" || t == "textarea")
+                    && !node.has_attr_exact ("disabled");
+            }
+            if (DomNode.str_eq_ci_slice ("read-only", src, ns, plen)) {
+                return node.has_attr_exact ("readonly") || node.has_attr_exact ("disabled");
+            }
+            if (DomNode.str_eq_ci_slice ("read-write", src, ns, plen)) {
+                string t = node.tag_name;
+                return (t == "input" || t == "textarea")
+                    && !node.has_attr_exact ("readonly") && !node.has_attr_exact ("disabled");
+            }
+            if (DomNode.str_eq_ci_slice ("placeholder-shown", src, ns, plen)) {
+                string? ph = node.get_attr_exact ("placeholder");
+                string? val = node.get_attr_exact ("value");
+                return ph != null && ((!) ph).length > 0 && (val == null || ((!) val).length == 0);
+            }
+            bool is_fc = DomNode.str_eq_ci_slice ("first-child", src, ns, plen);
+            bool is_lc = DomNode.str_eq_ci_slice ("last-child", src, ns, plen);
+            bool is_oc = DomNode.str_eq_ci_slice ("only-child", src, ns, plen);
+            bool is_nc = has_inner && DomNode.str_eq_ci_slice ("nth-child", src, ns, plen);
+            if (is_fc || is_lc || is_oc || is_nc) {
+                if (node.parent == null) return false;
+                var p = (!) node.parent;
+                int elem_idx = 0;
+                int elem_total = 0;
+                for (int i = 0; i < p.children.length; i++) {
+                    if (p.children[i].node_type == NodeType.ELEMENT) {
+                        elem_total++;
+                        if (p.children[i] == node) elem_idx = elem_total;
+                    }
+                }
+                if (elem_idx == 0) return false;
+                if (is_fc) return elem_idx == 1;
+                if (is_lc) return elem_idx == elem_total;
+                if (is_oc) return elem_total == 1;
+                return match_nth_expr (src.substring (inner_s, inner_e - inner_s), elem_idx);
+            }
+            bool is_fot = DomNode.str_eq_ci_slice ("first-of-type", src, ns, plen);
+            bool is_lot = DomNode.str_eq_ci_slice ("last-of-type", src, ns, plen);
+            bool is_noty = has_inner && DomNode.str_eq_ci_slice ("nth-of-type", src, ns, plen);
+            if (is_fot || is_lot || is_noty) {
+                if (node.parent == null) return false;
+                var p = (!) node.parent;
+                int type_idx = 0;
+                int type_total = 0;
+                for (int i = 0; i < p.children.length; i++) {
+                    var ch = p.children[i];
+                    if (ch.node_type == NodeType.ELEMENT && ch.tag_name == node.tag_name) {
+                        type_total++;
+                        if (ch == node) type_idx = type_total;
+                    }
+                }
+                if (type_idx == 0) return false;
+                if (is_fot) return type_idx == 1;
+                if (is_lot) return type_idx == type_total;
+                return match_nth_expr (src.substring (inner_s, inner_e - inner_s), type_idx);
+            }
+            return false;
+        }
+
+        private static bool matches_compound_slice (DomNode node, string comp, int c_start, int c_end) {
+            if (node.node_type != NodeType.ELEMENT || c_end <= c_start) return false;
+            int i = c_start;
+            if (comp[i] == '*') {
+                i++;
+            } else if (is_ident_char (comp[i])) {
+                int j = i;
+                while (j < c_end && is_ident_char (comp[j])) j++;
+                if (!DomNode.str_eq_ci_slice (node.tag_name, comp, i, j - i)) return false;
                 i = j;
             }
-            while (i < n) {
+            while (i < c_end) {
                 uint8 c = comp[i];
                 if (c == '#') {
                     int j = i + 1;
-                    while (j < n && is_ident_char (comp[j])) j++;
+                    while (j < c_end && is_ident_char (comp[j])) j++;
                     string? iv = node.get_attr_exact ("id");
                     if (iv == null || !DomNode.str_eq_slice ((!) iv, comp, i + 1, j - (i + 1))) return false;
                     i = j;
                 } else if (c == '.') {
                     int j = i + 1;
-                    while (j < n && is_ident_char (comp[j])) j++;
+                    while (j < c_end && is_ident_char (comp[j])) j++;
                     if (!node.has_class_slice (comp, i + 1, j - (i + 1))) return false;
                     i = j;
                 } else if (c == '[') {
+                    if (!node.has_any_attrs ()) return false;
                     int endb = find_matching (comp, i, '[', ']');
-                    if (endb < 0) return false;
-                    if (!match_attr_sel (node, comp.substring (i + 1, endb - i - 1))) return false;
+                    if (endb < 0 || endb >= c_end) return false;
+                    if (!match_attr_sel_slice (node, comp, i + 1, endb)) return false;
                     i = endb + 1;
                 } else if (c == ':') {
-                    if (i + 1 < n && comp[i + 1] == ':') return false;
+                    if (i + 1 < c_end && comp[i + 1] == ':') return false;
                     i++;
                     int ns = i;
-                    while (i < n && is_ident_char (comp[i])) i++;
-                    string pname = DomNode.ascii_lower (comp.substring (ns, i - ns));
-                    string inner = "";
-                    if (i < n && comp[i] == '(') {
+                    while (i < c_end && is_ident_char (comp[i])) i++;
+                    int plen = i - ns;
+                    int inner_s = 0;
+                    int inner_e = 0;
+                    bool has_inner = false;
+                    if (i < c_end && comp[i] == '(') {
                         int endp = find_matching (comp, i, '(', ')');
-                        if (endp < 0) return false;
-                        inner = comp.substring (i + 1, endp - i - 1);
+                        if (endp < 0 || endp >= c_end) return false;
+                        inner_s = i + 1;
+                        inner_e = endp;
+                        has_inner = true;
                         i = endp + 1;
                     }
-                    if (!match_pseudo_sel (node, pname, inner)) return false;
+                    if (!match_pseudo_sel_slice (node, comp, ns, plen, has_inner, inner_s, inner_e)) return false;
                 } else {
                     return false;
                 }
             }
             return true;
+        }
+
+        private static bool match_pseudo_list_slice (DomNode node, string src, int s_start, int s_end, bool is_not) {
+            int p = s_start;
+            int seg_start = s_start;
+            int paren = 0;
+            int brack = 0;
+            uint8 quote = 0;
+            while (p <= s_end) {
+                bool at_sep = (p == s_end);
+                if (!at_sep) {
+                    uint8 c = src[p];
+                    if (quote != 0) {
+                        if (c == quote) quote = 0;
+                    } else if (c == '"' || c == '\'') {
+                        quote = c;
+                    } else if (c == '(') {
+                        paren++;
+                    } else if (c == ')' && paren > 0) {
+                        paren--;
+                    } else if (c == '[') {
+                        brack++;
+                    } else if (c == ']' && brack > 0) {
+                        brack--;
+                    } else if (c == ',' && paren == 0 && brack == 0) {
+                        at_sep = true;
+                    }
+                }
+                if (at_sep) {
+                    int a = seg_start;
+                    int b = p;
+                    while (a < b && (src[a] == ' ' || src[a] == '\t' || src[a] == '\n' || src[a] == '\r')) a++;
+                    while (b > a && (src[b - 1] == ' ' || src[b - 1] == '\t' || src[b - 1] == '\n' || src[b - 1] == '\r')) b--;
+                    if (b > a) {
+                        bool matched = matches_selector_slice (node, src, a, b);
+                        if (is_not) {
+                            if (matched) return false;
+                        } else {
+                            if (matched) return true;
+                        }
+                    }
+                    seg_start = p + 1;
+                }
+                p++;
+            }
+            return is_not;
+        }
+
+        private static bool matches_selector_slice (DomNode node, string s, int s_start, int s_end) {
+            while (s_start < s_end && (s[s_start] == ' ' || s[s_start] == '\t' || s[s_start] == '\n' || s[s_start] == '\r')) s_start++;
+            while (s_end > s_start && (s[s_end - 1] == ' ' || s[s_end - 1] == '\t' || s[s_end - 1] == '\n' || s[s_end - 1] == '\r')) s_end--;
+            if (s_end <= s_start) return false;
+            int paren = 0;
+            int brack = 0;
+            uint8 quote = 0;
+            int last_split = -1;
+            for (int si = s_start; si < s_end; si++) {
+                uint8 sc = s[si];
+                if (quote != 0) {
+                    if (sc == quote) quote = 0;
+                    continue;
+                }
+                if (sc == '"' || sc == '\'') { quote = sc; continue; }
+                if (sc == '(') { paren++; continue; }
+                if (sc == ')' && paren > 0) { paren--; continue; }
+                if (sc == '[') { brack++; continue; }
+                if (sc == ']' && brack > 0) { brack--; continue; }
+                if (paren == 0 && brack == 0 && (sc == ' ' || sc == '\t' || sc == '>' || sc == '+' || sc == '~')) {
+                    last_split = si;
+                }
+            }
+            if (last_split < 0) {
+                return matches_compound_slice (node, s, s_start, s_end);
+            }
+            if (!matches_compound_slice (node, s, last_split + 1, s_end)) return false;
+            char comb = ' ';
+            int p = last_split;
+            while (p >= s_start && (s[p] == ' ' || s[p] == '\t' || s[p] == '>' || s[p] == '+' || s[p] == '~')) {
+                if (s[p] == '>' || s[p] == '+' || s[p] == '~') comb = (char) s[p];
+                p--;
+            }
+            int prev_end = p + 1;
+            if (prev_end <= s_start) return false;
+            if (comb == '>') {
+                if (node.parent == null || ((!) node.parent).node_type != NodeType.ELEMENT) return false;
+                return matches_selector_slice ((!) node.parent, s, s_start, prev_end);
+            }
+            if (comb == ' ') {
+                var anc = node.parent;
+                while (anc != null && ((!) anc).node_type == NodeType.ELEMENT) {
+                    if (matches_selector_slice ((!) anc, s, s_start, prev_end)) return true;
+                    anc = ((!) anc).parent;
+                }
+                return false;
+            }
+            if (comb == '+') {
+                var prev = prev_element_sibling (node);
+                if (prev == null) return false;
+                return matches_selector_slice ((!) prev, s, s_start, prev_end);
+            }
+            if (comb == '~') {
+                var prev = prev_element_sibling (node);
+                while (prev != null) {
+                    if (matches_selector_slice ((!) prev, s, s_start, prev_end)) return true;
+                    prev = prev_element_sibling ((!) prev);
+                }
+                return false;
+            }
+            return false;
+        }
+
+        private static bool matches_compound (DomNode node, string comp) {
+            return matches_compound_slice (node, comp, 0, comp.length);
         }
 
         private static bool match_parts_rtl (DomNode node, GenericArray<string> parts, GenericArray<char> combs, int idx) {
@@ -870,53 +1163,25 @@ namespace PWeb {
         }
 
         public static bool matches_selector (DomNode node, string sel) {
-            string s = sel.strip ();
-            if (s.length == 0) return false;
+            if (sel.length == 0) return false;
+            int n = sel.length;
             bool is_simple = true;
-            for (int si = 0; si < s.length; si++) {
-                uint8 sc = s[si];
+            int s0 = 0;
+            int s1 = n;
+            while (s0 < s1 && (sel[s0] == ' ' || sel[s0] == '\t' || sel[s0] == '\n' || sel[s0] == '\r')) s0++;
+            while (s1 > s0 && (sel[s1 - 1] == ' ' || sel[s1 - 1] == '\t' || sel[s1 - 1] == '\n' || sel[s1 - 1] == '\r')) s1--;
+            if (s1 <= s0) return false;
+            for (int si = s0; si < s1; si++) {
+                uint8 sc = sel[si];
                 if (sc == ' ' || sc == '\t' || sc == '>' || sc == '+' || sc == '~' || sc == '[' || sc == ':') {
                     is_simple = false;
                     break;
                 }
             }
-            if (is_simple) return node.matches_simple (s);
-            var parts = new GenericArray<string> ();
-            var combs = new GenericArray<char> ();
-            int i = 0;
-            int n = s.length;
-            int start = 0;
-            int paren = 0;
-            int brack = 0;
-            uint8 quote = 0;
-            while (i < n) {
-                uint8 c = s[i];
-                if (quote != 0) {
-                    if (c == quote) quote = 0;
-                    i++;
-                    continue;
-                }
-                if (c == '"' || c == '\'') { quote = c; i++; continue; }
-                if (c == '(') { paren++; i++; continue; }
-                if (c == ')' && paren > 0) { paren--; i++; continue; }
-                if (c == '[') { brack++; i++; continue; }
-                if (c == ']' && brack > 0) { brack--; i++; continue; }
-                if (paren == 0 && brack == 0 && (c == ' ' || c == '\t' || c == '>' || c == '+' || c == '~')) {
-                    if (i > start) parts.add (s.substring (start, i - start));
-                    char comb = ' ';
-                    while (i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '>' || s[i] == '+' || s[i] == '~')) {
-                        if (s[i] == '>' || s[i] == '+' || s[i] == '~') comb = (char) s[i];
-                        i++;
-                    }
-                    if (parts.length > combs.length) combs.add (comb);
-                    start = i;
-                    continue;
-                }
-                i++;
+            if (is_simple) {
+                return (s0 == 0 && s1 == n) ? node.matches_simple (sel) : matches_compound_slice (node, sel, s0, s1);
             }
-            if (n > start) parts.add (s.substring (start, n - start));
-            if (parts.length == 0 || parts.length != combs.length + 1) return false;
-            return match_parts_rtl (node, parts, combs, parts.length - 1);
+            return matches_selector_slice (node, sel, s0, s1);
         }
 
         private static string unquote_css (string s) {
@@ -1711,7 +1976,7 @@ namespace PWeb {
 
         private static void parse_border_shorthand (string v, double em_base, RGBA cur_color, out double bw, out RGBA bc, out bool has_col, out hstring bstyle) {
             bw = 1.0;
-            bc = new RGBA ();
+            bc = CssStyle.get_def_bg ();
             has_col = false;
             bstyle = "solid";
             var toks = split_ws_tokens (v);
@@ -1734,7 +1999,7 @@ namespace PWeb {
                 } else if (tk == "solid" || tk == "dashed" || tk == "dotted" || tk == "double") {
                     bstyle = tk;
                 } else {
-                    var c = new RGBA ();
+                    RGBA c = CssStyle.get_def_bg ();
                     if (parse_css_color (toks[i], out c, cur_color)) {
                         bc = c;
                         has_col = true;
@@ -1762,7 +2027,7 @@ namespace PWeb {
                     c.red = 0.0f; c.green = 0.0f; c.blue = 0.0f; c.alpha = 0.0f;
                     st.color = c;
                 } else {
-                    var c = new RGBA ();
+                    RGBA c = CssStyle.get_def_bg ();
                     if (parse_css_color (v, out c, st.color)) st.color = c;
                 }
             } else if (p == "background-color") {
@@ -1770,7 +2035,7 @@ namespace PWeb {
                 if (vl == "transparent" || vl == "none" || vl == "unset") {
                     st.has_bg = false;
                 } else {
-                    var c = new RGBA ();
+                    RGBA c = CssStyle.get_def_bg ();
                     if (parse_css_color (v, out c, st.color)) {
                         st.background_color = c;
                         st.has_bg = (c.alpha > 0.0f);
@@ -1804,11 +2069,13 @@ namespace PWeb {
                                 }
                             }
                             if (ci + 1 < gargs.length) {
-                                var c1 = new RGBA ();
-                                var c2 = new RGBA ();
-                                string s1 = split_ws_tokens (gargs[ci])[0];
-                                string s2 = split_ws_tokens (gargs[ci + 1])[0];
-                                if (parse_css_color (s1, out c1, st.color) && parse_css_color (s2, out c2, st.color)) {
+                                RGBA c1 = CssStyle.get_def_bg ();
+                                RGBA c2 = CssStyle.get_def_bg ();
+                                var t1 = split_ws_tokens (gargs[ci]);
+                                var t2 = split_ws_tokens (gargs[ci + 1]);
+                                if (t1.length > 0 && t2.length > 0
+                                    && parse_css_color (t1[0], out c1, st.color)
+                                    && parse_css_color (t2[0], out c2, st.color)) {
                                     st.has_gradient = true;
                                     st.grad_radial = false;
                                     st.grad_c1 = c1;
@@ -1831,11 +2098,13 @@ namespace PWeb {
                                 if (d0.has_prefix ("circle") || d0.has_prefix ("ellipse") || d0.contains ("at ")) ci = 1;
                             }
                             if (ci + 1 < gargs.length) {
-                                var c1 = new RGBA ();
-                                var c2 = new RGBA ();
-                                string s1 = split_ws_tokens (gargs[ci])[0];
-                                string s2 = split_ws_tokens (gargs[ci + 1])[0];
-                                if (parse_css_color (s1, out c1, st.color) && parse_css_color (s2, out c2, st.color)) {
+                                RGBA c1 = CssStyle.get_def_bg ();
+                                RGBA c2 = CssStyle.get_def_bg ();
+                                var t1 = split_ws_tokens (gargs[ci]);
+                                var t2 = split_ws_tokens (gargs[ci + 1]);
+                                if (t1.length > 0 && t2.length > 0
+                                    && parse_css_color (t1[0], out c1, st.color)
+                                    && parse_css_color (t2[0], out c2, st.color)) {
                                     st.has_gradient = true;
                                     st.grad_radial = true;
                                     st.grad_c1 = c1;
@@ -1849,7 +2118,7 @@ namespace PWeb {
                         st.has_gradient = false;
                         var toks = split_ws_tokens (v);
                         for (int k = 0; k < toks.length; k++) {
-                            var c = new RGBA ();
+                            RGBA c = CssStyle.get_def_bg ();
                             if (parse_css_color (toks[k], out c, st.color)) {
                                 st.background_color = c;
                                 st.has_bg = (c.alpha > 0.0f);
@@ -2022,23 +2291,23 @@ namespace PWeb {
                 st.text_align = ta;
             }
             else if (p == "border-color") {
-                var bc = new RGBA ();
+                RGBA bc = CssStyle.get_def_bg ();
                 if (parse_css_color (v, out bc, st.color)) {
                     st.border_color = bc;
-                    st.border_top_color = bc.copy (); st.border_right_color = bc.copy ();
-                    st.border_bottom_color = bc.copy (); st.border_left_color = bc.copy ();
+                    st.border_top_color = bc; st.border_right_color = bc;
+                    st.border_bottom_color = bc; st.border_left_color = bc;
                 }
             } else if (p == "border-top-color") {
-                var bc = new RGBA ();
+                RGBA bc = CssStyle.get_def_bg ();
                 if (parse_css_color (v, out bc, st.color)) st.border_top_color = bc;
             } else if (p == "border-right-color") {
-                var bc = new RGBA ();
+                RGBA bc = CssStyle.get_def_bg ();
                 if (parse_css_color (v, out bc, st.color)) st.border_right_color = bc;
             } else if (p == "border-bottom-color") {
-                var bc = new RGBA ();
+                RGBA bc = CssStyle.get_def_bg ();
                 if (parse_css_color (v, out bc, st.color)) st.border_bottom_color = bc;
             } else if (p == "border-left-color") {
-                var bc = new RGBA ();
+                RGBA bc = CssStyle.get_def_bg ();
                 if (parse_css_color (v, out bc, st.color)) st.border_left_color = bc;
             } else if (p == "border-style") {
                 string bs = DomNode.ascii_lower (v.strip ());
@@ -2053,8 +2322,8 @@ namespace PWeb {
                 st.border_style = bsty;
                 if (hc) {
                     st.border_color = bc;
-                    st.border_top_color = bc.copy (); st.border_right_color = bc.copy ();
-                    st.border_bottom_color = bc.copy (); st.border_left_color = bc.copy ();
+                    st.border_top_color = bc; st.border_right_color = bc;
+                    st.border_bottom_color = bc; st.border_left_color = bc;
                 }
             } else if (p == "border-top") {
                 double bw; RGBA bc; bool hc; hstring bsty;
@@ -2206,7 +2475,7 @@ namespace PWeb {
                     for (int k = 0; k < toks.length; k++) {
                         string tk = DomNode.ascii_lower (toks[k].strip ());
                         if (tk == "inset") continue;
-                        var tmp_c = new RGBA ();
+                        RGBA tmp_c = CssStyle.get_def_bg ();
                         if (parse_css_color (toks[k], out tmp_c, st.color)) {
                             sc = tmp_c;
                             got_col = true;
@@ -2345,6 +2614,7 @@ namespace PWeb {
 
         public static void apply_with_index (DomNode root, CssRuleIndex index, double vw = 800.0, double vh = 600.0) {
             apply_recursive (root, null, index, vw, vh);
+            if (matched_buf != null) ((!) matched_buf).length = 0;
         }
 
         public static void compute_styles (DomNode root, string extra_css = "", double viewport_w = 800.0,
@@ -2353,6 +2623,7 @@ namespace PWeb {
             var rules = parse_stylesheet (full_css, viewport_w, 0, font_faces);
             var index = new CssRuleIndex (rules);
             apply_recursive (root, null, index, viewport_w, viewport_h);
+            if (matched_buf != null) ((!) matched_buf).length = 0;
         }
 
         private static RGBA? ua_h5;
@@ -2638,7 +2909,7 @@ namespace PWeb {
                 if (node.tag_name == "font") {
                     string? fcol = node.get_attribute ("color");
                     if (fcol != null) {
-                        var fc = new RGBA ();
+                        RGBA fc = CssStyle.get_def_bg ();
                         if (parse_css_color ((!) fcol, out fc)) st.color = fc;
                     }
                     string? fsz = node.get_attribute ("size");
@@ -2655,7 +2926,7 @@ namespace PWeb {
                 }
                 string? bgattr = node.get_attribute ("bgcolor");
                 if (bgattr != null) {
-                    var bgc = new RGBA ();
+                    RGBA bgc = CssStyle.get_def_bg ();
                     if (parse_css_color ((!) bgattr, out bgc)) {
                         st.background_color = bgc;
                         st.has_bg = (bgc.alpha > 0.0f);

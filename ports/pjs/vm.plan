@@ -203,18 +203,32 @@ namespace PJS {
             var instance = new JSObject (JSClassId.OBJECT, proto);
             var this_val = JSValue.from_object (instance);
             int init_atom = ctx.atoms.intern ("__init_fields");
-            var ctors = new GenericArray<JSObject> ();
-            JSObject? cur_c = fn_obj;
-            while (cur_c != null && ((!) cur_c).class_id == JSClassId.FUNCTION) {
-                ctors.add ((!) cur_c);
-                cur_c = ((!) cur_c).proto;
-            }
             var empty_args = empty_args ();
-            for (int ci = ctors.length - 1; ci >= 0; ci--) {
-                var init_slot = ctors[ci].get_own_slot (init_atom);
-                if (init_slot != null && ((!) init_slot).val.is_object ()) {
-                    var ires = call_value (ctx, ((!) init_slot).val, this_val, empty_args);
-                    if (ires.is_exception ()) return ires;
+            if (fn_obj.proto == null || ((!) fn_obj.proto).class_id != JSClassId.FUNCTION) {
+                int iidx = fn_obj.find_own_index (init_atom);
+                if (iidx >= 0) {
+                    var ival = fn_obj.get_own_val_at (iidx);
+                    if (ival.is_object ()) {
+                        var ires = call_value (ctx, ival, this_val, empty_args);
+                        if (ires.is_exception ()) return ires;
+                    }
+                }
+            } else {
+                var ctors = new GenericArray<JSObject> ();
+                JSObject? cur_c = fn_obj;
+                while (cur_c != null && ((!) cur_c).class_id == JSClassId.FUNCTION) {
+                    ctors.add ((!) cur_c);
+                    cur_c = ((!) cur_c).proto;
+                }
+                for (int ci = ctors.length - 1; ci >= 0; ci--) {
+                    int iidx = ctors[ci].find_own_index (init_atom);
+                    if (iidx >= 0) {
+                        var ival = ctors[ci].get_own_val_at (iidx);
+                        if (ival.is_object ()) {
+                            var ires = call_value (ctx, ival, this_val, empty_args);
+                            if (ires.is_exception ()) return ires;
+                        }
+                    }
                 }
             }
             var res = call_value (ctx, callee, this_val, args);
@@ -505,13 +519,34 @@ namespace PJS {
                     }
                     return ((!) obj.aux.proxy_target).get_property (ctx.atoms, atom);
                 }
-                var slot = obj.get_slot_in_chain (atom);
-                if (slot != null && (((!) slot).flags & (int) JSPropFlags.GETSET) != 0) {
-                    var g = ((!) slot).getter;
-                    if (g == null) return JSValue.undefined ();
-                    return call_value (ctx, JSValue.from_object ((!) g), obj_val, empty_args ());
+                if (obj.class_id == JSClassId.ARRAY && atom == ctx.atoms.atom_length) {
+                    return JSValue.from_int (obj.elem_count);
                 }
-                return obj.get_property (ctx.atoms, atom);
+                if (obj.class_id == JSClassId.TYPED_ARRAY && obj.aux != null) {
+                    return obj.get_property (ctx.atoms, atom);
+                }
+                if (obj.class_id == JSClassId.ARRAY_BUFFER && atom == ctx.atoms.atom_byteLength) {
+                    return obj.get_property (ctx.atoms, atom);
+                }
+                if ((obj.class_id == JSClassId.MAP || obj.class_id == JSClassId.SET) && atom == ctx.atoms.atom_size) {
+                    return JSValue.from_int (obj.aux != null ? ((!) obj.aux).map_count : 0);
+                }
+                JSObject? cur = obj;
+                while (cur != null) {
+                    var cv = (!) cur;
+                    int idx = cv.find_own_index (atom);
+                    if (idx >= 0) {
+                        if (cv.is_own_accessor_at (idx)) {
+                            var acc = cv.get_own_accessor (atom);
+                            var g = (acc != null) ? ((!) acc).getter : null;
+                            if (g == null) return JSValue.undefined ();
+                            return call_value (ctx, JSValue.from_object ((!) g), obj_val, empty_args ());
+                        }
+                        return cv.get_own_val_at (idx);
+                    }
+                    cur = cv.proto;
+                }
+                return JSValue.undefined ();
             }
             return JSValue.undefined ();
         }
@@ -531,14 +566,23 @@ namespace PJS {
                 ((!) obj.aux.proxy_target).set_own_property (atom, val);
                 return val;
             }
-            var slot = obj.get_slot_in_chain (atom);
-            if (slot != null && (((!) slot).flags & (int) JSPropFlags.GETSET) != 0) {
-                var s = ((!) slot).setter;
-                if (s != null) {
-                    var r = call_value (ctx, JSValue.from_object ((!) s), obj_val, JSValue.arr1 (val));
-                    if (r.is_exception ()) return r;
+            JSObject? cur = obj;
+            while (cur != null) {
+                var cv = (!) cur;
+                int idx = cv.find_own_index (atom);
+                if (idx >= 0) {
+                    if (cv.is_own_accessor_at (idx)) {
+                        var acc = cv.get_own_accessor (atom);
+                        var s = (acc != null) ? ((!) acc).setter : null;
+                        if (s != null) {
+                            var r = call_value (ctx, JSValue.from_object ((!) s), obj_val, JSValue.arr1 (val));
+                            if (r.is_exception ()) return r;
+                        }
+                        return val;
+                    }
+                    break;
                 }
-                return val;
+                cur = cv.proto;
             }
             obj.set_own_property (atom, val);
             return val;
@@ -563,10 +607,19 @@ namespace PJS {
                             return obj.get_element (idx);
                         }
                         int katom = ctx.atoms.intern (idx.to_string ());
-                        var kslot = obj.get_slot_in_chain (katom);
-                        if (kslot != null && (((!) kslot).flags & (int) JSPropFlags.GETSET) != 0) {
-                            var g = ((!) kslot).getter;
-                            return (g != null) ? call_value (ctx, JSValue.from_object ((!) g), obj_val, empty_args ()) : JSValue.undefined ();
+                        JSObject? kcur = obj;
+                        while (kcur != null) {
+                            var kcv = (!) kcur;
+                            int kidx = kcv.find_own_index (katom);
+                            if (kidx >= 0) {
+                                if (kcv.is_own_accessor_at (kidx)) {
+                                    var kacc = kcv.get_own_accessor (katom);
+                                    var g = (kacc != null) ? ((!) kacc).getter : null;
+                                    return (g != null) ? call_value (ctx, JSValue.from_object ((!) g), obj_val, empty_args ()) : JSValue.undefined ();
+                                }
+                                break;
+                            }
+                            kcur = kcv.proto;
                         }
                         if (idx < obj.elem_count && obj.elements != null && !((!) obj.elements)[idx].is_undefined ()) {
                             return obj.get_element (idx);
@@ -1976,7 +2029,7 @@ namespace PJS {
                                 int atom = ctx.atoms.intern (key_v.to_js_string ());
                                 JSObject? cur = ro;
                                 while (cur != null) {
-                                    if (((!) cur).get_own_slot (atom) != null) {
+                                    if (((!) cur).has_own_prop (atom)) {
                                         r = true;
                                         break;
                                     }
@@ -2611,6 +2664,7 @@ namespace PJS {
                 closure_refs = f.closure_refs; this_val = f.this_val;
                 arg_base = f.arg_base; local_base = f.local_base;
                 sp = f.ret_sp; pc = f.pc; catches = f.catches; catch_sp = f.catch_sp;
+                f.clear ();
                 ctx.fast_call_depth--;
                 stack[sp++] = JSValue.undefined ();
                 continue;

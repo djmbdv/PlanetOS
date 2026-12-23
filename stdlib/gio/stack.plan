@@ -293,6 +293,12 @@ namespace Gio {
             return take;
         }
 
+        public bool has_readable () {
+            if (closed)
+                return false;
+            return peer_fin || (rx_q_pos < rx_q.len) || (pending_rx.length > 0);
+        }
+
         public void close () {
             if (!closed && connected) {
                 try {
@@ -555,7 +561,7 @@ namespace Gio {
             return null;
         }
 
-        private uint8[]? poll_udp (int timeout_ms, Cancellable? cancellable = null) throws IOError {
+        private uint8[]? poll_udp_for_port (uint16 dst_port, int timeout_ms, Cancellable? cancellable = null) throws IOError {
             for (int pass = 0; pass < 2; pass++) {
                 if (cancellable != null && ((!) cancellable).is_cancelled ())
                     throw new IOError.CANCELLED ("Network receive cancelled");
@@ -563,10 +569,37 @@ namespace Gio {
                 try {
                     if (udp_rx.length == 0)
                         drain_rx_locked ();
-                    if (udp_rx.length > 0) {
-                        var pkt = udp_rx[0].data;
-                        udp_rx.remove_index (0);
-                        return pkt;
+                    for (int i = 0; i < udp_rx.length; i++) {
+                        var p = udp_rx[i].data;
+                        if (dst_port == 0) {
+                            udp_rx.remove_index (i);
+                            return p;
+                        }
+                        if (p.length >= 34) {
+                            int ihl = (p[14] & 0x0F) * 4;
+                            int uoff = 14 + ihl;
+                            if (ihl >= 20 && p.length >= uoff + 8 && read_be16 (p, uoff + 2) == dst_port) {
+                                udp_rx.remove_index (i);
+                                return p;
+                            }
+                        }
+                    }
+                    // If queue had packets for other ports only, drain again once in case ours arrived.
+                    drain_rx_locked ();
+                    for (int i = 0; i < udp_rx.length; i++) {
+                        var p = udp_rx[i].data;
+                        if (dst_port == 0) {
+                            udp_rx.remove_index (i);
+                            return p;
+                        }
+                        if (p.length >= 34) {
+                            int ihl = (p[14] & 0x0F) * 4;
+                            int uoff = 14 + ihl;
+                            if (ihl >= 20 && p.length >= uoff + 8 && read_be16 (p, uoff + 2) == dst_port) {
+                                udp_rx.remove_index (i);
+                                return p;
+                            }
+                        }
                     }
                 } finally {
                     io_mutex.unlock ();
@@ -575,6 +608,10 @@ namespace Gio {
                     Sys.sleep_ms (timeout_ms);
             }
             return null;
+        }
+
+        private uint8[]? poll_udp (int timeout_ms, Cancellable? cancellable = null) throws IOError {
+            return poll_udp_for_port (0, timeout_ms, cancellable);
         }
 
         public uint8[]? poll_ipv4 (int want_proto, int timeout_ms, Cancellable? cancellable = null) throws IOError {
@@ -656,7 +693,7 @@ namespace Gio {
                 if (tries == 20) {
                     send_udp_packet (dst_ip, src_port, dst_port, payload);
                 }
-                uint8[]? pkt = poll_udp (20, cancellable);
+                uint8[]? pkt = poll_udp_for_port (src_port, 20, cancellable);
                 if (pkt == null)
                     continue;
                 var p = (!) pkt;

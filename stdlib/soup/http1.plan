@@ -99,6 +99,7 @@ namespace Soup {
         private int chunk_rem = 0;
         private bool chunk_need_crlf = false;
         private bool chunk_trailers = false;
+        private int trailer_bytes = 0;
 
         private uint status_code = 0;
         private string reason_phrase = "";
@@ -329,6 +330,9 @@ namespace Soup {
                         complete = true;
                         return;
                     }
+                    trailer_bytes += (nl - in_pos) + 2;
+                    if (trailer_bytes > MAX_RESPONSE_HEADER_BYTES)
+                        throw new IOError.INVALID_DATA ("HTTP chunk trailers exceed size limit");
                     in_pos = nl + 2;
                     continue;
                 }

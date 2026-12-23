@@ -45,9 +45,24 @@ namespace PWeb {
         }
 
         private static string collapse_ws (string raw) {
+            int n = raw.length;
+            if (n == 0) return raw;
+            bool needs = is_ws_byte (raw[0]) || is_ws_byte (raw[n - 1]);
+            if (!needs) {
+                bool prev_ws = false;
+                for (int i = 0; i < n; i++) {
+                    uint8 c = raw[i];
+                    if (c == '\t' || c == '\n' || c == '\r' || (prev_ws && c == ' ')) {
+                        needs = true;
+                        break;
+                    }
+                    prev_ws = (c == ' ');
+                }
+            }
+            if (!needs) return raw;
             var sb = new StringBuilder ();
             bool prev_ws = false;
-            for (int i = 0; i < raw.length; i++) {
+            for (int i = 0; i < n; i++) {
                 uint8 c = raw[i];
                 if (is_ws_byte (c)) {
                     if (!prev_ws) sb.append_c (' ');
@@ -490,27 +505,18 @@ namespace PWeb {
 
                     if (ch.node_type == NodeType.ELEMENT) {
                         if ((cst.clear_mode == "left" || cst.clear_mode == "both") && cur_y < float_left_end) {
-                            if (st.after_content.length > 0) {
-                    layout_inline_text (lay, fd, node, st, st.after_content, box, content_x, content_w, ref inline_x, ref cur_y, ref line_h);
-                }
-                if (line_h > 0.0) { cur_y += line_h; inline_x = content_x; line_h = 0.0; }
+                            if (line_h > 0.0) { cur_y += line_h; inline_x = content_x; line_h = 0.0; }
                             cur_y = float_left_end;
                         }
                         if ((cst.clear_mode == "right" || cst.clear_mode == "both") && cur_y < float_right_end) {
-                            if (st.after_content.length > 0) {
-                    layout_inline_text (lay, fd, node, st, st.after_content, box, content_x, content_w, ref inline_x, ref cur_y, ref line_h);
-                }
-                if (line_h > 0.0) { cur_y += line_h; inline_x = content_x; line_h = 0.0; }
+                            if (line_h > 0.0) { cur_y += line_h; inline_x = content_x; line_h = 0.0; }
                             cur_y = float_right_end;
                         }
                         if (cur_y >= float_left_end) float_left_w = 0.0;
                         if (cur_y >= float_right_end) float_right_w = 0.0;
 
                         if (cst.float_mode == "left" || cst.float_mode == "right") {
-                            if (st.after_content.length > 0) {
-                    layout_inline_text (lay, fd, node, st, st.after_content, box, content_x, content_w, ref inline_x, ref cur_y, ref line_h);
-                }
-                if (line_h > 0.0) {
+                            if (line_h > 0.0) {
                                 cur_y += line_h;
                                 inline_x = content_x;
                                 line_h = 0.0;
@@ -589,10 +595,7 @@ namespace PWeb {
                             double ch_h = cbox.height + cst.margin_top + cst.margin_bottom;
                             if (ch_h > line_h) line_h = ch_h;
                         } else if (cst.display == "block" || cst.display == "flex" || cst.display == "grid" || cst.display == "table") {
-                            if (st.after_content.length > 0) {
-                    layout_inline_text (lay, fd, node, st, st.after_content, box, content_x, content_w, ref inline_x, ref cur_y, ref line_h);
-                }
-                if (line_h > 0.0) {
+                            if (line_h > 0.0) {
                                 cur_y += line_h;
                                 inline_x = content_x;
                                 line_h = 0.0;

@@ -268,6 +268,7 @@ namespace PWeb {
         public bool log_stdout = false;
         private JSObject? elem_proto = null;
         private JSObject? node_proto_obj = null;
+        private JSObject? base_fetch_obj = null;
         private JSObject? char_data_proto_obj = null;
         private JSObject? comment_proto_obj = null;
         private JSObject? text_proto_obj = null;
@@ -317,6 +318,7 @@ namespace PWeb {
                     ((!) fs).puts (msg);
                     ((!) fs).puts ("\n");
                     ((!) fs).flush ();
+                    ((!) fs).close ();
                 }
             }
             if (log_stdout) {
@@ -1201,13 +1203,15 @@ namespace PWeb {
                         ev.set_own_property (c.atoms.intern ("detail"), JSValue.null_val ());
                         Builtins.def_fn (c, ev, "initCustomEvent", (c2, tv2, a2) => {
                             if (a2.length < 1) return c2.throw_error ("TypeError", "initCustomEvent requires 1 argument");
+                            if (!tv2.is_object () || tv2.obj_val == null) return JSValue.undefined ();
+                            var target_ev = (!) tv2.obj_val;
                             string t = Builtins.arg_at (a2, 0).to_js_string ();
                             bool b = (a2.length > 1) && a2[1].to_boolean ();
                             bool cn = (a2.length > 2) && a2[2].to_boolean ();
-                            ev.set_own_property (c2.atoms.intern ("type"), JSValue.from_string (t));
-                            ev.set_own_property (c2.atoms.intern ("bubbles"), JSValue.from_bool (b));
-                            ev.set_own_property (c2.atoms.intern ("cancelable"), JSValue.from_bool (cn));
-                            ev.set_own_property (c2.atoms.intern ("detail"), (a2.length > 3) ? a2[3] : JSValue.null_val ());
+                            target_ev.set_own_property (c2.atoms.intern ("type"), JSValue.from_string (t));
+                            target_ev.set_own_property (c2.atoms.intern ("bubbles"), JSValue.from_bool (b));
+                            target_ev.set_own_property (c2.atoms.intern ("cancelable"), JSValue.from_bool (cn));
+                            target_ev.set_own_property (c2.atoms.intern ("detail"), (a2.length > 3) ? a2[3] : JSValue.null_val ());
                             return JSValue.undefined ();
                         });
                     }
@@ -1223,21 +1227,23 @@ namespace PWeb {
                         ev.set_own_property (c.atoms.intern ("altKey"), JSValue.from_bool (false));
                         ev.set_own_property (c.atoms.intern ("metaKey"), JSValue.from_bool (false));
                         Builtins.def_fn (c, ev, "initMouseEvent", (c2, tv2, a2) => {
+                            if (!tv2.is_object () || tv2.obj_val == null) return JSValue.undefined ();
+                            var target_ev = (!) tv2.obj_val;
                             string t = Builtins.arg_at (a2, 0).to_js_string ();
                             bool b = (a2.length > 1) && a2[1].to_boolean ();
                             bool cn = (a2.length > 2) && a2[2].to_boolean ();
-                            ev.set_own_property (c2.atoms.intern ("type"), JSValue.from_string (t));
-                            ev.set_own_property (c2.atoms.intern ("bubbles"), JSValue.from_bool (b));
-                            ev.set_own_property (c2.atoms.intern ("cancelable"), JSValue.from_bool (cn));
-                            if (a2.length > 5) ev.set_own_property (c2.atoms.intern ("screenX"), a2[5]);
-                            if (a2.length > 6) ev.set_own_property (c2.atoms.intern ("screenY"), a2[6]);
-                            if (a2.length > 7) ev.set_own_property (c2.atoms.intern ("clientX"), a2[7]);
-                            if (a2.length > 8) ev.set_own_property (c2.atoms.intern ("clientY"), a2[8]);
-                            if (a2.length > 9) ev.set_own_property (c2.atoms.intern ("ctrlKey"), JSValue.from_bool (a2[9].to_boolean ()));
-                            if (a2.length > 10) ev.set_own_property (c2.atoms.intern ("altKey"), JSValue.from_bool (a2[10].to_boolean ()));
-                            if (a2.length > 11) ev.set_own_property (c2.atoms.intern ("shiftKey"), JSValue.from_bool (a2[11].to_boolean ()));
-                            if (a2.length > 12) ev.set_own_property (c2.atoms.intern ("metaKey"), JSValue.from_bool (a2[12].to_boolean ()));
-                            if (a2.length > 13) ev.set_own_property (c2.atoms.intern ("button"), a2[13]);
+                            target_ev.set_own_property (c2.atoms.intern ("type"), JSValue.from_string (t));
+                            target_ev.set_own_property (c2.atoms.intern ("bubbles"), JSValue.from_bool (b));
+                            target_ev.set_own_property (c2.atoms.intern ("cancelable"), JSValue.from_bool (cn));
+                            if (a2.length > 5) target_ev.set_own_property (c2.atoms.intern ("screenX"), a2[5]);
+                            if (a2.length > 6) target_ev.set_own_property (c2.atoms.intern ("screenY"), a2[6]);
+                            if (a2.length > 7) target_ev.set_own_property (c2.atoms.intern ("clientX"), a2[7]);
+                            if (a2.length > 8) target_ev.set_own_property (c2.atoms.intern ("clientY"), a2[8]);
+                            if (a2.length > 9) target_ev.set_own_property (c2.atoms.intern ("ctrlKey"), JSValue.from_bool (a2[9].to_boolean ()));
+                            if (a2.length > 10) target_ev.set_own_property (c2.atoms.intern ("altKey"), JSValue.from_bool (a2[10].to_boolean ()));
+                            if (a2.length > 11) target_ev.set_own_property (c2.atoms.intern ("shiftKey"), JSValue.from_bool (a2[11].to_boolean ()));
+                            if (a2.length > 12) target_ev.set_own_property (c2.atoms.intern ("metaKey"), JSValue.from_bool (a2[12].to_boolean ()));
+                            if (a2.length > 13) target_ev.set_own_property (c2.atoms.intern ("button"), a2[13]);
                             return JSValue.undefined ();
                         });
                     }
@@ -1330,7 +1336,7 @@ namespace PWeb {
                     fonts_obj.set_own_property (ctx.atoms.intern ("ready"), VM.call_value (ctx, pr_res, pr_ctor, JSValue.arr1 (JSValue.from_object (fonts_obj))));
                 }
             }
-            Builtins.def_fn (ctx, fonts_obj, "add", (c, tv, a) => JSValue.from_object (fonts_obj));
+            Builtins.def_fn (ctx, fonts_obj, "add", (c, tv, a) => tv);
             Builtins.def_fn (ctx, fonts_obj, "delete", (c, tv, a) => JSValue.from_bool (false));
             Builtins.def_fn (ctx, fonts_obj, "clear", (c, tv, a) => JSValue.undefined ());
             Builtins.def_fn (ctx, fonts_obj, "check", (c, tv, a) => JSValue.from_bool (true));
@@ -1623,9 +1629,17 @@ namespace PWeb {
             win_obj.set_own_property (ctx.atoms.intern ("history"), JSValue.from_object (hist_obj));
 
             // Keep WebApi's full URLSearchParams & URL, and wrap fetch only to resolve relative URLs against base_href.
-            var wa_fetch_v = win_obj.get_property (ctx.atoms, ctx.atoms.intern ("fetch"));
-            if (wa_fetch_v.is_object () && ((!) wa_fetch_v.obj_val).class_id == JSClassId.FUNCTION) {
-                JSObject wa_fetch_obj = (!) wa_fetch_v.obj_val;
+            // Cache the persistent WebApi.fetch object once because overwriting global_obj.fetch with a per-page
+            // wrapper leaves a released handle in global_obj across reset_page() (since "fetch" is in builtin_atoms).
+            if (base_fetch_obj == null) {
+                var wa_fetch_v = win_obj.get_property (ctx.atoms, ctx.atoms.intern ("fetch"));
+                if (wa_fetch_v.is_object () && wa_fetch_v.obj_val != null
+                    && ((!) wa_fetch_v.obj_val).class_id == JSClassId.FUNCTION) {
+                    base_fetch_obj = (!) wa_fetch_v.obj_val;
+                }
+            }
+            if (base_fetch_obj != null) {
+                JSObject wa_fetch_obj = (!) base_fetch_obj;
                 Builtins.def_fn (ctx, win_obj, "fetch", (c, tv, a) => {
                     var fn_v = JSValue.from_object (wa_fetch_obj);
                     if (a.length > 0 && a[0].is_string ()) {
@@ -1680,13 +1694,15 @@ namespace PWeb {
                 ev.set_own_property (c.atoms.intern ("detail"), det);
                 Builtins.def_fn (c, ev, "initCustomEvent", (c2, tv2, a2) => {
                     if (a2.length < 1) return c2.throw_error ("TypeError", "initCustomEvent requires 1 argument");
+                    if (!tv2.is_object () || tv2.obj_val == null) return JSValue.undefined ();
+                    var target_ev = (!) tv2.obj_val;
                     string t = Builtins.arg_at (a2, 0).to_js_string ();
                     bool b = (a2.length > 1) && a2[1].to_boolean ();
                     bool cn = (a2.length > 2) && a2[2].to_boolean ();
-                    ev.set_own_property (c2.atoms.intern ("type"), JSValue.from_string (t));
-                    ev.set_own_property (c2.atoms.intern ("bubbles"), JSValue.from_bool (b));
-                    ev.set_own_property (c2.atoms.intern ("cancelable"), JSValue.from_bool (cn));
-                    ev.set_own_property (c2.atoms.intern ("detail"), (a2.length > 3) ? a2[3] : JSValue.null_val ());
+                    target_ev.set_own_property (c2.atoms.intern ("type"), JSValue.from_string (t));
+                    target_ev.set_own_property (c2.atoms.intern ("bubbles"), JSValue.from_bool (b));
+                    target_ev.set_own_property (c2.atoms.intern ("cancelable"), JSValue.from_bool (cn));
+                    target_ev.set_own_property (c2.atoms.intern ("detail"), (a2.length > 3) ? a2[3] : JSValue.null_val ());
                     return JSValue.undefined ();
                 });
                 return JSValue.from_object (ev);
@@ -1755,7 +1771,8 @@ namespace PWeb {
                 Builtins.def_fn (c, xo, "open", (c2, tv2, a2) => {
                     x_method = ascii_upper (Builtins.arg_at (a2, 0).to_js_string ());
                     x_url = WebView.resolve_url (this.base_href, Builtins.arg_at (a2, 1).to_js_string ());
-                    xo.set_own_property (c2.atoms.intern ("readyState"), JSValue.from_int (1));
+                    if (tv2.is_object () && tv2.obj_val != null)
+                        ((!) tv2.obj_val).set_own_property (c2.atoms.intern ("readyState"), JSValue.from_int (1));
                     return JSValue.undefined ();
                 });
                 Builtins.def_fn (c, xo, "setRequestHeader", (c2, tv2, a2) => {
@@ -1769,6 +1786,8 @@ namespace PWeb {
                     return (hv != null) ? JSValue.from_string ((!) hv) : JSValue.null_val ();
                 });
                 Builtins.def_fn (c, xo, "send", (c2, tv2, a2) => {
+                    if (!tv2.is_object () || tv2.obj_val == null) return JSValue.undefined ();
+                    var self_xo = (!) tv2.obj_val;
                     try {
                         var msg = new Soup.Message (x_method, x_url);
                         string ct = "text/plain;charset=UTF-8";
@@ -1785,18 +1804,18 @@ namespace PWeb {
                         string enc = msg.get_response_charset ();
                         if (enc.length == 0) enc = "utf-8";
                         string txt = TextCodec.decode (body.get_data (), enc);
-                        xo.set_own_property (c2.atoms.intern ("readyState"), JSValue.from_int (4));
-                        xo.set_own_property (c2.atoms.intern ("status"), JSValue.from_int ((int32) msg.status_code));
-                        xo.set_own_property (c2.atoms.intern ("statusText"), JSValue.from_string (msg.reason_phrase));
-                        xo.set_own_property (c2.atoms.intern ("responseText"), JSValue.from_string (txt));
-                        var onrsc = xo.get_property (c2.atoms, c2.atoms.intern ("onreadystatechange"));
-                        if (onrsc.is_object ()) VM.call_value (c2, onrsc, JSValue.from_object (xo), new JSValue[0]);
-                        var onld = xo.get_property (c2.atoms, c2.atoms.intern ("onload"));
-                        if (onld.is_object ()) VM.call_value (c2, onld, JSValue.from_object (xo), new JSValue[0]);
+                        self_xo.set_own_property (c2.atoms.intern ("readyState"), JSValue.from_int (4));
+                        self_xo.set_own_property (c2.atoms.intern ("status"), JSValue.from_int ((int32) msg.status_code));
+                        self_xo.set_own_property (c2.atoms.intern ("statusText"), JSValue.from_string (msg.reason_phrase));
+                        self_xo.set_own_property (c2.atoms.intern ("responseText"), JSValue.from_string (txt));
+                        var onrsc = self_xo.get_property (c2.atoms, c2.atoms.intern ("onreadystatechange"));
+                        if (onrsc.is_object ()) VM.call_value (c2, onrsc, tv2, new JSValue[0]);
+                        var onld = self_xo.get_property (c2.atoms, c2.atoms.intern ("onload"));
+                        if (onld.is_object ()) VM.call_value (c2, onld, tv2, new JSValue[0]);
                     } catch (IOError e) {
-                        xo.set_own_property (c2.atoms.intern ("readyState"), JSValue.from_int (4));
-                        var onerr = xo.get_property (c2.atoms, c2.atoms.intern ("onerror"));
-                        if (onerr.is_object ()) VM.call_value (c2, onerr, JSValue.from_object (xo), new JSValue[0]);
+                        self_xo.set_own_property (c2.atoms.intern ("readyState"), JSValue.from_int (4));
+                        var onerr = self_xo.get_property (c2.atoms, c2.atoms.intern ("onerror"));
+                        if (onerr.is_object ()) VM.call_value (c2, onerr, tv2, new JSValue[0]);
                     }
                     return JSValue.undefined ();
                 });
@@ -2163,8 +2182,6 @@ namespace PWeb {
         private void ensure_element_protos () {
             if (elem_proto != null) return;
             weak WebView? wv_weak = this;
-            js.begin_persist ();
-            defer js.end_persist ();
             var ctx = js.ctx;
             var obj = new JSObject (JSClassId.OBJECT, this.node_proto_obj ?? ctx.object_proto);
             var cl_p = new JSObject (JSClassId.OBJECT, ctx.object_proto);
@@ -3281,8 +3298,10 @@ namespace PWeb {
                     double ry = Builtins.arg_at (a2, 1).to_number ();
                     double rw = Builtins.arg_at (a2, 2).to_number ();
                     double rh = Builtins.arg_at (a2, 3).to_number ();
-                    var fs = c2d.get_property (c2.atoms, c2.atoms.intern ("fillStyle")).to_js_string ();
-                    var col = new RGBA ();
+                    var fs = (tv2.is_object () && tv2.obj_val != null)
+                        ? ((!) tv2.obj_val).get_property (c2.atoms, c2.atoms.intern ("fillStyle")).to_js_string ()
+                        : "#000000";
+                    RGBA col = CssStyle.get_def_bg ();
                     if (!CssEngine.parse_css_color (fs, out col)) col.parse ("#000000");
                     cr.set_source_rgba (col.red, col.green, col.blue, col.alpha);
                     cr.rectangle (rx, ry, rw, rh);
@@ -3294,9 +3313,13 @@ namespace PWeb {
                     double ry = Builtins.arg_at (a2, 1).to_number ();
                     double rw = Builtins.arg_at (a2, 2).to_number ();
                     double rh = Builtins.arg_at (a2, 3).to_number ();
-                    var ss = c2d.get_property (c2.atoms, c2.atoms.intern ("strokeStyle")).to_js_string ();
-                    double lw = c2d.get_property (c2.atoms, c2.atoms.intern ("lineWidth")).to_number ();
-                    var col = new RGBA ();
+                    var ss = (tv2.is_object () && tv2.obj_val != null)
+                        ? ((!) tv2.obj_val).get_property (c2.atoms, c2.atoms.intern ("strokeStyle")).to_js_string ()
+                        : "#000000";
+                    double lw = (tv2.is_object () && tv2.obj_val != null)
+                        ? ((!) tv2.obj_val).get_property (c2.atoms, c2.atoms.intern ("lineWidth")).to_number ()
+                        : 1.0;
+                    RGBA col = CssStyle.get_def_bg ();
                     if (!CssEngine.parse_css_color (ss, out col)) col.parse ("#000000");
                     cr.set_source_rgba (col.red, col.green, col.blue, col.alpha);
                     cr.set_line_width (lw > 0.0 ? lw : 1.0);
@@ -3331,17 +3354,23 @@ namespace PWeb {
                     return JSValue.undefined ();
                 });
                 Builtins.def_fn (c, c2d, "fill", (c2, tv2, a2) => {
-                    var fs = c2d.get_property (c2.atoms, c2.atoms.intern ("fillStyle")).to_js_string ();
-                    var col = new RGBA ();
+                    var fs = (tv2.is_object () && tv2.obj_val != null)
+                        ? ((!) tv2.obj_val).get_property (c2.atoms, c2.atoms.intern ("fillStyle")).to_js_string ()
+                        : "#000000";
+                    RGBA col = CssStyle.get_def_bg ();
                     if (!CssEngine.parse_css_color (fs, out col)) col.parse ("#000000");
                     cr.set_source_rgba (col.red, col.green, col.blue, col.alpha);
                     cr.fill ();
                     return JSValue.undefined ();
                 });
                 Builtins.def_fn (c, c2d, "stroke", (c2, tv2, a2) => {
-                    var ss = c2d.get_property (c2.atoms, c2.atoms.intern ("strokeStyle")).to_js_string ();
-                    double lw = c2d.get_property (c2.atoms, c2.atoms.intern ("lineWidth")).to_number ();
-                    var col = new RGBA ();
+                    var ss = (tv2.is_object () && tv2.obj_val != null)
+                        ? ((!) tv2.obj_val).get_property (c2.atoms, c2.atoms.intern ("strokeStyle")).to_js_string ()
+                        : "#000000";
+                    double lw = (tv2.is_object () && tv2.obj_val != null)
+                        ? ((!) tv2.obj_val).get_property (c2.atoms, c2.atoms.intern ("lineWidth")).to_number ()
+                        : 1.0;
+                    RGBA col = CssStyle.get_def_bg ();
                     if (!CssEngine.parse_css_color (ss, out col)) col.parse ("#000000");
                     cr.set_source_rgba (col.red, col.green, col.blue, col.alpha);
                     cr.set_line_width (lw > 0.0 ? lw : 1.0);
@@ -3352,8 +3381,10 @@ namespace PWeb {
                     string txt = Builtins.arg_at (a2, 0).to_js_string ();
                     double tx = Builtins.arg_at (a2, 1).to_number ();
                     double ty = Builtins.arg_at (a2, 2).to_number ();
-                    var fs = c2d.get_property (c2.atoms, c2.atoms.intern ("fillStyle")).to_js_string ();
-                    var col = new RGBA ();
+                    var fs = (tv2.is_object () && tv2.obj_val != null)
+                        ? ((!) tv2.obj_val).get_property (c2.atoms, c2.atoms.intern ("fillStyle")).to_js_string ()
+                        : "#000000";
+                    RGBA col = CssStyle.get_def_bg ();
                     if (!CssEngine.parse_css_color (fs, out col)) col.parse ("#000000");
                     cr.set_source_rgba (col.red, col.green, col.blue, col.alpha);
                     cr.move_to (tx, ty);
@@ -3504,8 +3535,14 @@ namespace PWeb {
             cached_css_vw = -1.0;
             css_dirty = true;
             elem_proto = null;
+            node_proto_obj = null;
+            char_data_proto_obj = null;
+            comment_proto_obj = null;
+            text_proto_obj = null;
+            doctype_proto_obj = null;
             classlist_proto = null;
             style_proto = null;
+            selection_proto = null;
             clear_console ();
             if (js_ready) js.reset_page ();
         }
@@ -3519,6 +3556,7 @@ namespace PWeb {
             text_cache.clear ();
             local_storage.remove_all ();
             session_storage.remove_all ();
+            base_fetch_obj = null;
             if (js_ready) {
                 js.dispose ();
                 js_ready = false;
@@ -5026,10 +5064,7 @@ namespace PWeb {
                 if (fn.tag_name == "textarea") {
                     string cur = fn.inner_text ();
                     if (cur.length > 0) {
-                        fn.children = new GenericArray<DomNode> ();
-                        var tn = new DomNode (NodeType.TEXT);
-                        tn.text_content = cur.substring (0, cur.length - 1);
-                        fn.append_child (tn);
+                        fn.set_text_content (cur.substring (0, cur.length - 1));
                     }
                 } else {
                     string cur = fn.get_attr_exact ("value") ?? "";
@@ -5042,10 +5077,7 @@ namespace PWeb {
             if (key == 13 || key == 0xff0d) { // Enter
                 if (fn.tag_name == "textarea") {
                     string cur = fn.inner_text () + "\n";
-                    fn.children = new GenericArray<DomNode> ();
-                    var tn = new DomNode (NodeType.TEXT);
-                    tn.text_content = cur;
-                    fn.append_child (tn);
+                    fn.set_text_content (cur);
                     dispatch_dom_event (fn, "input", true, false, out handled);
                     relayout ();
                     return true;
@@ -5064,10 +5096,7 @@ namespace PWeb {
                 string ch_s = ksb.str;
                 if (fn.tag_name == "textarea") {
                     string cur = fn.inner_text () + ch_s;
-                    fn.children = new GenericArray<DomNode> ();
-                    var tn = new DomNode (NodeType.TEXT);
-                    tn.text_content = cur;
-                    fn.append_child (tn);
+                    fn.set_text_content (cur);
                 } else {
                     string cur = (fn.get_attr_exact ("value") ?? "") + ch_s;
                     fn.set_attribute ("value", cur);

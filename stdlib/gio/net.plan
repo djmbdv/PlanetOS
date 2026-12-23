@@ -763,9 +763,10 @@ namespace Gio {
                 return 0;
             int ready = 0;
             if (tcp_session != null) {
-                if ((condition & 1) != 0)
+                var ts = (!) tcp_session;
+                if ((condition & 1) != 0 && ts.has_readable ())
                     ready = ready | 1;
-                if ((condition & 2) != 0 && ((!) tcp_session).connected)
+                if ((condition & 2) != 0 && ts.connected)
                     ready = ready | 2;
                 return ready;
             }
