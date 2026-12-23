@@ -22,7 +22,7 @@ namespace Planc {
         }
     }
 
-    private const string USAGE = "usage: planc <source.plan|source.vala>... -o <output> [-D NAME] [--target=planetos|windows|spirv] [--freestanding] [--boot=multiboot1|limine] [--nostdlib] [--image-base=ADDR] [--format=elf|plan|dlib] [--import-lib=NAME] [--import-dlib=PATH] [--library-dir=DIR] [--dump-text] [--no-bounds-check] [--no-null-check] [--check-leaks] [--debug-memory] [--trace-alloc[=N]] [--strict-ownership] [--no-strict-ownership] [--strict-bounds] [--strict-visibility] [--no-enforce-visibility] [--allow-asm-anywhere] [--error-limit N] [--no-error-recovery] [--threads N]";
+    private const string USAGE = "usage: planc <source.plan|source.vala>... -o <output> [-D NAME] [--target=linux|planetos|windows|spirv] [--freestanding] [--boot=multiboot1|limine] [--nostdlib] [--image-base=ADDR] [--format=elf|plan|dlib] [--import-lib=NAME] [--import-dlib=PATH] [--library-dir=DIR] [--dump-text] [--no-bounds-check] [--no-null-check] [--check-leaks] [--debug-memory] [--trace-alloc[=N]] [--strict-ownership] [--no-strict-ownership] [--strict-bounds] [--strict-visibility] [--no-enforce-visibility] [--allow-asm-anywhere] [--error-limit N] [--no-error-recovery] [--threads N]";
 
     private static int parse_uint (string s) {
         int v = 0;
@@ -207,6 +207,10 @@ namespace Planc {
                 nostdlib = true;
             } else if (a.has_prefix ("--library-dir=")) {
                 library_dir = a.substring (14);
+            } else if (a == "--target=linux") {
+                target_planetos = false;
+                target_windows = false;
+                target_spirv = false;
             } else if (a == "--target=planetos") {
                 target_planetos = true;
             } else if (a == "--target=windows") {
@@ -269,6 +273,17 @@ namespace Planc {
         if (source_paths.length == 0 || output_path == "") {
             Host.eprintln (USAGE);
             return 2;
+        }
+        if (!target_planetos && !target_windows && !target_spirv && !freestanding) {
+            bool has_linux_def = false;
+            for (int di = 0; di < defines.length; di++) {
+                if (defines[di] == "LINUX") {
+                    has_linux_def = true;
+                    break;
+                }
+            }
+            if (!has_linux_def)
+                defines.add ("LINUX");
         }
         if (emit_format == 0) {
             if (output_path.has_suffix (".plan"))

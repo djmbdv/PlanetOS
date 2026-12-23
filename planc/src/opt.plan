@@ -2902,6 +2902,57 @@ namespace Planc {
                     return true;
                 if ((ia.op == "+" || ia.op == "+=") && is_simd_index_add (ia.index, iv))
                     return true;
+                if (ia.op == "=" && is_simd_index_add (ia.index, iv) && ia.value is BinaryExpr) {
+                    var vb = (BinaryExpr) ia.value;
+                    if (vb.op == "+") {
+                        // Preserve `dst[off+j] = dst[off+j] + scalar * src[off2+j]` for AVX2 AXPY.
+                        if (vb.left is IndexExpr && vb.right is BinaryExpr && ((BinaryExpr) vb.right).op == "*")
+                            return true;
+                        if (vb.right is IndexExpr && vb.left is BinaryExpr && ((BinaryExpr) vb.left).op == "*")
+                            return true;
+                    }
+                }
+            }
+            // Also preserve linear reductions so puzzle_ra can lower them to AVX2 SIMD_ARR_REDUCE.
+            AssignStatement? asg = null;
+            string? elem_name = null;
+            if (fs.body is AssignStatement) {
+                asg = (AssignStatement) fs.body;
+            } else if (fs.body is BlockStatement) {
+                var blk = (BlockStatement) fs.body;
+                if (blk.statements.length == 1 && blk.statements[0] is AssignStatement) {
+                    asg = (AssignStatement) blk.statements[0];
+                } else if (blk.statements.length == 2
+                           && blk.statements[0] is VarDeclStatement
+                           && blk.statements[1] is AssignStatement) {
+                    var evd = (VarDeclStatement) blk.statements[0];
+                    if (evd.init is IndexExpr) {
+                        var ix0 = (IndexExpr) evd.init;
+                        if (ix0.target is VarRef && ix0.index is VarRef && ((VarRef) ix0.index).name == iv) {
+                            elem_name = evd.name;
+                            asg = (AssignStatement) blk.statements[1];
+                        }
+                    }
+                }
+            }
+            if (asg != null && asg.value is BinaryExpr) {
+                var ab = (BinaryExpr) asg.value;
+                if (ab.op == "+" || ab.op == "^" || ab.op == "|" || ab.op == "&") {
+                    Expr? other = null;
+                    if (ab.left is VarRef && ((VarRef) ab.left).name == asg.name)
+                        other = ab.right;
+                    else if (ab.right is VarRef && ((VarRef) ab.right).name == asg.name)
+                        other = ab.left;
+                    if (other != null) {
+                        if (elem_name != null && other is VarRef && ((VarRef) other).name == elem_name)
+                            return true;
+                        if (other is IndexExpr) {
+                            var ix = (IndexExpr) other;
+                            if (ix.target is VarRef && ix.index is VarRef && ((VarRef) ix.index).name == iv)
+                                return true;
+                        }
+                    }
+                }
             }
             return false;
         }

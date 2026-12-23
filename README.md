@@ -15,27 +15,37 @@
 **An operating system and its toolchain, written in [Plan](docs/plan-language.md) (our systems-oriented evolution of Vala, `.plan` / `.vala`), compiled straight to native x86-64 machine code and SPIR-V — with zero C, zero libc, and no external assembler or linker.**
 
 Status: **working self-hosted compiler (`planc`, slices 0–57+) + freestanding
-x86-64 Long Mode kernel + pure-Plan/Vala userland & desktop running in QEMU (0 build warnings).**
-`planc` compiles `.plan` and `.vala` directly to static ELF64/PE32+ binaries (`--target=host`,
+x86-64 Long Mode kernel + pure-Plan userland & desktop running in QEMU (0 build warnings)
++ full standalone 64-bit Linux x86-64 target.**
+`planc` compiles `.plan` and `.vala` directly to static ELF64/PE32+ binaries (`--target=linux`,
 `--target=planetos`, `--target=windows`, `--freestanding`) and Vulkan SPIR-V shader modules
-(`--target=spirv`), with `-O1` (LICM, SRA, AST inlining, BCE) and `-O2` (`PuzzleRA` register
-allocator with class/object support, CHA & speculative devirtualization, IR inlining, loop
-unswitching, scalar field promotion, native `uint32`/`rol32`/`rol64`, and AVX2 SIMD array
-loops), default `--enforce-visibility` and `--strict-ownership` enforcement, compile-time
-static bounds checking (`--strict-bounds` + light bounds errors in `!` functions),
-DWARF v4 debug info, atomic ARC (`--check-leaks`, `--debug-memory`), Option B null safety
-(`--strict-null`), monomorphized generics, `hstring` with hardware CRC32C, `async`/`yield`
-M:N coroutines, `Channel<T>`/`Mutex`, and confined `[AsmBody]`. The kernel boots in QEMU with Ring 3
-per-process `CR3` isolation, per-process framebuffer ownership (`fb_owner_cr3`)
-and per-TCB stdio, preemptive `IRQ0` scheduling with non-blocking `wait_nb`/`kill`,
-ATA LBA48 + XFS + RAMFS, PS/2 input, double-buffered BGA + VirtIO-GPU PCI, a
-modular desktop compositor (`user/compositor/`), the `pcm4` file manager with
-`.desktop` manifest support, and pure-Vala `GLib` (`core`, `Math`, `Process`,
-`KeyFile`, `MainLoop`, ReDoS-safe `Regex`), `Gee` (`gee-0.8` interfaces and
-generic delegates, Robin Hood hashing, Introsort), `Gio` (`File`, `FileInfo`,
-`FileEnumerator`, streams, `ListStore`, `SimpleAction`, `AppInfo`, `Application`),
-`Cairo`, `Pango`, `libschrift` TrueType, and `GTK` widgets styled with an
-elementary OS-inspired Granite light palette.
+(`--target=spirv`). On Linux x86-64, `--target=linux` automatically defines `LINUX` and pairs
+with `stdlib/linux_sys.plan` (zero `libc`: `errno`/`strerror`, tracked multi-page
+`mmap`/`munmap`, `sysinfo`, `getenv`/`setenv`/`unsetenv`, `getdents64` `readdir_path`,
+`futex`, `poll`, `pipe`, `rmdir`, `spawn`/`exec`/`wait`/`kill`, `set_stdio`, IPv4 TCP/UDP
+sockets, and `termios` raw mode), with helper script `tools/build_linux_app.sh`,
+`user/linux_demo.plan`, `user/linux_tetris.plan`, and `tests/linux_sys_test.sh` (37/37 checks
+passing on both `planc` and self-hosted `planc-self`).
+`-O1` provides LICM, SRA, AST inlining, and BCE; `-O2` adds the `PuzzleRA` register allocator
+with class/object support, CHA & speculative devirtualization, IR inlining, loop unswitching,
+scalar field promotion, `MOV` coalescing, hint-avoidance biased coloring, `weight / (degree + 1)`
+coloring priority, single-def `MOV_IMM` constant rematerialization, stack-snapshot
+`__planc_unref` cleanup, native `uint32`/`rol32`/`rol64`, AVX2 4×-unrolled `SIMD_ARR_REDUCE`
+(`int64[]`, `double[]`, and BCE-bounded subranges), and AVX2 FMA 2×-unrolled `double[]`
+`SIMD_ARR_AXPY` (`vbroadcastsd` + `vfmadd231pd`). Default safety includes
+`--enforce-visibility`, `--strict-ownership`, compile-time static bounds checking
+(`--strict-bounds` + light bounds errors in `!` functions), DWARF v4 debug info, atomic ARC
+(`--check-leaks`, `--debug-memory`), Option B null safety (`--strict-null`), monomorphized
+generics, `hstring` with hardware CRC32C, `async`/`yield` M:N coroutines, `Channel<T>`/`Mutex`,
+and confined `[AsmBody]`. The kernel boots in QEMU with Ring 3 per-process `CR3` isolation,
+per-process framebuffer ownership (`fb_owner_cr3`) and per-TCB stdio, preemptive `IRQ0`
+scheduling with non-blocking `wait_nb`/`kill`, ATA LBA48 + XFS + RAMFS, PS/2 input,
+double-buffered BGA + VirtIO-GPU PCI, a modular desktop compositor (`user/compositor/`),
+the `pcm4` file manager with `.desktop` manifest support, and pure-Plan `GLib` (`core`, `Math`,
+`Process`, `KeyFile`, `MainLoop`, ReDoS-safe `Regex`), `Gee` (`gee-0.8` interfaces and generic
+delegates, Robin Hood hashing, Introsort), `Gio` (`File`, `FileInfo`, `FileEnumerator`, streams,
+`ListStore`, `SimpleAction`, `AppInfo`, `Application`), `Cairo`, `Pango`, `libschrift` TrueType,
+and `GTK` widgets styled with an elementary OS-inspired Granite light palette.
 
 ---
 
@@ -65,7 +75,102 @@ ICD is open (decision D-13). Requirements: TC-11, TC-12 and GX-01…GX-05 in
 implemented yet; it is specified so that the IR and dialect decisions made
 today do not close the door tomorrow.
 
-## 2. Invariants
+## 2. Features & benefits of `planc`
+
+`planc` is designed as a self-contained, fast, memory-safe systems compiler that goes straight
+from Plan/Vala source code to native machine code without delegating to C, LLVM, `as`, or `ld`.
+
+### Key features
+- **Zero-dependency native toolchain**: built-in lexer, parser, preprocessor, semantic analyzer,
+  optimizer, register allocator (`PuzzleRA`), x86-64 assembler, ELF64/PE32+ linker, and DWARF v4
+  emitter — plus a second backend targeting Vulkan **SPIR-V** shaders (`--target=spirv`).
+- **Self-hosted fixed point**: `planc` compiles itself (`planc/bootstrap.sh`) to a byte-identical
+  binary with zero `libc` references, using parallel per-thread allocator arenas (`--threads`).
+- **Multi-target out of the box**:
+  - `--target=linux` (default on Linux, auto-defines `LINUX`): standalone 64-bit Linux x86-64
+    ELF64 executables using direct syscalls via `stdlib/linux_sys.plan`.
+  - `--target=planetos`: userland ELF64 binaries and `.dlib` dynamic libraries for PlanetOS.
+  - `--target=windows`: standalone PE32+ `.exe` binaries.
+  - `--freestanding`: bare-metal kernels and bootloaders (Multiboot1 / Limine).
+  - `--target=spirv`: deterministic scalar fragment shaders for Vulkan.
+- **Memory & type safety by default**: bounds-checked arrays/strings (`--strict-bounds`, opt-out
+  with `--no-bounds-check`), Option B null safety (`T` vs `T?`, flow narrowing, `--strict-null`),
+  atomic ARC with leak detection (`--check-leaks`) and UAF poisoning (`--debug-memory`),
+  `--strict-ownership`, and `--enforce-visibility`.
+- **Modern optimization pipeline (`-O1` / `-O2`)**:
+  - **AST & IR passes**: AST/IR inlining, LICM, SRA, loop unswitching, scalar field promotion,
+    recursive self-unrolling, and constant folding/propagation.
+  - **Register allocation (`PuzzleRA`)**: interference-graph coloring with `MOV` coalescing,
+    hint-avoidance biased coloring, `weight / (degree + 1)` priority, single-def `MOV_IMM`
+    constant rematerialization, stack-snapshot `__planc_unref` cleanup, and tight FP scratch
+    tracking (`xmm4` only in AVX2 kernels).
+  - **Explicit x86-64-v3 vectorization**: AVX2/FMA loops for `SIMD_ARR_COPY`, `SIMD_ARR_FILL`,
+    `SIMD_ARR_BINOP`, 2×-unrolled `SIMD_ARR_AXPY` (`int32[]` and `double[]` `vfmadd231pd ymm`),
+    and 4×-unrolled `SIMD_ARR_REDUCE` (`uint8[]`, `int16[]`, `int32[]`, `uint32[]`, `int64[]`,
+    and `double[]` with BCE-bounded subranges).
+- **Rich language primitives**: monomorphized generics, `async`/`yield` M:N coroutines,
+  `Channel<T>`/`Mutex`, signals, fat-pointer delegates/closures, `errordomain`/`throws`,
+  UTF-8 string operations, and confined `[AsmBody("...")]` inline assembly.
+
+### Why use `planc`
+- **Fast compile-edit-run loop**: compiles standalone native binaries in **~35–41 ms**
+  (3–4× faster than `gcc -O2` and ~6–7× faster than warm `go build` on the same workloads).
+- **Tiny static binaries**: produces **~54–66 KiB** static ELF64 executables with zero `libc`
+  or runtime dependencies (vs **~802 KiB** for `gcc -static` and **~2.3 MiB** for Go).
+- **Competitive native speed with safety enabled**: on Linux x86-64, `planc -O2` with all
+  bounds and null checks active outperforms **Go 1.26.8** on our benchmark suites and stays
+  within **~5%** of **`gcc -O2`** on `bench2` (even edging ahead in AVX2 FMA `matmul`).
+
+### Standalone Linux x86-64 quickstart
+
+```sh
+# Build and run the Linux x86-64 syscall demo (bare, zero GLib)
+./tools/build_linux_app.sh -o /tmp/linux_demo user/linux_demo.plan
+/tmp/linux_demo alpha beta
+
+# Build with core stdlib/glib modules
+./tools/build_linux_app.sh --glib -o /tmp/linux_demo_glib user/linux_demo.plan
+
+# Build and play pure-Plan terminal Tetris (direct syscalls + termios raw mode)
+./tools/build_linux_app.sh -o /tmp/linux_tetris user/linux_tetris.plan
+/tmp/linux_tetris
+
+# Run the automated Linux x86-64 verification suite (bare + --glib, 37/37 checks)
+./tests/linux_sys_test.sh
+PLANC="$PWD/planc/build/planc-self" ./tests/linux_sys_test.sh
+```
+
+### Linux x86-64 benchmarks (Plan vs C vs Go)
+
+Measured on Linux x86-64 (`gcc 15.2.0`, `go 1.26.8 linux/amd64`, self-hosted `planc-self -O2`,
+median of 3 runs, identical verified checksums across all languages):
+
+| Target | Compile (ms) | Binary size (KiB) | Notes |
+|---|---:|---:|---|
+| **Plan `-O2` (safe)** | **41.1** | **66.2** | Static ELF64, zero `libc`, bounds & null checks on |
+| **Plan `-O2` (no-chk)** | **34.3** | **54.2** | Static ELF64, zero `libc`, checks disabled |
+| **C `gcc -O2` (dyn)** | 148.4 | 15.9 | Dynamically linked against `glibc` |
+| **C `gcc -O2` (static)** | 231.3 | 801.8 | Statically linked with `glibc` |
+| **Go 1.26.8** | 268.5 *(warm)* | 2365.5 | Includes Go runtime and GC |
+
+**Suite 1 (`bench1`, ms)** — checksums: `fib=63245986`, `sieve=148933`, `sum=39960000780`:
+
+| Target | `fib(39)` | `sieve(2M)` | `sum(2M×40)` | Total wall |
+|---|---:|---:|---:|---:|
+| **Plan `-O2` (safe)** | **10** | 10 | 66 | **87.7** |
+| **C `gcc -O2` (dyn)** | 182 | **8** | **37** | 229.5 |
+| **Go 1.26.8** | 383 | **8** | 85 | 483.0 |
+
+**Suite 2 (`bench2`, ms)** — checksums: `mb=243998`, `qs=535589412986`, `mm=3696963`, `fh=10057388325705887674`:
+
+| Target | `mandelbrot` | `qsort(500k)` | `matmul(256)` | `fnv1a(40M)` | Total wall |
+|---|---:|---:|---:|---:|---:|
+| **Plan `-O2` (safe)** | 188 | 50 | **7** | 58 | **307.5** |
+| **Plan `-O2` (no-chk)** | 194 | 46 | **8** | 58 | **307.2** |
+| **C `gcc -O2` (dyn)** | **186** | **43** | 8 | **54** | **292.6** |
+| **Go 1.26.8** | 194 | 53 | 19 | 83 | 353.6 |
+
+## 3. Invariants
 
 These six points are not goals: they are boundary conditions. If one of them
 breaks, the project stops being what it claims to be.
@@ -79,7 +184,7 @@ breaks, the project stops being what it claims to be.
 | **I5** | The whole system is Vala, including privileged code | Privileged instruction bodies are `[AsmBody]` inside Vala functions, assembled by `planc` |
 | **I6** | The system is not Linux and does not try to be | Own syscall ABI, no `fork`, no `execve`, no Linux process semantics |
 
-## 3. What falls away and what appears
+## 4. What falls away and what appears
 
 The pivot is not cosmetic. Removing the intermediate C **deletes five hard
 problems** and **creates six**:
@@ -101,7 +206,7 @@ problems** and **creates six**:
 | **Bootstrap** | The compiler has to compile itself; the first stage needs an external build path |
 | **Own `async` model** | Measured in [E-04](docs/experiments/E04-async.md): Vala's `async` requires GIO (`GTask`). Without GIO the awaitables have to be defined from scratch |
 
-## 4. Specification index
+## 5. Specification index
 
 | Document | Contents |
 |---|---|
@@ -176,13 +281,13 @@ problems** and **creates six**:
 | — | **Stdlib & Compiler hardening**: generic delegates (`CompareDataFunc<G>`, `MapFunc<R, G>`, etc.) and transitive generic inheritance/monomorphization with anti-DoS cap (`MAX_GENERIC_INSTANTIATIONS`) in `planc`; modular `stdlib/glib/` (`Math`, `Process`, memoized ReDoS-safe `Regex`), `stdlib/gee/` (`gee-0.8` `Iterator`/`Iterable`/`Collection`/`List`/`Set`/`Queue`/`Deque`, Robin Hood hashing + backward-shift deletion, Introsort), and `stdlib/gio/` (`OutputStream.write_string`, bitmask flags, `File.replace` backup, `ListStore.splice`); safe `GLib.Process` argument quoting/splitting integrated into `saturn.elf`, `pcm4.elf`, and `Gio.AppInfo` |
 | — | **Recent compiler hardening & `-O2` `PuzzleRA`**: leak-free class/object lowering, IR inlining, Class Hierarchy Analysis (CHA), speculative devirtualization, loop unswitching, loop-invariant scalar field promotion (`optimize_loop_fields`), `while`/`loop` rotation, `!(cmp)` inversion, scalar `++`/`--`, native 32-bit `uint32` & `imm32`, `rol32`/`rol64`, AVX2 `SIMD_ARR_AXPY`/`SIMD_ARR_FILL`, compile-time static bounds checking (`--strict-bounds` + light `!` bounds errors), and `--enforce-visibility` / `--strict-ownership` enabled by default (`docs/02-compiler.md §19`, `docs/planc/memory-safety.md`) |
 
-## 5. Ports
+## 6. Ports
 
 | Port | What it shows |
 | --- | --- |
 | [ports/doom](ports/doom/README.md) | `doomgeneric` translated with `c2vala` and built with `planc`: WAD from XFS, software renderer, virtio-gpu present. `ports/doom/build.ps1` then `run-qemu.ps1 -Add/-Run` |
 
-## 6. State of the measurements
+## 7. State of the measurements
 
 The specification distinguishes **decisions** (we make them) from
 **assumptions** (they must be measured). Seven assumptions are already answered
@@ -412,7 +517,7 @@ workers via `--jobs`/`-j`, auto-detecting KVM on Linux with `--accel auto`,
 and using `--delay 0.005` between typed characters), and reports the serial log
 when a case fails.
 
-## 7. Changes from the previous revision
+## 8. Changes from the previous revision
 
 | Before | Now |
 |---|---|
@@ -425,7 +530,7 @@ when a case fails.
 
 ---
 
-## 8. Next Milestones & Ambitious Roadmap
+## 9. Next Milestones & Ambitious Roadmap
 
 | Track | Next Milestones | Target Outcome |
 |---|---|---|

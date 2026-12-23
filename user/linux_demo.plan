@@ -1,0 +1,183 @@
+// Standalone Linux x86-64 (64-bit) demo application written in Plan.
+// Build with:
+//   tools/build_linux_app.sh --glib -o /tmp/linux_demo user/linux_demo.plan
+// or directly:
+//   planc/build/planc --target=linux -O2 stdlib/linux_sys.plan user/linux_demo.plan -o /tmp/linux_demo
+
+using Planet;
+
+static int fail_count = 0;
+
+static void check (bool ok, string label) {
+    if (ok) {
+        print (@"  [OK]   $label\n");
+    } else {
+        print (@"  [FAIL] $label (errno=$(Sys.errno_code ()): $(Sys.strerror (Sys.errno_code ())))\n");
+        fail_count++;
+    }
+}
+
+static bool buf_contains (uint8[] buf, int len, string needle) {
+    if (needle.length == 0 || len < needle.length)
+        return false;
+    for (int i = 0; i <= len - needle.length; i++) {
+        bool match = true;
+        for (int k = 0; k < needle.length; k++) {
+            if (buf[i + k] != needle[k]) {
+                match = false;
+                break;
+            }
+        }
+        if (match)
+            return true;
+    }
+    return false;
+}
+
+int main (string[] args) {
+#if !LINUX
+    print ("error: LINUX was not defined automatically!\n");
+    return 1;
+#else
+    print ("=== PlanetOS Plan Linux x86-64 Demo ===\n");
+    int pid = Sys.pid ();
+    int tid = Sys.tid ();
+    int total_pages = Sys.mem_total ();
+    int free_pages = Sys.free_pages ();
+    print (@"pid=$pid tid=$tid abi=$(Sys.abi_version ())\n");
+    print (@"mem: total=$(total_pages * 4 / 1024) MiB, free=$(free_pages * 4 / 1024) MiB\n");
+    print (@"args ($(args.length)):");
+    for (int i = 0; i < args.length; i++) {
+        print (@" [$(i)]=$(args[i])");
+    }
+    print ("\n\n");
+
+    // 1. Environment variables
+    string home = Sys.getenv ("HOME");
+    print (@"HOME=$home\n");
+    check (Sys.setenv ("PLAN_DEMO_KEY", "hello-linux-64") == 0, "setenv PLAN_DEMO_KEY");
+    check (Sys.getenv ("PLAN_DEMO_KEY") == "hello-linux-64", "getenv returns overridden value");
+    check (Sys.unsetenv ("PLAN_DEMO_KEY") == 0, "unsetenv PLAN_DEMO_KEY");
+    check (Sys.getenv ("PLAN_DEMO_KEY") == "", "getenv returns empty after unsetenv");
+
+    // 2. errno / strerror
+    string missing = @"/tmp/planetos_does_not_exist_$pid";
+    int mfd = Sys.open (missing);
+    check (mfd == -1 && Sys.errno_code () == Sys.ENOENT, "open missing file sets ENOENT");
+
+    // 3. Filesystem + readdir_path
+    string dir = @"/tmp/planetos_linux_demo_$pid";
+    string f1 = @"$dir/hello.txt";
+    string f2 = @"$dir/renamed.txt";
+    check (Sys.mkdir (dir) == 0, "mkdir temp dir");
+
+    int fd = Sys.create (f1);
+    check (fd >= 3, "create file");
+    string payload = "Hello from Plan on Linux x86-64!\n";
+    if (fd >= 3) {
+        int nw = Sys.write_str (fd, payload, payload.length);
+        check (nw == payload.length, "write_str payload");
+        check (Sys.close (fd) == 0, "close created file");
+    }
+
+    check (Sys.rename (f1, f2) == 0, "rename file");
+
+    int sz = 0;
+    int kind = Sys.stat_ex (f2, out sz);
+    check (kind == 1 && sz == payload.length, "stat_ex reports regular file and exact size");
+
+    var dbuf = new uint8[1024];
+    int dn = Sys.readdir_path (dir, dbuf, 1024);
+    check (dn > 0 && buf_contains (dbuf, dn, "renamed.txt"), "readdir_path lists renamed.txt");
+
+    int rfd = Sys.open (f2);
+    check (rfd >= 3, "open renamed file");
+    if (rfd >= 3) {
+        var rbuf = new uint8[128];
+        int nr = Sys.read (rfd, rbuf, payload.length);
+        check (nr == payload.length && buf_contains (rbuf, nr, "Linux x86-64"), "read back file payload");
+        check (Sys.close (rfd) == 0, "close read file");
+    }
+    check (Sys.unlink (f2) == 0, "unlink temp file");
+    check (Sys.rmdir (dir) == 0, "rmdir temp dir");
+
+    // 4. Multi-page mmap / tracked munmap
+    int pages_addr = Sys.alloc_pages (4);
+    check (pages_addr > 0, "alloc_pages(4)");
+    if (pages_addr > 0) {
+        check (Sys.free_page (pages_addr) == 0, "free_page(4-page mapping)");
+    }
+
+    // 5. Pipe + poll
+    int pr = -1;
+    int pw = -1;
+    check (Sys.pipe (out pr, out pw) == 0 && pr >= 3 && pw >= 3, "pipe()");
+    if (pr >= 3 && pw >= 3) {
+        string msg = "pipe-ok";
+        check (Sys.write_str (pw, msg, msg.length) == msg.length, "pipe write");
+        int[] pfds = new int[1];
+        pfds[0] = pr;
+        check (Sys.poll (pfds, 50) == 1, "poll detects readable pipe");
+        var pbuf = new uint8[32];
+        int pn = Sys.read (pr, pbuf, msg.length);
+        check (pn == msg.length && buf_contains (pbuf, pn, "pipe-ok"), "pipe read");
+        Sys.close (pr);
+        Sys.close (pw);
+    }
+
+    // 6. Futex timeout & wake
+    int[] fut = new int[1];
+    fut[0] = 42;
+    int fw = Sys.wait_addr (fut, 42, 15);
+    check (fw == -1 && Sys.errno_code () == Sys.ETIMEDOUT, "futex wait_addr timeout returns ETIMEDOUT");
+    check (Sys.wake_addr (fut, 1) == 0, "futex wake_addr succeeds");
+
+    // 7. Process spawn + wait
+    int cpid_true = Sys.spawn ("/bin/true", "");
+    check (cpid_true > 0 && Sys.wait (cpid_true) == 0, "spawn /bin/true exits 0");
+    int cpid_false = Sys.spawn ("/bin/false", "");
+    check (cpid_false > 0 && Sys.wait (cpid_false) == 1, "spawn /bin/false exits 1");
+    int cpid_sh = Sys.spawn ("/bin/sh", "-c true");
+    check (cpid_sh > 0 && Sys.wait (cpid_sh) == 0, "spawn /bin/sh -c true exits 0");
+
+    // 8. TCP IPv4 loopback (ephemeral port)
+    int srv = Sys.socket (Sys.AF_INET, Sys.SOCK_STREAM, 0);
+    check (srv >= 3, "socket(AF_INET, SOCK_STREAM)");
+    if (srv >= 3) {
+        Sys.setsockopt_int (srv, Sys.SOL_SOCKET, Sys.SO_REUSEADDR, 1);
+        check (Sys.bind_ipv4 (srv, "127.0.0.1", 0) == 0, "bind_ipv4 127.0.0.1:0");
+        check (Sys.listen (srv, 4) == 0, "listen(4)");
+        int port = Sys.getsockport_ipv4 (srv);
+        check (port > 0, "getsockport_ipv4 returns ephemeral port");
+        int cli = Sys.socket (Sys.AF_INET, Sys.SOCK_STREAM, 0);
+        check (cli >= 3 && Sys.connect_ipv4 (cli, "127.0.0.1", port) == 0, "connect_ipv4 loopback");
+        int acc = Sys.accept (srv);
+        check (acc >= 3, "accept loopback client");
+        if (cli >= 3 && acc >= 3) {
+            string ping = "ping-tcp-64";
+            check (Sys.write_str (cli, ping, ping.length) == ping.length, "tcp client send");
+            var sbuf = new uint8[64];
+            int sn = Sys.read (acc, sbuf, ping.length);
+            check (sn == ping.length && buf_contains (sbuf, sn, "ping-tcp-64"), "tcp server recv");
+            Sys.shutdown (cli, Sys.SHUT_RDWR);
+            Sys.shutdown (acc, Sys.SHUT_RDWR);
+            Sys.close (acc);
+            Sys.close (cli);
+        }
+        Sys.close (srv);
+    }
+
+    // 9. Timing
+    int t0 = Sys.ticks ();
+    Sys.sleep_ms (20);
+    int dt = Sys.ticks () - t0;
+    check (dt >= 15, "sleep_ms(20) advances monotonic ticks");
+
+    if (fail_count == 0) {
+        print ("\nAll Linux x86-64 demo checks PASSED.\n");
+        return 0;
+    }
+    print (@"\nLinux x86-64 demo FAILED ($fail_count checks).\n");
+    return 1;
+#endif
+}

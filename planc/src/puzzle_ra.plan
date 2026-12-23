@@ -1472,7 +1472,7 @@ namespace Planc {
             }
             if (s is IndexAssignStatement) {
                 var ia = (IndexAssignStatement) s;
-                if (ia.op != "=" && ia.op != "+=" && ia.op != "-=") return false;
+                if (ia.op != "=" && ia.op != "+" && ia.op != "-" && ia.op != "+=" && ia.op != "-=") return false;
                 if (!(ia.target is VarRef)) return false;
                 int vi = lookup_var (((VarRef) ia.target).name);
                 if (vi < 0 || var_types[vi] != ValaType.ARRAY) return false;
@@ -3020,6 +3020,28 @@ namespace Planc {
             return false;
         }
 
+        private static bool stmt_is_inc_by_one (Statement? s, string vname) {
+            if (s is AssignStatement) {
+                var a = (AssignStatement) s;
+                if (a.name == vname && a.value is BinaryExpr) {
+                    var b = (BinaryExpr) a.value;
+                    if (b.op == "+" && b.left is VarRef && ((VarRef) b.left).name == vname
+                        && b.right is IntLiteral && ((IntLiteral) b.right).value == 1)
+                        return true;
+                }
+                return false;
+            }
+            if (s is ExprStatement) {
+                var es = (ExprStatement) s;
+                if (es.expr is IncDecExpr) {
+                    var inc = (IncDecExpr) es.expr;
+                    if (inc.target is VarRef && ((VarRef) inc.target).name == vname)
+                        return inc.op == "++";
+                }
+            }
+            return false;
+        }
+
         private bool try_lower_simd_for (ForStatement fs) {
             if (!(fs.init is VarDeclStatement) || !(fs.condition is BinaryExpr) || fs.step == null || fs.body == null)
                 return false;
@@ -3030,10 +3052,12 @@ namespace Planc {
             var cb = (BinaryExpr) fs.condition;
             if ((cb.op != "<" && cb.op != "<=") || !(cb.left is VarRef) || ((VarRef) cb.left).name != idx_name)
                 return false;
-            if (!bce_stmt_only_inc (fs.step, idx_name))
+            if (!stmt_is_inc_by_one (fs.step, idx_name))
                 return false;
 
-            // Check for SIMD int32 AXPY: `for (int j = 0; j < n; j++) dst[off1 + j] += scalar * src[off2 + j];`
+            // Check for SIMD int32 / double AXPY:
+            //   `for (int j = 0; j < n; j++) dst[off1 + j] += scalar * src[off2 + j];`
+            //   `for (int j = 0; j < n; j++) dst[off1 + j] = dst[off1 + j] + scalar * src[off2 + j];`
             if (cb.op == "<") {
                 IndexAssignStatement? ax_ia = null;
                 if (fs.body is IndexAssignStatement) {
@@ -3043,51 +3067,88 @@ namespace Planc {
                     if (blk.statements.length == 1 && blk.statements[0] is IndexAssignStatement)
                         ax_ia = (IndexAssignStatement) blk.statements[0];
                 }
-                if (ax_ia != null && (ax_ia.op == "+" || ax_ia.op == "+=") && ax_ia.target is VarRef && ax_ia.value is BinaryExpr) {
+                if (ax_ia != null && ax_ia.target is VarRef && ax_ia.value is BinaryExpr) {
                     string dst_name = ((VarRef) ax_ia.target).name;
                     int di = lookup_var (dst_name);
-                    var mul_e = (BinaryExpr) ax_ia.value;
-                    if (di >= 0 && var_types[di] == ValaType.ARRAY && vreg_elem_known[var_vregs[di]]
-                        && ElemLayout.stride (vreg_elem_kind[var_vregs[di]]) == 4
-                        && mul_e.op == "*") {
-                        Expr? sc_e = null;
-                        IndexExpr? src_ix = null;
-                        if (mul_e.left is VarRef && mul_e.right is IndexExpr) {
-                            sc_e = mul_e.left; src_ix = (IndexExpr) mul_e.right;
-                        } else if (mul_e.right is VarRef && mul_e.left is IndexExpr) {
-                            sc_e = mul_e.right; src_ix = (IndexExpr) mul_e.left;
+                    var rhs_b = (BinaryExpr) ax_ia.value;
+                    BinaryExpr? mul_e = null;
+                    if ((ax_ia.op == "+" || ax_ia.op == "+=") && rhs_b.op == "*") {
+                        mul_e = rhs_b;
+                    } else if (ax_ia.op == "=" && rhs_b.op == "+") {
+                        // Match `dst[off1+j] = dst[off1+j] + scalar * src[off2+j]`
+                        IndexExpr? d_ix = null;
+                        BinaryExpr? m_cand = null;
+                        if (rhs_b.left is IndexExpr && rhs_b.right is BinaryExpr) {
+                            d_ix = (IndexExpr) rhs_b.left;
+                            m_cand = (BinaryExpr) rhs_b.right;
+                        } else if (rhs_b.right is IndexExpr && rhs_b.left is BinaryExpr) {
+                            d_ix = (IndexExpr) rhs_b.right;
+                            m_cand = (BinaryExpr) rhs_b.left;
                         }
-                        if (sc_e != null && src_ix != null && src_ix.target is VarRef) {
-                            string sc_name = ((VarRef) sc_e).name;
-                            string src_name = ((VarRef) src_ix.target).name;
-                            int sci = lookup_var (sc_name);
-                            int si = lookup_var (src_name);
-                            Expr? dst_off_e = null;
-                            Expr? src_off_e = null;
-                            if (sci >= 0 && var_types[sci] == ValaType.INT && sc_name != idx_name
-                                && si >= 0 && var_types[si] == ValaType.ARRAY && src_name != dst_name
-                                && vreg_elem_known[var_vregs[si]]
-                                && ElemLayout.stride (vreg_elem_kind[var_vregs[si]]) == 4
-                                && match_idx_plus_var (ax_ia.index, idx_name, out dst_off_e)
-                                && match_idx_plus_var (src_ix.index, idx_name, out src_off_e)) {
-                                int cnt_v = lower_expr (cb.right);
-                                int dst_off_v = (dst_off_e != null) ? lower_expr ((Expr) dst_off_e) : new_vreg ();
-                                if (dst_off_e == null)
-                                    emit_ir (new IRInst () { op = IROp.MOV_IMM, dst = dst_off_v, imm = 0 });
-                                int src_off_v = (src_off_e != null) ? lower_expr ((Expr) src_off_e) : new_vreg ();
-                                if (src_off_e == null)
-                                    emit_ir (new IRInst () { op = IROp.MOV_IMM, dst = src_off_v, imm = 0 });
-                                emit_ir (new IRInst () {
-                                    op = IROp.SIMD_ARR_AXPY,
-                                    dst = -1,
-                                    lhs = var_vregs[di],
-                                    rhs = var_vregs[si],
-                                    aux1 = dst_off_v,
-                                    aux2 = src_off_v,
-                                    aux3 = var_vregs[sci],
-                                    aux4 = cnt_v
-                                });
-                                return true;
+                        if (d_ix != null && m_cand != null && m_cand.op == "*"
+                            && d_ix.target is VarRef && ((VarRef) d_ix.target).name == dst_name) {
+                            Expr? d_off1 = null;
+                            Expr? d_off2 = null;
+                            if (match_idx_plus_var (ax_ia.index, idx_name, out d_off1)
+                                && match_idx_plus_var (d_ix.index, idx_name, out d_off2)) {
+                                bool same_off = (d_off1 == null && d_off2 == null)
+                                    || (d_off1 is VarRef && d_off2 is VarRef
+                                        && ((VarRef) d_off1).name == ((VarRef) d_off2).name);
+                                if (same_off)
+                                    mul_e = m_cand;
+                            }
+                        }
+                    }
+                    if (di >= 0 && var_types[di] == ValaType.ARRAY && vreg_elem_known[var_vregs[di]]
+                        && mul_e != null) {
+                        int d_stride = ElemLayout.stride (vreg_elem_kind[var_vregs[di]]);
+                        bool is_i32_ax = (d_stride == 4 && vreg_arr_fp[var_vregs[di]] == 0);
+                        bool is_f64_ax = (d_stride == 8 && vreg_arr_fp[var_vregs[di]] == 2);
+                        if (is_i32_ax || is_f64_ax) {
+                            Expr? sc_e = null;
+                            IndexExpr? src_ix = null;
+                            if (mul_e.left is VarRef && mul_e.right is IndexExpr) {
+                                sc_e = mul_e.left; src_ix = (IndexExpr) mul_e.right;
+                            } else if (mul_e.right is VarRef && mul_e.left is IndexExpr) {
+                                sc_e = mul_e.right; src_ix = (IndexExpr) mul_e.left;
+                            }
+                            if (sc_e != null && src_ix != null && src_ix.target is VarRef) {
+                                string sc_name = ((VarRef) sc_e).name;
+                                string src_name = ((VarRef) src_ix.target).name;
+                                int sci = lookup_var (sc_name);
+                                int si = lookup_var (src_name);
+                                Expr? dst_off_e = null;
+                                Expr? src_off_e = null;
+                                bool sc_ok = (sci >= 0 && sc_name != idx_name)
+                                    && (is_f64_ax ? (var_types[sci] == ValaType.DOUBLE) : (var_types[sci] == ValaType.INT));
+                                bool src_ok = (si >= 0 && var_types[si] == ValaType.ARRAY && src_name != dst_name
+                                    && vreg_elem_known[var_vregs[si]]
+                                    && ElemLayout.stride (vreg_elem_kind[var_vregs[si]]) == d_stride
+                                    && (is_f64_ax ? (vreg_arr_fp[var_vregs[si]] == 2) : (vreg_arr_fp[var_vregs[si]] == 0)));
+                                if (sc_ok && src_ok
+                                    && match_idx_plus_var (ax_ia.index, idx_name, out dst_off_e)
+                                    && match_idx_plus_var (src_ix.index, idx_name, out src_off_e)) {
+                                    int cnt_v = lower_expr (cb.right);
+                                    int dst_off_v = (dst_off_e != null) ? lower_expr ((Expr) dst_off_e) : new_vreg ();
+                                    if (dst_off_e == null)
+                                        emit_ir (new IRInst () { op = IROp.MOV_IMM, dst = dst_off_v, imm = 0 });
+                                    int src_off_v = (src_off_e != null) ? lower_expr ((Expr) src_off_e) : new_vreg ();
+                                    if (src_off_e == null)
+                                        emit_ir (new IRInst () { op = IROp.MOV_IMM, dst = src_off_v, imm = 0 });
+                                    emit_ir (new IRInst () {
+                                        op = IROp.SIMD_ARR_AXPY,
+                                        sop = is_f64_ax ? "f+" : "+",
+                                        dst = -1,
+                                        lhs = var_vregs[di],
+                                        rhs = var_vregs[si],
+                                        aux1 = dst_off_v,
+                                        aux2 = src_off_v,
+                                        aux3 = var_vregs[sci],
+                                        aux4 = cnt_v,
+                                        imm = d_stride
+                                    });
+                                    return true;
+                                }
                             }
                         }
                     }
@@ -3153,16 +3214,16 @@ namespace Planc {
                     }
                 }
             }
-            if (arr_v < 0) return false;
-
             // Check for SIMD array copy (`dst[i] = src[i]`) or fill (`dst[i] = val`).
             IndexAssignStatement? ia = null;
-            if (fs.body is IndexAssignStatement) {
-                ia = (IndexAssignStatement) fs.body;
-            } else if (fs.body is BlockStatement) {
-                var blk = (BlockStatement) fs.body;
-                if (blk.statements.length == 1 && blk.statements[0] is IndexAssignStatement)
-                    ia = (IndexAssignStatement) blk.statements[0];
+            if (arr_v >= 0) {
+                if (fs.body is IndexAssignStatement) {
+                    ia = (IndexAssignStatement) fs.body;
+                } else if (fs.body is BlockStatement) {
+                    var blk = (BlockStatement) fs.body;
+                    if (blk.statements.length == 1 && blk.statements[0] is IndexAssignStatement)
+                        ia = (IndexAssignStatement) blk.statements[0];
+                }
             }
             if (ia != null && ia.op == "=" && ia.target is VarRef && ((VarRef) ia.target).name == arr_name
                 && ia.index is VarRef && ((VarRef) ia.index).name == idx_name) {
@@ -3261,7 +3322,7 @@ namespace Planc {
                     }
                 }
             }
-            if (ia != null && (ia.op == "+=" || ia.op == "-=") && ia.target is VarRef
+            if (ia != null && (ia.op == "+" || ia.op == "-" || ia.op == "+=" || ia.op == "-=") && ia.target is VarRef
                 && ((VarRef) ia.target).name == arr_name
                 && ia.index is VarRef && ((VarRef) ia.index).name == idx_name
                 && (arr_stride == 1 || arr_stride == 2 || arr_stride == 4 || arr_stride == 8)
@@ -3287,7 +3348,7 @@ namespace Planc {
                               && ((VarRef) ((MemberAccessExpr) cb.right).target).name == arr_name)) {
                             cnt_v = lower_expr (cb.right);
                         }
-                        string base_op = (ia.op == "+=") ? "+" : "-";
+                        string base_op = (ia.op == "+" || ia.op == "+=") ? "+" : "-";
                         emit_ir (new IRInst () {
                             op = IROp.SIMD_ARR_BINOP,
                             sop = is_dbl_ip ? (@"f$base_op") : base_op,
@@ -3302,11 +3363,6 @@ namespace Planc {
                     }
                 }
             }
-            int red_kind = (arr_name != "") ? ElemLayout.kind (var_tnames[lookup_var (arr_name)]) : ElemLayout.SLOT;
-            if (red_kind != ElemLayout.SLOT && red_kind != ElemLayout.U8 && red_kind != ElemLayout.I16
-                && red_kind != ElemLayout.I32 && red_kind != ElemLayout.U32)
-                return false;
-
             AssignStatement? asg = null;
             string? elem_name = null;
             if (fs.body is AssignStatement) {
@@ -3321,8 +3377,7 @@ namespace Planc {
                     var evd = (VarDeclStatement) blk.statements[0];
                     if (evd.init is IndexExpr) {
                         var ix = (IndexExpr) evd.init;
-                        if (ix.target is VarRef && ((VarRef) ix.target).name == arr_name
-                            && ix.index is VarRef && ((VarRef) ix.index).name == idx_name) {
+                        if (ix.target is VarRef && ix.index is VarRef && ((VarRef) ix.index).name == idx_name) {
                             elem_name = evd.name;
                             asg = (AssignStatement) blk.statements[1];
                         }
@@ -3330,19 +3385,9 @@ namespace Planc {
                 }
             }
             if (asg == null || !(asg.value is BinaryExpr)) return false;
-            string s_name = asg.name;
-            if (s_name == idx_name || s_name == arr_name || (elem_name != null && s_name == elem_name))
-                return false;
-            int si = lookup_var (s_name);
-            if (si < 0 || var_types[si] != ValaType.INT) return false;
-            string stn = var_tnames[si];
-            if (stn != "" && stn != "int" && stn != "int64") return false;
-            int sv = var_vregs[si];
-
             var ab = (BinaryExpr) asg.value;
-            if (red_kind != ElemLayout.SLOT && ab.op != "+")
-                return false;
-            if (ab.op != "+" && ab.op != "^" && ab.op != "|" && ab.op != "&")
+            string s_name = asg.name;
+            if (s_name == idx_name || (elem_name != null && s_name == elem_name))
                 return false;
 
             Expr? other = null;
@@ -3353,16 +3398,75 @@ namespace Planc {
             else
                 return false;
 
+            // Resolve target array name from either `elem = arr[i]` or `s = s <op> arr[i]`.
+            string red_arr_name = "";
             if (elem_name != null) {
                 if (!(other is VarRef) || ((VarRef) other).name != elem_name)
                     return false;
+                var evd0 = (VarDeclStatement) ((BlockStatement) fs.body).statements[0];
+                var ix0 = (IndexExpr) evd0.init;
+                red_arr_name = ((VarRef) ix0.target).name;
             } else {
                 if (!(other is IndexExpr)) return false;
                 var ix = (IndexExpr) other;
-                if (!(ix.target is VarRef) || ((VarRef) ix.target).name != arr_name
-                    || !(ix.index is VarRef) || ((VarRef) ix.index).name != idx_name)
+                if (!(ix.target is VarRef) || !(ix.index is VarRef) || ((VarRef) ix.index).name != idx_name)
                     return false;
+                red_arr_name = ((VarRef) ix.target).name;
             }
+            if (red_arr_name == "" || s_name == red_arr_name)
+                return false;
+
+            int red_cnt_v = -1;
+            if (arr_v < 0) {
+                // Allow subrange / bounded reductions: `for (int i = 0; i < n; i++) s += a[i]`
+                // where BCE proves `n <= a.length`.
+                if (cb.op != "<") return false;
+                int rai = lookup_var (red_arr_name);
+                if (rai < 0 || var_types[rai] != ValaType.ARRAY) return false;
+                if (!bce_is_safe (var_vregs[rai], cb.right)) return false;
+                arr_name = red_arr_name;
+                arr_v = var_vregs[rai];
+                arr_stride = ElemLayout.stride (ElemLayout.kind (var_tnames[rai]));
+                red_cnt_v = lower_expr (cb.right);
+            } else if (red_arr_name != arr_name) {
+                return false;
+            }
+
+            int red_ai = lookup_var (arr_name);
+            if (red_ai < 0) return false;
+            string red_arr_tn = var_tnames[red_ai];
+            string red_arr_base = ElemLayout.base_name (red_arr_tn.has_suffix ("[]") ? red_arr_tn.substring (0, red_arr_tn.length - 2) : red_arr_tn);
+            int red_kind = ElemLayout.kind (red_arr_tn);
+            if (red_kind != ElemLayout.SLOT && red_kind != ElemLayout.U8 && red_kind != ElemLayout.I16
+                && red_kind != ElemLayout.I32 && red_kind != ElemLayout.U32)
+                return false;
+
+            int si = lookup_var (s_name);
+            if (si < 0) return false;
+            int sv = var_vregs[si];
+            bool is_fp_red = (var_types[si] == ValaType.DOUBLE && red_kind == ElemLayout.SLOT && (red_arr_base == "double" || vreg_arr_fp[arr_v] == 2));
+            if (is_fp_red) {
+                if (ab.op != "+") return false;
+                emit_ir (new IRInst () {
+                    op = IROp.SIMD_ARR_REDUCE,
+                    sop = "f+",
+                    dst = sv,
+                    lhs = arr_v,
+                    rhs = sv,
+                    aux2 = red_cnt_v,
+                    imm = 8
+                });
+                return true;
+            }
+            if (var_types[si] != ValaType.INT) return false;
+            string stn = var_tnames[si];
+            if (stn != "" && stn != "int" && stn != "int64" && stn != "uint64"
+                && stn != "long" && stn != "ulong" && stn != "size_t" && stn != "ssize_t")
+                return false;
+            if (red_kind != ElemLayout.SLOT && ab.op != "+")
+                return false;
+            if (ab.op != "+" && ab.op != "^" && ab.op != "|" && ab.op != "&")
+                return false;
 
             emit_ir (new IRInst () {
                 op = IROp.SIMD_ARR_REDUCE,
@@ -3370,6 +3474,7 @@ namespace Planc {
                 dst = sv,
                 lhs = arr_v,
                 rhs = sv,
+                aux2 = red_cnt_v,
                 imm = arr_stride,
                 is_unsigned = (red_kind == ElemLayout.U8 || red_kind == ElemLayout.U32)
             });
@@ -3464,7 +3569,13 @@ namespace Planc {
                 }
                 if (is_arr) {
                     set_elem_kind (v, arr_kind_of_init (tn, d.init));
-                    vreg_arr_fp[v] = arr_fp_of_name (tn);
+                    int afp_init = arr_fp_of_name (tn);
+                    if (afp_init == 0 && d.init is ArrayNewExpr) {
+                        var an_d = (ArrayNewExpr) d.init;
+                        if (an_d.elem_type == ValaType.FLOAT) afp_init = 1;
+                        else if (an_d.elem_type == ValaType.DOUBLE) afp_init = 2;
+                    }
+                    vreg_arr_fp[v] = afp_init;
                 }
                 if (d.init != null) {
                     int iv = (pre_iv >= 0) ? pre_iv : lower_expr (d.init);
@@ -3611,9 +3722,10 @@ namespace Planc {
                 if (vreg_arr_fp[av] > 0)
                     vv = coerce_vreg (vv, true, vreg_arr_fp[av] == 1);
                 bool bc = !bce_is_safe (av, ia.index);
+                string iop = (ia.op == "+") ? "+=" : ((ia.op == "-") ? "-=" : ia.op);
                 emit_ir (new IRInst () {
                     op = IROp.ARR_STORE, dst = av, lhs = iv, rhs = vv,
-                    sop = ia.op, bounds_check = bc
+                    sop = iop, bounds_check = bc
                 });
                 return;
             }
@@ -4104,6 +4216,8 @@ namespace Planc {
 
         private int[] vreg_phys;     // -1 = spilled
         private int[] vreg_spill;    // >= 0 spill slot index
+        private bool[] vreg_remat_ok;
+        private int64[] vreg_remat_val;
         private int num_spills = 0;
         private bool[] used_callee = new bool[5]; // RBX, R12..R15
         private bool has_calls = false;
@@ -4567,15 +4681,23 @@ namespace Planc {
                 }
             }
 
-            // 2. Build interference + puzzle constraints per vreg
+            // 2. Build interference + puzzle constraints + MOV coalescing + remat info
             var interf = new uint64[nv * words];
             var allowed_mask = new uint32[nv];
             var hint_phys = new int[nv];
+            var move_dst = new GenericArray<int> ();
+            var move_src = new GenericArray<int> ();
+            var def_cnt = new int[nv];
+            var def_is_imm = new bool[nv];
+            var def_imm_val = new int64[nv];
+            vreg_remat_ok = new bool[nv];
+            vreg_remat_val = new int64[nv];
             for (int i = 0; i < nv; i++) {
                 allowed_mask[i] = (1u << NUM_PHYS) - 1u;
                 hint_phys[i] = -1;
             }
             for (int i = 0; i < nparams && i < 6; i++) {
+                def_cnt[i] = 1;
                 if (!vreg_is_fp[i]) {
                     int gidx = 0;
                     for (int k = 0; k < i; k++) if (!vreg_is_fp[k]) gidx++;
@@ -4706,6 +4828,19 @@ namespace Planc {
                             ? ~((1u << 0) | (1u << 1))
                             : ~((1u << 0) | (1u << 1) | (1u << 2));
                         if (ins.op == IROp.SIMD_ARR_AXPY || ins.op == IROp.SIMD_ARR_BINOP) {
+                            if (ins.op == IROp.SIMD_ARR_AXPY && ins.sop == "f+") {
+                                // Only phys 0 (xmm4) is used as scratch in AVX2 double AXPY (ymm0..ymm3 are unallocated).
+                                uint32 no_xmm4 = ~0x1u;
+                                if (ins.aux3 >= 0 && vreg_is_fp[ins.aux3]) allowed_mask[ins.aux3] &= no_xmm4;
+                                for (int w = 0; w < words; w++) {
+                                    uint64 m = cur_live[w];
+                                    while (m != 0) {
+                                        int u = w * 64 + ctz64 (m);
+                                        if (vreg_is_fp[u]) allowed_mask[u] &= no_xmm4;
+                                        m &= m - 1;
+                                    }
+                                }
+                            }
                             if (ins.lhs >= 0 && !vreg_is_fp[ins.lhs]) allowed_mask[ins.lhs] &= clobber_mask;
                             if (ins.rhs >= 0 && !vreg_is_fp[ins.rhs]) allowed_mask[ins.rhs] &= clobber_mask;
                             if (ins.aux1 >= 0 && !vreg_is_fp[ins.aux1]) allowed_mask[ins.aux1] &= clobber_mask;
@@ -4722,21 +4857,47 @@ namespace Planc {
                             }
                         }
                     } else if (ins.op == IROp.SIMD_ARR_REDUCE) {
-                        // SIMD_ARR_REDUCE uses RDX (2) as scratch for packed scalar tail
-                        uint32 no_dx = ~(1u << 2);
-                        if (ins.dst >= 0) allowed_mask[ins.dst] &= no_dx;
-                        for (int w = 0; w < words; w++) {
-                            uint64 m = cur_live[w];
-                            while (m != 0) {
-                                int u = w * 64 + ctz64 (m);
-                                allowed_mask[u] &= no_dx;
-                                m &= m - 1;
+                        if (ins.sop == "f+") {
+                            // FP AVX2 reduction uses ymm4 (phys 0 = xmm4) as scratch; ymm0..ymm3 are unallocated.
+                            uint32 no_xmm4 = ~0x1u;
+                            if (ins.dst >= 0 && vreg_is_fp[ins.dst]) allowed_mask[ins.dst] &= no_xmm4;
+                            for (int w = 0; w < words; w++) {
+                                uint64 m = cur_live[w];
+                                while (m != 0) {
+                                    int u = w * 64 + ctz64 (m);
+                                    if (vreg_is_fp[u]) allowed_mask[u] &= no_xmm4;
+                                    m &= m - 1;
+                                }
+                            }
+                        } else {
+                            // Integer SIMD_ARR_REDUCE uses RDX (2) as scratch for packed scalar tail
+                            uint32 no_dx = ~(1u << 2);
+                            if (ins.dst >= 0 && !vreg_is_fp[ins.dst]) allowed_mask[ins.dst] &= no_dx;
+                            for (int w = 0; w < words; w++) {
+                                uint64 m = cur_live[w];
+                                while (m != 0) {
+                                    int u = w * 64 + ctz64 (m);
+                                    if (!vreg_is_fp[u]) allowed_mask[u] &= no_dx;
+                                    m &= m - 1;
+                                }
                             }
                         }
                     }
 
                     if (ins.op == IROp.RET && ins.lhs >= 0 && hint_phys[ins.lhs] < 0)
                         hint_phys[ins.lhs] = 0; // RAX
+                    if (def >= 0) {
+                        def_cnt[def]++;
+                        if (ins.op == IROp.MOV_IMM && !vreg_is_fp[def]) {
+                            def_is_imm[def] = true;
+                            def_imm_val[def] = ins.imm;
+                        }
+                    }
+                    if (ins.op == IROp.MOV && ins.dst >= 0 && ins.lhs >= 0
+                        && ins.dst != ins.lhs && vreg_is_fp[ins.dst] == vreg_is_fp[ins.lhs]) {
+                        move_dst.add (ins.dst);
+                        move_src.add (ins.lhs);
+                    }
 
                     if (ins.lhs >= 0) set_bit (cur_live, 0, ins.lhs);
                     if (ins.rhs >= 0) set_bit (cur_live, 0, ins.rhs);
@@ -4765,7 +4926,40 @@ namespace Planc {
                 }
             }
 
-            // 3. Solve puzzle pieces ordered by (most constrained first, then highest weight)
+            // Propagate ABI/RET hints across non-interfering MOV pairs.
+            for (int mi = 0; mi < move_dst.length; mi++) {
+                int md = move_dst[mi];
+                int ms = move_src[mi];
+                if (hint_phys[md] >= 0 && hint_phys[ms] < 0
+                    && (interf[md * words + (ms >> 6)] & (((uint64) 1) << (ms & 63))) == 0) {
+                    hint_phys[ms] = hint_phys[md];
+                } else if (hint_phys[ms] >= 0 && hint_phys[md] < 0
+                    && (interf[md * words + (ms >> 6)] & (((uint64) 1) << (ms & 63))) == 0) {
+                    hint_phys[md] = hint_phys[ms];
+                }
+            }
+            for (int i = 0; i < nv; i++) {
+                if (def_cnt[i] == 1 && def_is_imm[i] && !vreg_is_fp[i]) {
+                    vreg_remat_ok[i] = true;
+                    vreg_remat_val[i] = def_imm_val[i];
+                }
+            }
+
+            // Compute interference degree per vreg for Chaitin-Briggs-style ordering.
+            var degree = new int[nv];
+            for (int i = 0; i < nv; i++) {
+                int deg = 0;
+                for (int w = 0; w < words; w++) {
+                    uint64 m = interf[i * words + w];
+                    while (m != 0) {
+                        deg++;
+                        m &= m - 1;
+                    }
+                }
+                degree[i] = deg;
+            }
+
+            // 3. Solve puzzle pieces ordered by (most constrained first, then weight/degree, then degree)
             var order = new int[nv];
             for (int i = 0; i < nv; i++) order[i] = i;
             for (int i = 0; i < nv; i++) {
@@ -4775,7 +4969,9 @@ namespace Planc {
                     int b = order[best];
                     int pa = popcount32 (allowed_mask[a]);
                     int pb = popcount32 (allowed_mask[b]);
-                    if (pa < pb || (pa == pb && vreg_weight[a] > vreg_weight[b]))
+                    int sa = (vreg_weight[a] * 16) / (degree[a] + 1);
+                    int sb = (vreg_weight[b] * 16) / (degree[b] + 1);
+                    if (pa < pb || (pa == pb && (sa > sb || (sa == sb && degree[a] > degree[b]))))
                         best = j;
                 }
                 int tmp = order[i];
@@ -4786,12 +4982,17 @@ namespace Planc {
             for (int oi = 0; oi < nv; oi++) {
                 int v = order[oi];
                 uint32 avail = allowed_mask[v];
+                uint32 avoid_mask = 0u;
                 for (int w = 0; w < words; w++) {
                     uint64 m = interf[v * words + w];
                     while (m != 0) {
                         int u = w * 64 + ctz64 (m);
-                        if (vreg_phys[u] >= 0 && vreg_is_fp[u] == vreg_is_fp[v])
-                            avail &= ~(1u << vreg_phys[u]);
+                        if (vreg_is_fp[u] == vreg_is_fp[v]) {
+                            if (vreg_phys[u] >= 0)
+                                avail &= ~(1u << vreg_phys[u]);
+                            else if (hint_phys[u] >= 0)
+                                avoid_mask |= (1u << hint_phys[u]);
+                        }
                         m &= m - 1;
                     }
                 }
@@ -4800,9 +5001,26 @@ namespace Planc {
                     int h = hint_phys[v];
                     if (h >= 0 && ((avail & (1u << h)) != 0)) {
                         chosen = h;
-                    } else {
+                    }
+                    // Coalesce with any already-colored MOV partner if legal.
+                    if (chosen < 0) {
+                        for (int mi = 0; mi < move_dst.length; mi++) {
+                            int partner = -1;
+                            if (move_dst[mi] == v) partner = move_src[mi];
+                            else if (move_src[mi] == v) partner = move_dst[mi];
+                            if (partner >= 0 && vreg_phys[partner] >= 0
+                                && ((avail & (1u << vreg_phys[partner])) != 0)) {
+                                chosen = vreg_phys[partner];
+                                break;
+                            }
+                        }
+                    }
+                    // Hint-avoidance: prefer registers not hinted by uncolored neighbors.
+                    if (chosen < 0) {
+                        uint32 pref = avail & ~avoid_mask;
+                        uint32 pick = (pref != 0) ? pref : avail;
                         for (int p = 0; p < NUM_PHYS; p++) {
-                            if ((avail & (1u << p)) != 0) {
+                            if ((pick & (1u << p)) != 0) {
                                 chosen = p;
                                 break;
                             }
@@ -4815,6 +5033,9 @@ namespace Planc {
                     } else if (emitter.target_windows && chosen >= 2) {
                         used_callee_xmm[chosen - 2] = true;
                     }
+                } else if (vreg_remat_ok[v]) {
+                    // Single-def integer constant: rematerialize at uses, zero spill slot needed.
+                    vreg_spill[v] = -1;
                 } else {
                     vreg_spill[v] = num_spills++;
                 }
@@ -5162,16 +5383,36 @@ namespace Planc {
         }
 
         private void emit_heap_cleanup_unrefs () {
-            for (int ai = 0; ai < arr_locals.length; ai++) {
-                Reg av = read_vreg (arr_locals[ai], Reg.RDI);
+            int total = arr_locals.length + ref_locals.length;
+            if (total == 0)
+                return;
+            if (total == 1) {
+                int lv = (arr_locals.length == 1) ? arr_locals[0] : ref_locals[0];
+                Reg av = read_vreg (lv, Reg.RDI);
                 emit_mov_rr (Reg.RDI, av);
                 emitter.call_rel32 ("__planc_unref");
+                return;
+            }
+            // Snapshot all handles onto the stack before calling __planc_unref so
+            // caller-saved registers holding later locals are never clobbered.
+            for (int ai = 0; ai < arr_locals.length; ai++) {
+                Reg av = read_vreg (arr_locals[ai], Reg.RDI);
+                emitter.push_reg (av);
             }
             for (int ri = 0; ri < ref_locals.length; ri++) {
                 Reg rv = read_vreg (ref_locals[ri], Reg.RDI);
-                emit_mov_rr (Reg.RDI, rv);
+                emitter.push_reg (rv);
+            }
+            int pad = ((total & 1) == 1) ? 8 : 0;
+            if (pad != 0)
+                emit_alu_ri (5, Reg.RSP, 8);
+            for (int k = 0; k < total; k++) {
+                int disp = pad + k * 8;
+                code.u8 (0x48); code.u8 (0x8B); code.u8 (0xBC); code.u8 (0x24); // mov rdi, [rsp + disp32]
+                code.u32le ((uint32) disp);
                 emitter.call_rel32 ("__planc_unref");
             }
+            emit_alu_ri (0, Reg.RSP, total * 8 + pad);
         }
 
         private void emit_test_rr (Reg a, Reg b) {
@@ -5228,6 +5469,10 @@ namespace Planc {
         private Reg read_vreg (int v, Reg scratch) {
             if (vreg_phys[v] >= 0)
                 return phys_to_reg (vreg_phys[v]);
+            if (v < vreg_remat_ok.length && vreg_remat_ok[v]) {
+                emit_mov_ri (scratch, vreg_remat_val[v]);
+                return scratch;
+            }
             emit_load_rbp (scratch, spill_disp (vreg_spill[v]));
             return scratch;
         }
@@ -5796,6 +6041,8 @@ namespace Planc {
                     var ins = insts[ii];
                     switch (ins.op) {
                         case IROp.MOV_IMM: {
+                            if (vreg_phys[ins.dst] < 0 && ins.dst < vreg_remat_ok.length && vreg_remat_ok[ins.dst])
+                                break;
                             Reg d = dst_reg_for (ins.dst, Reg.R10);
                             emit_mov_ri (d, ins.imm);
                             if (vreg_phys[ins.dst] < 0) emit_store_rbp (spill_disp (vreg_spill[ins.dst]), d);
@@ -6517,6 +6764,115 @@ namespace Planc {
                             break;
                         }
                         case IROp.SIMD_ARR_AXPY: {
+                            if (ins.sop == "f+") {
+                                // AVX2 double[] AXPY: dst[dst_off + j] += scalar * src[src_off + j]
+                                var l_done_f = emitter.new_label ();
+                                Reg nv_f = read_vreg (ins.aux4, Reg.RCX);
+                                if (nv_f != Reg.RCX) emit_mov_rr (Reg.RCX, nv_f);
+                                emit_test_rr (Reg.RCX, Reg.RCX);
+                                emitter.branch (BranchKind.JLE, l_done_f);
+
+                                Reg dov_f = read_vreg (ins.aux1, Reg.RAX);
+                                if (dov_f != Reg.RAX) emit_mov_rr (Reg.RAX, dov_f);
+                                emit_test_rr (Reg.RAX, Reg.RAX);
+                                used_bounds_panic = true;
+                                emitter.branch (BranchKind.JS, bounds_panic_label);
+                                emit_alu_rr (0x01, Reg.RAX, Reg.RCX);
+                                Reg dv_f = read_vreg (ins.lhs, Reg.R10);
+                                if (dv_f != Reg.R10) emit_mov_rr (Reg.R10, dv_f);
+                                emit_load_disp8 (Reg.RDX, Reg.R10, 8);
+                                code.u8 (0x48); code.u8 (0x39); code.u8 (0xC2); // cmp rdx, rax
+                                emitter.branch (BranchKind.JB, bounds_panic_label);
+
+                                Reg sov_f = read_vreg (ins.aux2, Reg.RAX);
+                                if (sov_f != Reg.RAX) emit_mov_rr (Reg.RAX, sov_f);
+                                emit_test_rr (Reg.RAX, Reg.RAX);
+                                emitter.branch (BranchKind.JS, bounds_panic_label);
+                                emit_alu_rr (0x01, Reg.RAX, Reg.RCX);
+                                Reg sv_f = read_vreg (ins.rhs, Reg.R11);
+                                if (sv_f != Reg.R11) emit_mov_rr (Reg.R11, sv_f);
+                                emit_load_disp8 (Reg.RDX, Reg.R11, 8);
+                                code.u8 (0x48); code.u8 (0x39); code.u8 (0xC2); // cmp rdx, rax
+                                emitter.branch (BranchKind.JB, bounds_panic_label);
+
+                                // r10 = dst + 16 + dst_off * 8
+                                dov_f = read_vreg (ins.aux1, Reg.RAX);
+                                if (dov_f != Reg.RAX) emit_mov_rr (Reg.RAX, dov_f);
+                                emit_shift_ri (4, Reg.RAX, 3);
+                                dv_f = read_vreg (ins.lhs, Reg.R10);
+                                if (dv_f != Reg.R10) emit_mov_rr (Reg.R10, dv_f);
+                                emit_alu_rr (0x01, Reg.R10, Reg.RAX);
+                                emit_alu_ri (0, Reg.R10, 16);
+
+                                // r11 = src + 16 + src_off * 8
+                                sov_f = read_vreg (ins.aux2, Reg.RAX);
+                                if (sov_f != Reg.RAX) emit_mov_rr (Reg.RAX, sov_f);
+                                emit_shift_ri (4, Reg.RAX, 3);
+                                sv_f = read_vreg (ins.rhs, Reg.R11);
+                                if (sv_f != Reg.R11) emit_mov_rr (Reg.R11, sv_f);
+                                emit_alu_rr (0x01, Reg.R11, Reg.RAX);
+                                emit_alu_ri (0, Reg.R11, 16);
+
+                                // Broadcast double scalar into ymm0 (scalar is guaranteed >= xmm5)
+                                int scx = read_fp_vreg (ins.aux3, 5);
+                                code.u8 (0xC4);
+                                code.u8 ((uint8) ((scx >= 8) ? 0xC2 : 0xE2));
+                                code.u8 (0x7D); code.u8 (0x19);
+                                code.u8 ((uint8) (0xC0 | (scx & 7))); // vbroadcastsd ymm0, xmm<scx>
+
+                                nv_f = read_vreg (ins.aux4, Reg.RCX);
+                                if (nv_f != Reg.RCX) emit_mov_rr (Reg.RCX, nv_f);
+
+                                var l_vec8 = emitter.new_label ();
+                                var l_vec4 = emitter.new_label ();
+                                var l_ftail = emitter.new_label ();
+
+                                // 2x unrolled AVX2 FMA loop: 8 doubles (64 bytes) per iteration
+                                emitter.bind (l_vec8);
+                                emit_alu_ri (7, Reg.RCX, 8);
+                                emitter.branch (BranchKind.JB, l_vec4);
+                                code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7D); code.u8 (0x10); code.u8 (0x0B);                 // vmovupd ymm1, [r11]
+                                code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7D); code.u8 (0x10); code.u8 (0x12);                 // vmovupd ymm2, [r10]
+                                code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7D); code.u8 (0x10); code.u8 (0x5B); code.u8 (0x20); // vmovupd ymm3, [r11+32]
+                                code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7D); code.u8 (0x10); code.u8 (0x62); code.u8 (0x20); // vmovupd ymm4, [r10+32]
+                                code.u8 (0xC4); code.u8 (0xE2); code.u8 (0xFD); code.u8 (0xB8); code.u8 (0xD1);                 // vfmadd231pd ymm2, ymm0, ymm1
+                                code.u8 (0xC4); code.u8 (0xE2); code.u8 (0xFD); code.u8 (0xB8); code.u8 (0xE3);                 // vfmadd231pd ymm4, ymm0, ymm3
+                                code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7D); code.u8 (0x11); code.u8 (0x12);                 // vmovupd [r10], ymm2
+                                code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7D); code.u8 (0x11); code.u8 (0x62); code.u8 (0x20); // vmovupd [r10+32], ymm4
+                                emit_alu_ri (0, Reg.R10, 64);
+                                emit_alu_ri (0, Reg.R11, 64);
+                                emit_alu_ri (5, Reg.RCX, 8);
+                                emitter.branch (BranchKind.JMP, l_vec8);
+
+                                // 4-double tail
+                                emitter.bind (l_vec4);
+                                emit_alu_ri (7, Reg.RCX, 4);
+                                emitter.branch (BranchKind.JB, l_ftail);
+                                code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7D); code.u8 (0x10); code.u8 (0x0B); // vmovupd ymm1, [r11]
+                                code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7D); code.u8 (0x10); code.u8 (0x12); // vmovupd ymm2, [r10]
+                                code.u8 (0xC4); code.u8 (0xE2); code.u8 (0xFD); code.u8 (0xB8); code.u8 (0xD1); // vfmadd231pd ymm2, ymm0, ymm1
+                                code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7D); code.u8 (0x11); code.u8 (0x12); // vmovupd [r10], ymm2
+                                emit_alu_ri (0, Reg.R10, 32);
+                                emit_alu_ri (0, Reg.R11, 32);
+                                emit_alu_ri (5, Reg.RCX, 4);
+
+                                // 1-double scalar tail
+                                emitter.bind (l_ftail);
+                                emit_test_rr (Reg.RCX, Reg.RCX);
+                                emitter.branch (BranchKind.JLE, l_done_f);
+                                code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7B); code.u8 (0x10); code.u8 (0x0B); // vmovsd xmm1, [r11]
+                                code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7B); code.u8 (0x10); code.u8 (0x12); // vmovsd xmm2, [r10]
+                                code.u8 (0xC4); code.u8 (0xE2); code.u8 (0xF9); code.u8 (0xB9); code.u8 (0xD1); // vfmadd231sd xmm2, xmm0, xmm1
+                                code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7B); code.u8 (0x11); code.u8 (0x12); // vmovsd [r10], xmm2
+                                emit_alu_ri (0, Reg.R10, 8);
+                                emit_alu_ri (0, Reg.R11, 8);
+                                emit_alu_ri (5, Reg.RCX, 1);
+                                emitter.branch (BranchKind.JMP, l_ftail);
+
+                                emitter.bind (l_done_f);
+                                code.u8 (0xC5); code.u8 (0xF8); code.u8 (0x77); // vzeroupper
+                                break;
+                            }
                             // AVX2 int32 AXPY: dst[dst_off + j] += scalar * src[src_off + j] for j in 0..n-1
                             // None of the 6 input vregs live in RAX, RCX, RDX (guaranteed by clobber_mask).
                             var l_done = emitter.new_label ();
@@ -6749,9 +7105,85 @@ namespace Planc {
                         case IROp.SIMD_ARR_REDUCE: {
                             Reg av = read_vreg (ins.lhs, Reg.R10);
                             if (av != Reg.R10) emit_mov_rr (Reg.R10, av);
-                            emit_load_disp8 (Reg.R11, Reg.R10, 8); // len
+                            if (ins.aux2 >= 0) {
+                                Reg cv = read_vreg (ins.aux2, Reg.R11);
+                                if (cv != Reg.R11) emit_mov_rr (Reg.R11, cv);
+                                emit_test_rr (Reg.R11, Reg.R11);
+                                var l_cnt_ok = emitter.new_label ();
+                                emitter.branch (BranchKind.JNS, l_cnt_ok);
+                                code.u8 (0x45); code.u8 (0x31); code.u8 (0xDB); // xor r11d, r11d
+                                emitter.bind (l_cnt_ok);
+                            } else {
+                                emit_load_disp8 (Reg.R11, Reg.R10, 8); // len
+                            }
                             emit_alu_ri (0, Reg.R10, 16);          // ptr = &arr[0]
                             int rstride = (ins.imm > 0) ? (int) ins.imm : 8;
+                            if (ins.sop == "f+") {
+                                // AVX2 4x-unrolled double[] sum reduction (16 doubles = 128 bytes/iter)
+                                code.u8 (0xC5); code.u8 (0xFD); code.u8 (0x57); code.u8 (0xC0); // vxorpd ymm0, ymm0, ymm0
+                                code.u8 (0xC5); code.u8 (0xF5); code.u8 (0x57); code.u8 (0xC9); // vxorpd ymm1, ymm1, ymm1
+                                code.u8 (0xC5); code.u8 (0xED); code.u8 (0x57); code.u8 (0xD2); // vxorpd ymm2, ymm2, ymm2
+                                code.u8 (0xC5); code.u8 (0xE5); code.u8 (0x57); code.u8 (0xDB); // vxorpd ymm3, ymm3, ymm3
+                                var l_vec = emitter.new_label ();
+                                var l_tail_prep = emitter.new_label ();
+                                emit_alu_ri (7, Reg.R11, 16);
+                                emitter.branch (BranchKind.JL, l_tail_prep);
+                                emitter.bind (l_vec);
+                                code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7D); code.u8 (0x10); code.u8 (0x22);                 // vmovupd ymm4, [r10]
+                                code.u8 (0xC5); code.u8 (0xFD); code.u8 (0x58); code.u8 (0xC4);                                 // vaddpd ymm0, ymm0, ymm4
+                                code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7D); code.u8 (0x10); code.u8 (0x62); code.u8 (0x20); // vmovupd ymm4, [r10+32]
+                                code.u8 (0xC5); code.u8 (0xF5); code.u8 (0x58); code.u8 (0xCC);                                 // vaddpd ymm1, ymm1, ymm4
+                                code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7D); code.u8 (0x10); code.u8 (0x62); code.u8 (0x40); // vmovupd ymm4, [r10+64]
+                                code.u8 (0xC5); code.u8 (0xED); code.u8 (0x58); code.u8 (0xD4);                                 // vaddpd ymm2, ymm2, ymm4
+                                code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7D); code.u8 (0x10); code.u8 (0x62); code.u8 (0x60); // vmovupd ymm4, [r10+96]
+                                code.u8 (0xC5); code.u8 (0xE5); code.u8 (0x58); code.u8 (0xDC);                                 // vaddpd ymm3, ymm3, ymm4
+                                emit_alu_ri (0, Reg.R10, 128);
+                                emit_alu_ri (5, Reg.R11, 16);
+                                emit_alu_ri (7, Reg.R11, 16);
+                                emitter.branch (BranchKind.JGE, l_vec);
+
+                                emitter.bind (l_tail_prep);
+                                code.u8 (0xC5); code.u8 (0xFD); code.u8 (0x58); code.u8 (0xC1);                 // vaddpd ymm0, ymm0, ymm1
+                                code.u8 (0xC5); code.u8 (0xED); code.u8 (0x58); code.u8 (0xD3);                 // vaddpd ymm2, ymm2, ymm3
+                                code.u8 (0xC5); code.u8 (0xFD); code.u8 (0x58); code.u8 (0xC2);                 // vaddpd ymm0, ymm0, ymm2
+                                code.u8 (0xC4); code.u8 (0xE3); code.u8 (0x7D); code.u8 (0x19); code.u8 (0xC1); code.u8 (0x01); // vextractf128 xmm1, ymm0, 1
+                                code.u8 (0xC5); code.u8 (0xF9); code.u8 (0x58); code.u8 (0xC1);                 // vaddpd xmm0, xmm0, xmm1
+                                code.u8 (0xC5); code.u8 (0xF9); code.u8 (0xC6); code.u8 (0xC8); code.u8 (0x01); // vshufpd xmm1, xmm0, xmm0, 1
+                                code.u8 (0xC5); code.u8 (0xFB); code.u8 (0x58); code.u8 (0xC1);                 // vaddsd xmm0, xmm0, xmm1
+                                code.u8 (0xC5); code.u8 (0xF8); code.u8 (0x77);                                 // vzeroupper
+
+                                bool fspilled = (vreg_phys[ins.dst] < 0);
+                                int facc = fspilled ? 5 : phys_to_xmm (vreg_phys[ins.dst]);
+                                if (fspilled) {
+                                    code.u8 (0xF2); code.u8 (0x0F); code.u8 (0x10); code.u8 (0xAD);
+                                    code.u32le ((uint32) spill_disp (vreg_spill[ins.dst])); // movsd xmm5, [rbp+disp]
+                                }
+                                // addsd facc, xmm0
+                                code.u8 (0xF2);
+                                if (facc >= 8) code.u8 (0x44);
+                                code.u8 (0x0F); code.u8 (0x58);
+                                code.u8 ((uint8) (0xC0 | ((facc & 7) << 3)));
+
+                                var l_ftail = emitter.new_label ();
+                                var l_fdone = emitter.new_label ();
+                                emit_test_rr (Reg.R11, Reg.R11);
+                                emitter.branch (BranchKind.JLE, l_fdone);
+                                emitter.bind (l_ftail);
+                                // addsd facc, [r10]
+                                code.u8 (0xF2);
+                                code.u8 ((uint8) (0x41 | ((facc >= 8) ? 4 : 0)));
+                                code.u8 (0x0F); code.u8 (0x58);
+                                code.u8 ((uint8) (0x02 | ((facc & 7) << 3)));
+                                emit_alu_ri (0, Reg.R10, 8);
+                                emit_alu_ri (5, Reg.R11, 1);
+                                emitter.branch (BranchKind.JG, l_ftail);
+                                emitter.bind (l_fdone);
+                                if (fspilled) {
+                                    code.u8 (0xF2); code.u8 (0x0F); code.u8 (0x11); code.u8 (0xAD);
+                                    code.u32le ((uint32) spill_disp (vreg_spill[ins.dst])); // movsd [rbp+disp], xmm5
+                                }
+                                break;
+                            }
                             if (rstride == 1 || rstride == 2 || rstride == 4) {
                                 // AVX2 sum reduction for uint8[], int16[], int32[], uint32[]
                                 code.u8 (0xC5); code.u8 (0xFD); code.u8 (0xEF); code.u8 (0xC0); // vpxor ymm0, ymm0, ymm0
@@ -6835,30 +7267,44 @@ namespace Planc {
                             else if (ins.sop == "|") { vec_op = 0xEB; sca_op = 0x0B; }
                             else if (ins.sop == "&") { vec_op = 0xDB; sca_op = 0x23; }
                             if (ins.sop == "&") {
-                                code.u8 (0x66); code.u8 (0x0F); code.u8 (0x76); code.u8 (0xC0); // pcmpeqd xmm0, xmm0
-                                code.u8 (0x66); code.u8 (0x0F); code.u8 (0x76); code.u8 (0xC9); // pcmpeqd xmm1, xmm1
+                                code.u8 (0xC5); code.u8 (0xFD); code.u8 (0x76); code.u8 (0xC0); // vpcmpeqd ymm0, ymm0, ymm0
+                                code.u8 (0xC5); code.u8 (0xF5); code.u8 (0x76); code.u8 (0xC9); // vpcmpeqd ymm1, ymm1, ymm1
+                                code.u8 (0xC5); code.u8 (0xED); code.u8 (0x76); code.u8 (0xD2); // vpcmpeqd ymm2, ymm2, ymm2
+                                code.u8 (0xC5); code.u8 (0xE5); code.u8 (0x76); code.u8 (0xDB); // vpcmpeqd ymm3, ymm3, ymm3
                             } else {
-                                code.u8 (0x66); code.u8 (0x0F); code.u8 (0xEF); code.u8 (0xC0); // pxor xmm0, xmm0
-                                code.u8 (0x66); code.u8 (0x0F); code.u8 (0xEF); code.u8 (0xC9); // pxor xmm1, xmm1
+                                code.u8 (0xC5); code.u8 (0xFD); code.u8 (0xEF); code.u8 (0xC0); // vpxor ymm0, ymm0, ymm0
+                                code.u8 (0xC5); code.u8 (0xF5); code.u8 (0xEF); code.u8 (0xC9); // vpxor ymm1, ymm1, ymm1
+                                code.u8 (0xC5); code.u8 (0xED); code.u8 (0xEF); code.u8 (0xD2); // vpxor ymm2, ymm2, ymm2
+                                code.u8 (0xC5); code.u8 (0xE5); code.u8 (0xEF); code.u8 (0xDB); // vpxor ymm3, ymm3, ymm3
                             }
                             var l_vec = emitter.new_label ();
                             var l_tail_prep = emitter.new_label ();
-                            emit_alu_ri (7, Reg.R11, 4); // cmp r11, 4
+                            // AVX2 4x-unrolled int64[] reduction (16 elements = 128 bytes/iter)
+                            emit_alu_ri (7, Reg.R11, 16); // cmp r11, 16
                             emitter.branch (BranchKind.JL, l_tail_prep);
                             emitter.bind (l_vec);
-                            code.u8 (0xF3); code.u8 (0x41); code.u8 (0x0F); code.u8 (0x6F); code.u8 (0x12); // movdqu xmm2, [r10]
-                            code.u8 (0x66); code.u8 (0x0F); code.u8 (vec_op); code.u8 (0xC2); // op xmm0, xmm2
-                            code.u8 (0xF3); code.u8 (0x41); code.u8 (0x0F); code.u8 (0x6F); code.u8 (0x52); code.u8 (0x10); // movdqu xmm2, [r10+16]
-                            code.u8 (0x66); code.u8 (0x0F); code.u8 (vec_op); code.u8 (0xCA); // op xmm1, xmm2
-                            emit_alu_ri (0, Reg.R10, 32); // add r10, 32
-                            emit_alu_ri (5, Reg.R11, 4);  // sub r11, 4
-                            emit_alu_ri (7, Reg.R11, 4);  // cmp r11, 4
+                            code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7E); code.u8 (0x6F); code.u8 (0x22);                 // vmovdqu ymm4, [r10]
+                            code.u8 (0xC5); code.u8 (0xFD); code.u8 (vec_op); code.u8 (0xC4);                               // v<op> ymm0, ymm0, ymm4
+                            code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7E); code.u8 (0x6F); code.u8 (0x62); code.u8 (0x20); // vmovdqu ymm4, [r10+32]
+                            code.u8 (0xC5); code.u8 (0xF5); code.u8 (vec_op); code.u8 (0xCC);                               // v<op> ymm1, ymm1, ymm4
+                            code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7E); code.u8 (0x6F); code.u8 (0x62); code.u8 (0x40); // vmovdqu ymm4, [r10+64]
+                            code.u8 (0xC5); code.u8 (0xED); code.u8 (vec_op); code.u8 (0xD4);                               // v<op> ymm2, ymm2, ymm4
+                            code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7E); code.u8 (0x6F); code.u8 (0x62); code.u8 (0x60); // vmovdqu ymm4, [r10+96]
+                            code.u8 (0xC5); code.u8 (0xE5); code.u8 (vec_op); code.u8 (0xDC);                               // v<op> ymm3, ymm3, ymm4
+                            emit_alu_ri (0, Reg.R10, 128); // add r10, 128
+                            emit_alu_ri (5, Reg.R11, 16);  // sub r11, 16
+                            emit_alu_ri (7, Reg.R11, 16);  // cmp r11, 16
                             emitter.branch (BranchKind.JGE, l_vec);
 
                             emitter.bind (l_tail_prep);
-                            code.u8 (0x66); code.u8 (0x0F); code.u8 (vec_op); code.u8 (0xC1); // op xmm0, xmm1
-                            code.u8 (0x66); code.u8 (0x0F); code.u8 (0x70); code.u8 (0xC8); code.u8 (0x4E); // pshufd xmm1, xmm0, 0x4E
-                            code.u8 (0x66); code.u8 (0x0F); code.u8 (vec_op); code.u8 (0xC1); // op xmm0, xmm1
+                            code.u8 (0xC5); code.u8 (0xFD); code.u8 (vec_op); code.u8 (0xC1); // v<op> ymm0, ymm0, ymm1
+                            code.u8 (0xC5); code.u8 (0xED); code.u8 (vec_op); code.u8 (0xD3); // v<op> ymm2, ymm2, ymm3
+                            code.u8 (0xC5); code.u8 (0xFD); code.u8 (vec_op); code.u8 (0xC2); // v<op> ymm0, ymm0, ymm2
+                            code.u8 (0xC4); code.u8 (0xE3); code.u8 (0x7D); code.u8 (0x39); code.u8 (0xC1); code.u8 (0x01); // vextracti128 xmm1, ymm0, 1
+                            code.u8 (0xC5); code.u8 (0xF9); code.u8 (vec_op); code.u8 (0xC1); // v<op> xmm0, xmm0, xmm1
+                            code.u8 (0xC5); code.u8 (0xF9); code.u8 (0x70); code.u8 (0xC8); code.u8 (0x4E); // vpshufd xmm1, xmm0, 0x4E
+                            code.u8 (0xC5); code.u8 (0xF9); code.u8 (vec_op); code.u8 (0xC1); // v<op> xmm0, xmm0, xmm1
+                            code.u8 (0xC5); code.u8 (0xF8); code.u8 (0x77);                   // vzeroupper
 
                             bool spilled = (vreg_phys[ins.dst] < 0);
                             Reg acc = spilled ? Reg.RAX : phys_to_reg (vreg_phys[ins.dst]);
