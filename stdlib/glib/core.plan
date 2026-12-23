@@ -168,6 +168,43 @@ namespace GLib {
             used = used + 1;
         }
 
+        // Zero-allocation decimal integer append directly into the internal buffer.
+        public void append_int (int val) {
+            if (val == 0) {
+                append_c ('0');
+                return;
+            }
+            uint64 uv;
+            if (val < 0) {
+                append_c ('-');
+                uv = (uint64) (-(val + 1)) + 1;
+            } else {
+                uv = (uint64) val;
+            }
+            ensure (20);
+            int start = used;
+            while (uv > 0) {
+                buf[used++] = (uint8) ('0' + (uv % 10));
+                uv = uv / 10;
+            }
+            int i = start;
+            int j = used - 1;
+            while (i < j) {
+                uint8 tmp = buf[i];
+                buf[i] = buf[j];
+                buf[j] = tmp;
+                i++;
+                j--;
+            }
+        }
+
+        // Writes the buffered bytes directly to fd without allocating a string copy.
+        public int write_fd (int fd = 1) {
+            if (used <= 0)
+                return 0;
+            return Sys.write (fd, buf, used);
+        }
+
         public void append_unichar (unichar cp) {
             if (cp <= 0x7F) {
                 ensure (1);

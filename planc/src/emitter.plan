@@ -1816,7 +1816,11 @@ namespace Planc {
         }
 
         // Shared byte-comparison tail after length check (r8 = len, rdi/rsi = string ptrs).
+        // Fast paths: AVX2 32B/iter, SSE2 16B/iter, qword 8B/iter, byte tail.
         private void emit_str_bytes_cmp_body () {
+            var l_avx = new_label ();
+            var l_avx_false = new_label ();
+            var l_sse_chk = new_label ();
             var l_sse = new_label ();
             var l_qword_chk = new_label ();
             var l_qword = new_label ();
@@ -1824,7 +1828,26 @@ namespace Planc {
             var l_false = new_label ();
             var l_true = new_label ();
             code.u8 (0x31); code.u8 (0xC9); // xor ecx, ecx
-            code.u8 (0x49); code.u8 (0x83); code.u8 (0xF8); code.u8 (0x10); // cmp r8, 16
+            code.u8 (0x49); code.u8 (0x83); code.u8 (0xF8); code.u8 (0x20); // cmp r8, 32
+            branch (BranchKind.JB, l_sse_chk);
+            code.u8 (0x4D); code.u8 (0x89); code.u8 (0xC1); // mov r9, r8
+            code.u8 (0x49); code.u8 (0x83); code.u8 (0xE9); code.u8 (0x20); // sub r9, 32
+            bind (l_avx);
+            code.u8 (0xC5); code.u8 (0xFE); code.u8 (0x6F); code.u8 (0x44); code.u8 (0x0F); code.u8 (0x10); // vmovdqu ymm0, [rdi+rcx+16]
+            code.u8 (0xC5); code.u8 (0xFE); code.u8 (0x6F); code.u8 (0x4C); code.u8 (0x0E); code.u8 (0x10); // vmovdqu ymm1, [rsi+rcx+16]
+            code.u8 (0xC5); code.u8 (0xFD); code.u8 (0x74); code.u8 (0xC1); // vpcmpeqb ymm0, ymm0, ymm1
+            code.u8 (0xC5); code.u8 (0xFD); code.u8 (0xD7); code.u8 (0xC0); // vpmovmskb eax, ymm0
+            code.u8 (0x83); code.u8 (0xF8); code.u8 (0xFF);                 // cmp eax, -1
+            branch (BranchKind.JNE, l_avx_false);
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xC1); code.u8 (0x20); // add rcx, 32
+            code.u8 (0x4C); code.u8 (0x39); code.u8 (0xC9);                 // cmp rcx, r9
+            branch (BranchKind.JBE, l_avx);
+            code.u8 (0xC5); code.u8 (0xF8); code.u8 (0x77);                 // vzeroupper
+
+            bind (l_sse_chk);
+            code.u8 (0x4D); code.u8 (0x89); code.u8 (0xC1);                 // mov r9, r8
+            code.u8 (0x49); code.u8 (0x29); code.u8 (0xC9);                 // sub r9, rcx
+            code.u8 (0x49); code.u8 (0x83); code.u8 (0xF9); code.u8 (0x10); // cmp r9, 16
             branch (BranchKind.JB, l_qword_chk);
             code.u8 (0x4D); code.u8 (0x89); code.u8 (0xC1); // mov r9, r8
             code.u8 (0x49); code.u8 (0x83); code.u8 (0xE9); code.u8 (0x10); // sub r9, 16
@@ -1863,6 +1886,8 @@ namespace Planc {
             branch (BranchKind.JNE, l_false);
             code.u8 (0x48); code.u8 (0xFF); code.u8 (0xC1);
             branch (BranchKind.JMP, l_loop);
+            bind (l_avx_false);
+            code.u8 (0xC5); code.u8 (0xF8); code.u8 (0x77); // vzeroupper
             bind (l_false);
             xor_eax ();
             ret ();
@@ -1918,22 +1943,29 @@ namespace Planc {
 
         private void emit_crc32c_edx_rsi_rcx () {
             var l_qword = new_label ();
+            var l_dword = new_label ();
             var l_tail = new_label ();
             var l_byte = new_label ();
             var l_done = new_label ();
             code.u8 (0x48); code.u8 (0x83); code.u8 (0xF9); code.u8 (0x08);
-            branch (BranchKind.JB, l_tail);
+            branch (BranchKind.JB, l_dword);
             bind (l_qword);
-            code.u8 (0xF2); code.u8 (0x48); code.u8 (0x0F); code.u8 (0x38); code.u8 (0xF1); code.u8 (0x16);
+            code.u8 (0xF2); code.u8 (0x48); code.u8 (0x0F); code.u8 (0x38); code.u8 (0xF1); code.u8 (0x16); // crc32 rdx, qword [rsi]
             code.u8 (0x48); code.u8 (0x83); code.u8 (0xC6); code.u8 (0x08);
             code.u8 (0x48); code.u8 (0x83); code.u8 (0xE9); code.u8 (0x08);
             code.u8 (0x48); code.u8 (0x83); code.u8 (0xF9); code.u8 (0x08);
             branch (BranchKind.JAE, l_qword);
+            bind (l_dword);
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xF9); code.u8 (0x04);
+            branch (BranchKind.JB, l_tail);
+            code.u8 (0xF2); code.u8 (0x0F); code.u8 (0x38); code.u8 (0xF1); code.u8 (0x16); // crc32 edx, dword [rsi]
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xC6); code.u8 (0x04);
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xE9); code.u8 (0x04);
             bind (l_tail);
             code.u8 (0x48); code.u8 (0x85); code.u8 (0xC9);
             branch (BranchKind.JE, l_done);
             bind (l_byte);
-            code.u8 (0xF2); code.u8 (0x0F); code.u8 (0x38); code.u8 (0xF0); code.u8 (0x16);
+            code.u8 (0xF2); code.u8 (0x0F); code.u8 (0x38); code.u8 (0xF0); code.u8 (0x16); // crc32 edx, byte [rsi]
             code.u8 (0x48); code.u8 (0xFF); code.u8 (0xC6);
             code.u8 (0x48); code.u8 (0xFF); code.u8 (0xC9);
             branch (BranchKind.JNE, l_byte);
@@ -2401,7 +2433,7 @@ namespace Planc {
             code.u8 (0x49); code.u8 (0x89); code.u8 (0xC3);                   // mov r11, rax
             // lea r8, [rbx + 104] (free_large head)
             code.u8 (0x4C); code.u8 (0x8D); code.u8 (0x83); code.u32le (104);
-            code.u8 (0x41); code.u8 (0xB9); code.u32le (64);                  // mov r9d, 64 (bounded walk)
+            code.u8 (0x41); code.u8 (0xB9); code.u32le (512);                 // mov r9d, 512 (bounded walk)
             bind (l_large_search);
             code.u8 (0x49); code.u8 (0x8B); code.u8 (0x10);                   // mov rdx, [r8]
             code.u8 (0x48); code.u8 (0x85); code.u8 (0xD2);                   // test rdx, rdx
@@ -3033,8 +3065,70 @@ namespace Planc {
             ret ();
         }
 
+        // Fast memcpy: copies rcx bytes from rsi to rdi, advancing rsi and rdi by rcx.
+        // Clobbers rax, rcx, ymm0. Drop-in replacement for `rep movsb`.
+        private void emit_fast_memcpy_rdi_rsi_rcx () {
+            var l_32 = new_label ();
+            var l_16 = new_label ();
+            var l_8 = new_label ();
+            var l_4 = new_label ();
+            var l_1 = new_label ();
+            var l_done = new_label ();
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xF9); code.u8 (0x20); // cmp rcx, 32
+            branch (BranchKind.JB, l_16);
+            bind (l_32);
+            code.u8 (0xC5); code.u8 (0xFE); code.u8 (0x6F); code.u8 (0x06); // vmovdqu ymm0, [rsi]
+            code.u8 (0xC5); code.u8 (0xFE); code.u8 (0x7F); code.u8 (0x07); // vmovdqu [rdi], ymm0
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xC6); code.u8 (0x20); // add rsi, 32
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xC7); code.u8 (0x20); // add rdi, 32
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xE9); code.u8 (0x20); // sub rcx, 32
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xF9); code.u8 (0x20); // cmp rcx, 32
+            branch (BranchKind.JAE, l_32);
+            code.u8 (0xC5); code.u8 (0xF8); code.u8 (0x77);                 // vzeroupper
+            bind (l_16);
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xF9); code.u8 (0x10); // cmp rcx, 16
+            branch (BranchKind.JB, l_8);
+            code.u8 (0xC5); code.u8 (0xFA); code.u8 (0x6F); code.u8 (0x06); // vmovdqu xmm0, [rsi]
+            code.u8 (0xC5); code.u8 (0xFA); code.u8 (0x7F); code.u8 (0x07); // vmovdqu [rdi], xmm0
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xC6); code.u8 (0x10); // add rsi, 16
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xC7); code.u8 (0x10); // add rdi, 16
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xE9); code.u8 (0x10); // sub rcx, 16
+            bind (l_8);
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xF9); code.u8 (0x08); // cmp rcx, 8
+            branch (BranchKind.JB, l_4);
+            code.u8 (0x48); code.u8 (0x8B); code.u8 (0x06);                 // mov rax, [rsi]
+            code.u8 (0x48); code.u8 (0x89); code.u8 (0x07);                 // mov [rdi], rax
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xC6); code.u8 (0x08); // add rsi, 8
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xC7); code.u8 (0x08); // add rdi, 8
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xE9); code.u8 (0x08); // sub rcx, 8
+            bind (l_4);
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xF9); code.u8 (0x04); // cmp rcx, 4
+            branch (BranchKind.JB, l_1);
+            code.u8 (0x8B); code.u8 (0x06);                                 // mov eax, [rsi]
+            code.u8 (0x89); code.u8 (0x07);                                 // mov [rdi], eax
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xC6); code.u8 (0x04); // add rsi, 4
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xC7); code.u8 (0x04); // add rdi, 4
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xE9); code.u8 (0x04); // sub rcx, 4
+            bind (l_1);
+            code.u8 (0x48); code.u8 (0x85); code.u8 (0xC9);                 // test rcx, rcx
+            branch (BranchKind.JE, l_done);
+            code.u8 (0x8A); code.u8 (0x06);                                 // mov al, [rsi]
+            code.u8 (0x88); code.u8 (0x07);                                 // mov [rdi], al
+            code.u8 (0x48); code.u8 (0xFF); code.u8 (0xC6);                 // inc rsi
+            code.u8 (0x48); code.u8 (0xFF); code.u8 (0xC7);                 // inc rdi
+            code.u8 (0x48); code.u8 (0xFF); code.u8 (0xC9);                 // dec rcx
+            branch (BranchKind.JMP, l_1);
+            bind (l_done);
+        }
+
         // string* __planc_str_concat(string* rdi, string* rsi)
+        // Fast paths: empty-side zero-alloc ref return, AVX2 32B/iter copy.
         public void emit_rt_str_concat () {
+            var l_ret_b = new_label ();
+            var l_ret_a = new_label ();
+            var l_alloc = new_label ();
+            var l_epilogue = new_label ();
+
             push_rbp ();
             mov_rsp_to_rbp ();
             push_reg (Reg.RBX);
@@ -3050,6 +3144,14 @@ namespace Planc {
             // mov rbx, [r13 + 8]              49 8B 5D 08
             code.u8 (0x49); code.u8 (0x8B); code.u8 (0x5D); code.u8 (0x08);
 
+            // Fast path: empty LHS -> ref & return RHS without allocating.
+            code.u8 (0x4D); code.u8 (0x85); code.u8 (0xF6); // test r14, r14
+            branch (BranchKind.JE, l_ret_b);
+            // Fast path: empty RHS -> ref & return LHS without allocating.
+            code.u8 (0x48); code.u8 (0x85); code.u8 (0xDB); // test rbx, rbx
+            branch (BranchKind.JE, l_ret_a);
+
+            bind (l_alloc);
             // rdi = r14 + rbx + 1; xor esi, esi; call __planc_alloc
             code.u8 (0x4C); code.u8 (0x89); code.u8 (0xF7);
             code.u8 (0x48); code.u8 (0x01); code.u8 (0xDF);
@@ -3062,23 +3164,39 @@ namespace Planc {
             code.u8 (0x48); code.u8 (0x01); code.u8 (0xD9);
             code.u8 (0x48); code.u8 (0x89); code.u8 (0x48); code.u8 (0x08);
 
+            // Save result ptr in r8 while fast_memcpy clobbers rax.
+            code.u8 (0x49); code.u8 (0x89); code.u8 (0xC0); // mov r8, rax
             // Copy r14 bytes from r12 + 16 to rax + 16
             code.u8 (0x48); code.u8 (0x89); code.u8 (0xC7); // mov rdi, rax
             code.u8 (0x48); code.u8 (0x83); code.u8 (0xC7); code.u8 (0x10); // add rdi, 16
             code.u8 (0x4C); code.u8 (0x89); code.u8 (0xE6); // mov rsi, r12
             code.u8 (0x48); code.u8 (0x83); code.u8 (0xC6); code.u8 (0x10); // add rsi, 16
             code.u8 (0x4C); code.u8 (0x89); code.u8 (0xF1); // mov rcx, r14
-            code.u8 (0xF3); code.u8 (0xA4);                 // rep movsb
+            emit_fast_memcpy_rdi_rsi_rcx ();
 
             // Copy rbx bytes from r13 + 16
             code.u8 (0x4C); code.u8 (0x89); code.u8 (0xEE); // mov rsi, r13
             code.u8 (0x48); code.u8 (0x83); code.u8 (0xC6); code.u8 (0x10); // add rsi, 16
             code.u8 (0x48); code.u8 (0x89); code.u8 (0xD9); // mov rcx, rbx
-            code.u8 (0xF3); code.u8 (0xA4);                 // rep movsb
+            emit_fast_memcpy_rdi_rsi_rcx ();
 
-            // Trailing NUL: mov byte ptr [rdi], 0
+            // Trailing NUL: mov byte ptr [rdi], 0; restore rax = r8
             code.u8 (0xC6); code.u8 (0x07); code.u8 (0x00);
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0xC0); // mov rax, r8
+            branch (BranchKind.JMP, l_epilogue);
 
+            bind (l_ret_b);
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0xEF); // mov rdi, r13
+            call_rel32 ("__planc_ref");
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0xE8); // mov rax, r13
+            branch (BranchKind.JMP, l_epilogue);
+
+            bind (l_ret_a);
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0xE7); // mov rdi, r12
+            call_rel32 ("__planc_ref");
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0xE0); // mov rax, r12
+
+            bind (l_epilogue);
             code.u8 (0x41); code.u8 (0x5E); // pop r14
             code.u8 (0x41); code.u8 (0x5D); // pop r13
             code.u8 (0x41); code.u8 (0x5C); // pop r12
@@ -3103,13 +3221,15 @@ namespace Planc {
             code.u8 (0x31); code.u8 (0xF6);
             call_rel32 ("__planc_alloc");
             code.u8 (0x44); code.u8 (0x89); code.u8 (0x68); code.u8 (0x08);
+            code.u8 (0x49); code.u8 (0x89); code.u8 (0xC0); // mov r8, rax
             code.u8 (0x48); code.u8 (0x89); code.u8 (0xC7);
             code.u8 (0x48); code.u8 (0x83); code.u8 (0xC7); code.u8 (0x10);
             code.u8 (0x4C); code.u8 (0x89); code.u8 (0xE6);
             code.u8 (0x48); code.u8 (0x83); code.u8 (0xC6); code.u8 (0x10);
             code.u8 (0x4C); code.u8 (0x89); code.u8 (0xE9);
             code.u8 (0x48); code.u8 (0xFF); code.u8 (0xC1);
-            code.u8 (0xF3); code.u8 (0xA4);
+            emit_fast_memcpy_rdi_rsi_rcx ();
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0xC0); // mov rax, r8
             code.u8 (0x31); code.u8 (0xD2);
             code.u8 (0x48); code.u8 (0x89); code.u8 (0xC6);
             code.u8 (0x48); code.u8 (0x83); code.u8 (0xC6); code.u8 (0x10);
@@ -4465,8 +4585,17 @@ namespace Planc {
         }
 
         // int64 __planc_str_index_of(string* rdi, string* rsi, int64 rdx_start)
+        // Fast path: AVX2 32B/iter first-byte scan (vpbroadcastb + vpcmpeqb + vpmovmskb).
         public void emit_rt_str_index_of () {
             var l_ok_start = new_label ();
+            var l_avx_prep = new_label ();
+            var l_avx_loop = new_label ();
+            var l_avx_bits = new_label ();
+            var l_avx_inner = new_label ();
+            var l_avx_miss = new_label ();
+            var l_avx_hit = new_label ();
+            var l_avx_next = new_label ();
+            var l_avx_done = new_label ();
             var l_loop = new_label ();
             var l_inner = new_label ();
             var l_next = new_label ();
@@ -4485,9 +4614,68 @@ namespace Planc {
             code.u8 (0x4C); code.u8 (0x39); code.u8 (0xC2); // cmp rdx, r8
             branch (BranchKind.JG, l_not_found);
             code.u8 (0x4D); code.u8 (0x85); code.u8 (0xC9); // test r9, r9
-            branch (BranchKind.JNE, l_loop);
+            branch (BranchKind.JNE, l_avx_prep);
             code.u8 (0x48); code.u8 (0x89); code.u8 (0xD0); // mov rax, rdx
             ret ();
+
+            // AVX2 scan: r11 = r8 - r9 (last valid start index)
+            bind (l_avx_prep);
+            code.u8 (0x4D); code.u8 (0x89); code.u8 (0xC3); // mov r11, r8
+            code.u8 (0x4D); code.u8 (0x29); code.u8 (0xCB); // sub r11, r9
+            branch (BranchKind.JS, l_not_found);
+            code.u8 (0x4C); code.u8 (0x39); code.u8 (0xDA); // cmp rdx, r11
+            branch (BranchKind.JG, l_not_found);
+            // vpbroadcastb ymm0, byte [rsi+16]
+            code.u8 (0xC4); code.u8 (0xE2); code.u8 (0x7D); code.u8 (0x78); code.u8 (0x46); code.u8 (0x10);
+            bind (l_avx_loop);
+            code.u8 (0x4C); code.u8 (0x8D); code.u8 (0x52); code.u8 (0x1F); // lea r10, [rdx+31]
+            code.u8 (0x4D); code.u8 (0x39); code.u8 (0xDA);                 // cmp r10, r11
+            branch (BranchKind.JG, l_avx_done);
+            code.u8 (0xC5); code.u8 (0xFE); code.u8 (0x6F); code.u8 (0x4C); code.u8 (0x17); code.u8 (0x10); // vmovdqu ymm1, [rdi+rdx+16]
+            code.u8 (0xC5); code.u8 (0xF5); code.u8 (0x74); code.u8 (0xC8);                                 // vpcmpeqb ymm1, ymm1, ymm0
+            code.u8 (0xC5); code.u8 (0xFD); code.u8 (0xD7); code.u8 (0xC1);                                 // vpmovmskb eax, ymm1
+            code.u8 (0x85); code.u8 (0xC0);                                                                 // test eax, eax
+            branch (BranchKind.JE, l_avx_next);
+
+            bind (l_avx_bits);
+            code.u8 (0x0F); code.u8 (0xBC); code.u8 (0xC8);                 // bsf ecx, eax
+            code.u8 (0x50);                                                 // push rax
+            code.u8 (0x52);                                                 // push rdx
+            code.u8 (0x4C); code.u8 (0x8D); code.u8 (0x14); code.u8 (0x0A); // lea r10, [rdx+rcx]
+            code.u8 (0x49); code.u8 (0x83); code.u8 (0xF9); code.u8 (0x01); // cmp r9, 1
+            branch (BranchKind.JE, l_avx_hit);
+            code.u8 (0xB9); code.u32le (1u);                                // mov ecx, 1
+            bind (l_avx_inner);
+            code.u8 (0x4C); code.u8 (0x39); code.u8 (0xC9);                 // cmp rcx, r9
+            branch (BranchKind.JGE, l_avx_hit);
+            code.u8 (0x4A); code.u8 (0x8D); code.u8 (0x14); code.u8 (0x0A); // lea rdx, [r10+rcx]
+            code.u8 (0x0F); code.u8 (0xB6); code.u8 (0x44); code.u8 (0x17); code.u8 (0x10); // movzx eax, [rdi+rdx+16]
+            code.u8 (0x44); code.u8 (0x0F); code.u8 (0xB6); code.u8 (0x5C); code.u8 (0x0E); code.u8 (0x10); // movzx r11d, [rsi+rcx+16]
+            code.u8 (0x44); code.u8 (0x39); code.u8 (0xD8);                 // cmp eax, r11d
+            branch (BranchKind.JNE, l_avx_miss);
+            code.u8 (0x48); code.u8 (0xFF); code.u8 (0xC1);                 // inc rcx
+            branch (BranchKind.JMP, l_avx_inner);
+            bind (l_avx_miss);
+            code.u8 (0x5A);                                                 // pop rdx
+            code.u8 (0x58);                                                 // pop rax
+            code.u8 (0x4D); code.u8 (0x89); code.u8 (0xC3);                 // mov r11, r8 (restore limit)
+            code.u8 (0x4D); code.u8 (0x29); code.u8 (0xCB);                 // sub r11, r9
+            code.u8 (0x8D); code.u8 (0x48); code.u8 (0xFF);                 // lea ecx, [rax-1]
+            code.u8 (0x21); code.u8 (0xC8);                                 // and eax, ecx
+            code.u8 (0x85); code.u8 (0xC0);                                 // test eax, eax
+            branch (BranchKind.JNE, l_avx_bits);
+            bind (l_avx_next);
+            code.u8 (0x48); code.u8 (0x83); code.u8 (0xC2); code.u8 (0x20); // add rdx, 32
+            branch (BranchKind.JMP, l_avx_loop);
+            bind (l_avx_hit);
+            code.u8 (0x5A);                                                 // pop rdx
+            code.u8 (0x58);                                                 // pop rax
+            code.u8 (0x4C); code.u8 (0x89); code.u8 (0xD0);                 // mov rax, r10
+            code.u8 (0xC5); code.u8 (0xF8); code.u8 (0x77);                 // vzeroupper
+            ret ();
+            bind (l_avx_done);
+            code.u8 (0xC5); code.u8 (0xF8); code.u8 (0x77);                 // vzeroupper
+
             bind (l_loop);
             code.u8 (0x4A); code.u8 (0x8D); code.u8 (0x04); code.u8 (0x0A); // lea rax, [rdx+r9]
             code.u8 (0x4C); code.u8 (0x39); code.u8 (0xC0); // cmp rax, r8
