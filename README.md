@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/banner.svg" alt="PlanetOS — Bare-Metal x86-64 OS &amp; Self-Hosted Vala Compiler" width="100%">
+  <img src="docs/banner.svg" alt="PlanetOS — Bare-Metal x86-64 OS &amp; Self-Hosted Plan Compiler" width="100%">
 </p>
 
 <p align="center">
@@ -12,7 +12,7 @@
 
 # PlanetOS
 
-**An operating system and its toolchain, written in [Plan](docs/plan-language.md) (our systems-oriented evolution of Vala, `.plan` / `.vala`), compiled straight to native x86-64 machine code and SPIR-V — with zero C, zero libc, and no external assembler or linker.**
+**A showcase operating system, standalone Linux/Windows toolchain, and native compiler designed to demonstrate the capabilities of [Plan](docs/plan-language.md) — a fast, memory-safe, systems-oriented language evolved from Vala (`.plan`, with `.vala` compatibility), compiled straight to native x86-64 machine code and SPIR-V with zero C, zero `libc`, and no external assembler or linker.**
 
 Status: **working self-hosted compiler (`planc`, slices 0–57+) + freestanding
 x86-64 Long Mode kernel + pure-Plan userland & desktop running in QEMU (0 build warnings)
@@ -53,19 +53,16 @@ and `GTK` widgets styled with an elementary OS-inspired Granite light palette.
 
 | Artifact | What it is | The constraint that defines it |
 |---|---|---|
-| **`planc`** | Plan/Vala → x86_64 machine code compiler. Own frontend, IR, backend, assembler and linker. Written in Plan/Vala (Stage-0 translatable via `plan2vala`). Second backend target: **SPIR-V** bytecode for Vulkan shaders, from the same IR. | Emits no C. Needs no `cc`, `ld` or `as` to produce binaries, and no glslang/glslc to produce SPIR-V. |
-| **`planetrt`** | Runtime and standard library: object model, strings, arrays, `View<T>`, `Simd`, closures, signals, coroutines, errors, allocator. Written in Plan/Vala. | Does not wrap libc. Does not reimplement the GLib ABI. |
-| **`planetos`** | Kernel and userland. Written in Plan/Vala, compiled by `planc`, linked with `planetrt`. | No libc, no POSIX, no Linux. |
+| **`planc`** | Plan → x86_64 machine code compiler. Own frontend, IR, backend, assembler and linker. Written in Plan (Stage-0 translatable to Vala via `plan2vala`). Second backend target: **SPIR-V** bytecode for Vulkan shaders, from the same IR. | Emits no C. Needs no `cc`, `ld` or `as` to produce binaries, and no glslang/glslc to produce SPIR-V. |
+| **`planetrt`** | Runtime and standard library: object model, strings, arrays, `View<T>`, `Simd`, closures, signals, coroutines, errors, allocator. Written in Plan. | Does not wrap libc. Does not reimplement the GLib ABI. |
+| **`planetos`** | Kernel and userland. Written in Plan, compiled by `planc`, linked with `planetrt`. | No libc, no POSIX, no Linux. |
 
-The difference from the previous revision of this plan is structural: the
-compiler used to be `valac` (which emits C) and the runtime used to be a GLib
-clone. Now **the compiler is part of the project** and the runtime is just
-another Vala library.
+The project's primary goal is to **design, evolve, and prove the capabilities of the Plan language** in real-world systems and application workloads — from bare-metal OS kernels and desktop apps to fast, standalone Linux x86-64 binaries. Vala now serves only as historical origin and Stage-0 bootstrap compatibility (`tools/plan2vala` + `valac`).
 
 ### The graphics track (planned)
 
-The toolchain plans a second output target from the same IR: **shaders written
-in the Vala dialect, lowered by `planc` to SPIR-V bytecode** for Vulkan — no
+The toolchain includes a second output target from the same IR: **shaders written
+in Plan, lowered by `planc` to SPIR-V bytecode** for Vulkan — no
 GLSL, no glslang, no external shader compiler in the chain. On the `host`
 profile, `planetrt` will provide the Vulkan bindings to drive devices and
 pipelines from Vala. Whether the target system eventually ships its own Vulkan
@@ -181,7 +178,7 @@ breaks, the project stops being what it claims to be.
 | **I2** | No binary references libc or POSIX symbols | `nm -u` and `readelf -d` on every ELF in the system: only `planetrt` symbols |
 | **I3** | No ABI compatibility with C or GLib is pursued | No signature translation layer; no `extern "C"`; C-interop-only `[CCode]` attributes are rejected |
 | **I4** | The compiler is self-hosted | `planc` compiles `planc`; the fixed point is verified (stage N == stage N+1) |
-| **I5** | The whole system is Vala, including privileged code | Privileged instruction bodies are `[AsmBody]` inside Vala functions, assembled by `planc` |
+| **I5** | The whole system is Plan, including privileged code | Privileged instruction bodies are `[AsmBody]` inside Plan functions, assembled by `planc` |
 | **I6** | The system is not Linux and does not try to be | Own syscall ABI, no `fork`, no `execve`, no Linux process semantics |
 
 ## 4. What falls away and what appears
@@ -537,5 +534,5 @@ when a case fails.
 | **Compositor & Wayland-lite** | Bidirectional pointer/keyboard event forwarding to `Kind.EXT` windows through a shared input ring (done), zero-copy shared window surfaces with up to four damage rectangles per frame (done, attached with `SYS_MAP_USER_AT` today and with `SYS_GRANT` after Phase A2), dynamic window resize, and Virgl/Vulkan ICD acceleration. | External pure-Vala GUI apps run interactively inside compositor windows with zero copies. |
 | **`pcm4` & Desktop Apps** | Port `volume-manager` & `connect-server-dialog`, add multi-tab file browsing, image/code previews, and a built-in graphical terminal + text editor. | Full daily-driver file manager and desktop workflow inside PlanetOS. |
 | **I/O data path & IPC** | Phase A of [docs/08](docs/08-io-data-path.md): per-process handles with rights, `SYS_GRANT`, recoverable user copies; then `devfs` + `Gio` streams for byte devices (STREAMS-style filter chains in userland), validated descriptor rings for block/GPU, `virtio-net` + a LibOS TCP/IP stack, and audio. | Cross-process-safe handles, userland pipelines, networking and multimedia without moving physical drivers out of ring 0. |
-| **Self-Hosted SDK** | Compile GUI apps (`gtk_demo.elf`, `pcm4.elf`) directly inside PlanetOS using `planc.elf` with pre-indexed modular `stdlib/` packages. | Self-sufficient Vala OS capable of building its own desktop software on-target. |
+| **Self-Hosted SDK** | Compile GUI apps (`gtk_demo.elf`, `pcm4.elf`) directly inside PlanetOS using `planc.elf` with pre-indexed modular `stdlib/` packages. | Self-sufficient Plan OS capable of building its own desktop software on-target. |
 | **Real hardware** | [docs/10](docs/10-hardware-roadmap.md): memory map and contiguity, block layer (AHCI/NVMe) and partitions, USB with FAT32/exFAT, loadable modules and kernel updates without reboot, scanout and audio. | The system boots from a USB stick on a physical laptop, not only with `qemu -kernel`. |

@@ -1,1 +1,8 @@
 * text=auto eol=lf
+
+# GitHub Linguist: highlight Plan sources and headers with Vala syntax
+# (closest built-in grammar on GitHub; GitHub does not load repo-local grammars).
+*.plan linguist-language=Vala
+*.hlib linguist-language=Vala
+*.plan linguist-detectable=true
+

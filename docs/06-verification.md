@@ -317,7 +317,7 @@ Milestones are defined by what the system **can do**, not by when. Each one is r
 | **M7** | Persistent file system and SDK usable by third parties | US-05, coherence of `pfs` | reached: XFS root survives across the cases, in-guest SDK in `c2vala`. The `pfs` design in [04](04-kernel.md) is not implemented: the persistence is XFS on the virtio-blk image |
 | **M8** | A process cannot name another's handle; `/dev/serial0` works through a `Gio` filter chain; one block ring completes by IRQ | IO-01 to IO-06, KR-07 | reached: `system` (`fdguard`, `dev`, `blk:irq=4/4`), `gio` (`dev-serial0`) |
 
-M5 is the milestone that validates the whole thesis: **a process written in Vala, compiled by a compiler written in Vala, running without libc on a kernel written in Vala**.
+M5 is the milestone that validates the whole thesis: **a process written in Plan, compiled by a compiler written in Plan, running without libc on a kernel written in Plan**.
 
 ## 10. What verification does not cover
 

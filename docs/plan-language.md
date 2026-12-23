@@ -1,6 +1,6 @@
 # The Plan Language (`.plan` / `.vala`)
 
-**Plan** is the primary systems-oriented language of PlanetOS, evolved from Vala and compiled directly by the self-hosted `planc` compiler (`planc/src/*.plan`) to native x86-64 machine code (Linux ELF64, PlanetOS ELF, Windows PE32+ `.exe`) and a deterministic SPIR-V 1.0 scalar fragment shader subset. Stage-0 bootstrap compatibility with `valac` is preserved through `tools/plan2vala` (`.plan` -> `.vala`), Vala-compatible attributes (`[...]`), and the preprocessor symbol `PLANC`.
+**Plan** is the primary language and core goal of PlanetOS — evolved from Vala to demonstrate what a self-hosted, memory-safe, systems-oriented language can achieve without C, `libc`, or external assemblers/linkers. It is compiled directly by the self-hosted `planc` compiler (`planc/src/*.plan`) to native x86-64 machine code (standalone Linux ELF64 via `--target=linux`, PlanetOS ELF, Windows PE32+ `.exe`, and freestanding kernels) and a deterministic SPIR-V 1.0 scalar fragment shader subset. Stage-0 bootstrap compatibility with `valac` is preserved solely through `tools/plan2vala` (`.plan` -> `.vala`), Vala-compatible attributes (`[...]`), and the preprocessor symbol `PLANC`.
 
 ---
 

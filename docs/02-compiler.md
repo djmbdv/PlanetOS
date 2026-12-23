@@ -1,10 +1,10 @@
-# 02 — `planc`: native Vala compiler
+# 02 — `planc`: native Plan compiler
 
 It is the central artifact. Everything else depends on it. This document defines its architecture, the representation decisions and what must be verified before writing each part.
 
 ## 1. Compiler scope
 
-`planc` takes Plan/Vala sources (`.plan`, `.vala`) and interface descriptors (`.hlib`, `.vapi`) and produces ELF64 objects and executables for x86_64, Windows PE32+ `.exe`, and SPIR-V 1.0 fragment shader modules. It does not generate C at any point, neither as an intermediate step nor as debug output.
+`planc` takes Plan sources (`.plan`, plus `.vala` compatibility) and interface descriptors (`.hlib`, `.vapi`) and produces Linux/PlanetOS ELF64 executables, Windows PE32+ `.exe`, and SPIR-V 1.0 fragment shader modules. It does not generate C at any point, neither as an intermediate step nor as debug output.
 
 It has **two backend targets that share one IR**:
 
@@ -13,7 +13,7 @@ It has **two backend targets that share one IR**:
 | `x86_64` | ELF64 objects and executables | the system itself: kernel and userland |
 | `spirv` | SPIR-V binary modules | GPU drivers: Vulkan shaders (TC-11, [§10.4](#104-spir-v-backend-shaders-tc-11)) |
 
-Both consume the same SSA IR. A shader is written in the Vala dialect, compiled by the same frontend and lowered to SPIR-V by its own backend; no GLSL, no glslang, no external shader compiler exists in the chain.
+Both consume the same SSA IR. A shader is written in Plan, compiled by the same frontend and lowered to SPIR-V by its own backend; no GLSL, no glslang, no external shader compiler exists in the chain.
 
 ```
 .vala / .vapi

@@ -52,7 +52,7 @@ The IR is the shared frontier of two backend targets: x86_64 machine code for th
 | `kernel` | slab + buddy | spinlock with IRQ disabling | UART / framebuffer | TSC + HPET |
 | `user` | arena over `brk` + `mem_map` | futex over channels | `sys_debug_write` | `time_mono` |
 
-Interface that each profile satisfies, written in Vala:
+Interface that each profile satisfies, written in Plan:
 
 ```vala
 // planetrt/profile/Planet.Profile.vala

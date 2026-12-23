@@ -2,7 +2,7 @@
 
 ## 1. Principle
 
-The kernel is written in Vala and compiled by `planc`. There is no C anywhere, not even at the boot boundary: privileged instruction sequences are written as `[AsmBody]` bodies inside Vala functions (I5).
+The kernel is written in Plan and compiled by `planc`. There is no C anywhere, not even at the boot boundary: privileged instruction sequences are written as `[AsmBody]` bodies inside Plan functions (I5).
 
 The only thing that is not generated code is the `planc` assembler, which encodes those sequences.
 
