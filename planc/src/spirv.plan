@@ -624,8 +624,9 @@ namespace Planc {
                 words.add (fn_words[i]);
             emit_op (words, OP_FUNCTION_END, new uint32[0]);
 
-            var out_bytes = new uint8[words.length * 4];
-            for (int i = 0; i < words.length; i++) {
+            int nwords = (words.length > 0) ? words.length : 0;
+            var out_bytes = new uint8[nwords * 4];
+            for (int i = 0; i < nwords; i++) {
                 uint32 w = words[i];
                 out_bytes[i * 4 + 0] = (uint8) (w & 0xFF);
                 out_bytes[i * 4 + 1] = (uint8) ((w >> 8) & 0xFF);

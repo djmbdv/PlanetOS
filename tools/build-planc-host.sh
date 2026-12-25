@@ -13,24 +13,24 @@ PLAN2VALA="$ROOT/tools/plan2vala/build/plan2vala.exe"
 STAGE0_RT="$ROOT/tools/plan2vala/plan_stage0_rt.vala"
 
 SRCS="
-src/buffer.vala
-src/diag.vala
-src/preproc.vala
-src/lexer.vala
-src/ast.vala
-src/parser.vala
-src/emitter.vala
-src/asm.vala
+src/buffer.plan
+src/diag.plan
+src/preproc.plan
+src/lexer.plan
+src/ast.plan
+src/parser.plan
+src/emitter.plan
+src/asm.plan
 src/dwarf.plan
-src/elf.vala
-src/spirv.vala
-src/opt.vala
+src/elf.plan
+src/spirv.plan
+src/opt.plan
 src/pe.plan
 src/elem_layout.plan
 src/effects.plan
-src/puzzle_ra.vala
-src/codegen.vala
-src/main.vala
+src/puzzle_ra.plan
+src/codegen.plan
+src/main.plan
 stage0/host_stage0.vala
 "
 
@@ -63,6 +63,17 @@ for s in $SRCS; do
     esac
 done
 
-valac --pkg=glib-2.0 --target-glib=2.56 -X -O2 -X -Wall $VALA_SRCS \
+# Silence noisy GCC warnings that valac inevitably emits in generated C while
+# keeping real C errors/warnings enabled.
+valac --pkg=glib-2.0 --target-glib=2.56 \
+    -X -O2 -X -Wall \
+    -X -Wno-unused-but-set-variable \
+    -X -Wno-unused-variable \
+    -X -Wno-unused-function \
+    -X -Wno-discarded-qualifiers \
+    -X -Wno-unused-parameter \
+    -X -Wno-unused-label \
+    -X -Wno-trigraphs \
+    $VALA_SRCS \
     -o build/planc.exe
 echo "planc rebuilt: $(ls -l build/planc.exe)"

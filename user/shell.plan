@@ -554,7 +554,7 @@ namespace PlanetShell {
 
     private int exec_command (GenericArray<string> args, bool bg, out bool should_exit) {
         should_exit = false;
-        string cmd = args[0];
+        hstring cmd = (hstring) args[0];
 
         if (cmd == "clear") {
             print ("\x1b[2J\x1b[H");

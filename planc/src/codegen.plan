@@ -11765,7 +11765,7 @@ namespace Planc {
         }
 
         private static string static_template_text (TemplateExpr t) {
-            var sb = new StrBuilder ();
+            var sb = new StringBuilder ();
             foreach (var part in t.parts)
                 sb.append (((StringLiteral) part).value);
             return sb.str;
@@ -11859,7 +11859,7 @@ namespace Planc {
         }
 
         private static string mangle_type_arg (string n) {
-            var sb = new StrBuilder ();
+            var sb = new StringBuilder ();
             for (int i = 0; i < n.length; i++) {
                 var c = n[i];
                 if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')
@@ -11933,7 +11933,7 @@ namespace Planc {
                 targs.add (tt);
                 tnames.add (tn);
             }
-            var mangled = new StrBuilder ();
+            var mangled = new StringBuilder ();
             mangled.append (f.name);
             mangled.append ("__");
             for (int i = 0; i < tnames.length; i++) {

@@ -1474,7 +1474,7 @@ namespace Planc {
         }
 
         private static string sanitize_ident (string s) {
-            var sb = new StrBuilder ();
+            var sb = new StringBuilder ();
             for (int i = 0; i < s.length; i++) {
                 var ch = (char) s[i];
                 if (ch == '?')
@@ -1531,7 +1531,7 @@ namespace Planc {
             }
 
             if (!has_tp) {
-                var sb = new StrBuilder (template_name);
+                var sb = new StringBuilder (template_name);
                 for (int i = 0; i < arg_types.length; i++) {
                     sb.append ("__");
                     sb.append (mangle_type_arg (arg_types[i], arg_type_names[i]));

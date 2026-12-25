@@ -230,7 +230,7 @@ namespace Planc {
         }
 
         private string process () throws LexError {
-            var outb = new StrBuilder ();
+            var outb = new StringBuilder ();
             // prev_active[i] is the state in effect before the i-th open #if;
             // taken[i] records whether one of its branches was already chosen.
             var prev_active = new GenericArray<int> ();

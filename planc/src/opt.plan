@@ -2885,7 +2885,7 @@ namespace Planc {
             var vd = (VarDeclStatement) fs.init;
             if (vd.init == null || !(vd.init is IntLiteral) || ((IntLiteral) vd.init).value != 0)
                 return false;
-            string iv = vd.name;
+            unowned string iv = vd.name;
             var cb = (BinaryExpr) fs.condition;
             if ((cb.op != "<" && cb.op != "<=") || !(cb.left is VarRef) || ((VarRef) cb.left).name != iv)
                 return false;
@@ -2951,6 +2951,18 @@ namespace Planc {
                             if (ix.target is VarRef && ix.index is VarRef && ((VarRef) ix.index).name == iv)
                                 return true;
                         }
+                        // Preserve dot-product reductions `s += a[i] * b[i]` for AVX2 FMA.
+                        if (other is BinaryExpr && ((BinaryExpr) other).op == "*") {
+                            var mb = (BinaryExpr) other;
+                            if (mb.left is IndexExpr && mb.right is IndexExpr) {
+                                var lx = (IndexExpr) mb.left;
+                                var rx = (IndexExpr) mb.right;
+                                if (lx.target is VarRef && rx.target is VarRef
+                                    && lx.index is VarRef && ((VarRef) lx.index).name == iv
+                                    && rx.index is VarRef && ((VarRef) rx.index).name == iv)
+                                    return true;
+                            }
+                        }
                     }
                 }
             }
@@ -2965,7 +2977,7 @@ namespace Planc {
             var vd = (VarDeclStatement) fs.init;
             if (vd.decl_type != ValaType.INT || !is_signed_64_int_name (vd.decl_type_name) || vd.is_weak || vd.is_unowned || vd.init == null)
                 return fs;
-            string iv = vd.name;
+            unowned string iv = vd.name;
             var cb = (BinaryExpr) fs.condition;
             if (cb.op != "<" && cb.op != "<=") return fs;
             if (!(cb.left is VarRef) || ((VarRef) cb.left).name != iv) return fs;

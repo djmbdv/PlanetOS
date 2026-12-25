@@ -64,6 +64,13 @@ valac \
     --pkg=glib-2.0 \
     --target-glib=2.56 \
     -X -O2 -X -Wall -X -Wextra \
+    -X -Wno-unused-but-set-variable \
+    -X -Wno-unused-variable \
+    -X -Wno-unused-function \
+    -X -Wno-discarded-qualifiers \
+    -X -Wno-unused-parameter \
+    -X -Wno-unused-label \
+    -X -Wno-trigraphs \
     $VALA_SRCS \
     -o "$OUT"
 

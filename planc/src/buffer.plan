@@ -10,60 +10,6 @@ namespace Planc {
         FAILED
     }
 
-    public sealed class StrBuilder : Object {
-
-        private uint8[] buf;
-        private int used = 0;
-
-        public StrBuilder (string init = "") {
-            buf = new uint8[64];
-            if (init != "")
-                append (init);
-        }
-
-        public int length {
-            get { return used; }
-        }
-
-        public void truncate (int new_len) {
-            if (new_len >= 0 && new_len <= used)
-                used = new_len;
-        }
-
-        public string str {
-            owned get { return Host.bytes_to_string (buf, used); }
-        }
-
-        private void ensure (int extra) {
-            if (used + extra <= buf.length)
-                return;
-            int cap = buf.length;
-            while (cap < used + extra)
-                cap = cap * 2;
-            var bigger = new uint8[cap];
-            for (int i = 0; i < used; i++)
-                bigger[i] = buf[i];
-            buf = bigger;
-        }
-
-        public void append (string s) {
-            var slen = s.length;
-            if (slen == 0)
-                return;
-            ensure (slen);
-            for (int i = 0; i < slen; i++) {
-                buf[used] = s[i];
-                used++;
-            }
-        }
-
-        public void append_c (char c) {
-            ensure (1);
-            buf[used] = (uint8) c;
-            used++;
-        }
-    }
-
     public sealed class Buffer : Object {
 
         private uint8[] storage;
@@ -83,11 +29,23 @@ namespace Planc {
         }
 
         private void reserve (int extra) {
-            if (used + extra <= storage.length)
+            if (extra <= 0)
                 return;
-            int grown = storage.length;
-            while (grown < used + extra)
+            if (extra > int.MAX - used) {
+                Host.panic ("Buffer overflow");
+                return;
+            }
+            int need = used + extra;
+            if (need <= storage.length)
+                return;
+            int grown = (storage.length > 0) ? storage.length : 256;
+            while (grown < need) {
+                if (grown > int.MAX / 2) {
+                    grown = need;
+                    break;
+                }
                 grown *= 2;
+            }
             var bigger = new uint8[grown];
             for (int i = 0; i < used; i++)
                 bigger[i] = storage[i];
@@ -100,56 +58,94 @@ namespace Planc {
         }
 
         public void u16le (uint16 v) {
-            u8 ((uint8) (v & 0xff));
-            u8 ((uint8) ((v >> 8) & 0xff));
+            reserve (2);
+            int u = used;
+            storage[u] = (uint8) (v & 0xff);
+            storage[u + 1] = (uint8) ((v >> 8) & 0xff);
+            used = u + 2;
         }
 
         public void u32le (uint32 v) {
-            for (int i = 0; i < 4; i++)
-                u8 ((uint8) ((v >> (8 * i)) & 0xff));
+            reserve (4);
+            int u = used;
+            storage[u] = (uint8) (v & 0xff);
+            storage[u + 1] = (uint8) ((v >> 8) & 0xff);
+            storage[u + 2] = (uint8) ((v >> 16) & 0xff);
+            storage[u + 3] = (uint8) ((v >> 24) & 0xff);
+            used = u + 4;
         }
 
         public void u64le (uint64 v) {
-            for (int i = 0; i < 8; i++)
-                u8 ((uint8) ((v >> (8 * i)) & 0xff));
+            reserve (8);
+            int u = used;
+            storage[u] = (uint8) (v & 0xff);
+            storage[u + 1] = (uint8) ((v >> 8) & 0xff);
+            storage[u + 2] = (uint8) ((v >> 16) & 0xff);
+            storage[u + 3] = (uint8) ((v >> 24) & 0xff);
+            storage[u + 4] = (uint8) ((v >> 32) & 0xff);
+            storage[u + 5] = (uint8) ((v >> 40) & 0xff);
+            storage[u + 6] = (uint8) ((v >> 48) & 0xff);
+            storage[u + 7] = (uint8) ((v >> 56) & 0xff);
+            used = u + 8;
         }
 
         public void bytes (uint8[] data) {
-            reserve (data.length);
-            for (int i = 0; i < data.length; i++)
-                storage[used++] = data[i];
+            int n = data.length;
+            if (n == 0)
+                return;
+            reserve (n);
+            int u = used;
+            for (int i = 0; i < n; i++)
+                storage[u + i] = data[i];
+            used = u + n;
         }
 
         public void append_buffer (Buffer other) {
-            if (other.used == 0)
+            int n = other.used;
+            if (n == 0)
                 return;
-            reserve (other.used);
-            for (int i = 0; i < other.used; i++)
-                storage[used++] = other.storage[i];
+            reserve (n);
+            int u = used;
+            for (int i = 0; i < n; i++)
+                storage[u + i] = other.storage[i];
+            used = u + n;
         }
 
         // Raw bytes of a UTF-8 string, without the terminating NUL.
         public void ascii (string s) {
             var slen = s.length;
+            if (slen == 0)
+                return;
             reserve (slen);
-            for (int i = 0; i < slen; i++) {
-                storage[used] = s[i];
-                used++;
-            }
+            int u = used;
+            for (int i = 0; i < slen; i++)
+                storage[u + i] = s[i];
+            used = u + slen;
         }
 
         public void zeroes (int count) {
+            if (count <= 0)
+                return;
+            reserve (count);
+            int u = used;
             for (int i = 0; i < count; i++)
-                u8 (0);
+                storage[u + i] = 0;
+            used = u + count;
         }
 
         public void patch_u32le (int position, uint32 v) {
-            if (position + 4 > used) {
+            if (position < 0 || position > used - 4) {
                 Host.panic (@"patch outside buffer: $position");
                 return;
             }
-            for (int i = 0; i < 4; i++)
-                storage[position + i] = (uint8) ((v >> (8 * i)) & 0xff);
+            storage[position] = (uint8) (v & 0xff);
+            storage[position + 1] = (uint8) ((v >> 8) & 0xff);
+            storage[position + 2] = (uint8) ((v >> 16) & 0xff);
+            storage[position + 3] = (uint8) ((v >> 24) & 0xff);
+        }
+
+        public string to_string () {
+            return Host.bytes_to_string (storage, used);
         }
 
         public uint8[] to_array () {

@@ -351,7 +351,7 @@ namespace Planc {
                 };
             }
 
-            var sb = new StrBuilder ();
+            var sb = new StringBuilder ();
             uint64 val = 0;
             bool dec_overflow = false;
             bool is_float = false;
@@ -606,7 +606,7 @@ namespace Planc {
         // no escape sequences and no indentation stripping (measured against
         // valac 0.56).
         private string scan_verbatim_body (int l, int c) throws LexError {
-            var sb = new StrBuilder ();
+            var sb = new StringBuilder ();
             while (true) {
                 if (pos >= src_len)
                     throw new LexError.UNTERMINATED_STRING (
@@ -623,7 +623,7 @@ namespace Planc {
         }
 
         private string scan_string_body (int l, int c, bool is_template = false) throws LexError {
-            var sb = new StrBuilder ();
+            var sb = new StringBuilder ();
             int interp_depth = 0;
             bool in_inner_str = false;
             while (true) {

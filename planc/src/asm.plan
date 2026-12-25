@@ -166,7 +166,7 @@ namespace Planc {
         }
 
         private static string ascii_lower (string s) {
-            var sb = new StrBuilder ();
+            var sb = new StringBuilder ();
             for (int i = 0; i < s.length; i++) {
                 uint8 c = s[i];
                 if (c >= 'A' && c <= 'Z')

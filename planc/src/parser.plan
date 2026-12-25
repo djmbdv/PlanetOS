@@ -778,7 +778,7 @@ namespace Planc {
             expect (TokenKind.LPAREN, "'('");
             var ftypes = new GenericArray<ValaType> ();
             var ftnames = new GenericArray<string> ();
-            var sb = new StrBuilder ("__tuple");
+            var sb = new StringBuilder ("__tuple");
             while (true) {
                 ValaType ft = ValaType.VOID;
                 string ftn = "";
@@ -1675,7 +1675,7 @@ namespace Planc {
                     expect (TokenKind.RPAREN, "')'");
                 } else if (current.kind == TokenKind.STRING) {
                     string first_s = current.text;
-                    var sb_lit = new StrBuilder ();
+                    var sb_lit = new StringBuilder ();
                     sb_lit.append (first_s);
                     advance ();
                     while (current.kind == TokenKind.PIPE) {
@@ -1702,7 +1702,7 @@ namespace Planc {
                     if (lo_neg) lo = -lo;
                     advance ();
                     if (current.kind == TokenKind.PIPE) {
-                        var sb_lit = new StrBuilder ();
+                        var sb_lit = new StringBuilder ();
                         sb_lit.append (lo.to_string ());
                         while (current.kind == TokenKind.PIPE) {
                             advance ();
@@ -6897,7 +6897,7 @@ namespace Planc {
 
             var s = tok.text;
             var n = s.length;
-            var lit = new StrBuilder ();
+            var lit = new StringBuilder ();
             int i = 0;
 
             while (i < n) {
@@ -6914,12 +6914,12 @@ namespace Planc {
                     continue;
                 }
 
-                if (lit.length > 0) {
+                if (lit.len > 0) {
                     var sl = new StringLiteral () { value = lit.str };
                     sl.line = tok.line;
                     sl.column = tok.column;
                     tpl.parts.add (sl);
-                    lit = new StrBuilder ();
+                    lit = new StringBuilder ();
                 }
 
                 if (i + 1 >= n)
@@ -7007,7 +7007,7 @@ namespace Planc {
                 }
             }
 
-            if (lit.length > 0) {
+            if (lit.len > 0) {
                 var sl = new StringLiteral () { value = lit.str };
                 sl.line = tok.line;
                 sl.column = tok.column;
