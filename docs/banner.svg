@@ -1,102 +1,178 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="PlanetOS — Bare-Metal x86-64 OS &amp; Self-Hosted Vala Compiler">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="PlanetOS — Bare-Metal x86-64 OS &amp; Self-Hosted Plan Compiler">
   <defs>
+    <!-- Deep obsidian surface inspired by PlanetOS Gtk.Theme dark palette (#171718) -->
     <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#090d16"/>
-      <stop offset="55%" stop-color="#0f172a"/>
-      <stop offset="100%" stop-color="#131c33"/>
+      <stop offset="0%" stop-color="#111215"/>
+      <stop offset="52%" stop-color="#171718"/>
+      <stop offset="100%" stop-color="#1d2026"/>
     </linearGradient>
-    <radialGradient id="glow1" cx="22%" cy="50%" r="42%">
-      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.22"/>
-      <stop offset="60%" stop-color="#6366f1" stop-opacity="0.08"/>
-      <stop offset="100%" stop-color="#090d16" stop-opacity="0"/>
+
+    <!-- Restrained Celestial Cerulean (#3897F0) atmospheric glow -->
+    <radialGradient id="planetGlow" cx="17%" cy="50%" r="36%">
+      <stop offset="0%" stop-color="#3897f0" stop-opacity="0.18"/>
+      <stop offset="55%" stop-color="#3897f0" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#171718" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="glow2" cx="85%" cy="25%" r="35%">
-      <stop offset="0%" stop-color="#a855f7" stop-opacity="0.16"/>
-      <stop offset="100%" stop-color="#090d16" stop-opacity="0"/>
+
+    <radialGradient id="cornerGlow" cx="92%" cy="18%" r="32%">
+      <stop offset="0%" stop-color="#8b9bb0" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#171718" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="planetGrad" x1="20%" y1="15%" x2="85%" y2="85%">
-      <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="52%" stop-color="#6366f1"/>
-      <stop offset="100%" stop-color="#8b5cf6"/>
+
+    <!-- Sculpted planet sphere: slate-obsidian lit by Celestial Cerulean rim -->
+    <radialGradient id="planetBody" cx="32%" cy="28%" r="74%">
+      <stop offset="0%" stop-color="#6cb6f7"/>
+      <stop offset="28%" stop-color="#3897f0"/>
+      <stop offset="68%" stop-color="#1d3552"/>
+      <stop offset="100%" stop-color="#121720"/>
+    </radialGradient>
+
+    <linearGradient id="planetRim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#cfe6fb" stop-opacity="0.65"/>
+      <stop offset="45%" stop-color="#3897f0" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#171718" stop-opacity="0"/>
     </linearGradient>
+
     <linearGradient id="ringGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.15"/>
-      <stop offset="35%" stop-color="#38bdf8" stop-opacity="0.95"/>
-      <stop offset="65%" stop-color="#c084fc" stop-opacity="0.95"/>
-      <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0.15"/>
+      <stop offset="0%" stop-color="#8b9bb0" stop-opacity="0.08"/>
+      <stop offset="30%" stop-color="#8b9bb0" stop-opacity="0.55"/>
+      <stop offset="55%" stop-color="#dcebfa" stop-opacity="0.88"/>
+      <stop offset="78%" stop-color="#3897f0" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#3897f0" stop-opacity="0.08"/>
     </linearGradient>
-    <linearGradient id="titleGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#f8fafc"/>
-      <stop offset="65%" stop-color="#e0f2fe"/>
-      <stop offset="100%" stop-color="#c4b5fd"/>
+
+    <linearGradient id="titleGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#f7f8fa"/>
+      <stop offset="100%" stop-color="#cfd5de"/>
     </linearGradient>
-    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
-      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#94a3b8" stroke-opacity="0.05" stroke-width="1"/>
+
+    <linearGradient id="ruleGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#3897f0" stop-opacity="0.85"/>
+      <stop offset="38%" stop-color="#47474a" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#363637" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="borderGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#47474a" stop-opacity="0.85"/>
+      <stop offset="50%" stop-color="#2c2e33" stop-opacity="0.7"/>
+      <stop offset="100%" stop-color="#3897f0" stop-opacity="0.32"/>
+    </linearGradient>
+
+    <pattern id="grid" width="48" height="48" patternUnits="userSpaceOnUse">
+      <path d="M 48 0 L 0 0 0 48" fill="none" stroke="#8b9bb0" stroke-opacity="0.038" stroke-width="1"/>
     </pattern>
+
+    <clipPath id="cardClip">
+      <rect width="1200" height="320" rx="16"/>
+    </clipPath>
+    <clipPath id="sphereClip">
+      <circle cx="0" cy="0" r="62"/>
+    </clipPath>
   </defs>
 
-  <!-- Background -->
-  <rect width="1200" height="320" rx="18" fill="url(#bg)"/>
-  <rect width="1200" height="320" rx="18" fill="url(#grid)"/>
-  <rect width="1200" height="320" rx="18" fill="url(#glow1)"/>
-  <rect width="1200" height="320" rx="18" fill="url(#glow2)"/>
-  <rect x="1" y="1" width="1198" height="318" rx="17" fill="none" stroke="#334155" stroke-opacity="0.6" stroke-width="1.5"/>
+  <g clip-path="url(#cardClip)">
+    <!-- Base surfaces -->
+    <rect width="1200" height="320" fill="url(#bg)"/>
+    <rect width="1200" height="320" fill="url(#grid)"/>
+    <rect width="1200" height="320" fill="url(#planetGlow)"/>
+    <rect width="1200" height="320" fill="url(#cornerGlow)"/>
 
-  <!-- Subtle stars -->
-  <g fill="#e2e8f0" opacity="0.55">
-    <circle cx="88" cy="54" r="1.4"/>
-    <circle cx="310" cy="44" r="1.1"/>
-    <circle cx="1090" cy="62" r="1.5"/>
-    <circle cx="1132" cy="148" r="1.2"/>
-    <circle cx="980" cy="272" r="1.1"/>
-    <circle cx="64" cy="256" r="1.3"/>
-    <circle cx="430" cy="280" r="1.0"/>
+    <!-- Subtle top highlight bevel (echoing PlanetOS window chrome) -->
+    <line x1="16" y1="1.5" x2="1184" y2="1.5" stroke="#ebebec" stroke-opacity="0.08" stroke-width="1"/>
+
+    <!-- Minimal celestial dust -->
+    <g fill="#ebebec">
+      <circle cx="76" cy="60" r="1.2" opacity="0.35"/>
+      <circle cx="292" cy="48" r="1.0" opacity="0.28"/>
+      <circle cx="1078" cy="58" r="1.3" opacity="0.32"/>
+      <circle cx="1136" cy="128" r="1.0" opacity="0.22"/>
+      <circle cx="994" cy="276" r="1.0" opacity="0.22"/>
+      <circle cx="62" cy="264" r="1.1" opacity="0.28"/>
+    </g>
+
+    <!-- Planet Emblem -->
+    <g transform="translate(182, 160)">
+      <!-- Subtle outer orbital hairline -->
+      <circle cx="0" cy="0" r="102" fill="none" stroke="#8b9bb0" stroke-opacity="0.10" stroke-width="1"/>
+
+      <!-- Back arc of tilted ring -->
+      <ellipse cx="0" cy="0" rx="116" ry="27" transform="rotate(-18)" fill="none" stroke="url(#ringGrad)" stroke-width="2.2" stroke-dasharray="190 220" stroke-dashoffset="195" opacity="0.55"/>
+
+      <!-- Planet sphere -->
+      <circle cx="0" cy="0" r="62" fill="url(#planetBody)"/>
+
+      <!-- Subtle latitude/horizon texture clipped inside sphere -->
+      <g clip-path="url(#sphereClip)">
+        <path d="M -70 -16 Q -8 8 72 -18" fill="none" stroke="#0d1117" stroke-opacity="0.24" stroke-width="10"/>
+        <path d="M -72 14 Q 2 32 70 6" fill="none" stroke="#dcebfa" stroke-opacity="0.12" stroke-width="5"/>
+        <path d="M -68 -36 Q 0 -22 68 -38" fill="none" stroke="#dcebfa" stroke-opacity="0.08" stroke-width="3"/>
+        <circle cx="-20" cy="-22" r="34" fill="#ffffff" opacity="0.06"/>
+      </g>
+
+      <!-- Crisp atmospheric rim -->
+      <circle cx="0" cy="0" r="62" fill="none" stroke="url(#planetRim)" stroke-width="1.4"/>
+
+      <!-- Front arc of tilted ring -->
+      <ellipse cx="0" cy="0" rx="116" ry="27" transform="rotate(-18)" fill="none" stroke="url(#ringGrad)" stroke-width="2.4" stroke-dasharray="188 230"/>
+
+      <!-- Secondary delicate inner ring -->
+      <ellipse cx="0" cy="0" rx="106" ry="23" transform="rotate(-18)" fill="none" stroke="#cfe6fb" stroke-opacity="0.22" stroke-width="0.8" stroke-dasharray="165 210"/>
+
+      <!-- Orbiting satellite moon -->
+      <circle cx="91" cy="-55" r="5.5" fill="#dcebfa"/>
+      <circle cx="89.5" cy="-56.5" r="1.8" fill="#ffffff" opacity="0.9"/>
+    </g>
+
+    <!-- Editorial Typography Block -->
+    <g transform="translate(342, 74)">
+      <!-- Eyebrow label -->
+      <text x="2" y="0" font-family="Ubuntu, 'Liberation Sans', Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" letter-spacing="2.4" fill="#8b9bb0">
+        PLAN LANGUAGE  ·  SYSTEMS TOOLCHAIN  ·  OPERATING SYSTEM
+      </text>
+
+      <!-- Wordmark -->
+      <text x="0" y="58" font-family="Ubuntu, 'Liberation Sans', Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="60" font-weight="700" letter-spacing="-1.6" fill="url(#titleGrad)">PlanetOS</text>
+
+      <!-- Subtle hairline rule -->
+      <rect x="2" y="75" width="440" height="1.5" rx="0.75" fill="url(#ruleGrad)"/>
+
+      <!-- Primary subtitle -->
+      <text x="2" y="103" font-family="Ubuntu, 'Liberation Sans', Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="19.5" font-weight="400" letter-spacing="-0.1" fill="#d5d8de">
+        Bare-Metal x86-64 OS &amp; Self-Hosted Plan Compiler
+      </text>
+
+      <!-- Technical line -->
+      <text x="2" y="128" font-family="'Liberation Mono', Consolas, 'SFMono-Regular', Menlo, Monaco, monospace" font-size="13" letter-spacing="0.1" fill="#99999d">
+        Plan → x86-64 / SPIR-V (planc)  ·  Zero C / Zero libc  ·  Linux · Windows · PlanetOS
+      </text>
+    </g>
+
+    <!-- Restrained Dark-Glass Feature Pills -->
+    <g transform="translate(342, 224)" font-family="'Liberation Mono', Consolas, 'SFMono-Regular', Menlo, Monaco, monospace" font-size="12.2" font-weight="500">
+      <!-- Featured accent pill -->
+      <rect x="0" y="0" width="118" height="30" rx="6" fill="#3897f0" fill-opacity="0.12" stroke="#3897f0" stroke-opacity="0.52" stroke-width="1"/>
+      <circle cx="17" cy="15" r="3" fill="#3897f0"/>
+      <text x="66" y="19.5" text-anchor="middle" fill="#cfe6fb">100% Plan</text>
+
+      <!-- Neutral obsidian-slate pills -->
+      <rect x="130" y="0" width="152" height="30" rx="6" fill="#212122" stroke="#363637" stroke-width="1"/>
+      <circle cx="147" cy="15" r="2.6" fill="#8b9bb0"/>
+      <text x="213" y="19.5" text-anchor="middle" fill="#d5d8de">planc self-host</text>
+
+      <rect x="294" y="0" width="158" height="30" rx="6" fill="#212122" stroke="#363637" stroke-width="1"/>
+      <circle cx="311" cy="15" r="2.6" fill="#8b9bb0"/>
+      <text x="380" y="19.5" text-anchor="middle" fill="#d5d8de">Linux · Win · OS</text>
+
+      <rect x="464" y="0" width="128" height="30" rx="6" fill="#212122" stroke="#363637" stroke-width="1"/>
+      <circle cx="481" cy="15" r="2.6" fill="#8b9bb0"/>
+      <text x="535" y="19.5" text-anchor="middle" fill="#d5d8de">Cairo + GTK</text>
+
+      <rect x="604" y="0" width="154" height="30" rx="6" fill="#212122" stroke="#363637" stroke-width="1"/>
+      <circle cx="621" cy="15" r="2.6" fill="#8b9bb0"/>
+      <text x="688" y="19.5" text-anchor="middle" fill="#d5d8de">SPIR-V / VirtIO</text>
+    </g>
   </g>
 
-  <!-- Planet Emblem -->
-  <g transform="translate(185, 160)">
-    <!-- Back half of ring -->
-    <ellipse cx="0" cy="0" rx="112" ry="30" transform="rotate(-20)" fill="none" stroke="url(#ringGrad)" stroke-width="7" stroke-dasharray="190 190" stroke-dashoffset="190" opacity="0.7"/>
-    <!-- Planet sphere -->
-    <circle cx="0" cy="0" r="64" fill="url(#planetGrad)"/>
-    <!-- Inner highlight -->
-    <circle cx="-18" cy="-20" r="36" fill="#ffffff" opacity="0.12"/>
-    <!-- Surface band -->
-    <path d="M -56 -12 Q -10 8 56 -14" fill="none" stroke="#0f172a" stroke-opacity="0.22" stroke-width="8" stroke-linecap="round"/>
-    <path d="M -60 12 Q 0 28 58 6" fill="none" stroke="#e0f2fe" stroke-opacity="0.20" stroke-width="4" stroke-linecap="round"/>
-    <!-- Front half of ring -->
-    <ellipse cx="0" cy="0" rx="112" ry="30" transform="rotate(-20)" fill="none" stroke="url(#ringGrad)" stroke-width="7" stroke-dasharray="185 200"/>
-    <!-- Orbiting moon -->
-    <circle cx="88" cy="-58" r="7" fill="#38bdf8"/>
-    <circle cx="86" cy="-60" r="2.5" fill="#ffffff" opacity="0.7"/>
-  </g>
-
-  <!-- Title & Tagline -->
-  <g transform="translate(340, 108)">
-    <text x="0" y="0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="62" font-weight="800" letter-spacing="-1.5" fill="url(#titleGrad)">PlanetOS</text>
-    <text x="2" y="38" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="21" font-weight="500" fill="#cbd5e1">
-      Bare-Metal x86-64 Operating System &amp; Self-Hosted Vala Compiler
-    </text>
-    <text x="2" y="66" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="14" fill="#94a3b8">
-      Vala -&gt; x86-64 / SPIR-V (planc)  •  Zero C / Zero libc  •  Ring 3 + XFS + Compositor
-    </text>
-  </g>
-
-  <!-- Feature Pills -->
-  <g transform="translate(340, 208)" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13" font-weight="600">
-    <rect x="0" y="0" width="144" height="32" rx="8" fill="#0ea5e9" fill-opacity="0.14" stroke="#38bdf8" stroke-opacity="0.45"/>
-    <text x="72" y="20" text-anchor="middle" fill="#7dd3fc">planc self-host</text>
-
-    <rect x="156" y="0" width="136" height="32" rx="8" fill="#6366f1" fill-opacity="0.16" stroke="#818cf8" stroke-opacity="0.45"/>
-    <text x="224" y="20" text-anchor="middle" fill="#c7d2fe">x86-64 Long</text>
-
-    <rect x="304" y="0" width="142" height="32" rx="8" fill="#8b5cf6" fill-opacity="0.16" stroke="#a78bfa" stroke-opacity="0.45"/>
-    <text x="375" y="20" text-anchor="middle" fill="#ddd6fe">Cairo + GTK</text>
-
-    <rect x="458" y="0" width="154" height="32" rx="8" fill="#10b981" fill-opacity="0.14" stroke="#34d399" stroke-opacity="0.45"/>
-    <text x="535" y="20" text-anchor="middle" fill="#6ee7b7">SPIR-V / Venus</text>
-
-    <rect x="624" y="0" width="154" height="32" rx="8" fill="#f59e0b" fill-opacity="0.14" stroke="#fbbf24" stroke-opacity="0.45"/>
-    <text x="701" y="20" text-anchor="middle" fill="#fde68a">VirtIO-GPU PCI</text>
-  </g>
+  <!-- Crisp outer hairline frame -->
+  <rect x="0.75" y="0.75" width="1198.5" height="318.5" rx="15.5" fill="none" stroke="url(#borderGrad)" stroke-width="1.5"/>
 </svg>
