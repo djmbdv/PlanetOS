@@ -2925,8 +2925,10 @@ namespace Planc {
                 }
                 if (fcls == "") {
                     int fov = -1; int foff = -1; bool fthis = false;
-                    if (!resolve_cls_field_target (fa.target, out fov, out foff, out fcls, out fthis))
-                        return false;
+                    if (!resolve_cls_field_target (fa.target, out fov, out foff, out fcls, out fthis)) {
+                        if (!infer_class_type (fa.target, out fcls) || !check_expr_supported (fa.target))
+                            return false;
+                    }
                 }
                 unowned var cd = program.find_class (fcls);
                 if (cd == null || cd.is_compact) return false;
@@ -6668,12 +6670,15 @@ namespace Planc {
                 }
                 if (tv < 0) {
                     int fov = -1; int foff = -1; bool fthis = false;
-                    resolve_cls_field_target (fa.target, out fov, out foff, out fcls, out fthis);
-                    touch_vreg (fov);
-                    tv = new_vreg ();
-                    emit_ir (new IRInst () {
-                        op = IROp.FLD_LOAD, dst = tv, lhs = fov, imm = foff, bounds_check = !fthis
-                    });
+                    if (resolve_cls_field_target (fa.target, out fov, out foff, out fcls, out fthis)) {
+                        touch_vreg (fov);
+                        tv = new_vreg ();
+                        emit_ir (new IRInst () {
+                            op = IROp.FLD_LOAD, dst = tv, lhs = fov, imm = foff, bounds_check = !fthis
+                        });
+                    } else if (fa.target != null && infer_class_type (fa.target, out fcls)) {
+                        tv = lower_expr ((Expr) fa.target);
+                    }
                     is_this = false;
                 }
                 unowned var cd = program.find_class (fcls);
