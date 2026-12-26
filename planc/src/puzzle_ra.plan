@@ -9372,7 +9372,7 @@ namespace Planc {
         }
 
         private static bool is_borrowed_ret_ref_expr (Expr? e) {
-            if (e == null || e is NullLiteral || e is VarRef || e is StringLiteral || e is MemberAccessExpr)
+            if (e == null || e is NullLiteral || e is VarRef || e is StringLiteral || e is MemberAccessExpr || e is IndexExpr)
                 return true;
             if (e is TernaryExpr) {
                 var te = (TernaryExpr) e;
