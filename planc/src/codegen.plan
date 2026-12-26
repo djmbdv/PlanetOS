@@ -119,6 +119,7 @@ namespace Planc {
         public bool need_cpu_count = false;
         public bool need_monotonic_ms = false;
         public bool need_immortalize = false;
+        public int ir_reason = -1; // -1=not tried, 0=hit, 1..7=miss reason
         public bool need_thread_spawn = false;
         public bool need_thread_join = false;
         public bool need_spin_lock = false;
@@ -395,6 +396,15 @@ namespace Planc {
         private bool need_read_file = false;
         private bool need_write_file = false;
         public bool show_timings { get; set; default = false; }
+        private int last_ir_reason = -1;
+        private int ir_stat_hit = 0;
+        private int ir_stat_flags = 0;
+        private int ir_stat_owner = 0;
+        private int ir_stat_params = 0;
+        private int ir_stat_ret_ref = 0;
+        private int ir_stat_ret_type = 0;
+        private int ir_stat_body = 0;
+        private int ir_stat_layout = 0;
         private bool need_cpu_count = false;
         private bool need_monotonic_ms = false;
         private bool need_immortalize = false;
@@ -693,6 +703,11 @@ namespace Planc {
             if (show_timings) {
                 int64 cg_t_rt1 = Host.monotonic_ms ();
                 Host.eprintln (@"  cg.runtime: $(cg_t_rt1 - cg_t_rt0) ms");
+                int ir_total = ir_stat_hit + ir_stat_flags + ir_stat_owner + ir_stat_params + ir_stat_ret_ref + ir_stat_ret_type + ir_stat_body + ir_stat_layout;
+                if (ir_total > 0) {
+                    int pct = (ir_stat_hit * 100) / ir_total;
+                    Host.eprintln (@"  ir.coverage: $(ir_stat_hit)/$(ir_total) ($(pct)%) | flags=$(ir_stat_flags) owner=$(ir_stat_owner) params=$(ir_stat_params) ret_ref=$(ir_stat_ret_ref) ret_type=$(ir_stat_ret_type) body=$(ir_stat_body) layout=$(ir_stat_layout)");
+                }
             }
         }
 
@@ -953,6 +968,7 @@ namespace Planc {
             r.need_cpu_count = need_cpu_count; r.need_thread_spawn = need_thread_spawn;
             r.need_monotonic_ms = need_monotonic_ms;
             r.need_immortalize = need_immortalize;
+            r.ir_reason = last_ir_reason;
             r.need_thread_join = need_thread_join; r.need_spin_lock = need_spin_lock;
             r.need_spin_unlock = need_spin_unlock;
             return r;
@@ -1069,6 +1085,14 @@ namespace Planc {
             if (r.need_cpu_count) need_cpu_count = true;
             if (r.need_monotonic_ms) need_monotonic_ms = true;
             if (r.need_immortalize) need_immortalize = true;
+            if (r.ir_reason == 0) ir_stat_hit++;
+            else if (r.ir_reason == 1) ir_stat_flags++;
+            else if (r.ir_reason == 2) ir_stat_owner++;
+            else if (r.ir_reason == 3) ir_stat_params++;
+            else if (r.ir_reason == 4) ir_stat_ret_ref++;
+            else if (r.ir_reason == 5) ir_stat_ret_type++;
+            else if (r.ir_reason == 6) ir_stat_body++;
+            else if (r.ir_reason == 7) ir_stat_layout++;
             if (r.need_thread_spawn) need_thread_spawn = true;
             if (r.need_thread_join) need_thread_join = true;
             if (r.need_spin_lock) need_spin_lock = true;
@@ -9959,21 +9983,34 @@ namespace Planc {
             }
             check_unreachable_stmts (f.file, f.body);
             check_static_bounds_func (f);
+            last_ir_reason = -1;
             if (opt_level >= 2 && !strict_unused) {
                 bool p_ws = false;
                 bool p_wi = false;
                 bool p_bp = false;
                 bool p_np = false;
-                if (PuzzleRA.try_compile_function (emitter, program, f, symbols,
-                                                   bounds_check, check_overflow,
-                                                   program_uses_heap, bounds_panic_label,
-                                                   abi_stable_classes, weak_used_classes,
-                                                   null_panic_label,
-                                                   warn_unused,
-                                                   global_names, global_types,
-                                                   global_type_names, global_offsets,
-                                                   global_spaces,
-                                                   out p_ws, out p_wi, out p_bp, out p_np)) {
+                int p_reason = 0;
+                bool hit = PuzzleRA.try_compile_function (emitter, program, f, symbols,
+                                                          bounds_check, check_overflow,
+                                                          program_uses_heap, bounds_panic_label,
+                                                          abi_stable_classes, weak_used_classes,
+                                                          null_panic_label,
+                                                          warn_unused,
+                                                          global_names, global_types,
+                                                          global_type_names, global_offsets,
+                                                          global_spaces,
+                                                          out p_ws, out p_wi, out p_bp, out p_np,
+                                                          out p_reason);
+                last_ir_reason = p_reason;
+                if (p_reason == 0) ir_stat_hit++;
+                else if (p_reason == 1) ir_stat_flags++;
+                else if (p_reason == 2) ir_stat_owner++;
+                else if (p_reason == 3) ir_stat_params++;
+                else if (p_reason == 4) ir_stat_ret_ref++;
+                else if (p_reason == 5) ir_stat_ret_type++;
+                else if (p_reason == 6) ir_stat_body++;
+                else if (p_reason == 7) ir_stat_layout++;
+                if (hit) {
                     if (p_ws) need_write_str = true;
                     if (p_wi) need_write_int = true;
                     if (p_bp) need_bounds_panic = true;

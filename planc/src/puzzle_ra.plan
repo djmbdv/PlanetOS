@@ -4666,6 +4666,102 @@ namespace Planc {
             }
         }
 
+        // Basic-block local IR constant folding, strength reduction, and
+        // redundant self-move elimination. Runs right before solve_puzzles ().
+        private void optimize_ir_blocks () {
+            int nv = next_vreg;
+            if (nv <= 0) return;
+            var cknown = new bool[nv];
+            var cval = new int64[nv];
+            for (int bi = 0; bi < blocks.length; bi++) {
+                var blk = blocks[bi];
+                if (blk.insts.length == 0) continue;
+                for (int vi = 0; vi < nv; vi++)
+                    cknown[vi] = false;
+                var out_insts = new GenericArray<IRInst> ();
+                for (int ii = 0; ii < blk.insts.length; ii++) {
+                    var ins = blk.insts[ii];
+                    // Self-move elimination: MOV x, x
+                    if (ins.op == IROp.MOV && ins.dst == ins.lhs) {
+                        continue;
+                    }
+                    // Identity BIN_IMM simplification:
+                    if (ins.op == IROp.BIN_IMM && !ins.is_32bit && !ins.is_unsigned
+                        && ((ins.imm == 0 && (ins.sop == "+" || ins.sop == "-" || ins.sop == "|" || ins.sop == "^" || ins.sop == "<<" || ins.sop == ">>"))
+                            || (ins.imm == 1 && ins.sop == "*"))) {
+                        if (ins.dst == ins.lhs)
+                            continue;
+                        ins.op = IROp.MOV;
+                        ins.sop = "";
+                    }
+                    // Constant folding on pure 64-bit BIN_IMM
+                    if (ins.op == IROp.BIN_IMM && !ins.is_32bit && !ins.is_unsigned
+                        && ins.lhs >= 0 && ins.lhs < nv && cknown[ins.lhs] && ins.dst >= 0 && ins.dst < nv) {
+                        int64 lv = cval[ins.lhs];
+                        int64 rv = ins.imm;
+                        bool folded = true;
+                        int64 res = 0;
+                        if (ins.sop == "+") res = lv + rv;
+                        else if (ins.sop == "-") res = lv - rv;
+                        else if (ins.sop == "*") res = lv * rv;
+                        else if (ins.sop == "&") res = lv & rv;
+                        else if (ins.sop == "|") res = lv | rv;
+                        else if (ins.sop == "^") res = lv ^ rv;
+                        else if (ins.sop == "<<" && rv >= 0 && rv < 64) res = lv << (int) rv;
+                        else if (ins.sop == ">>" && rv >= 0 && rv < 64) res = lv >> (int) rv;
+                        else folded = false;
+                        if (folded) {
+                            ins.op = IROp.MOV_IMM;
+                            ins.lhs = -1;
+                            ins.rhs = -1;
+                            ins.imm = res;
+                            ins.sop = "";
+                        }
+                    }
+                    // Constant folding on pure 64-bit BIN
+                    if (ins.op == IROp.BIN && !ins.is_32bit && !ins.is_unsigned
+                        && ins.lhs >= 0 && ins.lhs < nv && cknown[ins.lhs]
+                        && ins.rhs >= 0 && ins.rhs < nv && cknown[ins.rhs]
+                        && ins.dst >= 0 && ins.dst < nv) {
+                        int64 lv = cval[ins.lhs];
+                        int64 rv = cval[ins.rhs];
+                        bool folded = true;
+                        int64 res = 0;
+                        if (ins.sop == "+") res = lv + rv;
+                        else if (ins.sop == "-") res = lv - rv;
+                        else if (ins.sop == "*") res = lv * rv;
+                        else if (ins.sop == "&") res = lv & rv;
+                        else if (ins.sop == "|") res = lv | rv;
+                        else if (ins.sop == "^") res = lv ^ rv;
+                        else if (ins.sop == "<<" && rv >= 0 && rv < 64) res = lv << (int) rv;
+                        else if (ins.sop == ">>" && rv >= 0 && rv < 64) res = lv >> (int) rv;
+                        else folded = false;
+                        if (folded) {
+                            ins.op = IROp.MOV_IMM;
+                            ins.lhs = -1;
+                            ins.rhs = -1;
+                            ins.imm = res;
+                            ins.sop = "";
+                        }
+                    }
+                    // Update constant table for dst
+                    if (ins.dst >= 0 && ins.dst < nv) {
+                        if (ins.op == IROp.MOV_IMM && !ins.is_32bit && !ins.is_unsigned) {
+                            cknown[ins.dst] = true;
+                            cval[ins.dst] = ins.imm;
+                        } else if (ins.op == IROp.MOV && ins.lhs >= 0 && ins.lhs < nv && cknown[ins.lhs]) {
+                            cknown[ins.dst] = true;
+                            cval[ins.dst] = cval[ins.lhs];
+                        } else {
+                            cknown[ins.dst] = false;
+                        }
+                    }
+                    out_insts.add (ins);
+                }
+                blk.insts = out_insts;
+            }
+        }
+
         private void solve_puzzles (int nparams) {
             int nv = next_vreg;
             vreg_phys = new int[nv];
@@ -8066,31 +8162,45 @@ namespace Planc {
                                                  GenericArray<int> global_offsets,
                                                  GenericArray<PatchSpace> global_spaces,
                                                  out bool used_write_str, out bool used_write_int,
-                                                 out bool used_bounds_panic, out bool used_null_panic) {
+                                                 out bool used_bounds_panic, out bool used_null_panic,
+                                                 out int miss_reason) {
             used_write_str = false;
             used_write_int = false;
             used_bounds_panic = false;
             used_null_panic = false;
+            miss_reason = 0; // 0=hit, 1=flags, 2=owner, 3=params, 4=ret_ref, 5=ret_type, 6=body, 7=layout
             if (check_overflow || f.is_async || f.is_asm_body || f.is_ctor || f.is_dtor
-                || f.is_compact_free || f.from_lambda != null || f.can_throw || f.is_varargs)
+                || f.is_compact_free || f.from_lambda != null || f.can_throw || f.is_varargs) {
+                miss_reason = 1;
                 return false;
+            }
             if (f.owner_class != "") {
                 unowned var ocd = program.find_class (f.owner_class);
-                if (ocd == null || ocd.is_compact)
+                if (ocd == null || ocd.is_compact) {
+                    miss_reason = 2;
                     return false;
+                }
             }
-            if (f.params.length > 6 || f.body == null)
+            if (f.params.length > 6 || f.body == null) {
+                miss_reason = 3;
                 return false;
+            }
             // Returning an array or class hands its reference to the caller, and
             // the epilogue of this backend releases every owned array/class local.
-            if (f.return_type == ValaType.ARRAY || f.return_type == ValaType.CLASS)
+            if (f.return_type == ValaType.ARRAY || f.return_type == ValaType.CLASS) {
+                miss_reason = 4;
                 return false;
-            if (f.return_type != ValaType.VOID && !is_supported_type (program, f.return_type, f.return_type_name))
+            }
+            if (f.return_type != ValaType.VOID && !is_supported_type (program, f.return_type, f.return_type_name)) {
+                miss_reason = 5;
                 return false;
+            }
             for (int i = 0; i < f.params.length; i++) {
                 var p = f.params[i];
-                if (p.is_ref || p.is_out || !is_supported_type (program, p.param_type, p.type_name))
+                if (p.is_ref || p.is_out || !is_supported_type (program, p.param_type, p.type_name)) {
+                    miss_reason = 3;
                     return false;
+                }
             }
 
             var ra = new PuzzleRA (emitter, program, bounds_check, program_uses_heap, bounds_panic_label,
@@ -8111,12 +8221,16 @@ namespace Planc {
                 ra.var_tnames.add (p.type_name);
             }
             for (int i = 0; i < f.requires_exprs.length; i++) {
-                if (!ra.check_expr_supported (f.requires_exprs[i]))
+                if (!ra.check_expr_supported (f.requires_exprs[i])) {
+                    miss_reason = 6;
                     return false;
+                }
             }
             for (int i = 0; i < f.body.length; i++) {
-                if (!ra.check_stmt_supported (f.body[i]))
+                if (!ra.check_stmt_supported (f.body[i])) {
+                    miss_reason = 6;
                     return false;
+                }
             }
             // Check IndexAssign ops are =, +=, -=
             // (Already safe, but let's reset var_names to params and lower!)
@@ -8185,10 +8299,13 @@ namespace Planc {
             if (!ra.bb_ends_with_term (ra.cur_bb))
                 ra.emit_ir (new IRInst () { op = IROp.RET_VOID });
 
-            if (ra.unsupported_layout)
+            if (ra.unsupported_layout) {
+                miss_reason = 7;
                 return false;
+            }
             ra.promote_stack_arrays (f.params.length);
             ra.optimize_loop_fields ();
+            ra.optimize_ir_blocks ();
             ra.solve_puzzles (f.params.length);
             ra.emit_machine_code (f, symbols);
             used_write_str = ra.used_write_str;
