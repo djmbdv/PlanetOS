@@ -110,6 +110,7 @@ namespace Planc {
         private GenericArray<int> continue_bbs = new GenericArray<int> ();
         private GenericArray<int> eh_catch_bbs = new GenericArray<int> ();
         private GenericArray<string> eh_check_domains = new GenericArray<string> ();
+        private GenericArray<GenericArray<Statement>> eh_fin_bodies = new GenericArray<GenericArray<Statement>> ();
         private GenericArray<int> arr_locals = new GenericArray<int> ();
         private GenericArray<int> ref_locals = new GenericArray<int> ();
         private GenericArray<int> borrowed_locals = new GenericArray<int> ();
@@ -2255,6 +2256,48 @@ namespace Planc {
             return false;
         }
 
+        private static bool stmt_has_bc_exit (Statement? s) {
+            if (s == null) return false;
+            if (s is BreakStatement || s is ContinueStatement) return true;
+            if (s is BlockStatement) return stmts_have_bc_exit (((BlockStatement) s).statements);
+            if (s is IfStatement) {
+                var ifs = (IfStatement) s;
+                return stmt_has_bc_exit (ifs.then_body) || stmt_has_bc_exit (ifs.else_body);
+            }
+            if (s is TryStatement) {
+                var tr = (TryStatement) s;
+                if (stmts_have_bc_exit (tr.try_body) || stmts_have_bc_exit (tr.finally_body)) return true;
+                for (int i = 0; i < tr.catches.length; i++)
+                    if (stmts_have_bc_exit (tr.catches[i].body)) return true;
+            }
+            return false;
+        }
+
+        private static bool stmts_have_bc_exit (GenericArray<Statement>? stmts) {
+            if (stmts == null) return false;
+            for (int i = 0; i < stmts.length; i++)
+                if (stmt_has_bc_exit (stmts[i])) return true;
+            return false;
+        }
+
+        private void emit_pending_fin_bodies () {
+            if (eh_fin_bodies.length == 0) return;
+            int nfin = eh_fin_bodies.length;
+            var saved_fin = new GenericArray<GenericArray<Statement>> ();
+            for (int fi = 0; fi < nfin; fi++)
+                saved_fin.add (eh_fin_bodies[fi]);
+            eh_fin_bodies.length = 0;
+            for (int fi = nfin - 1; fi >= 0; fi--) {
+                var fb = saved_fin[fi];
+                int fmark = var_names.length;
+                for (int si = 0; si < fb.length; si++)
+                    lower_stmt (fb[si]);
+                pop_vars_lower (fmark);
+            }
+            for (int fi = 0; fi < nfin; fi++)
+                eh_fin_bodies.add (saved_fin[fi]);
+        }
+
         private bool check_stmt_supported (Statement? s) {
             if (s == null) return true;
             if (s is BlockStatement) {
@@ -2753,9 +2796,9 @@ namespace Planc {
                 var tr = (TryStatement) s;
                 if (!tr.has_finally && tr.catches.length == 0) return false;
                 if (tr.has_finally) {
-                    if (stmts_have_ctrl_exit (tr.try_body)) return false;
+                    if (stmts_have_bc_exit (tr.try_body)) return false;
                     for (int ci = 0; ci < tr.catches.length; ci++)
-                        if (stmts_have_ctrl_exit (tr.catches[ci].body)) return false;
+                        if (stmts_have_bc_exit (tr.catches[ci].body)) return false;
                     if (stmts_have_ctrl_exit (tr.finally_body)) return false;
                 }
                 int saved_eh = eh_check_domains.length;
@@ -5906,6 +5949,7 @@ namespace Planc {
                             rv = coerce_vreg (rv, true, vreg_is_f32[inline_ret_dst]);
                         emit_ir (new IRInst () { op = IROp.MOV, dst = inline_ret_dst, lhs = rv });
                     }
+                    emit_pending_fin_bodies ();
                     emit_ir (new IRInst () { op = IROp.JMP, target_bb = inline_ret_bb });
                     blocks[cur_bb].succs.add (inline_ret_bb);
                     return;
@@ -5981,8 +6025,10 @@ namespace Planc {
                         emit_ir (new IRInst () { op = IROp.BIN, sop = "+", dst = sum_v, lhs = rv, rhs = tre_acc_vreg });
                         rv = sum_v;
                     }
+                    emit_pending_fin_bodies ();
                     emit_ir (new IRInst () { op = IROp.RET, lhs = rv });
                 } else {
+                    emit_pending_fin_bodies ();
                     emit_ir (new IRInst () { op = IROp.RET_VOID });
                 }
                 return;
@@ -6474,10 +6520,12 @@ namespace Planc {
                 for (int ci = 0; ci < tr.catches.length; ci++)
                     catch_bbs.add (new_bb ());
                 eh_catch_bbs.add (bb_dispatch);
+                if (tr.has_finally) eh_fin_bodies.add (tr.finally_body);
                 int tmark = var_names.length;
                 for (int i = 0; i < tr.try_body.length; i++)
                     lower_stmt (tr.try_body[i]);
                 pop_vars_lower (tmark);
+                if (tr.has_finally) eh_fin_bodies.length = eh_fin_bodies.length - 1;
                 eh_catch_bbs.length = eh_catch_bbs.length - 1;
                 if (!bb_ends_with_term (cur_bb)) {
                     emit_ir (new IRInst () { op = IROp.JMP, target_bb = bb_fin_ok });
@@ -6527,8 +6575,10 @@ namespace Planc {
                         var_types.add (ValaType.ERROR);
                         var_tnames.add (cc.domain_name);
                     }
+                    if (tr.has_finally) eh_fin_bodies.add (tr.finally_body);
                     for (int bi = 0; bi < cc.body.length; bi++)
                         lower_stmt (cc.body[bi]);
+                    if (tr.has_finally) eh_fin_bodies.length = eh_fin_bodies.length - 1;
                     pop_vars_lower (cmark);
                     // Release caught error object (if control didn't return/throw).
                     if (!bb_ends_with_term (cur_bb)) {
