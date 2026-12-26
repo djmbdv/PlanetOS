@@ -491,7 +491,7 @@ namespace Planc {
         private unowned Function? find_class_method (ClassDecl? cd, string mname) {
             unowned ClassDecl? cur = cd;
             while (cur != null) {
-                unowned var m = program.find (cur.name + "." + mname);
+                unowned var m = cur.find_own_method (mname);
                 if (m != null)
                     return m;
                 if (cur.base_name == "")
@@ -5093,7 +5093,7 @@ namespace Planc {
                     var ins = insts[ii];
                     if (ins.lhs >= 0) add_use_bit (b * words, bb_use, bb_def, ins.lhs);
                     if (ins.rhs >= 0) add_use_bit (b * words, bb_use, bb_def, ins.rhs);
-                    if (ins.aux1 >= 0) add_use_bit (b * words, bb_use, bb_def, ins.aux1);
+                    if (ins.aux1 >= 0 && ins.op != IROp.CLS_NEW) add_use_bit (b * words, bb_use, bb_def, ins.aux1);
                     if (ins.aux2 >= 0) add_use_bit (b * words, bb_use, bb_def, ins.aux2);
                     if (ins.aux3 >= 0) add_use_bit (b * words, bb_use, bb_def, ins.aux3);
                     if (ins.aux4 >= 0) add_use_bit (b * words, bb_use, bb_def, ins.aux4);
@@ -5307,7 +5307,7 @@ namespace Planc {
                             }
                             if (ins.lhs >= 0 && !vreg_is_fp[ins.lhs]) allowed_mask[ins.lhs] &= clobber_mask;
                             if (ins.rhs >= 0 && !vreg_is_fp[ins.rhs]) allowed_mask[ins.rhs] &= clobber_mask;
-                            if (ins.aux1 >= 0 && !vreg_is_fp[ins.aux1]) allowed_mask[ins.aux1] &= clobber_mask;
+                            if (ins.aux1 >= 0 && ins.op != IROp.CLS_NEW && !vreg_is_fp[ins.aux1]) allowed_mask[ins.aux1] &= clobber_mask;
                             if (ins.aux2 >= 0 && !vreg_is_fp[ins.aux2]) allowed_mask[ins.aux2] &= clobber_mask;
                             if (ins.aux3 >= 0 && !vreg_is_fp[ins.aux3]) allowed_mask[ins.aux3] &= clobber_mask;
                             if (ins.aux4 >= 0 && !vreg_is_fp[ins.aux4]) allowed_mask[ins.aux4] &= clobber_mask;
@@ -5337,7 +5337,7 @@ namespace Planc {
                                 // Dot-product reduction also uses RAX (0) and RCX (1) for bounds checks.
                                 uint32 no_axcx = ~((1u << 0) | (1u << 1));
                                 if (ins.lhs >= 0 && !vreg_is_fp[ins.lhs]) allowed_mask[ins.lhs] &= no_axcx;
-                                if (ins.aux1 >= 0 && !vreg_is_fp[ins.aux1]) allowed_mask[ins.aux1] &= no_axcx;
+                                if (ins.aux1 >= 0 && ins.op != IROp.CLS_NEW && !vreg_is_fp[ins.aux1]) allowed_mask[ins.aux1] &= no_axcx;
                                 if (ins.aux2 >= 0 && !vreg_is_fp[ins.aux2]) allowed_mask[ins.aux2] &= no_axcx;
                                 for (int w = 0; w < words; w++) {
                                     uint64 m = cur_live[w];
@@ -5380,7 +5380,7 @@ namespace Planc {
 
                     if (ins.lhs >= 0) set_bit (cur_live, 0, ins.lhs);
                     if (ins.rhs >= 0) set_bit (cur_live, 0, ins.rhs);
-                    if (ins.aux1 >= 0) set_bit (cur_live, 0, ins.aux1);
+                    if (ins.aux1 >= 0 && ins.op != IROp.CLS_NEW) set_bit (cur_live, 0, ins.aux1);
                     if (ins.aux2 >= 0) set_bit (cur_live, 0, ins.aux2);
                     if (ins.aux3 >= 0) set_bit (cur_live, 0, ins.aux3);
                     if (ins.aux4 >= 0) set_bit (cur_live, 0, ins.aux4);
@@ -6971,7 +6971,7 @@ namespace Planc {
                                 if (vreg_phys[ins.dst] < 0)
                                     emit_movsd_rbp_x (spill_disp (vreg_spill[ins.dst]), dx);
                             } else {
-                                Reg dst = (vreg_phys[ins.dst] >= 0) ? (Reg) vreg_phys[ins.dst] : Reg.RAX;
+                                Reg dst = (vreg_phys[ins.dst] >= 0) ? phys_to_reg (vreg_phys[ins.dst]) : Reg.RAX;
                                 emit_load_disp (dst, obj, (int32) ins.imm);
                                 write_vreg_from (ins.dst, dst);
                             }
