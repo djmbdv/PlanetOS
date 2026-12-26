@@ -488,6 +488,12 @@ namespace Planc {
             return fcd != null && !fcd.is_compact;
         }
 
+        private bool is_ref_arr_field (ClassField fld) {
+            return program_uses_heap && !fld.is_static && !fld.is_weak && !fld.is_unowned
+                && fld.fixed_len <= 0 && fld.field_type == ValaType.ARRAY
+                && is_supported_type (program, fld.field_type, fld.type_name);
+        }
+
         private static bool is_safe_ref_rhs (Expr? e) {
             return e is VarRef || e is StringLiteral || e is NullLiteral || e is MemberAccessExpr;
         }
@@ -1808,7 +1814,7 @@ namespace Planc {
                             if (class_field_offset_bytes (ocd, a.name, out fld) >= 0 && fld != null) {
                                 if (is_scalar_field (fld))
                                     return check_expr_supported (a.value);
-                                if ((is_ref_str_field (fld) || is_ref_cls_field (fld)) && is_safe_ref_rhs (a.value))
+                                if ((is_ref_str_field (fld) || is_ref_cls_field (fld) || is_ref_arr_field (fld)) && is_safe_ref_rhs (a.value))
                                     return check_expr_supported (a.value);
                             }
                         }
@@ -1836,7 +1842,7 @@ namespace Planc {
                 ClassField? fld = null;
                 if (class_field_offset_bytes (cd, fa.field_name, out fld) < 0 || fld == null)
                     return false;
-                if (is_ref_str_field (fld) || is_ref_cls_field (fld)) {
+                if (is_ref_str_field (fld) || is_ref_cls_field (fld) || is_ref_arr_field (fld)) {
                     if (fa.op != "=" || !is_safe_ref_rhs (fa.value)) return false;
                     return check_expr_supported (fa.value);
                 }
@@ -4400,8 +4406,15 @@ namespace Planc {
                 bool is_fp = (vt == ValaType.FLOAT || vt == ValaType.DOUBLE);
                 bool is_f32 = (vt == ValaType.FLOAT);
                 int v = new_vreg (is_arr, is_u, is_u32, is_fp, is_f32);
-                if (is_arr && !d.is_unowned)
+                if (is_arr && !d.is_unowned) {
                     arr_locals.add (v);
+                    var b0 = blocks[0].insts;
+                    var z_ins = new IRInst () { op = IROp.MOV_IMM, dst = v, imm = 0 };
+                    b0.add (z_ins);
+                    for (int bi = b0.length - 1; bi > 0; bi--)
+                        b0[bi] = b0[bi - 1];
+                    b0[0] = z_ins;
+                }
                 if (is_cls && !d.is_unowned) {
                     ref_locals.add (v);
                     var b0 = blocks[0].insts;
@@ -4505,7 +4518,7 @@ namespace Planc {
                                 rv = coerce_vreg (rv, true, fld.field_type == ValaType.FLOAT);
                             emit_ir (new IRInst () {
                                 op = IROp.FLD_STORE, dst = this_v, lhs = rv, imm = off,
-                                sop = (fld != null && (is_ref_str_field (fld) || is_ref_cls_field (fld))) ? "=ref" : "=", bounds_check = false
+                                sop = (fld != null && (is_ref_str_field (fld) || is_ref_cls_field (fld) || is_ref_arr_field (fld))) ? "=ref" : "=", bounds_check = false
                             });
                             return;
                         }
@@ -4579,7 +4592,7 @@ namespace Planc {
                 int vv = lower_expr (fa.value);
                 if (fld != null && (fld.field_type == ValaType.FLOAT || fld.field_type == ValaType.DOUBLE))
                     vv = coerce_vreg (vv, true, fld.field_type == ValaType.FLOAT);
-                string store_op = (fld != null && (is_ref_str_field (fld) || is_ref_cls_field (fld))) ? "=ref" : fa.op;
+                string store_op = (fld != null && (is_ref_str_field (fld) || is_ref_cls_field (fld) || is_ref_arr_field (fld))) ? "=ref" : fa.op;
                 emit_ir (new IRInst () {
                     op = IROp.FLD_STORE, dst = tv, lhs = vv, imm = off,
                     sop = store_op, bounds_check = (tname != "this")
@@ -5231,7 +5244,7 @@ namespace Planc {
                             || ins.op == IROp.ARR_NEW || ins.op == IROp.CLS_NEW || ins.op == IROp.ARR_STACK
                             || ins.op == IROp.PRINT_STR || ins.op == IROp.PRINT_STR_VAR || ins.op == IROp.PRINT_INT
                             || ins.op == IROp.STR_EQ || ins.op == IROp.STR_CONV || ins.op == IROp.STR_CONCAT || ins.op == IROp.IS_INSTANCE
-                            || ins.op == IROp.REF_ASSIGN
+                            || ins.op == IROp.REF_ASSIGN || (ins.op == IROp.FLD_STORE && ins.sop == "=ref")
                             || ins.op == IROp.BOUNDS_PANIC) {
                             safe = false; break;
                         }
@@ -5541,7 +5554,7 @@ namespace Planc {
                     if (ins.aux2 >= 0) add_use_bit (b * words, bb_use, bb_def, ins.aux2);
                     if (ins.aux3 >= 0) add_use_bit (b * words, bb_use, bb_def, ins.aux3);
                     if (ins.aux4 >= 0) add_use_bit (b * words, bb_use, bb_def, ins.aux4);
-                    if ((ins.op == IROp.ARR_STORE || ins.op == IROp.FLD_STORE || ins.op == IROp.REF_ASSIGN) && ins.dst >= 0)
+                    if ((ins.op == IROp.ARR_STORE || ins.op == IROp.FLD_STORE || ins.op == IROp.REF_ASSIGN || (ins.op == IROp.FLD_STORE && ins.sop == "=ref")) && ins.dst >= 0)
                         add_use_bit (b * words, bb_use, bb_def, ins.dst);
                     for (int ai = 0; ai < ins.args.length; ai++)
                         add_use_bit (b * words, bb_use, bb_def, ins.args[ai]);
@@ -5622,7 +5635,7 @@ namespace Planc {
                                     || ins.op == IROp.ARR_NEW || ins.op == IROp.CLS_NEW
                                     || ins.op == IROp.PRINT_STR || ins.op == IROp.PRINT_STR_VAR || ins.op == IROp.PRINT_INT
                                     || ins.op == IROp.STR_EQ || ins.op == IROp.STR_CONV || ins.op == IROp.STR_CONCAT || ins.op == IROp.IS_INSTANCE
-                                    || ins.op == IROp.REF_ASSIGN
+                                    || ins.op == IROp.REF_ASSIGN || (ins.op == IROp.FLD_STORE && ins.sop == "=ref")
                                     || (ins.op == IROp.FLD_STORE && ins.sop == "=ref"));
                     if (is_call) has_calls = true;
 
@@ -5828,7 +5841,7 @@ namespace Planc {
                     if (ins.aux2 >= 0) set_bit (cur_live, 0, ins.aux2);
                     if (ins.aux3 >= 0) set_bit (cur_live, 0, ins.aux3);
                     if (ins.aux4 >= 0) set_bit (cur_live, 0, ins.aux4);
-                    if ((ins.op == IROp.ARR_STORE || ins.op == IROp.FLD_STORE || ins.op == IROp.REF_ASSIGN) && ins.dst >= 0) set_bit (cur_live, 0, ins.dst);
+                    if ((ins.op == IROp.ARR_STORE || ins.op == IROp.FLD_STORE || ins.op == IROp.REF_ASSIGN || (ins.op == IROp.FLD_STORE && ins.sop == "=ref")) && ins.dst >= 0) set_bit (cur_live, 0, ins.dst);
                     for (int ai = 0; ai < ins.args.length; ai++)
                         set_bit (cur_live, 0, ins.args[ai]);
 
@@ -8783,37 +8796,39 @@ namespace Planc {
             return true;
         }
 
+        private static bool check_ret_ref_safe_expr (Expr? e) {
+            if (e == null || e is NullLiteral || e is VarRef || e is StringLiteral)
+                return true;
+            if (e is BinaryExpr && ((BinaryExpr) e).op == "+")
+                return true;
+            if (e is ArrayNewExpr)
+                return !expr_has_owned_alloc (((ArrayNewExpr) e).length_expr);
+            if (e is ClassNewExpr) {
+                var cn = (ClassNewExpr) e;
+                for (int i = 0; i < cn.args.length; i++)
+                    if (expr_has_owned_alloc (cn.args[i])) return false;
+                return true;
+            }
+            if (e is CallExpr) {
+                var c = (CallExpr) e;
+                for (int i = 0; i < c.args.length; i++)
+                    if (expr_has_owned_alloc (c.args[i])) return false;
+                return true;
+            }
+            if (e is MethodCallExpr) {
+                var mc = (MethodCallExpr) e;
+                if (expr_has_owned_alloc (mc.target)) return false;
+                for (int i = 0; i < mc.args.length; i++)
+                    if (expr_has_owned_alloc (mc.args[i])) return false;
+                return true;
+            }
+            return false;
+        }
+
         private static bool check_ret_ref_safe_stmt (Statement? s) {
             if (s == null) return true;
-            if (s is ReturnStatement) {
-                var r = (ReturnStatement) s;
-                if (r.value == null || r.value is NullLiteral || r.value is VarRef || r.value is StringLiteral)
-                    return true;
-                if (r.value is BinaryExpr && ((BinaryExpr) r.value).op == "+")
-                    return true;
-                if (r.value is ArrayNewExpr)
-                    return !expr_has_owned_alloc (((ArrayNewExpr) r.value).length_expr);
-                if (r.value is ClassNewExpr) {
-                    var cn = (ClassNewExpr) r.value;
-                    for (int i = 0; i < cn.args.length; i++)
-                        if (expr_has_owned_alloc (cn.args[i])) return false;
-                    return true;
-                }
-                if (r.value is CallExpr) {
-                    var c = (CallExpr) r.value;
-                    for (int i = 0; i < c.args.length; i++)
-                        if (expr_has_owned_alloc (c.args[i])) return false;
-                    return true;
-                }
-                if (r.value is MethodCallExpr) {
-                    var mc = (MethodCallExpr) r.value;
-                    if (expr_has_owned_alloc (mc.target)) return false;
-                    for (int i = 0; i < mc.args.length; i++)
-                        if (expr_has_owned_alloc (mc.args[i])) return false;
-                    return true;
-                }
-                return false;
-            }
+            if (s is ReturnStatement)
+                return check_ret_ref_safe_expr (((ReturnStatement) s).value);
             if (s is BlockStatement)
                 return check_ret_ref_safe_stmts (((BlockStatement) s).statements);
             if (s is IfStatement) {
