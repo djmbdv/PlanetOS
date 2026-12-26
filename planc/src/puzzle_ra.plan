@@ -372,8 +372,14 @@ namespace Planc {
             return false;
         }
 
+        private static string strip_q (string tn) {
+            if (tn.length > 0 && tn[tn.length - 1] == '?')
+                return tn.substring (0, tn.length - 1);
+            return tn;
+        }
+
         private static bool is_supported_type (Program program, ValaType t, string tname) {
-            if (t == ValaType.BOOL || t == ValaType.FLOAT || t == ValaType.DOUBLE || t == ValaType.STRING) return true;
+            if (t == ValaType.BOOL || t == ValaType.FLOAT || t == ValaType.DOUBLE || t == ValaType.STRING || t == ValaType.ENUM) return true;
             if (t == ValaType.INT) {
                 return tname == "" || tname == "int" || tname == "int64"
                     || tname == "long" || tname == "uint" || tname == "uint64"
@@ -388,7 +394,7 @@ namespace Planc {
                     || ElemLayout.is_packed (tname);
             }
             if (t == ValaType.CLASS && tname != "") {
-                unowned var cd = program.find_class (tname);
+                unowned var cd = program.find_class (strip_q (tname));
                 return cd != null && !cd.is_compact;
             }
             return false;
@@ -460,7 +466,8 @@ namespace Planc {
         private bool is_scalar_field (ClassField fld) {
             return !fld.is_static && fld.fixed_len <= 0
                 && (fld.field_type == ValaType.INT || fld.field_type == ValaType.BOOL
-                    || fld.field_type == ValaType.FLOAT || fld.field_type == ValaType.DOUBLE)
+                    || fld.field_type == ValaType.FLOAT || fld.field_type == ValaType.DOUBLE
+                    || fld.field_type == ValaType.ENUM)
                 && is_supported_type (program, fld.field_type, fld.type_name);
         }
 
@@ -605,7 +612,7 @@ namespace Planc {
                 var_names.add (p.name);
                 var_vregs.add (0);
                 var_types.add (p.param_type);
-                var_tnames.add (p.type_name);
+                var_tnames.add (strip_q (p.type_name));
             }
             cur_owner_class = fn.owner_class;
             check_block_depth = 0;
@@ -649,7 +656,7 @@ namespace Planc {
                 var p = fn.params[i];
                 var_names.add (p.name);
                 var_types.add (p.param_type);
-                var_tnames.add (p.type_name);
+                var_tnames.add (strip_q (p.type_name));
                 if (p.param_type == ValaType.INT || p.param_type == ValaType.BOOL) {
                     bool pu32 = (p.param_type == ValaType.INT)
                         && (p.type_name == "uint32" || p.type_name == "uint");
@@ -1171,11 +1178,11 @@ namespace Planc {
                 ClassField? fld = null;
                 int off = class_field_offset_bytes (ocd, vn, out fld);
                 if (off < 0 || fld == null || fld.fixed_len > 0 || fld.field_type != ValaType.CLASS) return false;
-                unowned var fcd = program.find_class (fld.type_name);
+                unowned var fcd = program.find_class (strip_q (fld.type_name));
                 if (fcd == null || fcd.is_compact) return false;
                 owner_v = var_vregs[this_vi];
                 fld_off = off;
-                cls_name = fld.type_name;
+                cls_name = strip_q (fld.type_name);
                 owner_is_this = true;
                 return true;
             }
@@ -1185,16 +1192,16 @@ namespace Planc {
                 string oname = ((VarRef) ma.target).name;
                 int ovi = lookup_var (oname);
                 if (ovi < 0 || var_types[ovi] != ValaType.CLASS) return false;
-                unowned var ocd = program.find_class (var_tnames[ovi]);
+                unowned var ocd = program.find_class (strip_q (var_tnames[ovi]));
                 if (ocd == null || ocd.is_compact) return false;
                 ClassField? fld = null;
                 int off = class_field_offset_bytes (ocd, ma.member, out fld);
                 if (off < 0 || fld == null || fld.fixed_len > 0 || fld.field_type != ValaType.CLASS) return false;
-                unowned var fcd = program.find_class (fld.type_name);
+                unowned var fcd = program.find_class (strip_q (fld.type_name));
                 if (fcd == null || fcd.is_compact) return false;
                 owner_v = var_vregs[ovi];
                 fld_off = off;
-                cls_name = fld.type_name;
+                cls_name = strip_q (fld.type_name);
                 owner_is_this = (oname == "this");
                 return true;
             }
@@ -1664,7 +1671,7 @@ namespace Planc {
                 var_names.add (d.name);
                 var_vregs.add (0);
                 var_types.add (vt);
-                var_tnames.add (tn);
+                var_tnames.add (strip_q (tn));
                 return true;
             }
             if (s is AssignStatement) {
@@ -4178,7 +4185,7 @@ namespace Planc {
                     var_names.add (d.name);
                     var_vregs.add (v);
                     var_types.add (vt);
-                    var_tnames.add (tn);
+                    var_tnames.add (strip_q (tn));
                     push_var_meta (d.line, d.column, true);
                     return;
                 }
@@ -4211,7 +4218,7 @@ namespace Planc {
                 var_names.add (d.name);
                 var_vregs.add (v);
                 var_types.add (is_arr ? ValaType.ARRAY : vt);
-                var_tnames.add (tn);
+                var_tnames.add (strip_q (tn));
                 push_var_meta (d.line, d.column, false);
                 if (d.init is ArrayNewExpr) {
                     bce_record_arr (v, ((ArrayNewExpr) d.init).length_expr);
@@ -8628,7 +8635,7 @@ namespace Planc {
                 ra.var_names.add (p.name);
                 ra.var_vregs.add (i);
                 ra.var_types.add (p.param_type);
-                ra.var_tnames.add (p.type_name);
+                ra.var_tnames.add (strip_q (p.type_name));
             }
             for (int i = 0; i < f.requires_exprs.length; i++) {
                 if (!ra.check_expr_supported (f.requires_exprs[i])) {
