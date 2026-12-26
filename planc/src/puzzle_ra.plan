@@ -2142,6 +2142,54 @@ namespace Planc {
             return false;
         }
 
+        private bool is_scalar_ret_type (ValaType t) {
+            return t == ValaType.INT || t == ValaType.BOOL || t == ValaType.ENUM
+                || t == ValaType.FLOAT || t == ValaType.DOUBLE;
+        }
+
+        private bool expr_no_owned_result (Expr? e) {
+            if (!expr_has_owned_alloc (e)) return true;
+            if (e == null || check_depth >= MAX_EXPR_DEPTH) return false;
+            if (e is UnaryExpr) return expr_no_owned_result (((UnaryExpr) e).operand);
+            if (e is BinaryExpr) {
+                var b = (BinaryExpr) e;
+                bool lh = false;
+                if (b.op == "+" && expr_is_str_kind (b.left, out lh)) return false;
+                return expr_no_owned_result (b.left) && expr_no_owned_result (b.right);
+            }
+            if (e is TypeCheckExpr) {
+                var tc = (TypeCheckExpr) e;
+                return tc.op == "cast" && is_scalar_ret_type (tc.target_type)
+                    && expr_no_owned_result (tc.operand);
+            }
+            if (e is CallExpr) {
+                var c = (CallExpr) e;
+                unowned var fn = program.find (c.callee);
+                if (fn == null) fn = resolve_implicit_static_method (c.callee);
+                if (fn == null) {
+                    unowned ClassDecl? _oc = null;
+                    fn = resolve_implicit_this_method (c.callee, out _oc);
+                }
+                if (fn == null || !is_scalar_ret_type (fn.return_type)) return false;
+                for (int i = 0; i < c.args.length; i++)
+                    if (!expr_no_owned_result (c.args[i])) return false;
+                return true;
+            }
+            if (e is MethodCallExpr) {
+                var mc = (MethodCallExpr) e;
+                string mcls = "";
+                if (!infer_class_type (mc.target, out mcls)) return false;
+                unowned var mcd = program.find_class (mcls);
+                unowned var m = (mcd != null) ? find_class_method (mcd, mc.method_name) : null;
+                if (m == null || !is_scalar_ret_type (m.return_type)) return false;
+                if (!expr_no_owned_result (mc.target)) return false;
+                for (int i = 0; i < mc.args.length; i++)
+                    if (!expr_no_owned_result (mc.args[i])) return false;
+                return true;
+            }
+            return false;
+        }
+
         private bool class_new_supported (ClassNewExpr cn) {
             if (!program_uses_heap || cn.class_name == "Mutex" || cn.class_name.has_prefix ("Channel__"))
                 return false;
@@ -2186,7 +2234,7 @@ namespace Planc {
                     bool _bh = false;
                     is_sc = expr_is_str_kind (((BinaryExpr) cn.args[i]).left, out _bh);
                 }
-                if (expr_has_owned_alloc (cn.args[i]) || is_sc || !check_expr_supported (cn.args[i]))
+                if (!expr_no_owned_result (cn.args[i]) || is_sc || !check_expr_supported (cn.args[i]))
                     return false;
             }
             for (int i = 0; i < cn.init_names.length; i++) {
@@ -2710,8 +2758,8 @@ namespace Planc {
                 return check_expr_supported (te.condition)
                     && check_expr_supported (te.then_expr)
                     && check_expr_supported (te.else_expr)
-                    && !expr_has_owned_alloc (te.then_expr)
-                    && !expr_has_owned_alloc (te.else_expr);
+                    && expr_no_owned_result (te.then_expr)
+                    && expr_no_owned_result (te.else_expr);
             }
             if (e is CoalesceExpr) {
                 var ce = (CoalesceExpr) e;
