@@ -5550,12 +5550,32 @@ namespace Planc {
             }
         }
 
+        private bool is_owned_heap_local (int v) {
+            for (int i = 0; i < arr_locals.length; i++)
+                if (arr_locals[i] == v) return true;
+            for (int i = 0; i < ref_locals.length; i++)
+                if (ref_locals[i] == v) return true;
+            return false;
+        }
+
         private void emit_heap_cleanup_unrefs () {
-            int total = arr_locals.length + ref_locals.length;
+            emit_heap_cleanup_unrefs_skip (-1);
+        }
+
+        private void emit_heap_cleanup_unrefs_skip (int skip_vreg) {
+            int total = 0;
+            for (int ai = 0; ai < arr_locals.length; ai++)
+                if (arr_locals[ai] != skip_vreg) total++;
+            for (int ri = 0; ri < ref_locals.length; ri++)
+                if (ref_locals[ri] != skip_vreg) total++;
             if (total == 0)
                 return;
             if (total == 1) {
-                int lv = (arr_locals.length == 1) ? arr_locals[0] : ref_locals[0];
+                int lv = -1;
+                for (int ai = 0; ai < arr_locals.length && lv < 0; ai++)
+                    if (arr_locals[ai] != skip_vreg) lv = arr_locals[ai];
+                for (int ri = 0; ri < ref_locals.length && lv < 0; ri++)
+                    if (ref_locals[ri] != skip_vreg) lv = ref_locals[ri];
                 Reg av = read_vreg (lv, Reg.RDI);
                 emit_mov_rr (Reg.RDI, av);
                 emitter.call_rel32 ("__planc_unref");
@@ -5564,10 +5584,12 @@ namespace Planc {
             // Snapshot all handles onto the stack before calling __planc_unref so
             // caller-saved registers holding later locals are never clobbered.
             for (int ai = 0; ai < arr_locals.length; ai++) {
+                if (arr_locals[ai] == skip_vreg) continue;
                 Reg av = read_vreg (arr_locals[ai], Reg.RDI);
                 emitter.push_reg (av);
             }
             for (int ri = 0; ri < ref_locals.length; ri++) {
+                if (ref_locals[ri] == skip_vreg) continue;
                 Reg rv = read_vreg (ref_locals[ri], Reg.RDI);
                 emitter.push_reg (rv);
             }
@@ -6184,7 +6206,8 @@ namespace Planc {
                     }
                 }
             }
-            Label? epilogue_label = (ret_count > 1 && (callee_list.length >= 2 || total_sub > 0
+            bool ret_is_ref = (f.return_type == ValaType.ARRAY || f.return_type == ValaType.CLASS);
+            Label? epilogue_label = (!(ret_is_ref && has_heap_cleanup ()) && ret_count > 1 && (callee_list.length >= 2 || total_sub > 0
                                                        || has_heap_cleanup ()))
                                     ? emitter.new_label () : null;
 
@@ -8074,8 +8097,15 @@ namespace Planc {
                                     }
                                     emitter.push_rax ();
                                     emitter.sub_rsp (8);
+                                    if (ret_is_ref && !is_owned_heap_local (ins.lhs) && ins.lhs >= 0 && ins.lhs < cur_nparams) {
+                                        emit_mov_rr (Reg.RDI, Reg.RAX);
+                                        emitter.call_rel32 ("__planc_ref");
+                                    }
                                 }
-                                emit_heap_cleanup_unrefs ();
+                                if (ins.op == IROp.RET && ret_is_ref && is_owned_heap_local (ins.lhs))
+                                    emit_heap_cleanup_unrefs_skip (ins.lhs);
+                                else
+                                    emit_heap_cleanup_unrefs ();
                                 if (ins.op == IROp.RET) {
                                     emitter.add_rsp (8);
                                     emitter.pop_rax ();
@@ -8148,6 +8178,31 @@ namespace Planc {
             symbols.add (new Symbol (f.name, start, emitter.here () - start));
         }
 
+        private static bool check_ret_ref_safe_stmts (GenericArray<Statement>? stmts) {
+            if (stmts == null) return true;
+            for (int i = 0; i < stmts.length; i++)
+                if (!check_ret_ref_safe_stmt (stmts[i])) return false;
+            return true;
+        }
+
+        private static bool check_ret_ref_safe_stmt (Statement? s) {
+            if (s == null) return true;
+            if (s is ReturnStatement) {
+                var r = (ReturnStatement) s;
+                return r.value == null || r.value is NullLiteral || r.value is VarRef;
+            }
+            if (s is BlockStatement)
+                return check_ret_ref_safe_stmts (((BlockStatement) s).statements);
+            if (s is IfStatement) {
+                var ifs = (IfStatement) s;
+                return check_ret_ref_safe_stmt (ifs.then_body) && check_ret_ref_safe_stmt (ifs.else_body);
+            }
+            if (s is WhileStatement) return check_ret_ref_safe_stmt (((WhileStatement) s).body);
+            if (s is DoWhileStatement) return check_ret_ref_safe_stmt (((DoWhileStatement) s).body);
+            if (s is ForStatement) return check_ret_ref_safe_stmt (((ForStatement) s).body);
+            return true;
+        }
+
         public static bool try_compile_function (Emitter emitter, Program program, Function f,
                                                  GenericArray<Symbol> symbols,
                                                  bool bounds_check, bool check_overflow,
@@ -8185,11 +8240,13 @@ namespace Planc {
                 miss_reason = 3;
                 return false;
             }
-            // Returning an array or class hands its reference to the caller, and
-            // the epilogue of this backend releases every owned array/class local.
+            // Allow returning ARRAY / CLASS when every return is a safe simple ref
+            // (local, param, or null).
             if (f.return_type == ValaType.ARRAY || f.return_type == ValaType.CLASS) {
-                miss_reason = 4;
-                return false;
+                if (!check_ret_ref_safe_stmts (f.body)) {
+                    miss_reason = 4;
+                    return false;
+                }
             }
             if (f.return_type != ValaType.VOID && !is_supported_type (program, f.return_type, f.return_type_name)) {
                 miss_reason = 5;
