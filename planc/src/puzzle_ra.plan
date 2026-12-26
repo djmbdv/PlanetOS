@@ -3261,7 +3261,8 @@ namespace Planc {
                     for (int pi = 0; pi < te.parts.length; pi++) {
                         var pt = te.parts[pi];
                         bool ph = false;
-                        if (!(pt is StringLiteral || pt is VarRef || pt is MemberAccessExpr || pt is CallExpr || pt is MethodCallExpr))
+                        if (!(pt is StringLiteral || pt is VarRef || pt is MemberAccessExpr || pt is CallExpr || pt is MethodCallExpr
+                              || pt is BinaryExpr || pt is TypeCheckExpr || pt is IndexExpr))
                             return false;
                         if (!check_expr_supported (pt))
                             return false;
