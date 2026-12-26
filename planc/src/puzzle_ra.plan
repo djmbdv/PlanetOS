@@ -2169,7 +2169,8 @@ namespace Planc {
                     if (ocd != null) {
                         ClassField? fld = null;
                         if (class_field_offset_bytes (ocd, vr.name, out fld) >= 0
-                            && fld != null && (is_scalar_field (fld) || is_ref_str_field (fld) || is_ref_cls_field (fld)))
+                            && fld != null && (is_scalar_field (fld) || is_ref_str_field (fld) || is_ref_cls_field (fld)
+                                || (fld.fixed_len <= 0 && fld.field_type == ValaType.STRUCT && IRStruct.is_supported (program, fld.type_name))))
                             return true;
                         unowned var gm_vr = find_class_method (ocd, "get_" + vr.name);
                         if (gm_vr != null && !gm_vr.is_static && !gm_vr.can_throw && !gm_vr.is_async
@@ -3518,6 +3519,11 @@ namespace Planc {
                         int this_vi = lookup_var ("this");
                         int this_v = var_vregs[this_vi];
                         touch_vreg (this_v);
+                        if (fld.fixed_len <= 0 && fld.field_type == ValaType.STRUCT) {
+                            int d_st = new_vreg ();
+                            emit_ir (new IRInst () { op = IROp.BIN_IMM, sop = "+", dst = d_st, lhs = this_v, imm = off });
+                            return d_st;
+                        }
                         bool ffp = (fld.field_type == ValaType.FLOAT || fld.field_type == ValaType.DOUBLE);
                         bool ff32 = (fld.field_type == ValaType.FLOAT);
                         bool fu32 = (fld.type_name == "uint32" || fld.type_name == "uint");
