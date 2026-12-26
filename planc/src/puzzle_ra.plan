@@ -2350,7 +2350,8 @@ namespace Planc {
                     else et = ValaType.INT;
                 }
                 if (et != ValaType.INT && et != ValaType.BOOL && et != ValaType.ENUM
-                    && et != ValaType.STRING) return false;
+                    && et != ValaType.STRING
+                    && !(et == ValaType.CLASS && (cur_fn == null || !cur_fn.return_unowned))) return false;
                 int mark = var_names.length;
                 check_block_depth++;
                 var_names.add (fe.var_name);
