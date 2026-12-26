@@ -1594,6 +1594,68 @@ namespace Planc {
             return false;
         }
 
+        private static bool has_byref_args (GenericArray<Param> prms, int p_offset) {
+            for (int i = p_offset; i < prms.length; i++) {
+                if (prms[i].is_ref || prms[i].is_out) return true;
+            }
+            return false;
+        }
+
+        private bool byref_arg_supported (Param p, Expr arg) {
+            if (p.param_type != ValaType.INT && p.param_type != ValaType.BOOL && p.param_type != ValaType.ENUM)
+                return false;
+            if (!(arg is VarRef)) return false;
+            int vi = lookup_var (((VarRef) arg).name);
+            return vi >= 0 && !is_byref_param (vi) && var_types[vi] == p.param_type;
+        }
+
+        private void prepare_call_byref_args (GenericArray<Param> prms, int p_offset,
+                                              GenericArray<Expr> args,
+                                              GenericArray<int> call_args,
+                                              GenericArray<int> wb_vars,
+                                              GenericArray<int> wb_addrs,
+                                              GenericArray<string> wb_tnames) {
+            for (int i = 0; i < args.length; i++) {
+                var p = prms[p_offset + i];
+                if (p.is_ref || p.is_out) {
+                    int vi = lookup_var (((VarRef) args[i]).name);
+                    int lv = var_vregs[vi];
+                    stack_arr_bytes += 8;
+                    int addr_off = stack_arr_bytes;
+                    int av = new_vreg ();
+                    emit_ir (new IRInst () { op = IROp.ADDR_LOCAL, dst = av, target_bb = addr_off });
+                    if (p.is_ref) {
+                        emit_ir (new IRInst () { op = IROp.FLD_STORE, dst = av, lhs = lv, imm = 0, sop = "=", bounds_check = false });
+                    } else {
+                        int zv = new_vreg ();
+                        emit_ir (new IRInst () { op = IROp.MOV_IMM, dst = zv, imm = 0 });
+                        emit_ir (new IRInst () { op = IROp.FLD_STORE, dst = av, lhs = zv, imm = 0, sop = "=", bounds_check = false });
+                    }
+                    call_args.add (av);
+                    wb_vars.add (lv);
+                    wb_addrs.add (av);
+                    wb_tnames.add (var_tnames[vi]);
+                } else {
+                    call_args.add (lower_expr (args[i]));
+                }
+            }
+        }
+
+        private void finish_call_byref_args (GenericArray<int> wb_vars,
+                                             GenericArray<int> wb_addrs,
+                                             GenericArray<string> wb_tnames) {
+            for (int i = 0; i < wb_vars.length; i++) {
+                string tn = wb_tnames[i];
+                bool u32 = (tn == "uint32" || tn == "uint");
+                int tmp = new_vreg (false, is_unsigned_name (tn), u32, false, false);
+                emit_ir (new IRInst () {
+                    op = IROp.FLD_LOAD, dst = tmp, lhs = wb_addrs[i], imm = 0,
+                    is_unsigned = is_unsigned_name (tn), is_32bit = u32, bounds_check = false
+                });
+                emit_narrow_or_mov (wb_vars[i], tmp, tn);
+            }
+        }
+
         private unowned Function? resolve_static_method (Expr? tgt, string mname) {
             if (tgt == null || !(tgt is VarRef)) return null;
             string tname = ((VarRef) tgt).name;
@@ -1935,8 +1997,10 @@ namespace Planc {
                         bool ok_sa = true;
                         for (int i = 0; i < mc.args.length; i++) {
                             var p = sm.params[i];
-                            if (p.is_ref || p.is_out || !is_supported_type (program, p.param_type, p.type_name)
-                                || !check_expr_supported (mc.args[i])) {
+                            bool ok_p = (p.is_ref || p.is_out)
+                                ? byref_arg_supported (p, mc.args[i])
+                                : (is_supported_type (program, p.param_type, p.type_name) && check_expr_supported (mc.args[i]));
+                            if (!ok_p) {
                                 ok_sa = false;
                                 break;
                             }
@@ -1969,9 +2033,10 @@ namespace Planc {
                     return false;
                 for (int i = 0; i < mc.args.length; i++) {
                     var p = m.params[1 + i];
-                    if (p.is_ref || p.is_out || !is_supported_type (program, p.param_type, p.type_name))
-                        return false;
-                    if (!check_expr_supported (mc.args[i])) return false;
+                    bool ok_p = (p.is_ref || p.is_out)
+                        ? byref_arg_supported (p, mc.args[i])
+                        : (is_supported_type (program, p.param_type, p.type_name) && check_expr_supported (mc.args[i]));
+                    if (!ok_p) return false;
                 }
                 return true;
             }
@@ -1990,9 +2055,10 @@ namespace Planc {
                             return false;
                         for (int i = 0; i < c.args.length; i++) {
                             var p = ism.params[i];
-                            if (p.is_ref || p.is_out || !is_supported_type (program, p.param_type, p.type_name))
-                                return false;
-                            if (!check_expr_supported (c.args[i])) return false;
+                            bool ok_p = (p.is_ref || p.is_out)
+                                ? byref_arg_supported (p, c.args[i])
+                                : (is_supported_type (program, p.param_type, p.type_name) && check_expr_supported (c.args[i]));
+                            if (!ok_p) return false;
                         }
                         return true;
                     }
@@ -2009,9 +2075,10 @@ namespace Planc {
                         return false;
                     for (int i = 0; i < c.args.length; i++) {
                         var p = m.params[1 + i];
-                        if (p.is_ref || p.is_out || !is_supported_type (program, p.param_type, p.type_name))
-                            return false;
-                        if (!check_expr_supported (c.args[i])) return false;
+                        bool ok_p = (p.is_ref || p.is_out)
+                            ? byref_arg_supported (p, c.args[i])
+                            : (is_supported_type (program, p.param_type, p.type_name) && check_expr_supported (c.args[i]));
+                        if (!ok_p) return false;
                     }
                     return true;
                 }
@@ -2021,10 +2088,11 @@ namespace Planc {
                 if (fn.return_type != ValaType.VOID && !is_supported_type (program, fn.return_type, fn.return_type_name))
                     return false;
                 for (int i = 0; i < fn.params.length; i++) {
-                    if (fn.params[i].is_ref || fn.params[i].is_out
-                        || !is_supported_type (program, fn.params[i].param_type, fn.params[i].type_name))
-                        return false;
-                    if (!check_expr_supported (c.args[i])) return false;
+                    var p = fn.params[i];
+                    bool ok_p = (p.is_ref || p.is_out)
+                        ? byref_arg_supported (p, c.args[i])
+                        : (is_supported_type (program, p.param_type, p.type_name) && check_expr_supported (c.args[i]));
+                    if (!ok_p) return false;
                 }
                 return true;
             }
@@ -3661,9 +3729,18 @@ namespace Planc {
                         op = IROp.CALL, dst = sd, str_val = sm.name, bounds_check = false,
                         aux1 = sm.can_throw ? -2 : -1
                     };
-                    for (int i = 0; i < mc.args.length; i++)
-                        s_ins.args.add (lower_expr (mc.args[i]));
-                    emit_ir (s_ins);
+                    if (has_byref_args (sm.params, 0)) {
+                        var wb_v = new GenericArray<int> ();
+                        var wb_a = new GenericArray<int> ();
+                        var wb_t = new GenericArray<string> ();
+                        prepare_call_byref_args (sm.params, 0, mc.args, s_ins.args, wb_v, wb_a, wb_t);
+                        emit_ir (s_ins);
+                        finish_call_byref_args (wb_v, wb_a, wb_t);
+                    } else {
+                        for (int i = 0; i < mc.args.length; i++)
+                            s_ins.args.add (lower_expr (mc.args[i]));
+                        emit_ir (s_ins);
+                    }
                     return sd;
                 }
                 string tname = "";
@@ -3808,9 +3885,18 @@ namespace Planc {
                     bounds_check = (tname != "this")
                 };
                 ins.args.add (tv);
-                for (int i = 0; i < mc.args.length; i++)
-                    ins.args.add (lower_expr (mc.args[i]));
-                emit_ir (ins);
+                if (has_byref_args (m.params, 1)) {
+                    var wb_vm = new GenericArray<int> ();
+                    var wb_am = new GenericArray<int> ();
+                    var wb_tm = new GenericArray<string> ();
+                    prepare_call_byref_args (m.params, 1, mc.args, ins.args, wb_vm, wb_am, wb_tm);
+                    emit_ir (ins);
+                    finish_call_byref_args (wb_vm, wb_am, wb_tm);
+                } else {
+                    for (int i = 0; i < mc.args.length; i++)
+                        ins.args.add (lower_expr (mc.args[i]));
+                    emit_ir (ins);
+                }
                 return d;
             }
             if (e is CallExpr) {
@@ -3833,9 +3919,18 @@ namespace Planc {
                             op = IROp.CALL, dst = id, str_val = ism.name, bounds_check = false,
                             aux1 = ism.can_throw ? -2 : -1
                         };
-                        for (int i = 0; i < c.args.length; i++)
-                            i_ins.args.add (lower_expr (c.args[i]));
-                        emit_ir (i_ins);
+                        if (has_byref_args (ism.params, 0)) {
+                            var wb_vi = new GenericArray<int> ();
+                            var wb_ai = new GenericArray<int> ();
+                            var wb_ti = new GenericArray<string> ();
+                            prepare_call_byref_args (ism.params, 0, c.args, i_ins.args, wb_vi, wb_ai, wb_ti);
+                            emit_ir (i_ins);
+                            finish_call_byref_args (wb_vi, wb_ai, wb_ti);
+                        } else {
+                            for (int i = 0; i < c.args.length; i++)
+                                i_ins.args.add (lower_expr (c.args[i]));
+                            emit_ir (i_ins);
+                        }
                         return id;
                     }
                     unowned ClassDecl? ocd = null;
@@ -3863,9 +3958,18 @@ namespace Planc {
                             bounds_check = false
                         };
                         m_ins.args.add (this_v);
-                        for (int i = 0; i < c.args.length; i++)
-                            m_ins.args.add (lower_expr (c.args[i]));
-                        emit_ir (m_ins);
+                        if (has_byref_args (m.params, 1)) {
+                            var wb_vt = new GenericArray<int> ();
+                            var wb_at = new GenericArray<int> ();
+                            var wb_tt = new GenericArray<string> ();
+                            prepare_call_byref_args (m.params, 1, c.args, m_ins.args, wb_vt, wb_at, wb_tt);
+                            emit_ir (m_ins);
+                            finish_call_byref_args (wb_vt, wb_at, wb_tt);
+                        } else {
+                            for (int i = 0; i < c.args.length; i++)
+                                m_ins.args.add (lower_expr (c.args[i]));
+                            emit_ir (m_ins);
+                        }
                         return md;
                     }
                 }
@@ -3892,8 +3996,16 @@ namespace Planc {
                     op = IROp.CALL, str_val = c.callee, bounds_check = false,
                     aux1 = (callee_f != null && callee_f.can_throw) ? -2 : -1
                 };
-                for (int i = 0; i < c.args.length; i++)
-                    ins.args.add (lower_expr (c.args[i]));
+                bool use_br_c = (callee_f != null && has_byref_args (callee_f.params, 0));
+                var wb_vc = use_br_c ? new GenericArray<int> () : null;
+                var wb_ac = use_br_c ? new GenericArray<int> () : null;
+                var wb_tc = use_br_c ? new GenericArray<string> () : null;
+                if (use_br_c && callee_f != null && wb_vc != null && wb_ac != null && wb_tc != null) {
+                    prepare_call_byref_args (callee_f.params, 0, c.args, ins.args, wb_vc, wb_ac, wb_tc);
+                } else {
+                    for (int i = 0; i < c.args.length; i++)
+                        ins.args.add (lower_expr (c.args[i]));
+                }
                 bool cfp = (callee_f != null && (callee_f.return_type == ValaType.FLOAT || callee_f.return_type == ValaType.DOUBLE));
                 bool cf32 = (callee_f != null && callee_f.return_type == ValaType.FLOAT);
                 int d = new_vreg (callee_f != null && callee_f.return_type == ValaType.ARRAY,
@@ -3905,6 +4017,8 @@ namespace Planc {
                     vreg_arr_fp[d] = arr_fp_of_name (callee_f.return_type_name);
                 }
                 emit_ir (ins);
+                if (wb_vc != null && wb_ac != null && wb_tc != null)
+                    finish_call_byref_args (wb_vc, wb_ac, wb_tc);
                 return d;
             }
             if (e is ArrayNewExpr) {
@@ -6266,7 +6380,7 @@ namespace Planc {
                         if (ins.op == IROp.CALL || ins.op == IROp.CALL_VTABLE
                             || ins.op == IROp.TAIL_CALL || ins.op == IROp.RET
                             || ins.op == IROp.RET_VOID || ins.op == IROp.THROW_ERR || ins.op == IROp.TRE_JUMP
-                            || ins.op == IROp.ARR_NEW || ins.op == IROp.CLS_NEW || ins.op == IROp.ARR_STACK
+                            || ins.op == IROp.ARR_NEW || ins.op == IROp.CLS_NEW || ins.op == IROp.ARR_STACK || ins.op == IROp.ADDR_LOCAL
                             || ins.op == IROp.PRINT_STR || ins.op == IROp.PRINT_STR_VAR || ins.op == IROp.PRINT_INT
                             || ins.op == IROp.STR_EQ || ins.op == IROp.STR_CONV || ins.op == IROp.STR_CONCAT || ins.op == IROp.IS_INSTANCE
                             || ins.op == IROp.REF_ASSIGN || (ins.op == IROp.FLD_STORE && (ins.sop == "=ref" || ins.sop == "=move"))
@@ -8274,6 +8388,12 @@ namespace Planc {
                             code.u8 (0x50);
                             code.u8 (8);
                             write_vreg_from (ins.dst, Reg.RAX);
+                            break;
+                        }
+                        case IROp.ADDR_LOCAL: {
+                            int disp = -(frame_bytes + xmm_save_bytes + ins.target_bb);
+                            emit_lea_disp (Reg.R10, Reg.RBP, disp);
+                            write_vreg_from (ins.dst, Reg.R10);
                             break;
                         }
                         case IROp.ARR_STACK: {

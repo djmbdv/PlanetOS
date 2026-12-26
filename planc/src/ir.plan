@@ -56,7 +56,8 @@ namespace Planc {
         REF_ASSIGN,
         PRINT_STR,
         PRINT_STR_VAR,
-        PRINT_INT
+        PRINT_INT,
+        ADDR_LOCAL
     }
 
     public class IRInst : Object {
