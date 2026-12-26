@@ -4694,6 +4694,13 @@ namespace Planc {
                     int rv = lower_expr (r.value);
                     if (cur_fn != null && (cur_fn.return_type == ValaType.FLOAT || cur_fn.return_type == ValaType.DOUBLE))
                         rv = coerce_vreg (rv, true, cur_fn.return_type == ValaType.FLOAT);
+                    if (cur_fn != null
+                        && (cur_fn.return_type == ValaType.ARRAY || cur_fn.return_type == ValaType.CLASS || cur_fn.return_type == ValaType.STRING)
+                        && (r.value is MemberAccessExpr || r.value is TernaryExpr || r.value is CoalesceExpr)) {
+                        var ref_ins = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_ref", bounds_check = false };
+                        ref_ins.args.add (rv);
+                        emit_ir (ref_ins);
+                    }
                     if (tre_acc_vreg >= 0) {
                         int sum_v = new_vreg ();
                         emit_ir (new IRInst () { op = IROp.BIN, sop = "+", dst = sum_v, lhs = rv, rhs = tre_acc_vreg });
@@ -8799,8 +8806,24 @@ namespace Planc {
             return true;
         }
 
+        private static bool is_borrowed_ret_ref_expr (Expr? e) {
+            if (e == null || e is NullLiteral || e is VarRef || e is StringLiteral || e is MemberAccessExpr)
+                return true;
+            if (e is TernaryExpr) {
+                var te = (TernaryExpr) e;
+                return !expr_has_owned_alloc (te.condition)
+                    && is_borrowed_ret_ref_expr (te.then_expr)
+                    && is_borrowed_ret_ref_expr (te.else_expr);
+            }
+            if (e is CoalesceExpr) {
+                var ce = (CoalesceExpr) e;
+                return is_borrowed_ret_ref_expr (ce.left) && is_borrowed_ret_ref_expr (ce.right);
+            }
+            return false;
+        }
+
         private static bool check_ret_ref_safe_expr (Expr? e) {
-            if (e == null || e is NullLiteral || e is VarRef || e is StringLiteral)
+            if (is_borrowed_ret_ref_expr (e))
                 return true;
             if (e is BinaryExpr && ((BinaryExpr) e).op == "+")
                 return true;
