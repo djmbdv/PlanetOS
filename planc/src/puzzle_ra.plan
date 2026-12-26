@@ -109,6 +109,7 @@ namespace Planc {
         private GenericArray<int> continue_bbs = new GenericArray<int> ();
         private GenericArray<int> arr_locals = new GenericArray<int> ();
         private GenericArray<int> ref_locals = new GenericArray<int> ();
+        private GenericArray<int> borrowed_locals = new GenericArray<int> ();
         private int stack_arr_bytes = 0;
         private string cur_fn_name = "";
         private string cur_fn_file = "";
@@ -2324,10 +2325,13 @@ namespace Planc {
                 }
                 if (col_tn == "") {
                     int aov = -1; int aoff = -1; bool athis = false;
-                    if (!resolve_arr_field_target (fe.collection, out aov, out aoff, out col_tn, out athis))
-                        return false;
+                    resolve_arr_field_target (fe.collection, out aov, out aoff, out col_tn, out athis);
                 }
-                if (is_ref_array_tname (program, col_tn)) return false;
+                if (col_tn == "") {
+                    int gov = -1; int goff = -1; bool gthis = false; int gdoff = -1; int gloff = -1;
+                    resolve_ga_target (fe.collection, out gov, out goff, out gthis, out gdoff, out gloff, out col_tn);
+                }
+                if (col_tn == "") return false;
                 if (!fe.infer_type && !is_supported_type (program, fe.elem_type, fe.elem_type_name))
                     return false;
                 if (lookup_var (fe.var_name) >= 0) return false;
@@ -2338,11 +2342,15 @@ namespace Planc {
                     if (atn.has_suffix ("[]")) etn = atn.substring (0, atn.length - 2);
                     else if (atn != "") etn = atn;
                     else etn = "int64";
+                    etn = strip_q (etn);
                     if (etn == "bool") et = ValaType.BOOL;
+                    else if (etn == "string" || etn == "hstring") et = ValaType.STRING;
                     else if (program.find_enum (etn) != null) et = ValaType.ENUM;
+                    else if (program.find_class (etn) != null) et = ValaType.CLASS;
                     else et = ValaType.INT;
                 }
-                if (et != ValaType.INT && et != ValaType.BOOL && et != ValaType.ENUM) return false;
+                if (et != ValaType.INT && et != ValaType.BOOL && et != ValaType.ENUM
+                    && et != ValaType.STRING) return false;
                 int mark = var_names.length;
                 check_block_depth++;
                 var_names.add (fe.var_name);
@@ -5277,7 +5285,8 @@ namespace Planc {
                         rv = coerce_vreg (rv, true, cur_fn.return_type == ValaType.FLOAT);
                     if (cur_fn != null && !cur_fn.return_unowned
                         && (cur_fn.return_type == ValaType.ARRAY || cur_fn.return_type == ValaType.CLASS || cur_fn.return_type == ValaType.STRING)
-                        && (r.value is MemberAccessExpr || r.value is TernaryExpr || r.value is CoalesceExpr || r.value is IndexExpr)) {
+                        && (r.value is MemberAccessExpr || r.value is TernaryExpr || r.value is CoalesceExpr || r.value is IndexExpr
+                            || is_borrowed_local (rv))) {
                         var ref_ins = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_ref", bounds_check = false };
                         ref_ins.args.add (rv);
                         emit_ir (ref_ins);
@@ -5600,6 +5609,7 @@ namespace Planc {
             if (s is ForeachStatement) {
                 var fe = (ForeachStatement) s;
                 int arr_v = -1;
+                int len_v = -1;
                 string col_tn = "";
                 if (fe.collection is VarRef) {
                     int ai = lookup_var (((VarRef) fe.collection).name);
@@ -5610,16 +5620,37 @@ namespace Planc {
                 }
                 if (arr_v < 0) {
                     int aov = -1; int aoff = -1; bool athis = false;
-                    resolve_arr_field_target (fe.collection, out aov, out aoff, out col_tn, out athis);
-                    touch_vreg (aov);
+                    if (resolve_arr_field_target (fe.collection, out aov, out aoff, out col_tn, out athis)) {
+                        touch_vreg (aov);
+                        arr_v = new_vreg (true, false);
+                        set_elem_kind (arr_v, ElemLayout.kind (col_tn));
+                        vreg_arr_fp[arr_v] = arr_fp_of_name (col_tn);
+                        emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = arr_v, lhs = aov, imm = aoff, bounds_check = !athis });
+                        emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = arr_v });
+                    }
+                }
+                if (arr_v < 0) {
+                    int gov = -1; int goff = -1; bool gthis = false; int gdoff = -1; int gloff = -1;
+                    resolve_ga_target (fe.collection, out gov, out goff, out gthis, out gdoff, out gloff, out col_tn);
+                    int ga_v = gov;
+                    touch_vreg (gov);
+                    if (goff >= 0) {
+                        ga_v = new_vreg ();
+                        emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = ga_v, lhs = gov, imm = goff, bounds_check = !gthis });
+                    }
+                    emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = ga_v });
+                    len_v = new_vreg ();
+                    emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = len_v, lhs = ga_v, imm = gloff, bounds_check = false });
                     arr_v = new_vreg (true, false);
                     set_elem_kind (arr_v, ElemLayout.kind (col_tn));
                     vreg_arr_fp[arr_v] = arr_fp_of_name (col_tn);
-                    emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = arr_v, lhs = aov, imm = aoff, bounds_check = !athis });
+                    emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = arr_v, lhs = ga_v, imm = gdoff, bounds_check = false });
                     emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = arr_v });
                 }
-                int len_v = new_vreg ();
-                emit_ir (new IRInst () { op = IROp.ARR_LEN, dst = len_v, lhs = arr_v });
+                if (len_v < 0) {
+                    len_v = new_vreg ();
+                    emit_ir (new IRInst () { op = IROp.ARR_LEN, dst = len_v, lhs = arr_v });
+                }
                 int idx_v = new_vreg ();
                 if (fe.is_reverse)
                     emit_ir (new IRInst () { op = IROp.BIN_IMM, sop = "-", dst = idx_v, lhs = len_v, imm = 1 });
@@ -5632,8 +5663,11 @@ namespace Planc {
                     if (atn.has_suffix ("[]")) etn = atn.substring (0, atn.length - 2);
                     else if (atn != "") etn = atn;
                     else etn = "int64";
+                    etn = strip_q (etn);
                     if (etn == "bool") et = ValaType.BOOL;
+                    else if (etn == "string" || etn == "hstring") et = ValaType.STRING;
                     else if (program.find_enum (etn) != null) et = ValaType.ENUM;
+                    else if (program.find_class (etn) != null) et = ValaType.CLASS;
                     else et = ValaType.INT;
                 }
                 int bb_cond = new_bb ();
@@ -5657,6 +5691,8 @@ namespace Planc {
                 int mark = var_names.length;
                 bool eu32 = (etn == "uint32" || etn == "uint");
                 int elem_v = new_vreg (false, is_unsigned_name (etn), eu32);
+                if (et == ValaType.STRING || et == ValaType.CLASS)
+                    borrowed_locals.add (elem_v);
                 emit_ir (new IRInst () { op = IROp.ARR_LOAD, dst = elem_v, lhs = arr_v, rhs = idx_v, bounds_check = false });
                 if (narrow_sop_for (etn) != "")
                     emit_narrow_or_mov (elem_v, elem_v, etn);
@@ -6680,6 +6716,12 @@ namespace Planc {
         private void emit_load_disp8 (Reg dst, Reg base_r, int8 disp) { IRX64.emit_load_disp8 (code, dst, base_r, disp); }
         private void emit_load_disp (Reg dst, Reg base_r, int32 disp) { IRX64.emit_load_disp (code, dst, base_r, disp); }
         private void emit_store_disp (Reg base_r, int32 disp, Reg src) { IRX64.emit_store_disp (code, base_r, disp, src); }
+
+        private bool is_borrowed_local (int v) {
+            for (int i = 0; i < borrowed_locals.length; i++)
+                if (borrowed_locals[i] == v) return true;
+            return false;
+        }
 
         private bool is_owned_heap_local (int v) {
             for (int i = 0; i < arr_locals.length; i++)
