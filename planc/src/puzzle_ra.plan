@@ -521,6 +521,7 @@ namespace Planc {
             }
             if (e is TypeCheckExpr) {
                 var tc = (TypeCheckExpr) e;
+                if (tc.op == "nonnull") return expr_is_str_kind (tc.operand, out is_hstr);
                 if (tc.op == "cast" && tc.target_type == ValaType.STRING) {
                     is_hstr = is_hstr_tn (tc.target_type_name);
                     return true;
@@ -583,6 +584,7 @@ namespace Planc {
             }
             if (e is TypeCheckExpr) {
                 var tc = (TypeCheckExpr) e;
+                if (tc.op == "nonnull") return infer_class_type (tc.operand, out cls_name);
                 if ((tc.op == "cast" || tc.op == "as") && tc.bind_name == ""
                     && tc.target_type == ValaType.CLASS && tc.target_type_name != "") {
                     string cn = strip_q (tc.target_type_name);
@@ -2649,6 +2651,8 @@ namespace Planc {
             }
             if (e is TypeCheckExpr) {
                 var tc = (TypeCheckExpr) e;
+                if (tc.op == "nonnull" && tc.bind_name == "")
+                    return !expr_has_owned_alloc (tc.operand) && check_expr_supported (tc.operand);
                 if ((tc.op == "is" || tc.op == "as" || tc.op == "cast")
                     && tc.bind_name == "" && tc.target_type == ValaType.CLASS && tc.target_type_name != "") {
                     unowned var tcd = program.find_class (strip_q (tc.target_type_name));
@@ -3697,6 +3701,11 @@ namespace Planc {
             }
             if (e is TypeCheckExpr) {
                 var tc = (TypeCheckExpr) e;
+                if (tc.op == "nonnull") {
+                    int v_nn = lower_expr (tc.operand);
+                    emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = v_nn });
+                    return v_nn;
+                }
                 if ((tc.op == "is" || tc.op == "as" || tc.op == "cast") && tc.target_type == ValaType.CLASS) {
                     unowned var tcd = (!) program.find_class (strip_q (tc.target_type_name));
                     int obj_v = lower_expr (tc.operand);
