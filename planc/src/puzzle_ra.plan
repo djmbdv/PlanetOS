@@ -422,6 +422,10 @@ namespace Planc {
                 }
                 return false;
             }
+            if (e is SliceExpr) {
+                is_hstr = false;
+                return true;
+            }
             if (e is MethodCallExpr) {
                 var mc_s = (MethodCallExpr) e;
                 if (mc_s.method_name == "substring" && (mc_s.args.length == 1 || mc_s.args.length == 2) && mc_s.target != null) {
@@ -745,6 +749,7 @@ namespace Planc {
                 bool h = false;
                 return expr_is_str_kind (e, out h) && !h;
             }
+            if (e is SliceExpr) return true;
             if (e is MethodCallExpr) {
                 var mc = (MethodCallExpr) e;
                 if (mc.method_name == "substring" && (mc.args.length == 1 || mc.args.length == 2) && mc.target != null) {
@@ -1802,7 +1807,7 @@ namespace Planc {
 
         private static bool expr_has_owned_alloc (Expr? e) {
             if (e == null) return false;
-            if (e is ArrayNewExpr || e is ClassNewExpr) return true;
+            if (e is ArrayNewExpr || e is ClassNewExpr || e is SliceExpr) return true;
             if (e is MethodCallExpr && ((MethodCallExpr) e).method_name == "substring") return true;
             if (e is UnaryExpr) return expr_has_owned_alloc (((UnaryExpr) e).operand);
             if (e is BinaryExpr) {
@@ -2214,6 +2219,15 @@ namespace Planc {
                         || tc.target_type == ValaType.STRING || tc.target_type == ValaType.ENUM)
                     && is_supported_type (program, tc.target_type, tc.target_type_name)
                     && check_expr_supported (tc.operand);
+            }
+            if (e is SliceExpr) {
+                var sl = (SliceExpr) e;
+                bool th = false;
+                return expr_is_str_kind (sl.target, out th) && !th
+                    && !expr_has_owned_alloc (sl.target)
+                    && check_expr_supported (sl.target)
+                    && (sl.start == null || check_expr_supported (sl.start))
+                    && (sl.end == null || check_expr_supported (sl.end));
             }
             if (e is TernaryExpr) {
                 var te = (TernaryExpr) e;
@@ -4314,6 +4328,33 @@ namespace Planc {
                 vreg_arr_fp[d] = (an.elem_type == ValaType.FLOAT) ? 1 : (an.elem_type == ValaType.DOUBLE ? 2 : 0);
                 emit_ir (new IRInst () { op = IROp.ARR_NEW, dst = d, lhs = lv, aux1 = is_ref_elem ? 1 : 0 });
                 return d;
+            }
+            if (e is SliceExpr) {
+                var sl = (SliceExpr) e;
+                int tv_sl = lower_expr (sl.target);
+                int st_sl = -1;
+                if (sl.start != null) {
+                    st_sl = lower_expr (sl.start);
+                } else {
+                    st_sl = new_vreg ();
+                    emit_ir (new IRInst () { op = IROp.MOV_IMM, dst = st_sl, imm = 0 });
+                }
+                int en_sl = -1;
+                if (sl.end != null) {
+                    en_sl = lower_expr (sl.end);
+                } else {
+                    en_sl = new_vreg ();
+                    emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = tv_sl });
+                    emit_ir (new IRInst () { op = IROp.ARR_LEN, dst = en_sl, lhs = tv_sl });
+                }
+                int d_sl = new_vreg ();
+                used_extra |= EXTRA_STR_SLICE;
+                var sl_ins = new IRInst () { op = IROp.CALL, dst = d_sl, str_val = "__planc_str_slice", bounds_check = false };
+                sl_ins.args.add (tv_sl);
+                sl_ins.args.add (st_sl);
+                sl_ins.args.add (en_sl);
+                emit_ir (sl_ins);
+                return d_sl;
             }
             if (e is TernaryExpr) {
                 var te = (TernaryExpr) e;
@@ -10458,6 +10499,12 @@ namespace Planc {
                 return true;
             if (e is BinaryExpr && ((BinaryExpr) e).op == "+")
                 return true;
+            if (e is SliceExpr) {
+                var sl = (SliceExpr) e;
+                return !expr_has_owned_alloc (sl.target)
+                    && (sl.start == null || !expr_has_owned_alloc (sl.start))
+                    && (sl.end == null || !expr_has_owned_alloc (sl.end));
+            }
             if (e is TernaryExpr) {
                 var te = (TernaryExpr) e;
                 return !expr_has_owned_alloc (te.condition)
