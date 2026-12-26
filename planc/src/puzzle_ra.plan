@@ -8395,7 +8395,10 @@ namespace Planc {
             used_str_concat = false;
             used_hstr_concat = false;
             miss_reason = 0; // 0=hit, 1=flags(other), 2=owner, 3=params, 4=ret_ref, 5=ret_type, 6=body, 7=layout, 8=ctor, 9=dtor, 10=throws, 11=lambda
-            if (f.is_ctor) { miss_reason = 8; return false; }
+            if (f.is_ctor && (f.has_this_call || f.has_base_call || f.base_args.length > 0)) {
+                miss_reason = 8;
+                return false;
+            }
             if (f.is_dtor || f.is_compact_free) { miss_reason = 9; return false; }
             if (f.can_throw) { miss_reason = 10; return false; }
             if (f.from_lambda != null) { miss_reason = 11; return false; }
