@@ -8490,6 +8490,27 @@ namespace Planc {
                     return true;
                 if (r.value is BinaryExpr && ((BinaryExpr) r.value).op == "+")
                     return true;
+                if (r.value is ArrayNewExpr)
+                    return !expr_has_owned_alloc (((ArrayNewExpr) r.value).length_expr);
+                if (r.value is ClassNewExpr) {
+                    var cn = (ClassNewExpr) r.value;
+                    for (int i = 0; i < cn.args.length; i++)
+                        if (expr_has_owned_alloc (cn.args[i])) return false;
+                    return true;
+                }
+                if (r.value is CallExpr) {
+                    var c = (CallExpr) r.value;
+                    for (int i = 0; i < c.args.length; i++)
+                        if (expr_has_owned_alloc (c.args[i])) return false;
+                    return true;
+                }
+                if (r.value is MethodCallExpr) {
+                    var mc = (MethodCallExpr) r.value;
+                    if (expr_has_owned_alloc (mc.target)) return false;
+                    for (int i = 0; i < mc.args.length; i++)
+                        if (expr_has_owned_alloc (mc.args[i])) return false;
+                    return true;
+                }
                 return false;
             }
             if (s is BlockStatement)
