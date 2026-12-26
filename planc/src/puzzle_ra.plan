@@ -1352,12 +1352,20 @@ namespace Planc {
             string tname = ((VarRef) tgt).name;
             if (lookup_var (tname) >= 0) return false;
             unowned var ed = program.find_enum (tname);
-            if (ed == null) return false;
-            for (int i = 0; i < ed.members.length; i++) {
-                if (ed.members[i].name == member) {
-                    val = ed.members[i].value;
-                    return true;
+            if (ed != null) {
+                for (int i = 0; i < ed.members.length; i++) {
+                    if (ed.members[i].name == member) {
+                        val = ed.members[i].value;
+                        return true;
+                    }
                 }
+                return false;
+            }
+            unowned var cd_c = program.find_const (tname, member);
+            if (cd_c != null && (cd_c.const_type == ValaType.INT || cd_c.const_type == ValaType.BOOL)
+                && cd_c.init_expr == null) {
+                val = cd_c.int_value;
+                return true;
             }
             return false;
         }
@@ -1369,8 +1377,10 @@ namespace Planc {
             unowned var ed = program.find_enum (tname);
             if (ed != null) {
                 for (int i = 0; i < ed.methods.length; i++) {
-                    var em = ed.methods[i];
-                    if ((em.name == mname || em.name.has_suffix ("__" + mname)) && em.is_static)
+                    unowned var em = ed.methods[i];
+                    if ((em.name == mname || em.name.has_suffix ("__" + mname)) && em.is_static
+                        && em.return_type != ValaType.STRING && em.return_type != ValaType.ARRAY
+                        && em.return_type != ValaType.CLASS)
                         return em;
                 }
                 return null;
@@ -1378,7 +1388,9 @@ namespace Planc {
             unowned var cd = program.find_class (tname);
             if (cd != null && !cd.is_compact) {
                 unowned var cm = find_class_method (cd, mname);
-                if (cm != null && cm.is_static)
+                if (cm != null && cm.is_static
+                    && cm.return_type != ValaType.STRING && cm.return_type != ValaType.ARRAY
+                    && cm.return_type != ValaType.CLASS)
                     return cm;
             }
             return null;
@@ -1389,7 +1401,10 @@ namespace Planc {
             unowned var ocd = program.find_class (cur_owner_class);
             if (ocd == null || ocd.is_compact) return null;
             unowned var m = find_class_method (ocd, cname);
-            if (m != null && m.is_static) return m;
+            if (m != null && m.is_static
+                && m.return_type != ValaType.STRING && m.return_type != ValaType.ARRAY
+                && m.return_type != ValaType.CLASS)
+                return m;
             return null;
         }
 
