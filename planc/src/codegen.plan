@@ -11955,9 +11955,20 @@ namespace Planc {
                     return ot != ValaType.POINTER && ot != ValaType.NULL;
                 }
                 string dummy_s = "";
-                return tc.op == "cast" && tc.target_type == ValaType.STRING
-                    && !try_fold_string_cast (tc, out dummy_s)
-                    && expr_type (tc.operand) == ValaType.ARRAY;
+                if (tc.op == "cast" && tc.target_type == ValaType.STRING) {
+                    if (try_fold_string_cast (tc, out dummy_s))
+                        return false;
+                    string ot_name = "";
+                    var ot = expr_type_full (tc.operand, out ot_name);
+                    if (ot == ValaType.ARRAY)
+                        return true;
+                    if (ot == ValaType.STRING) {
+                        if (is_hstring_tn (tc.target_type_name))
+                            return !(tc.operand is StringLiteral) && !is_hstring_tn (ot_name);
+                        return is_hstring_tn (ot_name);
+                    }
+                }
+                return false;
             }
             if (e is MethodCallExpr) {
                 var mc = (MethodCallExpr) e;
