@@ -414,6 +414,17 @@ namespace Planc {
                         }
                     }
                 }
+                int sfov_s = -1; int sfoff_s = -1; string sfsn_s = ""; bool sfthis_s = false;
+                if (resolve_struct_field_target (ma.target, out sfov_s, out sfoff_s, out sfsn_s, out sfthis_s)) {
+                    unowned var sfd_s = program.find_struct (sfsn_s);
+                    unowned StructField? sf_st = null;
+                    if (sfd_s != null && IRStruct.field_byte_offset (program, sfd_s, ma.member, out sf_st) >= 0
+                        && sf_st != null && sf_st.field_type == ValaType.STRING) {
+                        is_hstr = is_hstr_tn (sf_st.type_name);
+                        return true;
+                    }
+                    return false;
+                }
                 int fov_s = -1; int foff_s = -1; string fcls_s = ""; bool fthis_s = false;
                 if (resolve_cls_field_target (ma.target, out fov_s, out foff_s, out fcls_s, out fthis_s)) {
                     unowned var fcd_s = program.find_class (fcls_s);
@@ -625,6 +636,24 @@ namespace Planc {
                     cls_tn = strip_q (tc_m.target_type_name);
             }
             if (cls_tn == "") {
+                int sfov_m = -1; int sfoff_m = -1; string sfsn_m = ""; bool sfthis_m = false;
+                if (resolve_struct_field_target (ma.target, out sfov_m, out sfoff_m, out sfsn_m, out sfthis_m)) {
+                    unowned var sfd_m = program.find_struct (sfsn_m);
+                    unowned StructField? sf_mt = null;
+                    if (sfd_m != null && IRStruct.field_byte_offset (program, sfd_m, ma.member, out sf_mt) >= 0 && sf_mt != null) {
+                        if (IRStruct.is_scalar_field (sf_mt)) {
+                            vt = sf_mt.field_type;
+                            tn = (sf_mt.type_name != "") ? sf_mt.type_name : ((vt == ValaType.BOOL) ? "bool" : ((vt == ValaType.FLOAT) ? "float" : ((vt == ValaType.DOUBLE) ? "double" : "int64")));
+                            return true;
+                        }
+                        if (sf_mt.field_type == ValaType.STRING) {
+                            vt = ValaType.STRING;
+                            tn = (sf_mt.type_name != "") ? sf_mt.type_name : "string";
+                            return true;
+                        }
+                    }
+                    return false;
+                }
                 int fov = -1; int foff = -1; bool fthis = false;
                 if (!resolve_cls_field_target (ma.target, out fov, out foff, out cls_tn, out fthis))
                     return false;
@@ -1636,6 +1665,53 @@ namespace Planc {
             return false;
         }
 
+        private bool resolve_struct_field_target (Expr? tgt, out int owner_v, out int fld_off,
+                                                  out string sname, out bool owner_is_this) {
+            owner_v = -1;
+            fld_off = -1;
+            sname = "";
+            owner_is_this = false;
+            if (tgt is VarRef) {
+                string vn = ((VarRef) tgt).name;
+                if (lookup_var (vn) >= 0) return false;
+                if (cur_owner_class == "") return false;
+                int this_vi = lookup_var ("this");
+                if (this_vi < 0) return false;
+                unowned var ocd = program.find_class (cur_owner_class);
+                if (ocd == null || ocd.is_compact) return false;
+                ClassField? fld = null;
+                int off = class_field_offset_bytes (ocd, vn, out fld);
+                if (off < 0 || fld == null || fld.fixed_len > 0 || fld.field_type != ValaType.STRUCT) return false;
+                string sn = strip_q (fld.type_name);
+                if (!IRStruct.is_supported (program, sn)) return false;
+                owner_v = var_vregs[this_vi];
+                fld_off = off;
+                sname = sn;
+                owner_is_this = true;
+                return true;
+            }
+            if (tgt is MemberAccessExpr) {
+                var ma = (MemberAccessExpr) tgt;
+                if (!(ma.target is VarRef)) return false;
+                string oname = ((VarRef) ma.target).name;
+                int ovi = lookup_var (oname);
+                if (ovi < 0 || var_types[ovi] != ValaType.CLASS) return false;
+                unowned var ocd = program.find_class (strip_q (var_tnames[ovi]));
+                if (ocd == null || ocd.is_compact) return false;
+                ClassField? fld = null;
+                int off = class_field_offset_bytes (ocd, ma.member, out fld);
+                if (off < 0 || fld == null || fld.fixed_len > 0 || fld.field_type != ValaType.STRUCT) return false;
+                string sn = strip_q (fld.type_name);
+                if (!IRStruct.is_supported (program, sn)) return false;
+                owner_v = var_vregs[ovi];
+                fld_off = off;
+                sname = sn;
+                owner_is_this = (oname == "this");
+                return true;
+            }
+            return false;
+        }
+
         private bool resolve_arr_field_target (Expr? tgt, out int owner_v, out int fld_off,
                                                out string elem_tn, out bool owner_is_this) {
             owner_v = -1;
@@ -2203,6 +2279,16 @@ namespace Planc {
                                 return true;
                         }
                     }
+                }
+                int sfov_c = -1; int sfoff_c = -1; string sfsn_c = ""; bool sfthis_c = false;
+                if (resolve_struct_field_target (ma.target, out sfov_c, out sfoff_c, out sfsn_c, out sfthis_c)) {
+                    unowned var sfd_c = program.find_struct (sfsn_c);
+                    unowned StructField? sf_ct = null;
+                    if (sfd_c != null && IRStruct.field_byte_offset (program, sfd_c, ma.member, out sf_ct) >= 0 && sf_ct != null) {
+                        if (IRStruct.is_scalar_field (sf_ct) || sf_ct.field_type == ValaType.STRING)
+                            return true;
+                    }
+                    return false;
                 }
                 int fov_m = -1; int foff_m = -1; string fcls_m = ""; bool fthis_m = false;
                 if (resolve_cls_field_target (ma.target, out fov_m, out foff_m, out fcls_m, out fthis_m)) {
@@ -4108,6 +4194,23 @@ namespace Planc {
                             return d_l;
                         }
                     }
+                }
+                int sfov_l = -1; int sfoff_l = -1; string sfsn_l = ""; bool sfthis_l = false;
+                if (resolve_struct_field_target (ma.target, out sfov_l, out sfoff_l, out sfsn_l, out sfthis_l)) {
+                    touch_vreg (sfov_l);
+                    unowned var sfd_l = program.find_struct (sfsn_l);
+                    unowned StructField? sf_lt = null;
+                    int off_lt = IRStruct.field_byte_offset (program, sfd_l, ma.member, out sf_lt);
+                    bool sfp_l = (sf_lt != null && (sf_lt.field_type == ValaType.FLOAT || sf_lt.field_type == ValaType.DOUBLE));
+                    bool sf32_l = (sf_lt != null && sf_lt.field_type == ValaType.FLOAT);
+                    bool su_l = (sf_lt != null && is_unsigned_name (sf_lt.type_name));
+                    bool su32_l = (sf_lt != null && (sf_lt.type_name == "uint32" || sf_lt.type_name == "uint"));
+                    int d_sl = new_vreg (false, su_l, su32_l, sfp_l, sf32_l);
+                    emit_ir (new IRInst () {
+                        op = IROp.FLD_LOAD, dst = d_sl, lhs = sfov_l, imm = sfoff_l + off_lt,
+                        is_unsigned = su_l, is_32bit = su32_l || sf32_l, bounds_check = !sfthis_l
+                    });
+                    return d_sl;
                 }
                 int fov_m = -1; int foff_m = -1; string fcls_m = ""; bool fthis_m = false;
                 if (resolve_cls_field_target (ma.target, out fov_m, out foff_m, out fcls_m, out fthis_m)) {
