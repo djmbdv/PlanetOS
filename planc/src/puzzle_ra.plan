@@ -10638,8 +10638,7 @@ namespace Planc {
             }
             if (e is TernaryExpr) {
                 var te = (TernaryExpr) e;
-                return !expr_has_owned_alloc (te.condition)
-                    && check_ret_ref_safe_expr (te.then_expr)
+                return check_ret_ref_safe_expr (te.then_expr)
                     && check_ret_ref_safe_expr (te.else_expr);
             }
             if (e is ArrayLiteralExpr) {
