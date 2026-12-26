@@ -76,6 +76,7 @@ namespace Planc {
         public const int EXTRA_STR_ASCII_CASECMP = 8;
         public const int EXTRA_STR_TO_INT = 16;
         public const int EXTRA_STR_SLICE = 32;
+        public const int EXTRA_INT_TO_STR = 64;
         public int used_extra = 0;
         // Set when a function indexes an array whose element layout could not
         // be established: the caller then keeps that function on the AST
@@ -422,6 +423,10 @@ namespace Planc {
                 }
                 return false;
             }
+            if (e is TemplateExpr) {
+                is_hstr = false;
+                return true;
+            }
             if (e is SliceExpr) {
                 is_hstr = false;
                 return true;
@@ -749,7 +754,7 @@ namespace Planc {
                 bool h = false;
                 return expr_is_str_kind (e, out h) && !h;
             }
-            if (e is SliceExpr) return true;
+            if (e is SliceExpr || e is TemplateExpr) return true;
             if (e is MethodCallExpr) {
                 var mc = (MethodCallExpr) e;
                 if (mc.method_name == "substring" && (mc.args.length == 1 || mc.args.length == 2) && mc.target != null) {
@@ -1794,6 +1799,21 @@ namespace Planc {
             return false;
         }
 
+        private bool is_tpl_int_part (Expr pt) {
+            if (pt is IntLiteral) return true;
+            if (pt is VarRef) {
+                int vi = lookup_var (((VarRef) pt).name);
+                if (vi >= 0) return var_types[vi] == ValaType.INT;
+                int gi = lookup_scalar_global (((VarRef) pt).name);
+                return gi >= 0 && global_types[gi] == ValaType.INT;
+            }
+            if (pt is MemberAccessExpr) {
+                ValaType mvt = ValaType.VOID; string mtn = "";
+                return infer_member_type ((MemberAccessExpr) pt, out mvt, out mtn) && mvt == ValaType.INT;
+            }
+            return false;
+        }
+
         private bool check_expr_supported (Expr? e) {
             if (check_depth >= MAX_EXPR_DEPTH)
                 return false;
@@ -1807,7 +1827,7 @@ namespace Planc {
 
         private static bool expr_has_owned_alloc (Expr? e) {
             if (e == null) return false;
-            if (e is ArrayNewExpr || e is ClassNewExpr || e is SliceExpr) return true;
+            if (e is ArrayNewExpr || e is ClassNewExpr || e is SliceExpr || e is TemplateExpr) return true;
             if (e is MethodCallExpr && ((MethodCallExpr) e).method_name == "substring") return true;
             if (e is UnaryExpr) return expr_has_owned_alloc (((UnaryExpr) e).operand);
             if (e is BinaryExpr) {
@@ -2219,6 +2239,24 @@ namespace Planc {
                         || tc.target_type == ValaType.STRING || tc.target_type == ValaType.ENUM)
                     && is_supported_type (program, tc.target_type, tc.target_type_name)
                     && check_expr_supported (tc.operand);
+            }
+            if (e is TemplateExpr) {
+                var te = (TemplateExpr) e;
+                // TODO(ir): temporary guard for Codegen__* TemplateExpr until G2->G3 crash is root-caused
+                if (te.parts.length < 2 || cur_fn_name.has_prefix ("Codegen__")) return false;
+                for (int pi = 0; pi < te.parts.length; pi++) {
+                    var pt = te.parts[pi];
+                    if (pt is StringLiteral) continue;
+                    bool ph = false;
+                    if (expr_is_str_kind (pt, out ph)) {
+                        if (ph || expr_has_owned_alloc (pt) || !check_expr_supported (pt)) return false;
+                    } else if (is_tpl_int_part (pt) && check_expr_supported (pt)) {
+                        continue;
+                    } else {
+                        return false;
+                    }
+                }
+                return true;
             }
             if (e is SliceExpr) {
                 var sl = (SliceExpr) e;
@@ -4328,6 +4366,48 @@ namespace Planc {
                 vreg_arr_fp[d] = (an.elem_type == ValaType.FLOAT) ? 1 : (an.elem_type == ValaType.DOUBLE ? 2 : 0);
                 emit_ir (new IRInst () { op = IROp.ARR_NEW, dst = d, lhs = lv, aux1 = is_ref_elem ? 1 : 0 });
                 return d;
+            }
+            if (e is TemplateExpr) {
+                var te = (TemplateExpr) e;
+                int acc_v = -1;
+                bool acc_owned = false;
+                for (int pi = 0; pi < te.parts.length; pi++) {
+                    var pt = te.parts[pi];
+                    bool p_owned = false;
+                    int pv = -1;
+                    bool ph = false;
+                    if (pt is StringLiteral || expr_is_str_kind (pt, out ph)) {
+                        pv = lower_expr (pt);
+                    } else {
+                        int iv = lower_expr (pt);
+                        pv = new_vreg ();
+                        used_extra |= EXTRA_INT_TO_STR;
+                        var c_ins = new IRInst () { op = IROp.CALL, dst = pv, str_val = "__planc_int_to_str", bounds_check = false };
+                        c_ins.args.add (iv);
+                        emit_ir (c_ins);
+                        p_owned = true;
+                    }
+                    if (acc_v < 0) {
+                        acc_v = pv;
+                        acc_owned = p_owned;
+                    } else {
+                        int nxt_v = new_vreg ();
+                        emit_ir (new IRInst () { op = IROp.STR_CONCAT, sop = "ss", dst = nxt_v, lhs = acc_v, rhs = pv });
+                        if (acc_owned) {
+                            var ua = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_unref", bounds_check = false };
+                            ua.args.add (acc_v);
+                            emit_ir (ua);
+                        }
+                        if (p_owned) {
+                            var up = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_unref", bounds_check = false };
+                            up.args.add (pv);
+                            emit_ir (up);
+                        }
+                        acc_v = nxt_v;
+                        acc_owned = true;
+                    }
+                }
+                return acc_v;
             }
             if (e is SliceExpr) {
                 var sl = (SliceExpr) e;
@@ -10499,6 +10579,12 @@ namespace Planc {
                 return true;
             if (e is BinaryExpr && ((BinaryExpr) e).op == "+")
                 return true;
+            if (e is TemplateExpr) {
+                var te = (TemplateExpr) e;
+                for (int pi = 0; pi < te.parts.length; pi++)
+                    if (expr_has_owned_alloc (te.parts[pi])) return false;
+                return true;
+            }
             if (e is SliceExpr) {
                 var sl = (SliceExpr) e;
                 return !expr_has_owned_alloc (sl.target)
