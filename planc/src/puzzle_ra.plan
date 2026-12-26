@@ -1880,7 +1880,8 @@ namespace Planc {
                     int vi = lookup_var (((VarRef) args[i]).name);
                     int lv = var_vregs[vi];
                     bool is_rc = (p.param_type == ValaType.STRING || p.param_type == ValaType.CLASS || p.param_type == ValaType.ARRAY);
-                    if (is_rc && !is_owned_heap_local (lv)) {
+                    bool owned_rc = is_rc && is_owned_heap_local (lv);
+                    if (is_rc && !owned_rc && !p.is_out) {
                         unsupported_layout = true;
                         call_args.add (lv);
                         continue;
@@ -1900,7 +1901,7 @@ namespace Planc {
                     wb_vars.add (lv);
                     wb_addrs.add (av);
                     wb_tnames.add (var_tnames[vi]);
-                    wb_modes.add (is_rc ? (p.is_out ? 2 : 1) : 0);
+                    wb_modes.add (owned_rc ? (p.is_out ? 2 : 1) : 0);
                 } else {
                     call_args.add (lower_expr (args[i]));
                 }
