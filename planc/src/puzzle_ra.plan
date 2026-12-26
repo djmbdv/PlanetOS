@@ -2401,7 +2401,7 @@ namespace Planc {
                 }
                 // Allow reassigning owned string/hstring/class locals via safe ARC REF_ASSIGN.
                 if (var_types[vi] == ValaType.ARRAY) {
-                    if (is_byref_param (vi) && program_uses_heap && is_assignable_ref_rhs (a.value))
+                    if ((is_byref_param (vi) || vi >= cur_nparams) && program_uses_heap && is_assignable_ref_rhs (a.value))
                         return check_expr_supported (a.value);
                     return false;
                 }
@@ -5661,9 +5661,11 @@ namespace Planc {
                     });
                     return;
                 }
-                if (var_types[vi] == ValaType.STRING || var_types[vi] == ValaType.CLASS) {
+                if (var_types[vi] == ValaType.STRING || var_types[vi] == ValaType.CLASS || var_types[vi] == ValaType.ARRAY) {
                     if (is_owned_heap_local (v)) {
                         emit_ir (new IRInst () { op = IROp.REF_ASSIGN, dst = v, lhs = rv, sop = ref_store_op (a.value) });
+                        if (var_types[vi] == ValaType.ARRAY)
+                            bce_invalidate_var (v);
                     } else {
                         unsupported_layout = true;
                     }
