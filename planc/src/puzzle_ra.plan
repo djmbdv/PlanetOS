@@ -2170,6 +2170,15 @@ namespace Planc {
                         if (class_field_offset_bytes (ocd, vr.name, out fld) >= 0
                             && fld != null && (is_scalar_field (fld) || is_ref_str_field (fld) || is_ref_cls_field (fld)))
                             return true;
+                        unowned var gm_vr = find_class_method (ocd, "get_" + vr.name);
+                        if (gm_vr != null && !gm_vr.is_static && !gm_vr.can_throw && !gm_vr.is_async
+                            && gm_vr.params.length == 1 && gm_vr.return_type != ValaType.VOID
+                            && is_supported_type (program, gm_vr.return_type, gm_vr.return_type_name)
+                            && lookup_var ("this") >= 0) {
+                            if (gm_vr.return_type == ValaType.CLASS || gm_vr.return_type == ValaType.STRING || gm_vr.return_type == ValaType.ARRAY)
+                                return program_uses_heap && check_block_depth == 0;
+                            return true;
+                        }
                     }
                 }
                 if (lookup_scalar_global (vr.name) >= 0) return true;
@@ -3475,6 +3484,38 @@ namespace Planc {
                             is_32bit = fu32 || ff32, bounds_check = false
                         });
                         return d;
+                    }
+                    unowned var gm_v = (ocd != null) ? find_class_method (ocd, "get_" + vname) : null;
+                    if (gm_v != null && !gm_v.is_static && !gm_v.can_throw && !gm_v.is_async && gm_v.params.length == 1) {
+                        int this_vi_g = lookup_var ("this");
+                        if (this_vi_g >= 0) {
+                            int this_vg = var_vregs[this_vi_g];
+                            touch_vreg (this_vg);
+                            bool gu32_g = (gm_v.return_type == ValaType.INT) && (gm_v.return_type_name == "uint32" || gm_v.return_type_name == "uint");
+                            bool gfp_g = (gm_v.return_type == ValaType.FLOAT || gm_v.return_type == ValaType.DOUBLE);
+                            bool gf32_g = (gm_v.return_type == ValaType.FLOAT);
+                            bool garr_g = (gm_v.return_type == ValaType.ARRAY);
+                            bool gref_g = (gm_v.return_type == ValaType.CLASS || gm_v.return_type == ValaType.STRING || garr_g);
+                            int d_gm = new_vreg (garr_g, is_unsigned_name (gm_v.return_type_name), gu32_g, gfp_g, gf32_g);
+                            if (garr_g) {
+                                set_elem_kind (d_gm, ElemLayout.kind (gm_v.return_type_name));
+                                vreg_arr_fp[d_gm] = arr_fp_of_name (gm_v.return_type_name);
+                            }
+                            if (gref_g && program_uses_heap) {
+                                if (garr_g) arr_locals.add (d_gm);
+                                else ref_locals.add (d_gm);
+                                var b0_g = blocks[0].insts;
+                                var z_g = new IRInst () { op = IROp.MOV_IMM, dst = d_gm, imm = 0 };
+                                b0_g.add (z_g);
+                                for (int bi_g = b0_g.length - 1; bi_g > 0; bi_g--)
+                                    b0_g[bi_g] = b0_g[bi_g - 1];
+                                b0_g[0] = z_g;
+                            }
+                            var g_ins = new IRInst () { op = IROp.CALL, dst = d_gm, str_val = gm_v.name, bounds_check = false, aux1 = -1 };
+                            g_ins.args.add (this_vg);
+                            emit_ir (g_ins);
+                            return d_gm;
+                        }
                     }
                 }
                 if (gi >= 0) {
@@ -6704,15 +6745,23 @@ namespace Planc {
                     if (cur_fn != null && (cur_fn.return_type == ValaType.FLOAT || cur_fn.return_type == ValaType.DOUBLE))
                         rv = coerce_vreg (rv, true, cur_fn.return_type == ValaType.FLOAT);
                     bool is_param_ret = false;
+                    bool is_this_fld_ret = false;
                     if (inline_depth == 0 && r.value is VarRef) {
-                        int pvi = lookup_var (((VarRef) r.value).name);
-                        if (pvi >= 0 && pvi < cur_nparams)
+                        string rvn = ((VarRef) r.value).name;
+                        int pvi = lookup_var (rvn);
+                        if (pvi >= 0 && pvi < cur_nparams) {
                             is_param_ret = true;
+                        } else if (pvi < 0 && cur_owner_class != "") {
+                            unowned var ocd_r = program.find_class (cur_owner_class);
+                            ClassField? fld_r = null;
+                            if (ocd_r != null && class_field_offset_bytes (ocd_r, rvn, out fld_r) >= 0 && fld_r != null)
+                                is_this_fld_ret = true;
+                        }
                     }
                     if (cur_fn != null
                         && (cur_fn.return_type == ValaType.ARRAY || cur_fn.return_type == ValaType.CLASS || cur_fn.return_type == ValaType.STRING)
                         && (r.value is MemberAccessExpr || r.value is TernaryExpr || r.value is CoalesceExpr || r.value is IndexExpr
-                            || is_borrowed_local (rv) || is_param_ret)) {
+                            || is_borrowed_local (rv) || is_param_ret || is_this_fld_ret)) {
                         var ref_ins = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_ref", bounds_check = false };
                         ref_ins.args.add (rv);
                         emit_ir (ref_ins);
