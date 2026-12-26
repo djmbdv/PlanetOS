@@ -1,0 +1,74 @@
+// Struct by-value helpers for the shared 3-address IR backend (puzzle_ra.plan).
+// Keeps ValaType.STRUCT layout validation and field offset lookup out of puzzle_ra.plan.
+
+namespace Planc {
+
+    public sealed class IRStruct : Object {
+
+        private static string strip_q (string s) {
+            if (s.has_suffix ("?")) return s.substring (0, s.length - 1);
+            return s;
+        }
+
+        public static bool is_supported_field_type (Program program, ValaType t, string tname) {
+            if (t == ValaType.BOOL || t == ValaType.FLOAT || t == ValaType.DOUBLE || t == ValaType.ENUM)
+                return true;
+            if (t == ValaType.INT) {
+                return tname == "" || tname == "int" || tname == "int64"
+                    || tname == "long" || tname == "uint" || tname == "uint64"
+                    || tname == "ulong" || tname == "int32" || tname == "uint32"
+                    || tname == "int16" || tname == "short" || tname == "uint16" || tname == "ushort"
+                    || tname == "int8" || tname == "char" || tname == "uint8" || tname == "uchar";
+            }
+            if (t == ValaType.STRUCT)
+                return is_supported_pod (program, tname);
+            return false;
+        }
+
+        // Stage A: non-packed, non-delegate POD structs (no ref fields).
+        public static bool is_supported_pod (Program program, string tname) {
+            string bn = strip_q (tname);
+            if (bn == "") return false;
+            if (program.find_delegate (bn) != null) return false;
+            unowned var sd = program.find_struct (bn);
+            if (sd == null || sd.is_packed) return false;
+            var tl = program.type_layout (ValaType.STRUCT, sd.name);
+            if (tl.has_refs) return false;
+            for (int i = 0; i < sd.fields.length; i++) {
+                var sf = sd.fields[i];
+                if (sf.fixed_len > 0) return false;
+                if (!is_supported_field_type (program, sf.field_type, sf.type_name))
+                    return false;
+            }
+            return nslots (program, sd.name) > 0;
+        }
+
+        public static int nslots (Program program, string tname) {
+            return program.type_slots (ValaType.STRUCT, strip_q (tname));
+        }
+
+        public static int field_byte_offset (Program program, StructDecl? sd, string fname,
+                                             out unowned StructField? found) {
+            if (sd == null) {
+                found = null;
+                return -1;
+            }
+            var tl = program.type_layout (ValaType.STRUCT, sd.name);
+            for (int i = 0; i < sd.fields.length; i++) {
+                if (sd.fields[i].name == fname) {
+                    found = sd.fields[i];
+                    return tl.field_byte_offsets[i];
+                }
+            }
+            found = null;
+            return -1;
+        }
+
+        public static bool is_scalar_field (StructField fld) {
+            if (fld.fixed_len > 0) return false;
+            return fld.field_type == ValaType.INT || fld.field_type == ValaType.BOOL
+                || fld.field_type == ValaType.FLOAT || fld.field_type == ValaType.DOUBLE
+                || fld.field_type == ValaType.ENUM;
+        }
+    }
+}
