@@ -70,6 +70,12 @@ namespace Planc {
         public bool used_cast_panic = false;
         public bool used_str_index_of = false;
         public bool used_str_index_of_char = false;
+        public const int EXTRA_COMPACT_FREE = 1;
+        public const int EXTRA_STR_LAST_INDEX_OF = 2;
+        public const int EXTRA_STR_LAST_INDEX_OF_CHAR = 4;
+        public const int EXTRA_STR_ASCII_CASECMP = 8;
+        public const int EXTRA_STR_TO_INT = 16;
+        public int used_extra = 0;
         // Set when a function indexes an array whose element layout could not
         // be established: the caller then keeps that function on the AST
         // backend instead of guessing a stride.
@@ -1536,7 +1542,7 @@ namespace Planc {
             if (e is MethodCallExpr) {
                 var mc = (MethodCallExpr) e;
                 if (mc.is_base_call || mc.args.length > 11) return false;
-                if ((mc.method_name == "has_prefix" || mc.method_name == "has_suffix") && mc.args.length == 1 && mc.target != null) {
+                if ((mc.method_name == "has_prefix" || mc.method_name == "has_suffix" || mc.method_name == "ascii_casecmp") && mc.args.length == 1 && mc.target != null) {
                     bool th = false;
                     bool ah = false;
                     if (expr_is_str_kind (mc.target, out th) && !th
@@ -1545,8 +1551,8 @@ namespace Planc {
                         && check_expr_supported (mc.target) && check_expr_supported (mc.args[0]))
                         return true;
                 }
-                if ((mc.method_name == "index_of" || mc.method_name == "contains")
-                    && (mc.args.length == 1 || (mc.method_name == "index_of" && mc.args.length == 2))
+                if ((mc.method_name == "index_of" || mc.method_name == "last_index_of" || mc.method_name == "contains")
+                    && (mc.args.length == 1 || (mc.method_name != "contains" && mc.args.length == 2))
                     && mc.target != null) {
                     bool th = false;
                     bool ah = false;
@@ -1557,7 +1563,8 @@ namespace Planc {
                         && (mc.args.length < 2 || check_expr_supported (mc.args[1])))
                         return true;
                 }
-                if (mc.method_name == "index_of_char" && (mc.args.length == 1 || mc.args.length == 2) && mc.target != null) {
+                if ((mc.method_name == "index_of_char" || mc.method_name == "last_index_of_char")
+                    && (mc.args.length == 1 || mc.args.length == 2) && mc.target != null) {
                     bool th = false;
                     if (expr_is_str_kind (mc.target, out th) && !th
                         && !expr_has_owned_alloc (mc.target)
@@ -2926,8 +2933,8 @@ namespace Planc {
             }
             if (e is MethodCallExpr) {
                 var mc = (MethodCallExpr) e;
-                if ((mc.method_name == "index_of" || mc.method_name == "contains")
-                    && (mc.args.length == 1 || (mc.method_name == "index_of" && mc.args.length == 2))
+                if ((mc.method_name == "index_of" || mc.method_name == "last_index_of" || mc.method_name == "contains")
+                    && (mc.args.length == 1 || (mc.method_name != "contains" && mc.args.length == 2))
                     && mc.target != null) {
                     bool th = false;
                     bool ah = false;
@@ -2943,9 +2950,13 @@ namespace Planc {
                             emit_ir (new IRInst () { op = IROp.MOV_IMM, dst = st_v, imm = 0 });
                         }
                         int d_io = new_vreg ();
-                        used_str_index_of = true;
+                        bool is_last = (mc.method_name == "last_index_of");
+                        if (is_last) used_extra |= EXTRA_STR_LAST_INDEX_OF;
+                        else used_str_index_of = true;
                         var io_ins = new IRInst () {
-                            op = IROp.CALL, dst = d_io, str_val = "__planc_str_index_of", bounds_check = false
+                            op = IROp.CALL, dst = d_io,
+                            str_val = is_last ? "__planc_str_last_index_of" : "__planc_str_index_of",
+                            bounds_check = false
                         };
                         io_ins.args.add (tv_s);
                         io_ins.args.add (av_s);
@@ -2959,7 +2970,8 @@ namespace Planc {
                         return d_io;
                     }
                 }
-                if (mc.method_name == "index_of_char" && (mc.args.length == 1 || mc.args.length == 2) && mc.target != null) {
+                if ((mc.method_name == "index_of_char" || mc.method_name == "last_index_of_char")
+                    && (mc.args.length == 1 || mc.args.length == 2) && mc.target != null) {
                     bool th = false;
                     if (expr_is_str_kind (mc.target, out th) && !th) {
                         int tv_s = lower_expr ((!) mc.target);
@@ -2972,9 +2984,17 @@ namespace Planc {
                             emit_ir (new IRInst () { op = IROp.MOV_IMM, dst = st_v, imm = 0 });
                         }
                         int d_ic = new_vreg ();
-                        used_str_index_of_char = true;
+                        bool is_last_c = (mc.method_name == "last_index_of_char");
+                        if (is_last_c) {
+                            used_extra |= (EXTRA_STR_LAST_INDEX_OF | EXTRA_STR_LAST_INDEX_OF_CHAR);
+                        } else {
+                            used_str_index_of = true;
+                            used_str_index_of_char = true;
+                        }
                         var ic_ins = new IRInst () {
-                            op = IROp.CALL, dst = d_ic, str_val = "__planc_str_index_of_char", bounds_check = false
+                            op = IROp.CALL, dst = d_ic,
+                            str_val = is_last_c ? "__planc_str_last_index_of_char" : "__planc_str_index_of_char",
+                            bounds_check = false
                         };
                         ic_ins.args.add (tv_s);
                         ic_ins.args.add (ch_v);
@@ -2983,7 +3003,7 @@ namespace Planc {
                         return d_ic;
                     }
                 }
-                if ((mc.method_name == "has_prefix" || mc.method_name == "has_suffix") && mc.args.length == 1 && mc.target != null) {
+                if ((mc.method_name == "has_prefix" || mc.method_name == "has_suffix" || mc.method_name == "ascii_casecmp") && mc.args.length == 1 && mc.target != null) {
                     bool th = false;
                     bool ah = false;
                     if (expr_is_str_kind (mc.target, out th) && !th
@@ -2991,12 +3011,19 @@ namespace Planc {
                         int tv_s = lower_expr ((!) mc.target);
                         int av_s = lower_expr (mc.args[0]);
                         int d_s = new_vreg ();
-                        bool is_pre = (mc.method_name == "has_prefix");
-                        if (is_pre) used_str_has_prefix = true;
-                        else used_str_has_suffix = true;
+                        string fn_s = "__planc_str_has_suffix";
+                        if (mc.method_name == "has_prefix") {
+                            used_str_has_prefix = true;
+                            fn_s = "__planc_str_has_prefix";
+                        } else if (mc.method_name == "ascii_casecmp") {
+                            used_extra |= EXTRA_STR_ASCII_CASECMP;
+                            fn_s = "__planc_str_ascii_casecmp";
+                        } else {
+                            used_str_has_suffix = true;
+                        }
                         var p_ins = new IRInst () {
                             op = IROp.CALL, dst = d_s,
-                            str_val = is_pre ? "__planc_str_has_prefix" : "__planc_str_has_suffix",
+                            str_val = fn_s,
                             bounds_check = false
                         };
                         p_ins.args.add (tv_s);
@@ -9097,6 +9124,83 @@ namespace Planc {
             return true;
         }
 
+        private static int compact_field_offset_bytes (ClassDecl cd, string fname, out ClassField? found_fld) {
+            found_fld = null;
+            int off = 0;
+            for (int i = 0; i < cd.fields.length; i++) {
+                var fld = cd.fields[i];
+                if (fld.is_static) continue;
+                if (fld.name == fname) {
+                    found_fld = fld;
+                    return off;
+                }
+                int nslots = (fld.fixed_len > 0) ? fld.fixed_len : 1;
+                off += 8 * nslots;
+            }
+            return -1;
+        }
+
+        private static bool try_compile_compact_free (Emitter emitter, Program program, Function f,
+                                                      GenericArray<Symbol> symbols,
+                                                      bool bounds_check, bool program_uses_heap,
+                                                      Label bounds_panic_label,
+                                                      bool abi_stable_classes,
+                                                      GenericArray<string> weak_used_classes,
+                                                      Label null_panic_label,
+                                                      Label cast_panic_label,
+                                                      bool warn_unused,
+                                                      GenericArray<string> global_names,
+                                                      GenericArray<ValaType> global_types,
+                                                      GenericArray<string> global_type_names,
+                                                      GenericArray<int> global_offsets,
+                                                      GenericArray<PatchSpace> global_spaces) {
+            if (!program_uses_heap || f.params.length != 1) return false;
+            unowned var cd = program.find_class (f.owner_class);
+            if (cd == null || !cd.is_compact || cd.base_name != "") return false;
+            for (int i = 0; i < cd.fields.length; i++) {
+                var fld = cd.fields[i];
+                if (fld.is_static) continue;
+                if (fld.field_type == ValaType.STRUCT) return false;
+            }
+            var ra = new PuzzleRA (emitter, program, bounds_check, program_uses_heap, bounds_panic_label,
+                                   abi_stable_classes, weak_used_classes, null_panic_label, cast_panic_label,
+                                   global_names, global_types, global_type_names,
+                                   global_offsets, global_spaces);
+            ra.cur_fn_name = f.name;
+            ra.cur_fn_file = f.file;
+            ra.cur_fn = f;
+            ra.cur_warn_unused = warn_unused;
+            ra.cur_owner_class = f.owner_class;
+            ra.cur_nparams = 1;
+            int this_v = ra.new_vreg ();
+            ra.var_names.add ("this");
+            ra.var_vregs.add (this_v);
+            ra.var_types.add (ValaType.CLASS);
+            ra.var_tnames.add (cd.name);
+            ra.cur_bb = ra.new_bb ();
+            for (int i = cd.fields.length - 1; i >= 0; i--) {
+                var fld = cd.fields[i];
+                if (fld.is_static || fld.fixed_len > 0) continue;
+                if (!is_dtor_ref_type (program, fld.field_type, fld.type_name)) continue;
+                ClassField? dummy = null;
+                int byte_off = compact_field_offset_bytes (cd, fld.name, out dummy);
+                if (byte_off < 0) continue;
+                int fv = ra.new_vreg ();
+                ra.emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = fv, lhs = this_v, imm = byte_off, bounds_check = false });
+                var u_ins = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_unref", bounds_check = false };
+                u_ins.args.add (fv);
+                ra.emit_ir (u_ins);
+            }
+            var f_ins = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_compact_free", bounds_check = false };
+            f_ins.args.add (this_v);
+            ra.emit_ir (f_ins);
+            ra.emit_ir (new IRInst () { op = IROp.RET_VOID });
+            IROpt.optimize_blocks (ra.blocks, ra.next_vreg);
+            ra.solve_puzzles (1);
+            ra.emit_machine_code (f, symbols);
+            return true;
+        }
+
         public static bool try_compile_function (Emitter emitter, Program program, Function f,
                                                  GenericArray<Symbol> symbols,
                                                  bool bounds_check, bool check_overflow,
@@ -9122,6 +9226,7 @@ namespace Planc {
                                                  out bool used_cast_panic,
                                                  out bool used_str_index_of,
                                                  out bool used_str_index_of_char,
+                                                 out int used_extra,
                                                  out int miss_reason) {
             used_write_str = false;
             used_write_int = false;
@@ -9140,6 +9245,7 @@ namespace Planc {
             used_cast_panic = false;
             used_str_index_of = false;
             used_str_index_of_char = false;
+            used_extra = 0;
             miss_reason = 0; // 0=hit, 1=flags(other), 2=owner, 3=params, 4=ret_ref, 5=ret_type, 6=body, 7=layout, 8=ctor, 9=dtor, 10=throws, 11=lambda
             if (f.is_ctor && (f.has_this_call || f.has_base_call || f.base_args.length > 0)) {
                 miss_reason = 8;
@@ -9151,6 +9257,19 @@ namespace Planc {
                                       null_panic_label, cast_panic_label, warn_unused,
                                       global_names, global_types, global_type_names,
                                       global_offsets, global_spaces)) {
+                    miss_reason = 0;
+                    return true;
+                }
+                miss_reason = 9;
+                return false;
+            }
+            if (f.is_compact_free && f.owner_class != "") {
+                if (try_compile_compact_free (emitter, program, f, symbols, bounds_check, program_uses_heap,
+                                              bounds_panic_label, abi_stable_classes, weak_used_classes,
+                                              null_panic_label, cast_panic_label, warn_unused,
+                                              global_names, global_types, global_type_names,
+                                              global_offsets, global_spaces)) {
+                    used_extra = EXTRA_COMPACT_FREE;
                     miss_reason = 0;
                     return true;
                 }
@@ -9328,6 +9447,7 @@ namespace Planc {
             used_cast_panic = ra.used_cast_panic;
             used_str_index_of = ra.used_str_index_of;
             used_str_index_of_char = ra.used_str_index_of_char;
+            used_extra = ra.used_extra;
             return true;
         }
     }
