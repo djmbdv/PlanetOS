@@ -3202,10 +3202,15 @@ namespace Planc {
                     for (int pi = 0; pi < te.parts.length; pi++) {
                         var pt = te.parts[pi];
                         bool ph = false;
-                        if (!(pt is StringLiteral || pt is VarRef || pt is MemberAccessExpr))
+                        if (!(pt is StringLiteral || pt is VarRef || pt is MemberAccessExpr || pt is CallExpr || pt is MethodCallExpr))
                             return false;
-                        if (!expr_is_str_kind (pt, out ph) || ph || !check_expr_supported (pt))
+                        if (!check_expr_supported (pt))
                             return false;
+                        if (expr_is_str_kind (pt, out ph)) {
+                            if (ph) return false;
+                        } else if (!is_tpl_int_part (pt)) {
+                            return false;
+                        }
                     }
                     return true;
                 }
@@ -7318,9 +7323,36 @@ namespace Planc {
                 bool msg_is_owned = false;
                 if (ts.message is TemplateExpr) {
                     var te = (TemplateExpr) ts.message;
+                    bool ph0 = false;
+                    bool is_s0 = expr_is_str_kind (te.parts[0], out ph0);
                     msg_v = lower_expr (te.parts[0]);
+                    if (!is_s0) {
+                        used_extra |= EXTRA_INT_TO_STR;
+                        int s0 = new_vreg ();
+                        var i2s0 = new IRInst () { op = IROp.CALL, dst = s0, str_val = "__planc_int_to_str", bounds_check = false };
+                        i2s0.args.add (msg_v);
+                        emit_ir (i2s0);
+                        msg_v = s0;
+                        msg_is_owned = true;
+                    } else {
+                        msg_is_owned = expr_has_owned_alloc (te.parts[0]);
+                    }
                     for (int pi = 1; pi < te.parts.length; pi++) {
+                        bool php = false;
+                        bool is_sp = expr_is_str_kind (te.parts[pi], out php);
                         int rhs_v = lower_expr (te.parts[pi]);
+                        bool rhs_own = false;
+                        if (!is_sp) {
+                            used_extra |= EXTRA_INT_TO_STR;
+                            int sp = new_vreg ();
+                            var i2sp = new IRInst () { op = IROp.CALL, dst = sp, str_val = "__planc_int_to_str", bounds_check = false };
+                            i2sp.args.add (rhs_v);
+                            emit_ir (i2sp);
+                            rhs_v = sp;
+                            rhs_own = true;
+                        } else {
+                            rhs_own = expr_has_owned_alloc (te.parts[pi]);
+                        }
                         int next_v = new_vreg ();
                         emit_ir (new IRInst () {
                             op = IROp.STR_CONCAT, dst = next_v, lhs = msg_v, rhs = rhs_v, is_32bit = false
@@ -7329,6 +7361,11 @@ namespace Planc {
                             var u_ins = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_unref", bounds_check = false };
                             u_ins.args.add (msg_v);
                             emit_ir (u_ins);
+                        }
+                        if (rhs_own) {
+                            var ur_ins = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_unref", bounds_check = false };
+                            ur_ins.args.add (rhs_v);
+                            emit_ir (ur_ins);
                         }
                         msg_v = next_v;
                         msg_is_owned = true;
