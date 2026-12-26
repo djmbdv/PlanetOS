@@ -562,7 +562,7 @@ namespace Planc {
             if (fn.body == null || fn.body.length == 0 || fn.body.length > 16
                 || fn.requires_exprs.length > 0)
                 return false;
-            if (fn.return_type == ValaType.ARRAY || fn.return_type == ValaType.CLASS)
+            if (fn.return_type == ValaType.ARRAY || fn.return_type == ValaType.CLASS || fn.return_type == ValaType.STRING)
                 return false;
             if (fn.return_type != ValaType.VOID && !is_supported_type (program, fn.return_type, fn.return_type_name))
                 return false;
@@ -1233,6 +1233,20 @@ namespace Planc {
                 var b = (BinaryExpr) e;
                 if (b.op == "&&" || b.op == "||")
                     return check_expr_supported (b.left) && check_expr_supported (b.right);
+                bool lh_ck = false;
+                bool rh_ck = false;
+                bool lhs_str = expr_is_str_kind (b.left, out lh_ck);
+                bool rhs_str = expr_is_str_kind (b.right, out rh_ck);
+                if (lhs_str || rhs_str) {
+                    if (b.op == "==" || b.op == "!=") {
+                        if (!lhs_str || !rhs_str) return false;
+                        if (expr_has_owned_alloc (b.left) || expr_has_owned_alloc (b.right)) return false;
+                    } else if (b.op == "+") {
+                        if (!lhs_str || !rhs_str || lh_ck != rh_ck) return false;
+                    } else {
+                        return false;
+                    }
+                }
                 return check_expr_supported (b.left) && check_expr_supported (b.right);
             }
             if (e is IndexExpr) {
@@ -1461,9 +1475,12 @@ namespace Planc {
                         return check_expr_supported (a.value);
                     return false;
                 }
-                // Assigning an array/class/string would have to release the old reference
-                // and take one on the new value; the AST backend does that.
-                if (var_types[vi] == ValaType.ARRAY || var_types[vi] == ValaType.CLASS || var_types[vi] == ValaType.STRING) return false;
+                // Allow reassigning owned string/hstring locals via safe ARC REF_ASSIGN.
+                if (var_types[vi] == ValaType.ARRAY || var_types[vi] == ValaType.CLASS) return false;
+                if (var_types[vi] == ValaType.STRING) {
+                    if (!program_uses_heap || !is_safe_ref_rhs (a.value)) return false;
+                    return check_expr_supported (a.value);
+                }
                 return check_expr_supported (a.value);
             }
             if (s is FieldAssignStatement) {
@@ -3757,7 +3774,7 @@ namespace Planc {
                         b0[bi] = b0[bi - 1];
                     b0[0] = z_ins;
                 }
-                if (is_str_v && !d.is_unowned && (d.init is TypeCheckExpr || d.init is BinaryExpr)) {
+                if (is_str_v && !d.is_unowned && (d.init is TypeCheckExpr || d.init is BinaryExpr || d.init is StringLiteral || d.init is NullLiteral || d.init is CallExpr || d.init is MethodCallExpr)) {
                     ref_locals.add (v);
                     var b0 = blocks[0].insts;
                     var z_ins = new IRInst () { op = IROp.MOV_IMM, dst = v, imm = 0 };
@@ -3874,6 +3891,14 @@ namespace Planc {
                 }
                 int v = var_vregs[vi];
                 int rv = lower_expr (a.value);
+                if (var_types[vi] == ValaType.STRING) {
+                    if (is_owned_heap_local (v)) {
+                        emit_ir (new IRInst () { op = IROp.REF_ASSIGN, dst = v, lhs = rv });
+                    } else {
+                        unsupported_layout = true;
+                    }
+                    return;
+                }
                 string tname = var_tnames[vi];
                 if (vreg_is_fp[v]) {
                     rv = coerce_vreg (rv, true, vreg_is_f32[v]);
@@ -4544,6 +4569,7 @@ namespace Planc {
                             || ins.op == IROp.ARR_NEW || ins.op == IROp.CLS_NEW || ins.op == IROp.ARR_STACK
                             || ins.op == IROp.PRINT_STR || ins.op == IROp.PRINT_STR_VAR || ins.op == IROp.PRINT_INT
                             || ins.op == IROp.STR_EQ || ins.op == IROp.STR_CONV || ins.op == IROp.STR_CONCAT
+                            || ins.op == IROp.REF_ASSIGN
                             || ins.op == IROp.BOUNDS_PANIC) {
                             safe = false; break;
                         }
@@ -4853,7 +4879,7 @@ namespace Planc {
                     if (ins.aux2 >= 0) add_use_bit (b * words, bb_use, bb_def, ins.aux2);
                     if (ins.aux3 >= 0) add_use_bit (b * words, bb_use, bb_def, ins.aux3);
                     if (ins.aux4 >= 0) add_use_bit (b * words, bb_use, bb_def, ins.aux4);
-                    if ((ins.op == IROp.ARR_STORE || ins.op == IROp.FLD_STORE) && ins.dst >= 0)
+                    if ((ins.op == IROp.ARR_STORE || ins.op == IROp.FLD_STORE || ins.op == IROp.REF_ASSIGN) && ins.dst >= 0)
                         add_use_bit (b * words, bb_use, bb_def, ins.dst);
                     for (int ai = 0; ai < ins.args.length; ai++)
                         add_use_bit (b * words, bb_use, bb_def, ins.args[ai]);
@@ -4933,6 +4959,7 @@ namespace Planc {
                                     || ins.op == IROp.ARR_NEW || ins.op == IROp.CLS_NEW
                                     || ins.op == IROp.PRINT_STR || ins.op == IROp.PRINT_STR_VAR || ins.op == IROp.PRINT_INT
                                     || ins.op == IROp.STR_EQ || ins.op == IROp.STR_CONV || ins.op == IROp.STR_CONCAT
+                                    || ins.op == IROp.REF_ASSIGN
                                     || (ins.op == IROp.FLD_STORE && ins.sop == "=ref"));
                     if (is_call) has_calls = true;
 
@@ -5138,7 +5165,7 @@ namespace Planc {
                     if (ins.aux2 >= 0) set_bit (cur_live, 0, ins.aux2);
                     if (ins.aux3 >= 0) set_bit (cur_live, 0, ins.aux3);
                     if (ins.aux4 >= 0) set_bit (cur_live, 0, ins.aux4);
-                    if ((ins.op == IROp.ARR_STORE || ins.op == IROp.FLD_STORE) && ins.dst >= 0) set_bit (cur_live, 0, ins.dst);
+                    if ((ins.op == IROp.ARR_STORE || ins.op == IROp.FLD_STORE || ins.op == IROp.REF_ASSIGN) && ins.dst >= 0) set_bit (cur_live, 0, ins.dst);
                     for (int ai = 0; ai < ins.args.length; ai++)
                         set_bit (cur_live, 0, ins.args[ai]);
 
@@ -8100,6 +8127,24 @@ namespace Planc {
                             if (vreg_phys[ins.dst] < 0) emit_store_rbp (spill_disp (vreg_spill[ins.dst]), d);
                             break;
                         }
+                        case IROp.REF_ASSIGN: {
+                            // Safe ARC local reassignment: ref(new) -> unref(old) -> dst = new.
+                            // Stack stays 16-byte aligned across both calls (push old + push new).
+                            Reg old_r = read_vreg (ins.dst, Reg.R10);
+                            Reg new_r = read_vreg (ins.lhs, Reg.R11);
+                            emitter.push_reg (old_r);
+                            emitter.push_reg (new_r);
+                            emit_mov_rr (Reg.RDI, new_r);
+                            emitter.call_rel32 ("__planc_ref");
+                            code.u8 (0x48); code.u8 (0x8B); code.u8 (0x7C); code.u8 (0x24); code.u8 (0x08); // mov rdi, [rsp + 8] (old)
+                            emitter.call_rel32 ("__planc_unref");
+                            emitter.pop_reg (Reg.R11); // new
+                            emit_alu_ri (0, Reg.RSP, 8);
+                            Reg d = dst_reg_for (ins.dst, Reg.R11);
+                            emit_mov_rr (d, Reg.R11);
+                            if (vreg_phys[ins.dst] < 0) emit_store_rbp (spill_disp (vreg_spill[ins.dst]), d);
+                            break;
+                        }
                         case IROp.STR_CONCAT: {
                             Reg l = read_vreg (ins.lhs, Reg.R10);
                             Reg r = read_vreg (ins.rhs, Reg.R11);
@@ -8383,7 +8428,11 @@ namespace Planc {
             if (s == null) return true;
             if (s is ReturnStatement) {
                 var r = (ReturnStatement) s;
-                return r.value == null || r.value is NullLiteral || r.value is VarRef || r.value is StringLiteral;
+                if (r.value == null || r.value is NullLiteral || r.value is VarRef || r.value is StringLiteral)
+                    return true;
+                if (r.value is BinaryExpr && ((BinaryExpr) r.value).op == "+")
+                    return true;
+                return false;
             }
             if (s is BlockStatement)
                 return check_ret_ref_safe_stmts (((BlockStatement) s).statements);

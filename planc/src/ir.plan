@@ -50,6 +50,7 @@ namespace Planc {
         STR_EQ,
         STR_CONV,
         STR_CONCAT,
+        REF_ASSIGN,
         PRINT_STR,
         PRINT_STR_VAR,
         PRINT_INT
