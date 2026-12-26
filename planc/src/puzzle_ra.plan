@@ -356,6 +356,10 @@ namespace Planc {
                     int aov = -1; int aoff = -1; bool athis = false;
                     resolve_arr_field_target (ix.target, out aov, out aoff, out col_tn, out athis);
                 }
+                if (col_tn == "") {
+                    int gov = -1; int goff = -1; bool gthis = false; int gdoff = -1; int gloff = -1;
+                    resolve_ga_target (ix.target, out gov, out goff, out gthis, out gdoff, out gloff, out col_tn);
+                }
                 if (col_tn != "") {
                     string b = strip_q (col_tn);
                     string elem = strip_q (b.has_suffix ("[]") ? b.substring (0, b.length - 2) : b);
@@ -425,6 +429,42 @@ namespace Planc {
             if (tn.length > 0 && tn[tn.length - 1] == '?')
                 return tn.substring (0, tn.length - 1);
             return tn;
+        }
+
+        private bool resolve_ga_target (Expr? tgt, out int owner_v, out int owner_fld_off,
+                                        out bool owner_is_this, out int data_off, out int len_off,
+                                        out string elem_tn) {
+            owner_v = -1;
+            owner_fld_off = -1;
+            owner_is_this = false;
+            data_off = -1;
+            len_off = -1;
+            elem_tn = "";
+            string cname = "";
+            if (tgt is VarRef) {
+                int vi = lookup_var (((VarRef) tgt).name);
+                if (vi >= 0 && var_types[vi] == ValaType.CLASS) {
+                    cname = var_tnames[vi];
+                    owner_v = var_vregs[vi];
+                    owner_is_this = (((VarRef) tgt).name == "this");
+                }
+            }
+            if (cname == "") {
+                if (!resolve_cls_field_target (tgt, out owner_v, out owner_fld_off, out cname, out owner_is_this))
+                    return false;
+            }
+            cname = strip_q (cname);
+            if (!cname.has_prefix ("GenericArray__")) return false;
+            unowned var cd = program.find_class (cname);
+            if (cd == null) return false;
+            ClassField? df = null;
+            ClassField? lf = null;
+            data_off = class_field_offset_bytes (cd, "data", out df);
+            len_off = class_field_offset_bytes (cd, "length", out lf);
+            if (data_off < 0 || len_off < 0 || df == null || df.field_type != ValaType.ARRAY)
+                return false;
+            elem_tn = df.type_name;
+            return is_supported_type (program, df.field_type, elem_tn);
         }
 
         private bool infer_index_elem_type (IndexExpr ix, out ValaType vt, out string tn) {
@@ -1653,6 +1693,9 @@ namespace Planc {
                 int aov = -1; int aoff = -1; string aet = ""; bool athis = false;
                 if (resolve_arr_field_target (ix.target, out aov, out aoff, out aet, out athis)
                     && !(is_ref_array_tname (program, aet) && cur_owner_class == "GenericArray__string" && cur_fn_name.has_suffix ("__add")))
+                    return check_expr_supported (ix.index);
+                int gov = -1; int goff = -1; bool gthis = false; int gdoff = -1; int gloff = -1; string getn = "";
+                if (resolve_ga_target (ix.target, out gov, out goff, out gthis, out gdoff, out gloff, out getn))
                     return check_expr_supported (ix.index);
                 return false;
             }
@@ -3049,6 +3092,46 @@ namespace Planc {
             }
             if (e is IndexExpr) {
                 var ix = (IndexExpr) e;
+                int gov = -1; int goff = -1; bool gthis = false; int gdoff = -1; int gloff = -1; string getn = "";
+                if (resolve_ga_target (ix.target, out gov, out goff, out gthis, out gdoff, out gloff, out getn)) {
+                    int ga_v = gov;
+                    touch_vreg (gov);
+                    if (goff >= 0) {
+                        ga_v = new_vreg ();
+                        emit_ir (new IRInst () {
+                            op = IROp.FLD_LOAD, dst = ga_v, lhs = gov, imm = goff, bounds_check = !gthis
+                        });
+                    }
+                    emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = ga_v });
+                    int iv_g = lower_expr (ix.index);
+                    if (bounds_check) {
+                        int lv_g = new_vreg ();
+                        emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = lv_g, lhs = ga_v, imm = gloff, bounds_check = false });
+                        int bb_fail = new_bb ();
+                        int bb_ok = new_bb ();
+                        emit_ir (new IRInst () {
+                            op = IROp.CMP_JMP_FALSE, sop = "<", lhs = iv_g, rhs = lv_g,
+                            target_bb = bb_fail, is_unsigned = true
+                        });
+                        emit_ir (new IRInst () { op = IROp.JMP, target_bb = bb_ok });
+                        blocks[cur_bb].succs.add (bb_ok);
+                        blocks[cur_bb].succs.add (bb_fail);
+                        cur_bb = bb_fail;
+                        emit_ir (new IRInst () { op = IROp.BOUNDS_PANIC });
+                        cur_bb = bb_ok;
+                    }
+                    int dv_g = new_vreg (true, false);
+                    set_elem_kind (dv_g, ElemLayout.kind (getn));
+                    vreg_arr_fp[dv_g] = arr_fp_of_name (getn);
+                    emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = dv_g, lhs = ga_v, imm = gdoff, bounds_check = false });
+                    emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = dv_g });
+                    int afp_g = vreg_arr_fp[dv_g];
+                    int d_g = new_vreg (false, false, false, afp_g > 0, afp_g == 1);
+                    emit_ir (new IRInst () {
+                        op = IROp.ARR_LOAD, dst = d_g, lhs = dv_g, rhs = iv_g, bounds_check = false
+                    });
+                    return d_g;
+                }
                 int vi = (ix.target is VarRef) ? lookup_var (((VarRef) ix.target).name) : -1;
                 if (vi < 0) {
                     int aov = -1; int aoff = -1; string aet = ""; bool athis = false;
