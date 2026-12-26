@@ -2987,6 +2987,8 @@ namespace Planc {
                         var tc = (TypeCheckExpr) d.init;
                         if (tc.op == "cast" || tc.op == "as") { vt = tc.target_type; tn = tc.target_type_name; }
                         else { vt = ValaType.INT; tn = "int64"; }
+                    } else if (d.init is TemplateExpr || d.init is SliceExpr) {
+                        vt = ValaType.STRING; tn = "string";
                     } else if (d.init is BinaryExpr) {
                         bool bh = false;
                         if (expr_is_str_kind (d.init, out bh)) {
@@ -6552,6 +6554,8 @@ namespace Planc {
                         var tc = (TypeCheckExpr) d.init;
                         if (tc.op == "cast" || tc.op == "as") { vt = tc.target_type; tn = tc.target_type_name; }
                         else { vt = ValaType.INT; tn = "int64"; }
+                    } else if (d.init is TemplateExpr || d.init is SliceExpr) {
+                        vt = ValaType.STRING; tn = "string";
                     } else if (d.init is BinaryExpr) {
                         bool bh = false;
                         if (expr_is_str_kind (d.init, out bh)) {
@@ -6598,7 +6602,7 @@ namespace Planc {
                         b0[bi] = b0[bi - 1];
                     b0[0] = z_ins;
                 }
-                if (is_str_v && !d.is_unowned && (d.init == null || d.init is VarRef || d.init is TypeCheckExpr || d.init is BinaryExpr || d.init is StringLiteral || d.init is NullLiteral || d.init is CallExpr || d.init is MethodCallExpr || d.init is IndexExpr || d.init is MemberAccessExpr)) {
+                if (is_str_v && !d.is_unowned && (d.init == null || d.init is VarRef || d.init is TypeCheckExpr || d.init is BinaryExpr || d.init is StringLiteral || d.init is NullLiteral || d.init is CallExpr || d.init is MethodCallExpr || d.init is IndexExpr || d.init is MemberAccessExpr || d.init is TemplateExpr || d.init is SliceExpr)) {
                     ref_locals.add (v);
                     var b0 = blocks[0].insts;
                     var z_ins = new IRInst () { op = IROp.MOV_IMM, dst = v, imm = 0 };
