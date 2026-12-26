@@ -2499,7 +2499,7 @@ namespace Planc {
                 var mc = (MethodCallExpr) e;
                 if (mc.is_base_call || mc.args.length > 11) return false;
                 if (mc.method_name == "parse" && mc.args.length == 1 && mc.target is VarRef
-                    && ((VarRef) mc.target).name == "int") {
+                    && (((VarRef) mc.target).name == "int" || ((VarRef) mc.target).name == "int64")) {
                     bool ah = false;
                     if (expr_is_str_kind (mc.args[0], out ah) && !ah
                         && !expr_has_owned_alloc (mc.args[0]) && check_expr_supported (mc.args[0]))
@@ -2776,8 +2776,8 @@ namespace Planc {
                 var ce = (CoalesceExpr) e;
                 return check_expr_supported (ce.left)
                     && check_expr_supported (ce.right)
-                    && !expr_has_owned_alloc (ce.left)
-                    && !expr_has_owned_alloc (ce.right);
+                    && expr_no_owned_result (ce.left)
+                    && expr_no_owned_result (ce.right);
             }
             if (e is ClassNewExpr) {
                 return class_new_supported ((ClassNewExpr) e);
@@ -4737,7 +4737,7 @@ namespace Planc {
                     }
                 }
                 if (mc.method_name == "parse" && mc.args.length == 1 && mc.target is VarRef
-                    && ((VarRef) mc.target).name == "int") {
+                    && (((VarRef) mc.target).name == "int" || ((VarRef) mc.target).name == "int64")) {
                     int av_p = lower_expr (mc.args[0]);
                     int d_p = new_vreg ();
                     used_extra |= EXTRA_STR_TO_INT;
