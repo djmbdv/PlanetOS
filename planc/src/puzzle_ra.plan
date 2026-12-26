@@ -956,10 +956,16 @@ namespace Planc {
             }
             if (e is MethodCallExpr) {
                 var mc = (MethodCallExpr) e;
-                if (mc.method_name == "substring" && (mc.args.length == 1 || mc.args.length == 2) && mc.target != null) {
-                    bool th = false;
-                    return expr_is_str_kind (mc.target, out th) && !th;
+                bool mh = false;
+                if (expr_is_str_kind (mc, out mh)) return !mh;
+                string mcls_o = "";
+                unowned Function? m_o = resolve_static_method (mc.target, mc.method_name);
+                if (m_o == null && infer_class_type (mc.target, out mcls_o)) {
+                    unowned var mcd_o = program.find_class (mcls_o);
+                    if (mcd_o != null) m_o = find_class_method (mcd_o, mc.method_name);
                 }
+                if (m_o != null && m_o.return_type == ValaType.CLASS)
+                    return true;
             }
             return false;
         }
