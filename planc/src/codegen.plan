@@ -9989,6 +9989,11 @@ namespace Planc {
                 bool p_wi = false;
                 bool p_bp = false;
                 bool p_np = false;
+                bool p_se = false;
+                bool p_he = false;
+                bool p_hes = false;
+                bool p_s2h = false;
+                bool p_h2s = false;
                 int p_reason = 0;
                 bool hit = PuzzleRA.try_compile_function (emitter, program, f, symbols,
                                                           bounds_check, check_overflow,
@@ -10000,6 +10005,7 @@ namespace Planc {
                                                           global_type_names, global_offsets,
                                                           global_spaces,
                                                           out p_ws, out p_wi, out p_bp, out p_np,
+                                                          out p_se, out p_he, out p_hes, out p_s2h, out p_h2s,
                                                           out p_reason);
                 last_ir_reason = p_reason;
                 if (p_reason == 0) ir_stat_hit++;
@@ -10015,6 +10021,11 @@ namespace Planc {
                     if (p_wi) need_write_int = true;
                     if (p_bp) need_bounds_panic = true;
                     if (p_np) need_null_panic = true;
+                    if (p_se) need_str_eq = true;
+                    if (p_he) need_hstr_eq = true;
+                    if (p_hes) need_hstr_eq_str = true;
+                    if (p_s2h) need_hstr_from_str = true;
+                    if (p_h2s) need_str_from_hstr = true;
                     return;
                 }
             }

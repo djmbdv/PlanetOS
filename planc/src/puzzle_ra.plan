@@ -47,6 +47,9 @@ namespace Planc {
         FP_CMP_JMP_FALSE,
         FP_CMP_SET,
         STR_LIT,
+        HSTR_LIT,
+        STR_EQ,
+        STR_CONV,
         PRINT_STR,
         PRINT_INT
     }
@@ -134,6 +137,11 @@ namespace Planc {
         public bool used_write_int = false;
         public bool used_bounds_panic = false;
         public bool used_null_panic = false;
+        public bool used_str_eq = false;
+        public bool used_hstr_eq = false;
+        public bool used_hstr_eq_str = false;
+        public bool used_hstr_from_str = false;
+        public bool used_str_from_hstr = false;
         // Set when a function indexes an array whose element layout could not
         // be established: the caller then keeps that function on the AST
         // backend instead of guessing a stride.
@@ -361,6 +369,72 @@ namespace Planc {
                     return i;
             }
             return -1;
+        }
+
+        private static bool is_hstr_tn (string tn) {
+            return tn == "hstring" || tn == "hstring?";
+        }
+
+        private bool expr_is_str_kind (Expr? e, out bool is_hstr) {
+            is_hstr = false;
+            if (e == null) return false;
+            if (e is StringLiteral) return true;
+            if (e is VarRef) {
+                string vn = ((VarRef) e).name;
+                int vi = lookup_var (vn);
+                if (vi >= 0) {
+                    if (var_types[vi] != ValaType.STRING) return false;
+                    is_hstr = is_hstr_tn (var_tnames[vi]);
+                    return true;
+                }
+                int gi = lookup_scalar_global (vn);
+                if (gi >= 0 && (cur_owner_class == "" || lookup_var ("this") < 0)) {
+                    if (global_types[gi] != ValaType.STRING) return false;
+                    is_hstr = is_hstr_tn (global_type_names[gi]);
+                    return true;
+                }
+                if (cur_owner_class != "") {
+                    unowned var ocd = program.find_class (cur_owner_class);
+                    ClassField? fld = null;
+                    if (ocd != null && class_field_offset_bytes (ocd, vn, out fld) >= 0 && fld != null && fld.field_type == ValaType.STRING) {
+                        is_hstr = is_hstr_tn (fld.type_name);
+                        return true;
+                    }
+                }
+                return false;
+            }
+            if (e is MemberAccessExpr) {
+                var ma = (MemberAccessExpr) e;
+                if (ma.target is VarRef) {
+                    int vi = lookup_var (((VarRef) ma.target).name);
+                    if (vi >= 0 && var_types[vi] == ValaType.CLASS) {
+                        unowned var cd = program.find_class (var_tnames[vi]);
+                        ClassField? fld = null;
+                        if (cd != null && class_field_offset_bytes (cd, ma.member, out fld) >= 0 && fld != null && fld.field_type == ValaType.STRING) {
+                            is_hstr = is_hstr_tn (fld.type_name);
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+            if (e is CallExpr) {
+                unowned var fn = program.find (((CallExpr) e).callee);
+                if (fn != null && fn.return_type == ValaType.STRING) {
+                    is_hstr = is_hstr_tn (fn.return_type_name);
+                    return true;
+                }
+                return false;
+            }
+            if (e is TypeCheckExpr) {
+                var tc = (TypeCheckExpr) e;
+                if (tc.op == "cast" && tc.target_type == ValaType.STRING) {
+                    is_hstr = is_hstr_tn (tc.target_type_name);
+                    return true;
+                }
+                return false;
+            }
+            return false;
         }
 
         private static bool is_supported_type (Program program, ValaType t, string tname) {
@@ -1311,7 +1385,8 @@ namespace Planc {
                 var tc = (TypeCheckExpr) e;
                 return tc.op == "cast"
                     && (tc.target_type == ValaType.INT || tc.target_type == ValaType.BOOL
-                        || tc.target_type == ValaType.FLOAT || tc.target_type == ValaType.DOUBLE)
+                        || tc.target_type == ValaType.FLOAT || tc.target_type == ValaType.DOUBLE
+                        || tc.target_type == ValaType.STRING)
                     && is_supported_type (program, tc.target_type, tc.target_type_name)
                     && check_expr_supported (tc.operand);
             }
@@ -1906,6 +1981,22 @@ namespace Planc {
                 if (tc.target_type == ValaType.FLOAT || tc.target_type == ValaType.DOUBLE) {
                     return coerce_vreg (s, true, tc.target_type == ValaType.FLOAT);
                 }
+                if (tc.target_type == ValaType.STRING) {
+                    bool src_h = false;
+                    bool src_is_str = expr_is_str_kind (tc.operand, out src_h);
+                    bool dst_h = is_hstr_tn (tc.target_type_name);
+                    if (src_is_str && src_h != dst_h) {
+                        if (dst_h && tc.operand is StringLiteral) {
+                            int d = new_vreg ();
+                            emit_ir (new IRInst () { op = IROp.HSTR_LIT, dst = d, str_val = ((StringLiteral) tc.operand).value });
+                            return d;
+                        }
+                        int d = new_vreg ();
+                        emit_ir (new IRInst () { op = IROp.STR_CONV, dst = d, lhs = s, sop = dst_h ? "s2h" : "h2s" });
+                        return d;
+                    }
+                    return s;
+                }
                 if (vreg_is_fp[s] && tc.target_type == ValaType.INT) {
                     int iv = coerce_vreg (s, false, false);
                     if (narrow_sop_for (tc.target_type_name) != "") {
@@ -1992,6 +2083,51 @@ namespace Planc {
                     blocks[cur_bb].succs.add (bb_join);
                     cur_bb = bb_join;
                     return d;
+                }
+                // String / hstring equality & inequality (including mixed hstring <-> string)
+                if (b.op == "==" || b.op == "!=") {
+                    bool lh = false;
+                    bool rh = false;
+                    bool ls = expr_is_str_kind (b.left, out lh);
+                    bool rs = expr_is_str_kind (b.right, out rh);
+                    if (ls && rs) {
+                        int lv_s;
+                        int rv_s;
+                        string mode;
+                        if (lh && rh) {
+                            lv_s = lower_expr (b.left);
+                            rv_s = lower_expr (b.right);
+                            mode = "hh";
+                        } else if (lh && b.right is StringLiteral) {
+                            lv_s = lower_expr (b.left);
+                            rv_s = new_vreg ();
+                            emit_ir (new IRInst () { op = IROp.HSTR_LIT, dst = rv_s, str_val = ((StringLiteral) b.right).value });
+                            mode = "hh";
+                        } else if (rh && b.left is StringLiteral) {
+                            lv_s = new_vreg ();
+                            emit_ir (new IRInst () { op = IROp.HSTR_LIT, dst = lv_s, str_val = ((StringLiteral) b.left).value });
+                            rv_s = lower_expr (b.right);
+                            mode = "hh";
+                        } else if (lh) {
+                            lv_s = lower_expr (b.left);
+                            rv_s = lower_expr (b.right);
+                            mode = "hs";
+                        } else if (rh) {
+                            lv_s = lower_expr (b.left);
+                            rv_s = lower_expr (b.right);
+                            mode = "sh";
+                        } else {
+                            lv_s = lower_expr (b.left);
+                            rv_s = lower_expr (b.right);
+                            mode = "ss";
+                        }
+                        int d_eq = new_vreg ();
+                        emit_ir (new IRInst () {
+                            op = IROp.STR_EQ, dst = d_eq, lhs = lv_s, rhs = rv_s,
+                            sop = mode, imm = (b.op == "!=") ? 1 : 0
+                        });
+                        return d_eq;
+                    }
                 }
                 if (b.op == "+" && (b.left is BinaryExpr || b.right is BinaryExpr) && expr_has_fp_cmp (b)) {
                     BinaryExpr? mul_e = null;
@@ -2234,9 +2370,10 @@ namespace Planc {
                 touch_vreg (tv);
                 if (ma.member == "length" && (var_types[vi] == ValaType.ARRAY || var_types[vi] == ValaType.STRING)) {
                     int d = new_vreg ();
+                    bool is_h = (var_types[vi] == ValaType.STRING && is_hstr_tn (var_tnames[vi]));
                     if (var_types[vi] == ValaType.STRING)
                         emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = tv });
-                    emit_ir (new IRInst () { op = IROp.ARR_LEN, dst = d, lhs = tv });
+                    emit_ir (new IRInst () { op = IROp.ARR_LEN, dst = d, lhs = tv, is_32bit = is_h, is_unsigned = is_h });
                     return d;
                 }
                 unowned var cd = program.find_class (var_tnames[vi]);
@@ -2530,6 +2667,19 @@ namespace Planc {
                     return;
                 }
                 if (b.op == "==" || b.op == "!=" || b.op == "<" || b.op == "<=" || b.op == ">" || b.op == ">=") {
+                    if (b.op == "==" || b.op == "!=") {
+                        bool lh_s = false;
+                        bool rh_s = false;
+                        if (expr_is_str_kind (b.left, out lh_s) && expr_is_str_kind (b.right, out rh_s)) {
+                            int eq_v = lower_expr (b);
+                            emit_ir (new IRInst () { op = IROp.TEST_JMP_FALSE, lhs = eq_v, target_bb = target_bb });
+                            if (fall_bb != cur_bb + 1)
+                                emit_ir (new IRInst () { op = IROp.JMP, target_bb = fall_bb });
+                            blocks[cur_bb].succs.add (target_bb);
+                            blocks[cur_bb].succs.add (fall_bb);
+                            return;
+                        }
+                    }
                     int lv = lower_expr (b.left);
                     if (!vreg_is_fp[lv] && b.right is IntLiteral) {
                         int64 imm = ((IntLiteral) b.right).value;
@@ -2607,6 +2757,19 @@ namespace Planc {
                     return;
                 }
                 if (b.op == "==" || b.op == "!=" || b.op == "<" || b.op == "<=" || b.op == ">" || b.op == ">=") {
+                    if (b.op == "==" || b.op == "!=") {
+                        bool lh_s = false;
+                        bool rh_s = false;
+                        if (expr_is_str_kind (b.left, out lh_s) && expr_is_str_kind (b.right, out rh_s)) {
+                            int eq_v = lower_expr (b);
+                            emit_ir (new IRInst () { op = IROp.TEST_JMP_FALSE, lhs = eq_v, target_bb = fall_bb });
+                            if (target_bb != cur_bb + 1)
+                                emit_ir (new IRInst () { op = IROp.JMP, target_bb = target_bb });
+                            blocks[cur_bb].succs.add (fall_bb);
+                            blocks[cur_bb].succs.add (target_bb);
+                            return;
+                        }
+                    }
                     string nop = negate_cmp_op (b.op);
                     int lv = lower_expr (b.left);
                     if (b.right is IntLiteral) {
@@ -3609,8 +3772,10 @@ namespace Planc {
                 }
                 bool is_arr = (vt == ValaType.ARRAY) || (d.init is ArrayNewExpr);
                 bool is_cls = (vt == ValaType.CLASS);
+                bool is_str_v = (vt == ValaType.STRING);
+                bool is_hstr_decl = is_str_v && is_hstr_tn (tn);
                 bool is_u = is_unsigned_name (tn);
-                bool is_u32 = !is_arr && !is_cls && (tn == "uint32" || tn == "uint");
+                bool is_u32 = !is_arr && !is_cls && !is_str_v && (tn == "uint32" || tn == "uint");
                 int pre_iv = -1;
                 if (d.infer_type && !is_arr && !is_cls && d.init != null) {
                     pre_iv = lower_expr (d.init);
@@ -3633,6 +3798,24 @@ namespace Planc {
                     for (int bi = b0.length - 1; bi > 0; bi--)
                         b0[bi] = b0[bi - 1];
                     b0[0] = z_ins;
+                }
+                if (is_str_v && !d.is_unowned && d.init is TypeCheckExpr) {
+                    ref_locals.add (v);
+                    var b0 = blocks[0].insts;
+                    var z_ins = new IRInst () { op = IROp.MOV_IMM, dst = v, imm = 0 };
+                    b0.add (z_ins);
+                    for (int bi = b0.length - 1; bi > 0; bi--)
+                        b0[bi] = b0[bi - 1];
+                    b0[0] = z_ins;
+                }
+                if (is_hstr_decl && d.init is StringLiteral) {
+                    emit_ir (new IRInst () { op = IROp.HSTR_LIT, dst = v, str_val = ((StringLiteral) d.init).value });
+                    var_names.add (d.name);
+                    var_vregs.add (v);
+                    var_types.add (vt);
+                    var_tnames.add (tn);
+                    push_var_meta (d.line, d.column, true);
+                    return;
                 }
                 if (is_arr) {
                     set_elem_kind (v, arr_kind_of_init (tn, d.init));
@@ -4398,6 +4581,7 @@ namespace Planc {
                             || ins.op == IROp.RET_VOID || ins.op == IROp.TRE_JUMP
                             || ins.op == IROp.ARR_NEW || ins.op == IROp.CLS_NEW || ins.op == IROp.ARR_STACK
                             || ins.op == IROp.PRINT_STR || ins.op == IROp.PRINT_INT
+                            || ins.op == IROp.STR_EQ || ins.op == IROp.STR_CONV
                             || ins.op == IROp.BOUNDS_PANIC) {
                             safe = false; break;
                         }
@@ -4878,7 +5062,8 @@ namespace Planc {
                     var ins = insts[ii];
                     bool is_call = (ins.op == IROp.CALL || ins.op == IROp.CALL_VTABLE
                                     || ins.op == IROp.ARR_NEW || ins.op == IROp.CLS_NEW
-                                    || ins.op == IROp.PRINT_STR || ins.op == IROp.PRINT_INT);
+                                    || ins.op == IROp.PRINT_STR || ins.op == IROp.PRINT_INT
+                                    || ins.op == IROp.STR_EQ || ins.op == IROp.STR_CONV);
                     if (is_call) has_calls = true;
 
                     int def = (ins.dst >= 0 && ins.op != IROp.ARR_STORE
@@ -6789,7 +6974,17 @@ namespace Planc {
                         case IROp.ARR_LEN: {
                             Reg av = read_vreg (ins.lhs, Reg.R10);
                             Reg d = dst_reg_for (ins.dst, Reg.R10);
-                            emit_load_disp8 (d, av, 8);
+                            if (ins.is_32bit) {
+                                // hstring.length is uint32 at [ptr + 8]; [ptr + 12] is CRC32C hash.
+                                emit_rex (false, d, av);
+                                code.u8 (0x8B);
+                                int b7 = (int) av & 7;
+                                code.u8 ((uint8) (0x40 | (((int) d & 7) << 3) | b7));
+                                if (b7 == 4) code.u8 (0x24);
+                                code.u8 (0x08);
+                            } else {
+                                emit_load_disp8 (d, av, 8);
+                            }
                             if (vreg_phys[ins.dst] < 0) emit_store_rbp (spill_disp (vreg_spill[ins.dst]), d);
                             break;
                         }
@@ -7972,6 +8167,72 @@ namespace Planc {
                             if (vreg_phys[ins.dst] < 0) emit_store_rbp (spill_disp (vreg_spill[ins.dst]), d);
                             break;
                         }
+                        case IROp.HSTR_LIT: {
+                            int off = emitter.add_hstring (ins.str_val);
+                            Reg d = dst_reg_for (ins.dst, Reg.R10);
+                            code.u8 ((uint8) ((int) d >= 8 ? 0x4C : 0x48));
+                            code.u8 (0x8D);
+                            code.u8 ((uint8) (0x05 | (((int) d & 7) << 3)));
+                            emitter.record_rip (off, PatchSpace.RODATA);
+                            if (vreg_phys[ins.dst] < 0) emit_store_rbp (spill_disp (vreg_spill[ins.dst]), d);
+                            break;
+                        }
+                        case IROp.STR_EQ: {
+                            Reg l = read_vreg (ins.lhs, Reg.R10);
+                            Reg r = read_vreg (ins.rhs, Reg.R11);
+                            if (ins.sop == "sh") {
+                                if (l == Reg.RDI && r == Reg.RSI) {
+                                    code.u8 (0x48); code.u8 (0x87); code.u8 (0xFE); // xchg rsi, rdi
+                                } else if (r == Reg.RSI) {
+                                    emit_mov_rr (Reg.RDI, r);
+                                    emit_mov_rr (Reg.RSI, l);
+                                } else {
+                                    emit_mov_rr (Reg.RSI, l);
+                                    emit_mov_rr (Reg.RDI, r);
+                                }
+                            } else {
+                                if (l == Reg.RSI && r == Reg.RDI) {
+                                    code.u8 (0x48); code.u8 (0x87); code.u8 (0xFE); // xchg rsi, rdi
+                                } else if (r == Reg.RDI) {
+                                    emit_mov_rr (Reg.RSI, r);
+                                    emit_mov_rr (Reg.RDI, l);
+                                } else {
+                                    emit_mov_rr (Reg.RDI, l);
+                                    emit_mov_rr (Reg.RSI, r);
+                                }
+                            }
+                            if (ins.sop == "hh") {
+                                used_hstr_eq = true;
+                                emitter.call_rel32 ("__planc_hstr_eq");
+                            } else if (ins.sop == "hs" || ins.sop == "sh") {
+                                used_hstr_eq_str = true;
+                                emitter.call_rel32 ("__planc_hstr_eq_str");
+                            } else {
+                                used_str_eq = true;
+                                emitter.call_rel32 ("__planc_str_eq");
+                            }
+                            if (ins.imm != 0)
+                                emitter.xor_rax_one ();
+                            Reg d = dst_reg_for (ins.dst, Reg.RAX);
+                            emit_mov_rr (d, Reg.RAX);
+                            if (vreg_phys[ins.dst] < 0) emit_store_rbp (spill_disp (vreg_spill[ins.dst]), d);
+                            break;
+                        }
+                        case IROp.STR_CONV: {
+                            Reg s = read_vreg (ins.lhs, Reg.RDI);
+                            emit_mov_rr (Reg.RDI, s);
+                            if (ins.sop == "s2h") {
+                                used_hstr_from_str = true;
+                                emitter.call_rel32 ("__planc_hstr_from_str");
+                            } else {
+                                used_str_from_hstr = true;
+                                emitter.call_rel32 ("__planc_str_from_hstr");
+                            }
+                            Reg d = dst_reg_for (ins.dst, Reg.RAX);
+                            emit_mov_rr (d, Reg.RAX);
+                            if (vreg_phys[ins.dst] < 0) emit_store_rbp (spill_disp (vreg_spill[ins.dst]), d);
+                            break;
+                        }
                         case IROp.PRINT_STR: {
                             int off = emitter.add_string (ins.str_val);
                             emitter.lea_rax_rip (off);
@@ -8238,11 +8499,19 @@ namespace Planc {
                                                  GenericArray<PatchSpace> global_spaces,
                                                  out bool used_write_str, out bool used_write_int,
                                                  out bool used_bounds_panic, out bool used_null_panic,
+                                                 out bool used_str_eq, out bool used_hstr_eq,
+                                                 out bool used_hstr_eq_str, out bool used_hstr_from_str,
+                                                 out bool used_str_from_hstr,
                                                  out int miss_reason) {
             used_write_str = false;
             used_write_int = false;
             used_bounds_panic = false;
             used_null_panic = false;
+            used_str_eq = false;
+            used_hstr_eq = false;
+            used_hstr_eq_str = false;
+            used_hstr_from_str = false;
+            used_str_from_hstr = false;
             miss_reason = 0; // 0=hit, 1=flags, 2=owner, 3=params, 4=ret_ref, 5=ret_type, 6=body, 7=layout
             if (check_overflow || f.is_async || f.is_asm_body || f.is_ctor || f.is_dtor
                 || f.is_compact_free || f.from_lambda != null || f.can_throw || f.is_varargs) {
@@ -8389,6 +8658,11 @@ namespace Planc {
             used_write_int = ra.used_write_int;
             used_bounds_panic = ra.used_bounds_panic;
             used_null_panic = ra.used_null_panic;
+            used_str_eq = ra.used_str_eq;
+            used_hstr_eq = ra.used_hstr_eq;
+            used_hstr_eq_str = ra.used_hstr_eq_str;
+            used_hstr_from_str = ra.used_hstr_from_str;
+            used_str_from_hstr = ra.used_str_from_hstr;
             return true;
         }
     }
