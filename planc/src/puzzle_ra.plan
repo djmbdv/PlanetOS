@@ -2198,7 +2198,9 @@ namespace Planc {
                 bool rhs_str = expr_is_str_kind (b.right, out rh_ck);
                 if (lhs_str || rhs_str) {
                     if (b.op == "==" || b.op == "!=") {
-                        if (!lhs_str || !rhs_str) return false;
+                        if ((!lhs_str || !rhs_str)
+                            && !(b.left is NullLiteral || b.right is NullLiteral))
+                            return false;
                         if (expr_has_owned_alloc (b.left) || expr_has_owned_alloc (b.right)) return false;
                     } else if (b.op == "+") {
                         if (!lhs_str || !rhs_str || lh_ck != rh_ck) return false;
