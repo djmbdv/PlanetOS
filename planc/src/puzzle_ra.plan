@@ -591,6 +591,24 @@ namespace Planc {
             return false;
         }
 
+        private int flat_struct_slots (string type_name) {
+            unowned var sd = program.find_struct (strip_q (type_name));
+            if (sd == null || sd.is_packed) return -1;
+            int total = 0;
+            for (int i = 0; i < sd.fields.length; i++) {
+                var sf = sd.fields[i];
+                if (sf.fixed_len > 0) return -1;
+                if (sf.field_type == ValaType.STRUCT) {
+                    int sub = flat_struct_slots (sf.type_name);
+                    if (sub < 0) return -1;
+                    total += sub;
+                } else {
+                    total += 1;
+                }
+            }
+            return total;
+        }
+
         private int class_total_field_slots (ClassDecl cd, out bool ok) {
             ok = false;
             if (cd.is_compact) return 0;
@@ -604,9 +622,14 @@ namespace Planc {
             }
             foreach (var fld in cd.fields) {
                 if (!fld.is_static) {
-                    if (fld.fixed_len > 0 || fld.field_type == ValaType.STRUCT)
-                        return 0;
-                    n += 1;
+                    if (fld.fixed_len > 0) return 0;
+                    if (fld.field_type == ValaType.STRUCT) {
+                        int ss = flat_struct_slots (fld.type_name);
+                        if (ss < 0) return 0;
+                        n += ss;
+                    } else {
+                        n += 1;
+                    }
                 }
             }
             ok = true;
@@ -633,9 +656,14 @@ namespace Planc {
                         found_fld = fld;
                         return 16 + n * 8;
                     }
-                    if (fld.fixed_len > 0 || fld.field_type == ValaType.STRUCT)
-                        return -1;
-                    n += 1;
+                    if (fld.fixed_len > 0) return -1;
+                    if (fld.field_type == ValaType.STRUCT) {
+                        int ss = flat_struct_slots (fld.type_name);
+                        if (ss < 0) return -1;
+                        n += ss;
+                    } else {
+                        n += 1;
+                    }
                 }
             }
             return -1;
@@ -9780,7 +9808,18 @@ namespace Planc {
             for (int i = 0; i < cd.fields.length; i++) {
                 var fld = cd.fields[i];
                 if (fld.is_static) continue;
-                if (fld.field_type == ValaType.STRUCT) return false;
+                if (fld.field_type == ValaType.STRUCT) {
+                    unowned var sd = program.find_struct (fld.type_name);
+                    if (sd == null || sd.is_packed) return false;
+                    for (int si = 0; si < sd.fields.length; si++) {
+                        if (sd.fields[si].field_type == ValaType.STRUCT || sd.fields[si].fixed_len > 0)
+                            return false;
+                    }
+                    ClassField? dummy = null;
+                    if (ra.class_field_offset_bytes (cd, fld.name, out dummy) < 0)
+                        return false;
+                    continue;
+                }
                 if (fld.fixed_len <= 0 && is_dtor_ref_type (program, fld.field_type, fld.type_name)) {
                     ClassField? dummy = null;
                     if (ra.class_field_offset_bytes (cd, fld.name, out dummy) < 0)
@@ -9806,7 +9845,24 @@ namespace Planc {
             }
             for (int i = cd.fields.length - 1; i >= 0; i--) {
                 var fld = cd.fields[i];
-                if (fld.is_static || fld.fixed_len > 0) continue;
+                if (fld.is_static) continue;
+                if (fld.field_type == ValaType.STRUCT) {
+                    unowned var sd = program.find_struct (fld.type_name);
+                    if (sd == null || sd.is_packed) continue;
+                    ClassField? dummy = null;
+                    int base_off = ra.class_field_offset_bytes (cd, fld.name, out dummy);
+                    for (int si = 0; si < sd.fields.length; si++) {
+                        var sf = sd.fields[si];
+                        if (!is_dtor_ref_type (program, sf.field_type, sf.type_name)) continue;
+                        int fv = ra.new_vreg ();
+                        ra.emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = fv, lhs = this_v, imm = base_off + 8 * si, bounds_check = false });
+                        var u_ins = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_unref", bounds_check = false };
+                        u_ins.args.add (fv);
+                        ra.emit_ir (u_ins);
+                    }
+                    continue;
+                }
+                if (fld.fixed_len > 0) continue;
                 if (!is_dtor_ref_type (program, fld.field_type, fld.type_name)) continue;
                 ClassField? dummy = null;
                 int byte_off = ra.class_field_offset_bytes (cd, fld.name, out dummy);
