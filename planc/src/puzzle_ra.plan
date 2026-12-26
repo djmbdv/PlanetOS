@@ -1743,6 +1743,27 @@ namespace Planc {
                 }
                 return false;
             }
+            if (member == "MIN") {
+                if (tname == "int8") { val = -128; return true; }
+                if (tname == "int16" || tname == "short") { val = -32768; return true; }
+                if (tname == "int32" || tname == "int") { val = -2147483648; return true; }
+                if (tname == "int64" || tname == "long" || tname == "ssize_t" || tname == "intptr_t" || tname == "intptr" || tname == "ptrdiff_t") { val = -9223372036854775807 - 1; return true; }
+                if (tname == "uint8" || tname == "uchar" || tname == "char"
+                    || tname == "uint16" || tname == "ushort"
+                    || tname == "uint32" || tname == "uint" || tname == "unichar"
+                    || tname == "uint64" || tname == "ulong" || tname == "size_t" || tname == "uintptr_t" || tname == "uintptr") {
+                    val = 0; return true;
+                }
+            } else if (member == "MAX") {
+                if (tname == "int8") { val = 127; return true; }
+                if (tname == "uint8" || tname == "uchar" || tname == "char") { val = 255; return true; }
+                if (tname == "int16" || tname == "short") { val = 32767; return true; }
+                if (tname == "uint16" || tname == "ushort") { val = 65535; return true; }
+                if (tname == "int32" || tname == "int") { val = 2147483647; return true; }
+                if (tname == "uint32" || tname == "uint" || tname == "unichar") { val = 4294967295; return true; }
+                if (tname == "int64" || tname == "long" || tname == "ssize_t" || tname == "intptr_t" || tname == "intptr" || tname == "ptrdiff_t") { val = 9223372036854775807; return true; }
+                if (tname == "uint64" || tname == "ulong" || tname == "size_t" || tname == "uintptr_t" || tname == "uintptr") { val = (int64) (-1); return true; }
+            }
             unowned var cd_c = program.find_const (tname, member);
             if (cd_c != null && (cd_c.const_type == ValaType.INT || cd_c.const_type == ValaType.BOOL)
                 && cd_c.init_expr == null) {
