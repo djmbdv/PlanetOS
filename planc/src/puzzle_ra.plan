@@ -1841,9 +1841,9 @@ namespace Planc {
             if (cn.ctor_name != "" || cn.args.length > 5)
                 return false;
             unowned var cd = program.find_class (cn.class_name);
-            // TODO(ir): temporary guard for Codegen__* GenericArray__string (non-ctor) & PuzzleRA__emit_parallel_arg_moves
+            // TODO(ir): temporary guard for Codegen__noalloc_collect_callees (GenericArray__string) & PuzzleRA__emit_parallel_arg_moves (GenericArray__int)
             if (cd == null || cd.is_compact || cd.is_abstract || cd.vtable_rodata_offset < 0
-                || (cd.needs_finalizer && ((cn.class_name == "GenericArray__string" && cur_fn_name.has_prefix ("Codegen__") && !cur_fn_name.has_suffix ("____ctor"))
+                || (cd.needs_finalizer && ((cn.class_name == "GenericArray__string" && cur_fn_name == "Codegen__noalloc_collect_callees")
                     || (cn.class_name == "GenericArray__int" && cur_fn_name == "PuzzleRA__emit_parallel_arg_moves"))))
                 return false;
             bool slots_ok = false;
