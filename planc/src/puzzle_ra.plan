@@ -1653,7 +1653,7 @@ namespace Planc {
                         }
                     } else if (d.init is TypeCheckExpr) {
                         var tc = (TypeCheckExpr) d.init;
-                        if (tc.op == "cast") { vt = tc.target_type; tn = tc.target_type_name; }
+                        if (tc.op == "cast" || tc.op == "as") { vt = tc.target_type; tn = tc.target_type_name; }
                         else { vt = ValaType.INT; tn = "int64"; }
                     } else if (d.init is BinaryExpr) {
                         bool bh = false;
@@ -1680,9 +1680,13 @@ namespace Planc {
                 // loops/conditional blocks) and only take a fresh owned ref
                 // from a CallExpr/MethodCallExpr so epilogue unref is 1-to-1.
                 if (!d.is_unowned && vt == ValaType.CLASS) {
-                    if (!program_uses_heap || check_block_depth > 0) return false;
-                    if (d.init != null && !(d.init is CallExpr) && !(d.init is MethodCallExpr) && !(d.init is ClassNewExpr))
-                        return false;
+                    if (!program_uses_heap) return false;
+                    if (d.init != null) {
+                        bool owned_init = (d.init is CallExpr || d.init is MethodCallExpr || d.init is ClassNewExpr);
+                        bool borrow_init = (d.init is VarRef || d.init is NullLiteral || d.init is TypeCheckExpr);
+                        if (!owned_init && !borrow_init) return false;
+                        if (owned_init && check_block_depth > 0) return false;
+                    }
                 }
                 var_names.add (d.name);
                 var_vregs.add (0);
@@ -4212,7 +4216,7 @@ namespace Planc {
                         } else { vt = ValaType.INT; tn = "int64"; }
                     } else if (d.init is TypeCheckExpr) {
                         var tc = (TypeCheckExpr) d.init;
-                        if (tc.op == "cast") { vt = tc.target_type; tn = tc.target_type_name; }
+                        if (tc.op == "cast" || tc.op == "as") { vt = tc.target_type; tn = tc.target_type_name; }
                         else { vt = ValaType.INT; tn = "int64"; }
                     } else if (d.init is BinaryExpr) {
                         bool bh = false;
@@ -4286,6 +4290,8 @@ namespace Planc {
                     if (is_fp) {
                         iv = coerce_vreg (iv, true, is_f32);
                         emit_ir (new IRInst () { op = IROp.MOV, dst = v, lhs = iv });
+                    } else if (is_cls && !d.is_unowned && (d.init is VarRef || d.init is NullLiteral || d.init is TypeCheckExpr)) {
+                        emit_ir (new IRInst () { op = IROp.REF_ASSIGN, dst = v, lhs = iv });
                     } else if (!is_arr && !is_cls) {
                         emit_narrow_or_mov (v, iv, tn);
                     } else {
