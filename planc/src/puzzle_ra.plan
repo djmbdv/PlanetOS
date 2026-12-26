@@ -2188,7 +2188,11 @@ namespace Planc {
                     return false;
                 }
                 // Allow reassigning owned string/hstring/class locals via safe ARC REF_ASSIGN.
-                if (var_types[vi] == ValaType.ARRAY) return false;
+                if (var_types[vi] == ValaType.ARRAY) {
+                    if (is_byref_param (vi) && program_uses_heap && is_safe_ref_rhs (a.value))
+                        return check_expr_supported (a.value);
+                    return false;
+                }
                 if (var_types[vi] == ValaType.STRING || var_types[vi] == ValaType.CLASS) {
                     if (!program_uses_heap || !is_safe_ref_rhs (a.value)) return false;
                     return check_expr_supported (a.value);
@@ -5221,6 +5225,13 @@ namespace Planc {
                 int v = var_vregs[vi];
                 int rv = lower_expr (a.value);
                 if (is_byref_param (vi)) {
+                    var bt = var_types[vi];
+                    if (bt == ValaType.STRING || bt == ValaType.ARRAY || bt == ValaType.CLASS) {
+                        emit_ir (new IRInst () {
+                            op = IROp.FLD_STORE, dst = v, lhs = rv, imm = 0, sop = "=ref", bounds_check = false
+                        });
+                        return;
+                    }
                     string ptn = var_tnames[vi];
                     if (narrow_sop_for (ptn) != "") {
                         int nv = new_vreg (false, is_unsigned_name (ptn), (ptn == "uint32" || ptn == "uint"));
@@ -10099,7 +10110,9 @@ namespace Planc {
             for (int i = 0; i < f.params.length; i++) {
                 var p = f.params[i];
                 if (p.is_ref || p.is_out) {
-                    if (p.param_type != ValaType.INT && p.param_type != ValaType.BOOL && p.param_type != ValaType.ENUM) {
+                    if (p.param_type != ValaType.INT && p.param_type != ValaType.BOOL
+                        && p.param_type != ValaType.ENUM && p.param_type != ValaType.STRING
+                        && p.param_type != ValaType.ARRAY && p.param_type != ValaType.CLASS) {
                         miss_reason = 3;
                         return false;
                     }
