@@ -450,6 +450,15 @@ namespace Planc {
                 && is_supported_type (program, fld.field_type, fld.type_name);
         }
 
+        private bool is_ref_str_field (ClassField fld) {
+            return program_uses_heap && !fld.is_static && !fld.is_weak && !fld.is_unowned
+                && fld.fixed_len == 0 && fld.field_type == ValaType.STRING;
+        }
+
+        private static bool is_safe_ref_rhs (Expr? e) {
+            return e is VarRef || e is StringLiteral || e is NullLiteral || e is MemberAccessExpr;
+        }
+
         private bool class_has_subclasses (string name) {
             for (int ci = 0; ci < program.classes.length; ci++) {
                 unowned var cd = program.classes[ci];
@@ -1209,7 +1218,7 @@ namespace Planc {
                     if (ocd != null) {
                         ClassField? fld = null;
                         if (class_field_offset_bytes (ocd, vr.name, out fld) >= 0
-                            && fld != null && is_scalar_field (fld))
+                            && fld != null && (is_scalar_field (fld) || is_ref_str_field (fld)))
                             return true;
                     }
                 }
@@ -1246,7 +1255,7 @@ namespace Planc {
                         if (cd != null && !cd.is_compact) {
                             ClassField? fld = null;
                             if (class_field_offset_bytes (cd, ma.member, out fld) >= 0
-                                && fld != null && is_scalar_field (fld))
+                                && fld != null && (is_scalar_field (fld) || is_ref_str_field (fld)))
                                 return true;
                         }
                     }
@@ -1440,18 +1449,21 @@ namespace Planc {
                         unowned var ocd = program.find_class (cur_owner_class);
                         if (ocd != null) {
                             ClassField? fld = null;
-                            if (class_field_offset_bytes (ocd, a.name, out fld) >= 0
-                                && fld != null && is_scalar_field (fld))
-                                return check_expr_supported (a.value);
+                            if (class_field_offset_bytes (ocd, a.name, out fld) >= 0 && fld != null) {
+                                if (is_scalar_field (fld))
+                                    return check_expr_supported (a.value);
+                                if (is_ref_str_field (fld) && is_safe_ref_rhs (a.value))
+                                    return check_expr_supported (a.value);
+                            }
                         }
                     }
                     if (lookup_scalar_global (a.name) >= 0)
                         return check_expr_supported (a.value);
                     return false;
                 }
-                // Assigning an array/class would have to release the old reference
+                // Assigning an array/class/string would have to release the old reference
                 // and take one on the new value; the AST backend does that.
-                if (var_types[vi] == ValaType.ARRAY || var_types[vi] == ValaType.CLASS) return false;
+                if (var_types[vi] == ValaType.ARRAY || var_types[vi] == ValaType.CLASS || var_types[vi] == ValaType.STRING) return false;
                 return check_expr_supported (a.value);
             }
             if (s is FieldAssignStatement) {
@@ -1463,8 +1475,13 @@ namespace Planc {
                 unowned var cd = program.find_class (var_tnames[vi]);
                 if (cd == null || cd.is_compact) return false;
                 ClassField? fld = null;
-                if (class_field_offset_bytes (cd, fa.field_name, out fld) < 0
-                    || fld == null || !is_scalar_field (fld))
+                if (class_field_offset_bytes (cd, fa.field_name, out fld) < 0 || fld == null)
+                    return false;
+                if (is_ref_str_field (fld)) {
+                    if (fa.op != "=" || !is_safe_ref_rhs (fa.value)) return false;
+                    return check_expr_supported (fa.value);
+                }
+                if (!is_scalar_field (fld))
                     return false;
                 return check_expr_supported (fa.value);
             }
@@ -3832,7 +3849,7 @@ namespace Planc {
                                 rv = coerce_vreg (rv, true, fld.field_type == ValaType.FLOAT);
                             emit_ir (new IRInst () {
                                 op = IROp.FLD_STORE, dst = this_v, lhs = rv, imm = off,
-                                sop = "=", bounds_check = false
+                                sop = (fld != null && is_ref_str_field (fld)) ? "=ref" : "=", bounds_check = false
                             });
                             return;
                         }
@@ -3898,9 +3915,10 @@ namespace Planc {
                 int vv = lower_expr (fa.value);
                 if (fld != null && (fld.field_type == ValaType.FLOAT || fld.field_type == ValaType.DOUBLE))
                     vv = coerce_vreg (vv, true, fld.field_type == ValaType.FLOAT);
+                string store_op = (fld != null && is_ref_str_field (fld)) ? "=ref" : fa.op;
                 emit_ir (new IRInst () {
                     op = IROp.FLD_STORE, dst = tv, lhs = vv, imm = off,
-                    sop = fa.op, bounds_check = (tname != "this")
+                    sop = store_op, bounds_check = (tname != "this")
                 });
                 return;
             }
@@ -4529,6 +4547,9 @@ namespace Planc {
                             || ins.op == IROp.BOUNDS_PANIC) {
                             safe = false; break;
                         }
+                        if (ins.op == IROp.FLD_STORE && ins.sop == "=ref") {
+                            safe = false; break;
+                        }
                         if (ins.op == IROp.FLD_LOAD || ins.op == IROp.FLD_STORE
                             || ins.op == IROp.NULL_CHECK) {
                             int ov = (ins.op == IROp.FLD_STORE) ? ins.dst : ins.lhs;
@@ -4911,7 +4932,8 @@ namespace Planc {
                     bool is_call = (ins.op == IROp.CALL || ins.op == IROp.CALL_VTABLE
                                     || ins.op == IROp.ARR_NEW || ins.op == IROp.CLS_NEW
                                     || ins.op == IROp.PRINT_STR || ins.op == IROp.PRINT_STR_VAR || ins.op == IROp.PRINT_INT
-                                    || ins.op == IROp.STR_EQ || ins.op == IROp.STR_CONV || ins.op == IROp.STR_CONCAT);
+                                    || ins.op == IROp.STR_EQ || ins.op == IROp.STR_CONV || ins.op == IROp.STR_CONCAT
+                                    || (ins.op == IROp.FLD_STORE && ins.sop == "=ref"));
                     if (is_call) has_calls = true;
 
                     int def = (ins.dst >= 0 && ins.op != IROp.ARR_STORE
@@ -6708,7 +6730,19 @@ namespace Planc {
                                 emitter.branch (BranchKind.JE, null_panic_label);
                             }
                             int32 disp = (int32) ins.imm;
-                            if (ins.sop == "=") {
+                            if (ins.sop == "=ref") {
+                                // Safe ARC field store: ref(new) -> load old -> store new -> unref(old).
+                                // Stack stays 16-byte aligned across both calls (push obj + push val).
+                                emitter.push_reg (obj);
+                                emitter.push_reg (val);
+                                emit_mov_rr (Reg.RDI, val);
+                                emitter.call_rel32 ("__planc_ref");
+                                emitter.pop_reg (Reg.R11); // new val
+                                emitter.pop_reg (Reg.R10); // obj
+                                emit_load_disp (Reg.RDI, Reg.R10, disp);
+                                emit_store_disp (Reg.R10, disp, Reg.R11);
+                                emitter.call_rel32 ("__planc_unref");
+                            } else if (ins.sop == "=") {
                                 emit_store_disp (obj, disp, val);
                             } else {
                                 emit_load_disp (Reg.RAX, obj, disp);
