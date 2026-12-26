@@ -1508,7 +1508,7 @@ namespace Planc {
                 return tc.op == "cast"
                     && (tc.target_type == ValaType.INT || tc.target_type == ValaType.BOOL
                         || tc.target_type == ValaType.FLOAT || tc.target_type == ValaType.DOUBLE
-                        || tc.target_type == ValaType.STRING)
+                        || tc.target_type == ValaType.STRING || tc.target_type == ValaType.ENUM)
                     && is_supported_type (program, tc.target_type, tc.target_type_name)
                     && check_expr_supported (tc.operand);
             }
@@ -1593,6 +1593,8 @@ namespace Planc {
                             vt = ValaType.DOUBLE; tn = "double";
                         } else if (cf != null && cf.return_type == ValaType.INT) {
                             vt = ValaType.INT; tn = cf.return_type_name;
+                        } else if (cf != null && cf.return_type == ValaType.ENUM) {
+                            vt = ValaType.ENUM; tn = cf.return_type_name;
                         } else {
                             vt = ValaType.INT; tn = "int64";
                         }
@@ -1632,6 +1634,8 @@ namespace Planc {
                             vt = ValaType.DOUBLE; tn = "double";
                         } else if (mf != null && mf.return_type == ValaType.INT) {
                             vt = ValaType.INT; tn = mf.return_type_name;
+                        } else if (mf != null && mf.return_type == ValaType.ENUM) {
+                            vt = ValaType.ENUM; tn = mf.return_type_name;
                         } else {
                             vt = ValaType.INT; tn = "int64";
                         }
@@ -4090,6 +4094,8 @@ namespace Planc {
                             vt = ValaType.DOUBLE; tn = "double";
                         } else if (cf != null && cf.return_type == ValaType.INT) {
                             vt = ValaType.INT; tn = cf.return_type_name;
+                        } else if (cf != null && cf.return_type == ValaType.ENUM) {
+                            vt = ValaType.ENUM; tn = cf.return_type_name;
                         } else { vt = ValaType.INT; tn = "int64"; }
                     } else if (d.init is MethodCallExpr) {
                         var mc = (MethodCallExpr) d.init;
@@ -4127,6 +4133,8 @@ namespace Planc {
                             vt = ValaType.DOUBLE; tn = "double";
                         } else if (mf != null && mf.return_type == ValaType.INT) {
                             vt = ValaType.INT; tn = mf.return_type_name;
+                        } else if (mf != null && mf.return_type == ValaType.ENUM) {
+                            vt = ValaType.ENUM; tn = mf.return_type_name;
                         } else { vt = ValaType.INT; tn = "int64"; }
                     } else if (d.init is TypeCheckExpr) {
                         var tc = (TypeCheckExpr) d.init;
