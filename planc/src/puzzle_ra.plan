@@ -3904,7 +3904,7 @@ namespace Planc {
                     }
                     string nop = negate_cmp_op (b.op);
                     int lv = lower_expr (b.left);
-                    if (b.right is IntLiteral) {
+                    if (!vreg_is_fp[lv] && b.right is IntLiteral) {
                         int64 imm = ((IntLiteral) b.right).value;
                         if (imm >= -2147483648L && imm <= 2147483647L) {
                             emit_ir (new IRInst () {
@@ -3919,6 +3919,22 @@ namespace Planc {
                         }
                     }
                     int rv = lower_expr (b.right);
+                    if (vreg_is_fp[lv] || vreg_is_fp[rv]) {
+                        bool cmp_f32 = (!vreg_is_fp[lv] || vreg_is_f32[lv])
+                                    && (!vreg_is_fp[rv] || vreg_is_f32[rv]);
+                        lv = coerce_vreg (lv, true, cmp_f32);
+                        rv = coerce_vreg (rv, true, cmp_f32);
+                        int cv = new_vreg ();
+                        emit_ir (new IRInst () {
+                            op = IROp.FP_CMP_SET, dst = cv, sop = b.op, lhs = lv, rhs = rv, is_32bit = cmp_f32
+                        });
+                        emit_ir (new IRInst () { op = IROp.TEST_JMP_FALSE, lhs = cv, target_bb = fall_bb });
+                        if (target_bb != cur_bb + 1)
+                            emit_ir (new IRInst () { op = IROp.JMP, target_bb = target_bb });
+                        blocks[cur_bb].succs.add (fall_bb);
+                        blocks[cur_bb].succs.add (target_bb);
+                        return;
+                    }
                     emit_ir (new IRInst () {
                         op = IROp.CMP_JMP_FALSE, sop = nop, lhs = lv, rhs = rv,
                         target_bb = target_bb, is_unsigned = vreg_is_unsigned[lv] || vreg_is_unsigned[rv]
