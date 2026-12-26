@@ -394,6 +394,19 @@ namespace Planc {
                         return true;
                     }
                 }
+                if (ma.target is TypeCheckExpr) {
+                    var tc_s = (TypeCheckExpr) ma.target;
+                    if ((tc_s.op == "cast" || tc_s.op == "as") && tc_s.bind_name == ""
+                        && tc_s.target_type == ValaType.CLASS && tc_s.target_type_name != "") {
+                        unowned var tcd_s = program.find_class (strip_q (tc_s.target_type_name));
+                        ClassField? fld_cs = null;
+                        if (tcd_s != null && !tcd_s.is_compact && class_field_offset_bytes (tcd_s, ma.member, out fld_cs) >= 0
+                            && fld_cs != null && fld_cs.field_type == ValaType.STRING) {
+                            is_hstr = is_hstr_tn (fld_cs.type_name);
+                            return true;
+                        }
+                    }
+                }
                 return false;
             }
             if (e is MethodCallExpr) {
@@ -454,6 +467,12 @@ namespace Planc {
                 int vi = lookup_var (((VarRef) ma.target).name);
                 if (vi >= 0 && var_types[vi] == ValaType.CLASS)
                     cls_tn = var_tnames[vi];
+            }
+            if (cls_tn == "" && ma.target is TypeCheckExpr) {
+                var tc_m = (TypeCheckExpr) ma.target;
+                if ((tc_m.op == "cast" || tc_m.op == "as") && tc_m.bind_name == ""
+                    && tc_m.target_type == ValaType.CLASS && tc_m.target_type_name != "")
+                    cls_tn = strip_q (tc_m.target_type_name);
             }
             if (cls_tn == "") {
                 int fov = -1; int foff = -1; bool fthis = false;
@@ -1830,6 +1849,18 @@ namespace Planc {
                     if (fcd_m != null && class_field_offset_bytes (fcd_m, ma.member, out fld_m) >= 0
                         && fld_m != null && (is_scalar_field (fld_m) || is_ref_str_field (fld_m) || is_ref_cls_field (fld_m)))
                         return true;
+                }
+                if (ma.target is TypeCheckExpr) {
+                    var tc_m = (TypeCheckExpr) ma.target;
+                    if ((tc_m.op == "cast" || tc_m.op == "as") && tc_m.bind_name == ""
+                        && tc_m.target_type == ValaType.CLASS && tc_m.target_type_name != "") {
+                        unowned var tcd_m = program.find_class (strip_q (tc_m.target_type_name));
+                        ClassField? fld_cm = null;
+                        if (tcd_m != null && !tcd_m.is_compact && class_field_offset_bytes (tcd_m, ma.member, out fld_cm) >= 0
+                            && fld_cm != null && (is_scalar_field (fld_cm) || is_ref_str_field (fld_cm) || is_ref_cls_field (fld_cm))
+                            && check_expr_supported (ma.target))
+                            return true;
+                    }
                 }
                 return false;
             }
@@ -3403,6 +3434,23 @@ namespace Planc {
                         is_32bit = fu32_m || ff32_m, bounds_check = true
                     });
                     return d;
+                }
+                if (ma.target is TypeCheckExpr) {
+                    var tc_m = (TypeCheckExpr) ma.target;
+                    int tv_c = lower_expr (ma.target);
+                    unowned var tcd_m = program.find_class (strip_q (tc_m.target_type_name));
+                    ClassField? fld_cm = null;
+                    int off_cm = class_field_offset_bytes (tcd_m, ma.member, out fld_cm);
+                    bool ffp_cm = (fld_cm.field_type == ValaType.FLOAT || fld_cm.field_type == ValaType.DOUBLE);
+                    bool ff32_cm = (fld_cm.field_type == ValaType.FLOAT);
+                    bool fu32_cm = (fld_cm.type_name == "uint32" || fld_cm.type_name == "uint");
+                    int d_cm = new_vreg (false, is_unsigned_name (fld_cm.type_name), fu32_cm, ffp_cm, ff32_cm);
+                    emit_ir (new IRInst () {
+                        op = IROp.FLD_LOAD, dst = d_cm, lhs = tv_c, imm = off_cm,
+                        is_unsigned = is_unsigned_name (fld_cm.type_name),
+                        is_32bit = fu32_cm || ff32_cm, bounds_check = true
+                    });
+                    return d_cm;
                 }
                 string tname = ((VarRef) ma.target).name;
                 int vi = lookup_var (tname);
