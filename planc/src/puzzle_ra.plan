@@ -2751,6 +2751,10 @@ namespace Planc {
                     } else if (d.init is CallExpr) {
                         unowned var cf = program.find (((CallExpr) d.init).callee);
                         if (cf == null) cf = resolve_implicit_static_method (((CallExpr) d.init).callee);
+                        if (cf == null) {
+                            unowned ClassDecl? _oc = null;
+                            cf = resolve_implicit_this_method (((CallExpr) d.init).callee, out _oc);
+                        }
                         if (cf != null && cf.return_type == ValaType.CLASS) {
                             vt = ValaType.CLASS; tn = cf.return_type_name;
                         } else if (cf != null && cf.return_type == ValaType.STRUCT) {
@@ -6248,6 +6252,10 @@ namespace Planc {
                     } else if (d.init is CallExpr) {
                         unowned var cf = program.find (((CallExpr) d.init).callee);
                         if (cf == null) cf = resolve_implicit_static_method (((CallExpr) d.init).callee);
+                        if (cf == null) {
+                            unowned ClassDecl? _oc = null;
+                            cf = resolve_implicit_this_method (((CallExpr) d.init).callee, out _oc);
+                        }
                         if (cf != null && cf.return_type == ValaType.CLASS) {
                             vt = ValaType.CLASS; tn = cf.return_type_name;
                         } else if (cf != null && cf.return_type == ValaType.STRUCT) {
