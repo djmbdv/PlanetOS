@@ -405,6 +405,10 @@ namespace Planc {
         private int ir_stat_ret_type = 0;
         private int ir_stat_body = 0;
         private int ir_stat_layout = 0;
+        private int ir_stat_ctor = 0;
+        private int ir_stat_dtor = 0;
+        private int ir_stat_throws = 0;
+        private int ir_stat_lambda = 0;
         private bool need_cpu_count = false;
         private bool need_monotonic_ms = false;
         private bool need_immortalize = false;
@@ -703,10 +707,10 @@ namespace Planc {
             if (show_timings) {
                 int64 cg_t_rt1 = Host.monotonic_ms ();
                 Host.eprintln (@"  cg.runtime: $(cg_t_rt1 - cg_t_rt0) ms");
-                int ir_total = ir_stat_hit + ir_stat_flags + ir_stat_owner + ir_stat_params + ir_stat_ret_ref + ir_stat_ret_type + ir_stat_body + ir_stat_layout;
+                int ir_total = ir_stat_hit + ir_stat_flags + ir_stat_owner + ir_stat_params + ir_stat_ret_ref + ir_stat_ret_type + ir_stat_body + ir_stat_layout + ir_stat_ctor + ir_stat_dtor + ir_stat_throws + ir_stat_lambda;
                 if (ir_total > 0) {
                     int pct = (ir_stat_hit * 100) / ir_total;
-                    Host.eprintln (@"  ir.coverage: $(ir_stat_hit)/$(ir_total) ($(pct)%) | flags=$(ir_stat_flags) owner=$(ir_stat_owner) params=$(ir_stat_params) ret_ref=$(ir_stat_ret_ref) ret_type=$(ir_stat_ret_type) body=$(ir_stat_body) layout=$(ir_stat_layout)");
+                    Host.eprintln (@"  ir.coverage: $(ir_stat_hit)/$(ir_total) ($(pct)%) | ctor=$(ir_stat_ctor) dtor=$(ir_stat_dtor) throws=$(ir_stat_throws) lam=$(ir_stat_lambda) flags=$(ir_stat_flags) owner=$(ir_stat_owner) params=$(ir_stat_params) ret_ref=$(ir_stat_ret_ref) ret_type=$(ir_stat_ret_type) body=$(ir_stat_body) layout=$(ir_stat_layout)");
                 }
             }
         }
@@ -1093,6 +1097,10 @@ namespace Planc {
             else if (r.ir_reason == 5) ir_stat_ret_type++;
             else if (r.ir_reason == 6) ir_stat_body++;
             else if (r.ir_reason == 7) ir_stat_layout++;
+            else if (r.ir_reason == 8) ir_stat_ctor++;
+            else if (r.ir_reason == 9) ir_stat_dtor++;
+            else if (r.ir_reason == 10) ir_stat_throws++;
+            else if (r.ir_reason == 11) ir_stat_lambda++;
             if (r.need_thread_spawn) need_thread_spawn = true;
             if (r.need_thread_join) need_thread_join = true;
             if (r.need_spin_lock) need_spin_lock = true;
@@ -10019,6 +10027,10 @@ namespace Planc {
                 else if (p_reason == 5) ir_stat_ret_type++;
                 else if (p_reason == 6) ir_stat_body++;
                 else if (p_reason == 7) ir_stat_layout++;
+                else if (p_reason == 8) ir_stat_ctor++;
+                else if (p_reason == 9) ir_stat_dtor++;
+                else if (p_reason == 10) ir_stat_throws++;
+                else if (p_reason == 11) ir_stat_lambda++;
                 if (hit) {
                     if (p_ws) need_write_str = true;
                     if (p_wi) need_write_int = true;

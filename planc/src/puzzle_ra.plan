@@ -1486,6 +1486,10 @@ namespace Planc {
             if (s is PrintStatement) {
                 var p = (PrintStatement) s;
                 if (p.value is StringLiteral) return true;
+                if (p.value is VarRef) {
+                    bool ph = false;
+                    if (expr_is_str_kind (p.value, out ph) && !ph) return true;
+                }
                 if (p.value is TemplateExpr) {
                     var te = (TemplateExpr) p.value;
                     for (int i = 0; i < te.parts.length; i++) {
@@ -3992,6 +3996,9 @@ namespace Planc {
                 var p = (PrintStatement) s;
                 if (p.value is StringLiteral) {
                     emit_ir (new IRInst () { op = IROp.PRINT_STR, str_val = ((StringLiteral) p.value).value });
+                } else if (p.value is VarRef) {
+                    int sv = lower_expr (p.value);
+                    emit_ir (new IRInst () { op = IROp.PRINT_STR_VAR, lhs = sv });
                 } else if (p.value is TemplateExpr) {
                     var te = (TemplateExpr) p.value;
                     for (int i = 0; i < te.parts.length; i++) {
@@ -4517,7 +4524,7 @@ namespace Planc {
                             || ins.op == IROp.TAIL_CALL || ins.op == IROp.RET
                             || ins.op == IROp.RET_VOID || ins.op == IROp.TRE_JUMP
                             || ins.op == IROp.ARR_NEW || ins.op == IROp.CLS_NEW || ins.op == IROp.ARR_STACK
-                            || ins.op == IROp.PRINT_STR || ins.op == IROp.PRINT_INT
+                            || ins.op == IROp.PRINT_STR || ins.op == IROp.PRINT_STR_VAR || ins.op == IROp.PRINT_INT
                             || ins.op == IROp.STR_EQ || ins.op == IROp.STR_CONV || ins.op == IROp.STR_CONCAT
                             || ins.op == IROp.BOUNDS_PANIC) {
                             safe = false; break;
@@ -4903,7 +4910,7 @@ namespace Planc {
                     var ins = insts[ii];
                     bool is_call = (ins.op == IROp.CALL || ins.op == IROp.CALL_VTABLE
                                     || ins.op == IROp.ARR_NEW || ins.op == IROp.CLS_NEW
-                                    || ins.op == IROp.PRINT_STR || ins.op == IROp.PRINT_INT
+                                    || ins.op == IROp.PRINT_STR || ins.op == IROp.PRINT_STR_VAR || ins.op == IROp.PRINT_INT
                                     || ins.op == IROp.STR_EQ || ins.op == IROp.STR_CONV || ins.op == IROp.STR_CONCAT);
                     if (is_call) has_calls = true;
 
@@ -8106,6 +8113,13 @@ namespace Planc {
                             emitter.call_rel32 ("__planc_write_str");
                             break;
                         }
+                        case IROp.PRINT_STR_VAR: {
+                            Reg s = read_vreg (ins.lhs, Reg.RDI);
+                            emit_mov_rr (Reg.RDI, s);
+                            used_write_str = true;
+                            emitter.call_rel32 ("__planc_write_str");
+                            break;
+                        }
                         case IROp.PRINT_INT: {
                             Reg s = read_vreg (ins.lhs, Reg.RDI);
                             emit_mov_rr (Reg.RDI, s);
@@ -8380,9 +8394,12 @@ namespace Planc {
             used_str_from_hstr = false;
             used_str_concat = false;
             used_hstr_concat = false;
-            miss_reason = 0; // 0=hit, 1=flags, 2=owner, 3=params, 4=ret_ref, 5=ret_type, 6=body, 7=layout
-            if (check_overflow || f.is_async || f.is_asm_body || f.is_ctor || f.is_dtor
-                || f.is_compact_free || f.from_lambda != null || f.can_throw || f.is_varargs) {
+            miss_reason = 0; // 0=hit, 1=flags(other), 2=owner, 3=params, 4=ret_ref, 5=ret_type, 6=body, 7=layout, 8=ctor, 9=dtor, 10=throws, 11=lambda
+            if (f.is_ctor) { miss_reason = 8; return false; }
+            if (f.is_dtor || f.is_compact_free) { miss_reason = 9; return false; }
+            if (f.can_throw) { miss_reason = 10; return false; }
+            if (f.from_lambda != null) { miss_reason = 11; return false; }
+            if (check_overflow || f.is_async || f.is_asm_body || f.is_varargs) {
                 miss_reason = 1;
                 return false;
             }
