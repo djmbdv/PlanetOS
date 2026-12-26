@@ -2052,14 +2052,43 @@ namespace Planc {
         private bool is_tpl_int_part (Expr pt) {
             if (pt is IntLiteral) return true;
             if (pt is VarRef) {
-                int vi = lookup_var (((VarRef) pt).name);
+                string vn = ((VarRef) pt).name;
+                int vi = lookup_var (vn);
                 if (vi >= 0) return var_types[vi] == ValaType.INT;
-                int gi = lookup_scalar_global (((VarRef) pt).name);
+                if (cur_owner_class != "") {
+                    unowned var ocd = program.find_class (cur_owner_class);
+                    ClassField? fld = null;
+                    if (ocd != null && class_field_offset_bytes (ocd, vn, out fld) >= 0 && fld != null && fld.fixed_len <= 0)
+                        return fld.field_type == ValaType.INT;
+                    unowned var cd_c = program.find_const (cur_owner_class, vn);
+                    if (cd_c != null && cd_c.const_type == ValaType.INT) return true;
+                }
+                int gi = lookup_scalar_global (vn);
                 return gi >= 0 && global_types[gi] == ValaType.INT;
             }
             if (pt is MemberAccessExpr) {
                 ValaType mvt = ValaType.VOID; string mtn = "";
                 return infer_member_type ((MemberAccessExpr) pt, out mvt, out mtn) && mvt == ValaType.INT;
+            }
+            if (pt is CallExpr) {
+                unowned var fn = program.find (((CallExpr) pt).callee);
+                if (fn == null) fn = resolve_implicit_static_method (((CallExpr) pt).callee);
+                if (fn == null) {
+                    unowned ClassDecl? _oc = null;
+                    fn = resolve_implicit_this_method (((CallExpr) pt).callee, out _oc);
+                }
+                return fn != null && fn.return_type == ValaType.INT;
+            }
+            if (pt is BinaryExpr) {
+                var b = (BinaryExpr) pt;
+                if (b.op == "+" || b.op == "-" || b.op == "*" || b.op == "/" || b.op == "%"
+                    || b.op == "&" || b.op == "|" || b.op == "^" || b.op == "<<" || b.op == ">>")
+                    return is_tpl_int_part (b.left) && is_tpl_int_part (b.right);
+                return false;
+            }
+            if (pt is TypeCheckExpr) {
+                var tc = (TypeCheckExpr) pt;
+                return tc.op == "cast" && tc.target_type == ValaType.INT;
             }
             return false;
         }
