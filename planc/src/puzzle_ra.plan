@@ -423,6 +423,18 @@ namespace Planc {
                         return true;
                     }
                 }
+                if (ma.target is MemberAccessExpr) {
+                    string mcls_s = "";
+                    if (infer_class_type (ma.target, out mcls_s)) {
+                        unowned var mcd_s = program.find_class (mcls_s);
+                        ClassField? fld_ms = null;
+                        if (mcd_s != null && !mcd_s.is_compact && class_field_offset_bytes (mcd_s, ma.member, out fld_ms) >= 0
+                            && fld_ms != null && fld_ms.field_type == ValaType.STRING) {
+                            is_hstr = is_hstr_tn (fld_ms.type_name);
+                            return true;
+                        }
+                    }
+                }
                 if (ma.target is IndexExpr) {
                     ValaType iet = ValaType.NULL; string ietn = "";
                     if (infer_index_elem_type ((IndexExpr) ma.target, out iet, out ietn, true) && iet == ValaType.CLASS) {
@@ -505,6 +517,65 @@ namespace Planc {
             return tn;
         }
 
+        private bool infer_class_type (Expr? e, out string cls_name) {
+            cls_name = "";
+            if (e == null) return false;
+            if (e is VarRef) {
+                string vn = ((VarRef) e).name;
+                int vi = lookup_var (vn);
+                if (vi >= 0 && var_types[vi] == ValaType.CLASS) {
+                    string cn = strip_q (var_tnames[vi]);
+                    unowned var cd = program.find_class (cn);
+                    if (cd != null && !cd.is_compact) { cls_name = cn; return true; }
+                    return false;
+                }
+                if (vi < 0 && cur_owner_class != "") {
+                    unowned var ocd = program.find_class (cur_owner_class);
+                    ClassField? fld = null;
+                    if (ocd != null && !ocd.is_compact && class_field_offset_bytes (ocd, vn, out fld) >= 0
+                        && fld != null && fld.fixed_len <= 0 && fld.field_type == ValaType.CLASS) {
+                        string fcn = strip_q (fld.type_name);
+                        unowned var fcd = program.find_class (fcn);
+                        if (fcd != null && !fcd.is_compact) { cls_name = fcn; return true; }
+                    }
+                }
+                return false;
+            }
+            if (e is IndexExpr) {
+                ValaType iet = ValaType.NULL; string ietn = "";
+                if (infer_index_elem_type ((IndexExpr) e, out iet, out ietn, true) && iet == ValaType.CLASS) {
+                    string cn = strip_q (ietn);
+                    unowned var cd = program.find_class (cn);
+                    if (cd != null && !cd.is_compact) { cls_name = cn; return true; }
+                }
+                return false;
+            }
+            if (e is TypeCheckExpr) {
+                var tc = (TypeCheckExpr) e;
+                if ((tc.op == "cast" || tc.op == "as") && tc.bind_name == ""
+                    && tc.target_type == ValaType.CLASS && tc.target_type_name != "") {
+                    string cn = strip_q (tc.target_type_name);
+                    unowned var cd = program.find_class (cn);
+                    if (cd != null && !cd.is_compact) { cls_name = cn; return true; }
+                }
+                return false;
+            }
+            if (e is MemberAccessExpr) {
+                var ma = (MemberAccessExpr) e;
+                string bcls = "";
+                if (!infer_class_type (ma.target, out bcls)) return false;
+                unowned var bcd = program.find_class (bcls);
+                ClassField? fld = null;
+                if (bcd != null && !bcd.is_compact && class_field_offset_bytes (bcd, ma.member, out fld) >= 0
+                    && fld != null && fld.fixed_len <= 0 && fld.field_type == ValaType.CLASS) {
+                    string fcn = strip_q (fld.type_name);
+                    unowned var fcd = program.find_class (fcn);
+                    if (fcd != null && !fcd.is_compact) { cls_name = fcn; return true; }
+                }
+            }
+            return false;
+        }
+
         private bool infer_member_type (MemberAccessExpr ma, out ValaType vt, out string tn) {
             vt = ValaType.INT;
             tn = "int64";
@@ -539,6 +610,8 @@ namespace Planc {
                     return false;
                 }
             }
+            if (cls_tn == "" && ma.target is MemberAccessExpr)
+                infer_class_type (ma.target, out cls_tn);
             if (cls_tn == "" && ma.target is IndexExpr) {
                 ValaType iet_m = ValaType.NULL; string ietn_m = "";
                 if (infer_index_elem_type ((IndexExpr) ma.target, out iet_m, out ietn_m, true) && iet_m == ValaType.CLASS)
@@ -2118,6 +2191,17 @@ namespace Planc {
                     if (fcd_m != null && class_field_offset_bytes (fcd_m, ma.member, out fld_m) >= 0
                         && fld_m != null && (is_scalar_field (fld_m) || is_ref_str_field (fld_m) || is_ref_cls_field (fld_m)))
                         return true;
+                }
+                if (ma.target is MemberAccessExpr) {
+                    string mcls_c = "";
+                    if (infer_class_type (ma.target, out mcls_c)) {
+                        unowned var mcd_c = program.find_class (mcls_c);
+                        ClassField? fld_mc = null;
+                        if (mcd_c != null && !mcd_c.is_compact && class_field_offset_bytes (mcd_c, ma.member, out fld_mc) >= 0
+                            && fld_mc != null && (is_scalar_field (fld_mc) || is_ref_str_field (fld_mc) || is_ref_cls_field (fld_mc))
+                            && check_expr_supported (ma.target))
+                            return true;
+                    }
                 }
                 if (ma.target is IndexExpr) {
                     ValaType iet_c = ValaType.NULL; string ietn_c = "";
@@ -4024,6 +4108,25 @@ namespace Planc {
                         is_32bit = fu32_m || ff32_m, bounds_check = true
                     });
                     return d;
+                }
+                if (ma.target is MemberAccessExpr) {
+                    string mcls_l = "";
+                    if (infer_class_type (ma.target, out mcls_l)) {
+                        int tv_ml = lower_expr (ma.target);
+                        unowned var mcd_l = program.find_class (mcls_l);
+                        ClassField? fld_ml = null;
+                        int off_ml = class_field_offset_bytes (mcd_l, ma.member, out fld_ml);
+                        bool ffp_ml = (fld_ml.field_type == ValaType.FLOAT || fld_ml.field_type == ValaType.DOUBLE);
+                        bool ff32_ml = (fld_ml.field_type == ValaType.FLOAT);
+                        bool fu32_ml = (fld_ml.type_name == "uint32" || fld_ml.type_name == "uint");
+                        int d_ml = new_vreg (false, is_unsigned_name (fld_ml.type_name), fu32_ml, ffp_ml, ff32_ml);
+                        emit_ir (new IRInst () {
+                            op = IROp.FLD_LOAD, dst = d_ml, lhs = tv_ml, imm = off_ml,
+                            is_unsigned = is_unsigned_name (fld_ml.type_name),
+                            is_32bit = fu32_ml || ff32_ml, bounds_check = true
+                        });
+                        return d_ml;
+                    }
                 }
                 if (ma.target is IndexExpr) {
                     ValaType iet_l = ValaType.NULL; string ietn_l = "";
