@@ -148,14 +148,14 @@ namespace Soup {
                 host = authority.substring (1, rb - 1);
                 if (rb + 1 < authority.length && authority[rb + 1] == ':') {
                     port = int.parse (authority.substring (rb + 2));
-                    if (port <= 0) port = default_port;
+                    if (port <= 0 || port > 65535) return false;
                 }
             } else {
                 int colon = authority.index_of_char (':');
                 if (colon >= 0) {
                     host = authority.substring (0, colon);
                     port = int.parse (authority.substring (colon + 1));
-                    if (port <= 0) port = default_port;
+                    if (port <= 0 || port > 65535) return false;
                 } else {
                     host = authority;
                 }
@@ -233,7 +233,7 @@ namespace Soup {
                     var e = msg.request_headers.get_entry (i);
                     string ln = CookieJar.ascii_lower (e.name);
                     if (dropped_body && (ln == "content-length" || ln == "content-type")) continue;
-                    if (cross_origin && (ln == "authorization" || ln == "cookie")) continue;
+                    if (cross_origin && (ln == "authorization" || ln == "cookie" || ln == "host")) continue;
                     step_msg.request_headers.append (e.name, e.value);
                 }
                 if (step_msg.request_headers.get_one ("user-agent") == null && user_agent.length > 0) {
@@ -396,7 +396,7 @@ namespace Soup {
                         if (keep_alive_ok) {
                             lock_state ();
                             if (conn_pool.lookup (conn_key) == null) {
-                                if (conn_pool.size () >= 4) evict_one_pooled_locked ();
+                                if (conn_pool.size () >= 16) evict_one_pooled_locked ();
                                 conn_pool.insert (conn_key, new PooledConn (st_conn, h2_inst));
                                 pooled = true;
                             }
@@ -407,10 +407,15 @@ namespace Soup {
                         }
                         break;
                     } catch (IOError err) {
-                        try { st_conn.close (cancellable); } catch (IOError e2) {}
-                        if (reused && !got_any && attempt == 0) {
+                        try { st_conn.close (null); } catch (IOError e2) {}
+                        bool is_cancelled = (cancellable != null && ((!) cancellable).is_cancelled ());
+                        if (!is_cancelled && reused && !got_any && attempt == 0) {
                             continue;
                         }
+                        if (err.code == IOError.CANCELLED) throw new IOError.CANCELLED (err.message);
+                        if (err.code == IOError.TIMED_OUT) throw new IOError.TIMED_OUT (err.message);
+                        if (err.code == IOError.INVALID_DATA) throw new IOError.INVALID_DATA (err.message);
+                        if (err.code == IOError.CLOSED) throw new IOError.CLOSED (err.message);
                         throw new IOError.FAILED (err.message);
                     }
                 }
@@ -430,10 +435,12 @@ namespace Soup {
                     unlock_state ();
                 }
 
-                if ((msg.status_code == 301 || msg.status_code == 302 || msg.status_code == 303
-                     || msg.status_code == 307 || msg.status_code == 308) && redir < max_redirects) {
+                if (msg.status_code == 301 || msg.status_code == 302 || msg.status_code == 303
+                    || msg.status_code == 307 || msg.status_code == 308) {
                     string? loc = msg.response_headers.get_one ("location");
                     if (loc != null && ((!) loc).length > 0) {
+                        if (redir >= max_redirects)
+                            throw new IOError.FAILED ("Too many HTTP redirects");
                         cur_url = resolve_redirect (cur_url, (!) loc);
                         if (msg.status_code == 303 || ((msg.status_code == 301 || msg.status_code == 302) && CookieJar.ascii_lower (cur_method) == "post")) {
                             cur_method = "GET";
@@ -447,8 +454,11 @@ namespace Soup {
                 if (msg.status_code == 304 && cached_entry != null) {
                     var ce_item = (!) cached_entry;
                     int64 max_age_ticks = parse_cache_max_age (msg.response_headers.get_one ("cache-control"));
-                    if (max_age_ticks > 0)
+                    if (max_age_ticks > 0) {
+                        lock_state ();
                         ce_item.expires_tick = (int64) Sys.ticks () + max_age_ticks;
+                        unlock_state ();
+                    }
                     msg.uri = cur_url;
                     msg.status_code = ce_item.status_code;
                     msg.reason_phrase = ce_item.reason_phrase;

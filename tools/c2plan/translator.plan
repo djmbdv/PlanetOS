@@ -84,7 +84,7 @@ namespace C2Plan {
                 Host.spin_unlock (del_lock);
                 return existing;
             }
-            var m = new StrBuilder ("_c2v_box_");
+            var m = new StringBuilder ("_c2v_box_");
             for (int i = 0; i < vt.length; i++) {
                 char ch = vt[i];
                 if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_')
@@ -113,7 +113,7 @@ namespace C2Plan {
                 return existing;
             }
             string elem = arr_vt.has_suffix ("[]") ? arr_vt.substring (0, arr_vt.length - 2) : arr_vt;
-            var m = new StrBuilder ("_c2v_abox_");
+            var m = new StringBuilder ("_c2v_abox_");
             for (int i = 0; i < elem.length; i++) {
                 char ch = elem[i];
                 if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_')
@@ -150,7 +150,7 @@ namespace C2Plan {
                 Host.spin_unlock (del_lock);
                 return existing;
             }
-            var m = new StrBuilder ("_c2v_slice_");
+            var m = new StringBuilder ("_c2v_slice_");
             for (int i = 0; i < vt.length; i++) {
                 char ch = vt[i];
                 if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_')
@@ -174,7 +174,7 @@ namespace C2Plan {
                 Host.spin_unlock (del_lock);
                 return existing;
             }
-            var m = new StrBuilder ("_c2v_copy_arr_");
+            var m = new StringBuilder ("_c2v_copy_arr_");
             for (int i = 0; i < vt.length; i++) {
                 char ch = vt[i];
                 if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_')
@@ -198,7 +198,7 @@ namespace C2Plan {
                 Host.spin_unlock (del_lock);
                 return existing;
             }
-            var m = new StrBuilder ("_c2v_fref_");
+            var m = new StringBuilder ("_c2v_fref_");
             for (int i = 0; i < vt.length; i++) {
                 char ch = vt[i];
                 if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_')
@@ -431,7 +431,7 @@ namespace C2Plan {
         private GenericArray<CType> del_ctypes = new GenericArray<CType> ();
 
         private string delegate_sig_key (CType fp) throws RefuseError {
-            var sb = new StrBuilder ();
+            var sb = new StringBuilder ();
             sb.append (fp.fp_ret != null ? vala_type ((CType) fp.fp_ret, false) : "void");
             sb.append ("(");
             if (fp.fp_params != null) {
@@ -1156,7 +1156,7 @@ namespace C2Plan {
                 var sig = w.sigs[fi];
                 if (mt_report_mode) {
                     try {
-                        var fsb = new StrBuilder ();
+                        var fsb = new StringBuilder ();
                         w.emit_func (fsb, fn, sig, fi);
                         mt_fn_code[fi] = fsb.str + "\n";
                         mt_fn_rep[fi] = new ReportEntry (fn.name, true);
@@ -1166,12 +1166,12 @@ namespace C2Plan {
                     }
                 } else {
                     try {
-                        var fsb = new StrBuilder ();
+                        var fsb = new StringBuilder ();
                         w.emit_func (fsb, fn, sig, fi);
                         mt_fn_code[fi] = fsb.str + "\n";
                         mt_fn_rep[fi] = new ReportEntry (fn.name, true);
                     } catch (RefuseError e) {
-                        var rsb = new StrBuilder ();
+                        var rsb = new StringBuilder ();
                         w.emit_refused_func (rsb, fn, sig, e.message);
                         mt_fn_code[fi] = rsb.str;
                         mt_fn_rep[fi] = new ReportEntry (fn.name, false, e.message);
@@ -1238,8 +1238,8 @@ namespace C2Plan {
                 }
             }
 
-            var types_sb = new StrBuilder ();
-            var body_sb = new StrBuilder ();
+            var types_sb = new StringBuilder ();
+            var body_sb = new StringBuilder ();
             if (tu.refused_global_reason != null) {
                 body_sb.append (@"// c2vala: UNTRANSLATED global ($(tu.refused_global_file ?? ""):$(tu.refused_global_line)) -- $(tu.refused_global_reason)\n");
                 body_sb.append ("// TODO: declare and initialize it by hand.\n\n");
@@ -1282,7 +1282,7 @@ namespace C2Plan {
                     var sig = sigs[cur_fi];
                     if (report_mode) {
                         try {
-                            var fsb = new StrBuilder ();
+                            var fsb = new StringBuilder ();
                             emit_func (fsb, fn, sig, cur_fi);
                             body_sb.append (fsb.str);
                             body_sb.append ("\n");
@@ -1294,7 +1294,7 @@ namespace C2Plan {
                             refused_count++;
                         }
                     } else {
-                        var fsb = new StrBuilder ();
+                        var fsb = new StringBuilder ();
                         try {
                             emit_func (fsb, fn, sig, cur_fi);
                             body_sb.append (fsb.str);
@@ -1313,7 +1313,7 @@ namespace C2Plan {
             if (tu.globals.length > 0)
                 emit_global_initializers (body_sb);
 
-            var sb = new StrBuilder ();
+            var sb = new StringBuilder ();
             sb.append ("// Generated by c2plan.\n\n");
             if (ns_name != "")
                 sb.append (@"namespace $ns_name {\n\n");
@@ -1505,7 +1505,7 @@ namespace C2Plan {
         }
 
         private static string strip_plan_semis (string src) {
-            var out_sb = new StrBuilder ();
+            var out_sb = new StringBuilder ();
             int pos = 0;
             int slen = src.length;
             while (pos < slen) {
@@ -1532,7 +1532,7 @@ namespace C2Plan {
             return out_sb.str;
         }
 
-        private static void emit_ignored_attrs (StrBuilder sb, GenericArray<string> attrs, int level = 0) {
+        private static void emit_ignored_attrs (StringBuilder sb, GenericArray<string> attrs, int level = 0) {
             for (int i = 0; i < attrs.length; i++) {
                 indent (sb, level);
                 sb.append (@"// c2vala ignored: $(attrs[i])\n");
@@ -1549,7 +1549,7 @@ namespace C2Plan {
                     && (((ExprUnary) init).operand is ExprInt || ((ExprUnary) init).operand is ExprFloat));
         }
 
-        private void emit_global (StrBuilder sb, GlobalVarDef g) throws RefuseError {
+        private void emit_global (StringBuilder sb, GlobalVarDef g) throws RefuseError {
             if (g.name == "stdin" || g.name == "stdout" || g.name == "stderr")
                 return;
             if (emitted_globals.get_index (g.name) >= 0)
@@ -1607,7 +1607,7 @@ namespace C2Plan {
         // initializer that is not a static scalar literal. `main` calls it
         // first; when the translation unit is a library (.dlib) the consumer
         // has to call it once before using any translated symbol.
-        private void emit_global_initializers (StrBuilder sb) throws RefuseError {
+        private void emit_global_initializers (StringBuilder sb) throws RefuseError {
             cur_fn = null;
             cur_sig = null;
             cur_gotos = new GenericArray<GotoPlan> ();
@@ -1744,7 +1744,7 @@ namespace C2Plan {
                 Host.spin_unlock (del_lock);
                 return existing;
             }
-            var m = new StrBuilder ("_c2v_assign_");
+            var m = new StringBuilder ("_c2v_assign_");
             for (int i = 0; i < vt.length; i++) {
                 char ch = vt[i];
                 if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_')
@@ -1776,7 +1776,7 @@ namespace C2Plan {
                 Host.spin_unlock (del_lock);
                 return existing;
             }
-            var m = new StrBuilder ("_c2v_op_");
+            var m = new StringBuilder ("_c2v_op_");
             string bop = op.has_suffix ("=") ? op.substring (0, op.length - 1) : op;
             string op_tag = "";
             if (bop == "+") op_tag = "add";
@@ -1820,7 +1820,7 @@ namespace C2Plan {
                 Host.spin_unlock (del_lock);
                 return existing;
             }
-            var m = new StrBuilder ("_c2v_set_");
+            var m = new StringBuilder ("_c2v_set_");
             for (int i = 0; i < vt.length; i++) {
                 char ch = vt[i];
                 if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_')
@@ -1959,7 +1959,7 @@ namespace C2Plan {
             return true;
         }
 
-        private void emit_inline_array_lit (StrBuilder sb, CType elem_ct, string elem_t, ExprInitList il, int level) throws RefuseError {
+        private void emit_inline_array_lit (StringBuilder sb, CType elem_ct, string elem_t, ExprInitList il, int level) throws RefuseError {
             string etgt = elem_t;
             sb.append (@"new $elem_t[] { ");
             for (int ii = 0; ii < il.items.length; ii++) {
@@ -1976,7 +1976,7 @@ namespace C2Plan {
             sb.append (" }");
         }
 
-        private void emit_array_init_elems (StrBuilder sb, string lhs, CType elem_ct, string elem_t, ExprInitList il, int level) throws RefuseError {
+        private void emit_array_init_elems (StringBuilder sb, string lhs, CType elem_ct, string elem_t, ExprInitList il, int level) throws RefuseError {
             string? etgt = (elem_ct.kind == CTypeKind.SCALAR || elem_ct.kind == CTypeKind.ENUM) ? elem_t : null;
             int seq_idx = 0;
             for (int ii = 0; ii < il.items.length; ii++) {
@@ -2026,7 +2026,7 @@ namespace C2Plan {
             }
         }
 
-        private void emit_global_init (StrBuilder sb, GlobalVarDef g) throws RefuseError {
+        private void emit_global_init (StringBuilder sb, GlobalVarDef g) throws RefuseError {
             string gname = esc_ident (g.name);
             if (g.init == null) {
                 if (g.ctype.kind == CTypeKind.STRUCT || g.ctype.kind == CTypeKind.UNION) {
@@ -2166,7 +2166,7 @@ namespace C2Plan {
             return emit_expr (init);
         }
 
-        private void emit_enum (StrBuilder sb, EnumDef ed) {
+        private void emit_enum (StringBuilder sb, EnumDef ed) {
             sb.append (@"public enum $(esc_ident (ed.name)) {\n");
             for (int i = 0; i < ed.members.length; i++) {
                 var m = ed.members[i];
@@ -2423,7 +2423,7 @@ namespace C2Plan {
         // Fixed-size scalar array fields of a byte-view struct (e.g. patch_t's
         // `int columnofs[8]`) must read from the backing bytes: a plain
         // `int[]` field is null for `.at` views and C code indexes it.
-        private void emit_byte_view_array (StrBuilder sb, StructField f, string fn, string vt, ref int foff, bool is_last) {
+        private void emit_byte_view_array (StringBuilder sb, StructField f, string fn, string vt, ref int foff, bool is_last) {
             string elem = vt.has_suffix ("[]") ? vt.substring (0, vt.length - 2) : "uint8";
             int alen = (f.ctype.array_len is ExprInt) ? (int) ((ExprInt) f.ctype.array_len).val : 0;
             int eb = (f.ctype.inner != null) ? (int) type_size_bytes ((CType) f.ctype.inner) : 1;
@@ -2526,7 +2526,7 @@ namespace C2Plan {
         // array has to be allocated level by level (rows of a 2-D array, one
         // object per struct element). Scalar levels need nothing else: `new T[n]`
         // hands out zeroed slots (and `""` for non-nullable string elements).
-        private void emit_array_alloc_stmts (StrBuilder body, string target, CType arr_ct,
+        private void emit_array_alloc_stmts (StringBuilder body, string target, CType arr_ct,
                                              int indent, ref int uniq) throws RefuseError {
             if (arr_ct.inner == null || arr_ct.array_len == null)
                 return;
@@ -2560,7 +2560,7 @@ namespace C2Plan {
             }
         }
 
-        private void emit_struct (StrBuilder sb, StructDef sd) throws RefuseError {
+        private void emit_struct (StringBuilder sb, StructDef sd) throws RefuseError {
             if (sd.name == "_c2v_FILE" || sd.name == "FILE" || sd.name == "tm"
                 || sd.name == "_c2v_pthread_t" || sd.name == "pthread_mutex_t"
                 || sd.name == "pthread_cond_t" || sd.name == "pthread_mutexattr_t"
@@ -2754,7 +2754,7 @@ namespace C2Plan {
             int bf_off = 64;
             int bf_byte_off = 0;
             int foff = 0;
-            var bf_sb = new StrBuilder ();
+            var bf_sb = new StringBuilder ();
             for (int i = 0; i < sd.fields.length; i++) {
                 var f = sd.fields[i];
                 if (f.bit_width < 0) {
@@ -2883,13 +2883,13 @@ namespace C2Plan {
         // with null array members (the DOOM `sprtemp[i].lump` bug). Fields that
         // `need_byte_view` turns into byte-slice properties already carry their
         // own backing initializer and are skipped here.
-        private void emit_struct_array_ctor (StrBuilder sb, StructDef sd, string sname,
+        private void emit_struct_array_ctor (StringBuilder sb, StructDef sd, string sname,
                                              bool need_byte_view) throws RefuseError {
             var saved_locals = cur_locals;
             var saved_fn = cur_fn;
             cur_locals = new GenericArray<LocalInfo> ();
             cur_fn = null;
-            var ctor_body = new StrBuilder ();
+            var ctor_body = new StringBuilder ();
             int ctor_uniq = alloc_uniq;
             try {
                 for (int ci = 0; ci < sd.fields.length; ci++) {
@@ -2973,7 +2973,7 @@ namespace C2Plan {
         // A function c2vala cannot translate is left in place as a marker plus
         // a stub with the same shape, so the rest of the output still compiles
         // and the function can be ported by hand in the generated Vala.
-        private void emit_refused_func (StrBuilder sb, FuncDef fn, FuncSig sig, string reason) {
+        private void emit_refused_func (StringBuilder sb, FuncDef fn, FuncSig sig, string reason) {
             if (fn.file != "")
                 sb.append (@"// c2vala: UNTRANSLATED $(fn.name) ($(fn.file):$(fn.line)) -- $reason\n");
             else
@@ -2998,7 +2998,7 @@ namespace C2Plan {
             sb.append ("}\n\n");
         }
 
-        private void emit_func (StrBuilder sb, FuncDef fn, FuncSig sig, int func_idx) throws RefuseError {
+        private void emit_func (StringBuilder sb, FuncDef fn, FuncSig sig, int func_idx) throws RefuseError {
             emit_ignored_attrs (sb, fn.ignored_attrs);
 
             cur_fn = fn;
@@ -3138,7 +3138,7 @@ namespace C2Plan {
         private string? all_goto_cond (CStmt? current_loop = null) {
             if (cur_gotos.length == 0)
                 return null;
-            var sb = new StrBuilder ();
+            var sb = new StringBuilder ();
             int cnt = 0;
             bool has_gen = false;
             for (int i = 0; i < cur_gotos.length; i++) {
@@ -3162,7 +3162,7 @@ namespace C2Plan {
             return cnt > 0 ? sb.str : null;
         }
 
-        private void emit_body_with_general_gotos (StrBuilder sb, StmtBlock blk) throws RefuseError {
+        private void emit_body_with_general_gotos (StringBuilder sb, StmtBlock blk) throws RefuseError {
             // Collect sorted general goto target indices
             var lbl_indices = new GenericArray<int> ();
             var lbl_states = new GenericArray<int> ();
@@ -3631,12 +3631,12 @@ namespace C2Plan {
             return null;
         }
 
-        private static void indent (StrBuilder sb, int level) {
+        private static void indent (StringBuilder sb, int level) {
             for (int i = 0; i < level; i++)
                 sb.append ("    ");
         }
 
-        private void emit_stmt_list (StrBuilder sb, GenericArray<CStmt> stmts, int level) throws RefuseError {
+        private void emit_stmt_list (StringBuilder sb, GenericArray<CStmt> stmts, int level) throws RefuseError {
             for (int i = 0; i < stmts.length; i++) {
                 var s = stmts[i];
                 bool is_loop = (s is StmtFor || s is StmtWhile);
@@ -3652,7 +3652,7 @@ namespace C2Plan {
         }
 
         // Emits a comma expression as separate statements (Vala has none).
-        private void emit_comma_stmts (StrBuilder sb, CExpr e, int level) throws RefuseError {
+        private void emit_comma_stmts (StringBuilder sb, CExpr e, int level) throws RefuseError {
             if (e is ExprBinary && ((ExprBinary) e).op == ",") {
                 var b = (ExprBinary) e;
                 emit_comma_stmts (sb, b.left, level);
@@ -3694,7 +3694,7 @@ namespace C2Plan {
             return emit_expr (e, true);
         }
 
-        private void emit_stmt (StrBuilder sb, CStmt s, int level, string? loop_goto_flag = null) throws RefuseError {
+        private void emit_stmt (StringBuilder sb, CStmt s, int level, string? loop_goto_flag = null) throws RefuseError {
             if (s is StmtBlock) {
                 var b = (StmtBlock) s;
                 for (int gi = 0; gi < cur_gotos.length; gi++) {
@@ -4373,7 +4373,7 @@ namespace C2Plan {
             refuse_loc (s.file, s.line, "unsupported statement");
         }
 
-        private void emit_branch (StrBuilder sb, CStmt b, int level) throws RefuseError {
+        private void emit_branch (StringBuilder sb, CStmt b, int level) throws RefuseError {
             if (b is StmtBlock) {
                 sb.append ("\n");
                 emit_stmt (sb, b, level);
@@ -4385,7 +4385,7 @@ namespace C2Plan {
             }
         }
 
-        private void emit_loop_body (StrBuilder sb, CStmt body, int level, string? gf) throws RefuseError {
+        private void emit_loop_body (StringBuilder sb, CStmt body, int level, string? gf) throws RefuseError {
             if (body is StmtBlock) {
                 sb.append ("\n");
                 emit_stmt (sb, body, level, gf);
@@ -4464,7 +4464,7 @@ namespace C2Plan {
             if (ptr_view (cur, vli.ctype) != 1)
                 return false;
             buf_s = @"((!) $(esc_ident (vn))._c2v_data)";
-            var osb = new StrBuilder ();
+            var osb = new StringBuilder ();
             osb.append (@"$(esc_ident (vn))._off");
             for (int ti = terms.length - 1; ti >= 0; ti--)
                 osb.append (@" + $(terms[ti])");
@@ -4514,7 +4514,7 @@ namespace C2Plan {
                         var bsd = find_struct (vinner.name);
                         if (bsd != null && bsd.fields.length > 0) {
                             buf_s = @"((!) $(esc_ident (vn))._c2v_data)";
-                            var osb = new StrBuilder ();
+                            var osb = new StringBuilder ();
                             osb.append (@"$(esc_ident (vn))._off");
                             for (int ti = terms.length - 1; ti >= 0; ti--)
                                 osb.append (@" + $(terms[ti])");
@@ -4547,7 +4547,7 @@ namespace C2Plan {
             if (!is_bytes)
                 return false;
             buf_s = esc_ident (an);
-            var osb2 = new StrBuilder ();
+            var osb2 = new StringBuilder ();
             bool first = true;
             if (ali != null && ali.has_ptr_arith) {
                 osb2.append (@"_off_$an");
@@ -4566,7 +4566,7 @@ namespace C2Plan {
         // Statement form of `p = ...` when `p` tracks a pointer offset: Vala
         // cannot express the offset bookkeeping as a ternary in statement
         // position, so the assignment and the offset update are two statements.
-        private void emit_ptr_assign_stmt (StrBuilder sb, ExprAssign a, LocalInfo pli, int level) throws RefuseError {
+        private void emit_ptr_assign_stmt (StringBuilder sb, ExprAssign a, LocalInfo pli, int level) throws RefuseError {
             string lname = esc_ident (pli.name);
             CExpr rv = a.rvalue;
             if (is_alloc_call (rv)) {
@@ -4672,7 +4672,7 @@ namespace C2Plan {
             sb.append (@"_off_$(pli.name) = $src_off;\n");
         }
 
-        private void emit_chained_assign (StrBuilder sb, ExprAssign a, int level) throws RefuseError {
+        private void emit_chained_assign (StringBuilder sb, ExprAssign a, int level) throws RefuseError {
             if (a.rvalue is ExprAssign) {
                 var inner = (ExprAssign) a.rvalue;
                 emit_chained_assign (sb, inner, level);
@@ -4692,7 +4692,7 @@ namespace C2Plan {
             }
         }
 
-        private void emit_struct_zero (StrBuilder sb, string lhs, StructDef sd, int level, int start_fi = 0) throws RefuseError {
+        private void emit_struct_zero (StringBuilder sb, string lhs, StructDef sd, int level, int start_fi = 0) throws RefuseError {
             for (int i = start_fi; i < sd.fields.length; i++) {
                 var f = sd.fields[i];
                 if (f.name == "") continue;
@@ -4735,7 +4735,7 @@ namespace C2Plan {
             }
         }
 
-        private void emit_struct_init_assigns (StrBuilder sb, string lhs, StructDef sd, ExprInitList il, int level) throws RefuseError {
+        private void emit_struct_init_assigns (StringBuilder sb, string lhs, StructDef sd, ExprInitList il, int level) throws RefuseError {
             int cur_idx = 0;
             for (int fi = 0; fi < il.items.length; fi++) {
                 string fname = (fi < il.field_names.length) ? il.field_names[fi] : "";
@@ -4799,7 +4799,7 @@ namespace C2Plan {
             }
         }
 
-        private void emit_decl (StrBuilder sb, StmtDecl d, int level) throws RefuseError {
+        private void emit_decl (StringBuilder sb, StmtDecl d, int level) throws RefuseError {
             if (d.name == "")
                 return;
             // `extern int x;` only re-states a global declaration.
@@ -5289,7 +5289,7 @@ namespace C2Plan {
             return true;
         }
 
-        private bool try_emit_foreach_for (StrBuilder sb, StmtFor fs, int level) throws RefuseError {
+        private bool try_emit_foreach_for (StringBuilder sb, StmtFor fs, int level) throws RefuseError {
             if (cur_fe_arr != null || all_goto_cond (fs) != null)
                 return false;
             // Plan optimization: `for (int i = 0; i < N; i++)` where `i` is unused -> `loop (N)`
@@ -5432,7 +5432,7 @@ namespace C2Plan {
         private string? cur_sw_cont_flag = null;
         private CExpr? cur_loop_multi_next = null;
 
-        private void emit_continue_with_multi (StrBuilder sb, int level) throws RefuseError {
+        private void emit_continue_with_multi (StringBuilder sb, int level) throws RefuseError {
             if (cur_loop_multi_next != null) {
                 indent (sb, level);
                 sb.append ("{\n");
@@ -5464,7 +5464,7 @@ namespace C2Plan {
             return false;
         }
 
-        private void emit_switch (StrBuilder sb, StmtSwitch sw, int level) throws RefuseError {
+        private void emit_switch (StringBuilder sb, StmtSwitch sw, int level) throws RefuseError {
             bool has_fallthrough = false;
             bool has_cont = false;
             for (int i = 0; i < sw.cases.length; i++) {
@@ -5550,7 +5550,7 @@ namespace C2Plan {
 
             int ci = 0;
             while (ci < sw.cases.length) {
-                var grp_cond = new StrBuilder ();
+                var grp_cond = new StringBuilder ();
                 grp_cond.append (ft_var);
                 bool has_def = false;
                 while (ci < sw.cases.length && sw.cases[ci].stmts.length == 0 && !sw.cases[ci].is_default) {
@@ -5564,7 +5564,7 @@ namespace C2Plan {
                 if (sc.is_default) {
                     has_def = true;
                     // Match default if falling through OR none of the non-default case labels match
-                    var neg = new StrBuilder ();
+                    var neg = new StringBuilder ();
                     int ncase = 0;
                     for (int k = 0; k < sw.cases.length; k++) {
                         if (!sw.cases[k].is_default && sw.cases[k].expr != null) {
@@ -5577,7 +5577,7 @@ namespace C2Plan {
                     if (ncase > 0)
                         grp_cond.append (@" || ($(neg.str))");
                     else
-                        grp_cond = new StrBuilder ("true");
+                        grp_cond = new StringBuilder ("true");
                 } else {
                     string sce = emit_expr ((CExpr) sc.expr);
                     grp_cond.append (@" || $sw_var == $sce");
@@ -6380,7 +6380,7 @@ namespace C2Plan {
                 vtypes.add (vala_type (fct, fct.kind == CTypeKind.ARRAY));
             }
 
-            var sb = new StrBuilder (ct.name + "|");
+            var sb = new StringBuilder (ct.name + "|");
             for (int i = 0; i < fields.length; i++)
                 sb.append (fields[i] + ",");
             string key = sb.str;
@@ -6403,7 +6403,7 @@ namespace C2Plan {
             return lh.name;
         }
 
-        private void emit_lit_helpers (StrBuilder sb) throws RefuseError {
+        private void emit_lit_helpers (StringBuilder sb) throws RefuseError {
             var lit_names = new GenericArray<string> ();
             for (int hi = 0; hi < lit_helpers.length; hi++)
                 lit_names.add (lit_helpers[hi].name);
@@ -6434,7 +6434,7 @@ namespace C2Plan {
         private string emit_compound_struct_or_union (CType ct, ExprInitList il) throws RefuseError {
             var sd = find_struct (ct.name);
             string helper = ensure_lit_helper (ct, il);
-            var sb = new StrBuilder (helper);
+            var sb = new StringBuilder (helper);
             sb.append (" (");
             int cur_idx = 0;
             for (int i = 0; i < il.items.length; i++) {
@@ -6472,7 +6472,7 @@ namespace C2Plan {
         }
 
         private string lit_arg_key (CType ct, ExprInitList il) throws RefuseError {
-            var sb = new StrBuilder (ct.name + "|");
+            var sb = new StringBuilder (ct.name + "|");
             var sd = find_struct (ct.name);
             int cur_idx = 0;
             for (int i = 0; i < il.items.length; i++) {
@@ -6758,7 +6758,7 @@ namespace C2Plan {
         private static string replace_all (string s, string from, string to) {
             if (from == "" || s.index_of (from, 0) < 0)
                 return s;
-            var rsb = new StrBuilder ();
+            var rsb = new StringBuilder ();
             int i = 0;
             while (true) {
                 int j = s.index_of (from, i);
@@ -7332,7 +7332,7 @@ namespace C2Plan {
                             if (terms.length >= 2) {
                                 var base_t = infer_type (cur_b);
                                 if (base_t != null && (base_t.kind == CTypeKind.PTR || base_t.kind == CTypeKind.ARRAY)) {
-                                    var off_sb = new StrBuilder ();
+                                    var off_sb = new StringBuilder ();
                                     if (cur_b is ExprIdent) {
                                         var bli = find_local (cur_locals, ((ExprIdent) cur_b).name);
                                         if (bli != null && bli.has_ptr_arith)
@@ -7743,7 +7743,7 @@ namespace C2Plan {
                     var elem_ct = (CType) cl.target_type.inner;
                     string et = vala_type (elem_ct, false);
                     string? etgt = (elem_ct.kind == CTypeKind.SCALAR || elem_ct.kind == CTypeKind.ENUM) ? et : null;
-                    var sb = new StrBuilder (@"new $et[] { ");
+                    var sb = new StringBuilder (@"new $et[] { ");
                     for (int i = 0; i < cl.init.items.length; i++) {
                         if (i > 0) sb.append (", ");
                         sb.append (coerce_value (cl.init.items[i], etgt));
@@ -7817,7 +7817,7 @@ namespace C2Plan {
                 refuse_loc (c.file, c.line, "printf requires a literal format string");
             string raw = ((ExprStr) c.args[fmt_idx]).raw;
             string fmt = raw.length >= 2 ? raw.substring (1, raw.length - 2) : "";
-            var sb = new StrBuilder (@"$(prefix)@\"");
+            var sb = new StringBuilder (@"$(prefix)@\"");
             int arg_idx = fmt_idx + 1;
             int i = 0;
             while (i < fmt.length) {
@@ -7889,7 +7889,7 @@ namespace C2Plan {
         }
 
         private string emit_fp_call (string callee_s, CType fp_ct, ExprCall c) throws RefuseError {
-            var sb = new StrBuilder (@"((!) $callee_s) (");
+            var sb = new StringBuilder (@"((!) $callee_s) (");
             for (int i = 0; i < c.args.length; i++) {
                 if (i > 0) sb.append (", ");
                 if (fp_ct.fp_params != null && i < fp_ct.fp_params.length) {
@@ -8224,7 +8224,7 @@ namespace C2Plan {
                             if (all_scalar) {
                                 string lhs = emit_struct_arg_val (ma0, mt0);
                                 string rhs = emit_struct_arg_val (ma1, mt1);
-                                var csb = new StrBuilder ("((");
+                                var csb = new StringBuilder ("((");
                                 bool first_cmp = true;
                                 for (int fi = 0; fi < sd.fields.length; fi++) {
                                     var ft = sd.fields[fi].ctype;
@@ -8253,7 +8253,7 @@ namespace C2Plan {
                     if (mt != null && (mt.kind == CTypeKind.STRUCT || mt.is_struct_ptr ()))
                         refuse_loc (c.file, c.line, @"$fn on a struct is not supported");
                 }
-                var sb = new StrBuilder (@"c_$fn (");
+                var sb = new StringBuilder (@"c_$fn (");
                 for (int i = 0; i < c.args.length; i++) {
                     if (i > 0) sb.append (", ");
                     string a_s = emit_expr (c.args[i]);
@@ -8431,7 +8431,7 @@ namespace C2Plan {
                 string fmt_s = emit_c_str_arg (c.args[1]);
                 if (c.args.length == 2)
                     return @"c_sprintf_buf ($d_s, $fmt_s)";
-                var sb = new StrBuilder (@"c_sprintf_buf ($d_s, ($fmt_s).printf (");
+                var sb = new StringBuilder (@"c_sprintf_buf ($d_s, ($fmt_s).printf (");
                 for (int i = 2; i < c.args.length; i++) {
                     if (i > 2) sb.append (", ");
                     sb.append (emit_expr (c.args[i]));
@@ -8448,7 +8448,7 @@ namespace C2Plan {
                 string fmt_s = emit_c_str_arg (c.args[2]);
                 if (c.args.length == 3)
                     return @"c_snprintf_buf ($d_s, (size_t) ($n_s), $fmt_s)";
-                var sb = new StrBuilder (@"c_snprintf_buf ($d_s, (size_t) ($n_s), ($fmt_s).printf (");
+                var sb = new StringBuilder (@"c_snprintf_buf ($d_s, (size_t) ($n_s), ($fmt_s).printf (");
                 for (int i = 3; i < c.args.length; i++) {
                     if (i > 3) sb.append (", ");
                     sb.append (emit_expr (c.args[i]));
@@ -8478,7 +8478,7 @@ namespace C2Plan {
                     refuse_loc (c.file, c.line, "fprintf needs a stream and format");
                 if (c.args[1] is ExprStr)
                     return emit_printf_planc (c, 1, @"$(emit_expr (c.args[0])).puts (");
-                var sb = new StrBuilder ();
+                var sb = new StringBuilder ();
                 sb.append (@"$(emit_expr (c.args[0])).printf (");
                 for (int i = 1; i < c.args.length; i++) {
                     if (i > 1) sb.append (", ");
@@ -8648,7 +8648,7 @@ namespace C2Plan {
                     callee_name = "GLib.ascii_strncasecmp";
                 else
                     callee_name = "c_" + fn;
-                var sb = new StrBuilder (callee_name + " (");
+                var sb = new StringBuilder (callee_name + " (");
                 for (int i = 0; i < c.args.length; i++) {
                     if (i > 0) sb.append (", ");
                     string arg_s = emit_expr (c.args[i]);
@@ -8674,7 +8674,7 @@ namespace C2Plan {
                 refuse_loc (c.file, c.line, @"arity mismatch calling '$fn'");
             }
 
-            var sb = new StrBuilder (@"$(esc_ident (fn)) (");
+            var sb = new StringBuilder (@"$(esc_ident (fn)) (");
             for (int i = 0; i < c.args.length; i++) {
                 if (i > 0) sb.append (", ");
                 if (i >= sig.param_types.length) {

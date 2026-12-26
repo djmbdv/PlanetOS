@@ -5373,8 +5373,11 @@ public static bool decode_scaled_to_buf (uint8[] data, int dst_addr, int dst_w, 
         if (crop_h > h) crop_h = h
         crop_y = (h - crop_h) / 2
     }
+    int64 dy_step = (dst_h > 1 && crop_h > 1) ? (((int64) (crop_h - 1) << 16) / (int64) (dst_h - 1)) : 0
+    int64 dx_step = (dst_w > 1 && crop_w > 1) ? (((int64) (crop_w - 1) << 16) / (int64) (dst_w - 1)) : 0
+    int64 sx_start = (int64) crop_x << 16
+    int64 sy_fp = (int64) crop_y << 16
     for (int dy = 0; dy < dst_h; dy++) {
-        int64 sy_fp = ((int64) crop_y << 16) + ((dst_h > 1 && crop_h > 1) ? ((((int64) dy * (int64) (crop_h - 1)) << 16) / (int64) (dst_h - 1)) : 0)
         int y0 = (int) (sy_fp >> 16)
         if (y0 >= h) y0 = h - 1
         int y1 = (y0 + 1 < h) ? (y0 + 1) : y0
@@ -5383,8 +5386,8 @@ public static bool decode_scaled_to_buf (uint8[] data, int dst_addr, int dst_w, 
         int row0 = y0 * w * 4
         int row1 = y1 * w * 4
         int dst_row = dst_addr + dy * dst_w * 4
+        int64 sx_fp = sx_start
         for (int dx = 0; dx < dst_w; dx++) {
-            int64 sx_fp = ((int64) crop_x << 16) + ((dst_w > 1 && crop_w > 1) ? ((((int64) dx * (int64) (crop_w - 1)) << 16) / (int64) (dst_w - 1)) : 0)
             int x0 = (int) (sx_fp >> 16)
             if (x0 >= w) x0 = w - 1
             int x1 = (x0 + 1 < w) ? (x0 + 1) : x0
@@ -5403,7 +5406,9 @@ public static bool decode_scaled_to_buf (uint8[] data, int dst_addr, int dst_w, 
             int b = ((int) rgba[o00 + 2] * w00 + (int) rgba[o10 + 2] * w10 + (int) rgba[o01 + 2] * w01 + (int) rgba[o11 + 2] * w11 + 32768) >> 16
             int a = ((int) rgba[o00 + 3] * w00 + (int) rgba[o10 + 3] * w10 + (int) rgba[o01 + 3] * w01 + (int) rgba[o11 + 3] * w11 + 32768) >> 16
             Unsafe.poke32 (dst_row + dx * 4, (a << 24) | (r << 16) | (g << 8) | b)
+            sx_fp += dx_step
         }
+        sy_fp += dy_step
     }
     return true
 }

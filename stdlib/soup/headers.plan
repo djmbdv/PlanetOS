@@ -11,7 +11,12 @@ namespace Soup {
 
         public HeaderEntry (string name, string value) {
             this.name = name;
-            this.lower_name = CookieJar.ascii_lower (name);
+            bool has_upper = false;
+            for (int i = 0; i < name.length; i++) {
+                uint8 c = name[i];
+                if (c >= 'A' && c <= 'Z') { has_upper = true; break; }
+            }
+            this.lower_name = has_upper ? CookieJar.ascii_lower (name) : name;
             this.value = value;
         }
     }
@@ -73,9 +78,31 @@ namespace Soup {
         }
 
         public int64 get_content_length () {
-            string? v = get_one ("content-length");
-            if (v == null) return -1;
-            return int64.parse (((!) v).strip ());
+            bool found = false;
+            int64 parsed_val = -1;
+            for (int i = 0; i < entries.length; i++) {
+                if (!eq_ascii_ci (entries[i].lower_name, "content-length")) continue;
+                string raw = entries[i].value;
+                int a = 0;
+                int b = raw.length;
+                while (a < b && (raw[a] == ' ' || raw[a] == '\t' || raw[a] == '\r' || raw[a] == '\n')) a++;
+                while (b > a && (raw[b - 1] == ' ' || raw[b - 1] == '\t' || raw[b - 1] == '\r' || raw[b - 1] == '\n')) b--;
+                if (b <= a) return -2;
+                int64 v = 0;
+                for (int k = a; k < b; k++) {
+                    uint8 c = raw[k];
+                    if (c < '0' || c > '9') return -2;
+                    if (v > (int64.MAX - (int64) (c - '0')) / 10L) return -2;
+                    v = v * 10L + (int64) (c - '0');
+                }
+                if (!found) {
+                    parsed_val = v;
+                    found = true;
+                } else if (v != parsed_val) {
+                    return -2;
+                }
+            }
+            return found ? parsed_val : -1;
         }
 
         public string? get_content_type () {

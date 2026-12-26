@@ -222,7 +222,7 @@ namespace C2Plan {
             int idx = 0;
             while (idx < raw_lines.length) {
                 int start_line = idx + 1;
-                var sb = new StrBuilder ();
+                var sb = new StringBuilder ();
                 while (idx < raw_lines.length) {
                     string ln = raw_lines[idx];
                     if (ln.length > 0 && ln[ln.length - 1] == '\\') {
@@ -244,7 +244,7 @@ namespace C2Plan {
                 var pl = spliced[li];
                 string ln = pl.text;
                 int llen = ln.length;
-                var sb = new StrBuilder ();
+                var sb = new StringBuilder ();
                 bool in_str = false;
                 bool in_chr = false;
                 int i = 0;
@@ -836,7 +836,7 @@ namespace C2Plan {
         private string expand_macros (string text, int depth, string cur_file = "", int cur_line = 0) {
             if (depth > 20)
                 return text;
-            var sb = new StrBuilder ();
+            var sb = new StringBuilder ();
             int tlen = text.length;
             int i = 0;
             while (i < tlen) {
@@ -910,7 +910,7 @@ namespace C2Plan {
             var args = new GenericArray<string> ();
             int i = open_idx + 1;
             int depth = 1;
-            var cur = new StrBuilder ();
+            var cur = new StringBuilder ();
             bool in_str = false;
             bool in_chr = false;
             while (i < text.length && depth > 0) {
@@ -964,7 +964,7 @@ namespace C2Plan {
                     i++;
                 } else if (c == ',' && depth == 1) {
                     args.add (trim_str (cur.str));
-                    cur = new StrBuilder ();
+                    cur = new StringBuilder ();
                     i++;
                 } else {
                     cur.append_c ((char) c);
@@ -981,7 +981,7 @@ namespace C2Plan {
 
         private static string stringify_arg (string s) {
             string t = trim_str (s);
-            var sb = new StrBuilder ("\"");
+            var sb = new StringBuilder ("\"");
             for (int i = 0; i < t.length; i++) {
                 uint8 ch = t[i];
                 if (ch == '"' || ch == '\\')
@@ -993,7 +993,7 @@ namespace C2Plan {
         }
 
         private static string subst_macro (MacroDef m, GenericArray<string> args) {
-            var sb = new StrBuilder ();
+            var sb = new StringBuilder ();
             string body = m.body;
             int i = 0;
             while (i < body.length) {
@@ -1017,8 +1017,8 @@ namespace C2Plan {
                 }
                 if (c == '#' && i + 1 < body.length && body[i + 1] == '#') {
                     // Token pasting: remove trailing whitespace before ## and leading whitespace after ##
-                    while (sb.length > 0 && (sb.str[sb.length - 1] == ' ' || sb.str[sb.length - 1] == '\t'))
-                        sb.truncate (sb.length - 1);
+                    while (sb.len > 0 && (sb.str[sb.len - 1] == ' ' || sb.str[sb.len - 1] == '\t'))
+                        sb.truncate (sb.len - 1);
                     i += 2;
                     while (i < body.length && (body[i] == ' ' || body[i] == '\t'))
                         i++;
@@ -1094,7 +1094,7 @@ namespace C2Plan {
         }
 
         private string resolve_defined (string s) {
-            var sb = new StrBuilder ();
+            var sb = new StringBuilder ();
             int i = 0;
             while (i < s.length) {
                 if (is_ident_start (s[i])) {

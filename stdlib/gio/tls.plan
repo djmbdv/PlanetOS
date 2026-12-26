@@ -1656,9 +1656,12 @@ namespace Gio {
                 uint8 ctype = dec[inner_len];
                 if (ctype == 0)
                     throws ERR_BAD_RECORD;
-                if (ctype == 0x15) { // Alert (close_notify)
+                if (ctype == 0x15) { // Alert
                     peer_eof = true;
-                    return ((uint8) 0x15, new uint8[0]);
+                    var ap = new uint8[inner_len];
+                    if (inner_len > 0)
+                        Memory.copy (Sys.byte_arr_addr (ap), Sys.byte_arr_addr (dec), (size_t) inner_len);
+                    return ((uint8) 0x15, ap);
                 }
                 var payload = new uint8[inner_len];
                 if (inner_len > 0)
@@ -1672,8 +1675,12 @@ namespace Gio {
             try {
                 var (ctype, payload) = read_decrypted_record_t! (cancellable);
                 inner_ctype = ctype;
-                if (ctype == 0x15)
+                if (ctype == 0x15) {
+                    if (payload.length >= 2 && (payload[0] == 2 || payload[1] != 0)) {
+                        throw new IOError.CLOSED (@"TLS alert received (level=$((int) payload[0]), desc=$((int) payload[1]))");
+                    }
                     return null;
+                }
                 return payload;
             } catch (int e) {
                 if (e == ERR_CANCELLED)

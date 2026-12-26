@@ -173,6 +173,7 @@ namespace Soup {
             // Match exact static entries for common pseudo-headers
             if (ln == ":method" && val == "GET") { buf.append_byte (0x82); return; }
             if (ln == ":method" && val == "POST") { buf.append_byte (0x83); return; }
+            if (ln == "accept-encoding" && val == "gzip, deflate") { buf.append_byte (0x90); return; }
             if (ln == ":path" && val == "/") { buf.append_byte (0x84); return; }
             if (ln == ":scheme" && val == "http") { buf.append_byte (0x86); return; }
             if (ln == ":scheme" && val == "https") { buf.append_byte (0x87); return; }
@@ -327,10 +328,9 @@ namespace Soup {
                     if (new_sz > 4096) throw new IOError.INVALID_DATA ("HPACK table size exceeds limit");
                     max_dyn_size = new_sz;
                     while (dyn_size > max_dyn_size && dyn_table.length > 0) {
-                        int last = dyn_table.length - 1;
-                        var ev = dyn_table[last];
+                        var ev = dyn_table[0];
                         dyn_size -= ev.name.length + ev.value.length + 32;
-                        dyn_table.remove_index (last);
+                        dyn_table.remove_index (0);
                     }
                 } else {
                     int idx = decode_int (block, ref pos, 4);
@@ -363,11 +363,16 @@ namespace Soup {
         private HpackCodec hpack;
 
         private bool complete = false;
+        private bool end_stream_pending = false;
         private bool goaway_received = false;
         private int remote_initial_window = 65535;
         private int conn_send_window = 65535;
         private int stream_send_window = 65535;
         private int remote_max_frame_size = 16384;
+        private int conn_consumed = 0;
+        private int stream_consumed = 0;
+        private const int H2_RECV_WINDOW = 1048576;
+        private const int H2_WU_THRESHOLD = 524288;
         private uint8[]? pending_body = null;
         private int pending_body_off = 0;
         private uint status_code = 0;
@@ -385,12 +390,30 @@ namespace Soup {
             hdr_block_acc = new FastBuf (256);
         }
 
+        private void write_window_update (int stream_id, int inc) {
+            uint8[] wu = {
+                (uint8) ((inc >> 24) & 0x7F),
+                (uint8) ((inc >> 16) & 0xFF),
+                (uint8) ((inc >> 8) & 0xFF),
+                (uint8) (inc & 0xFF)
+            };
+            write_frame (H2FrameType.WINDOW_UPDATE, H2Flags.NONE, stream_id, wu);
+        }
+
         private void ensure_preface () {
             if (preface_sent) return;
             preface_sent = true;
             out_buf.append_str ("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
-            // Empty client SETTINGS frame
-            write_frame (H2FrameType.SETTINGS, H2Flags.NONE, 0, new uint8[0]);
+            // Advertise 1 MiB initial stream window and matching connection window
+            uint8[] settings = {
+                0x00, 0x04,
+                (uint8) ((H2_RECV_WINDOW >> 24) & 0xFF),
+                (uint8) ((H2_RECV_WINDOW >> 16) & 0xFF),
+                (uint8) ((H2_RECV_WINDOW >> 8) & 0xFF),
+                (uint8) (H2_RECV_WINDOW & 0xFF)
+            };
+            write_frame (H2FrameType.SETTINGS, H2Flags.NONE, 0, settings);
+            write_window_update (0, H2_RECV_WINDOW - 65535);
         }
 
         public static void write_frame_to (ByteArray buf, uint8 ftype, uint8 flags, int stream_id, uint8[] payload) {
@@ -419,9 +442,22 @@ namespace Soup {
             if (len > 0) out_buf.append_bytes (payload);
         }
 
+        private void write_frame_slice (uint8 ftype, uint8 flags, int stream_id, uint8[] payload, int off, int len) {
+            uint8[] hdr = {
+                (uint8) ((len >> 16) & 0xFF), (uint8) ((len >> 8) & 0xFF), (uint8) (len & 0xFF),
+                ftype, flags,
+                (uint8) ((stream_id >> 24) & 0x7F), (uint8) ((stream_id >> 16) & 0xFF),
+                (uint8) ((stream_id >> 8) & 0xFF), (uint8) (stream_id & 0xFF)
+            };
+            out_buf.append_bytes (hdr);
+            if (len > 0) out_buf.append_bytes (payload, off, len);
+        }
+
         public void send_request (Message msg, string host_header, string path_query) throws IOError {
             ensure_preface ();
             complete = false;
+            end_stream_pending = false;
+            stream_consumed = 0;
             status_code = 0;
             reason_phrase = "";
             resp_headers = new MessageHeaders ();
@@ -470,13 +506,12 @@ namespace Soup {
                 int chunk = bdata.length - pending_body_off;
                 if (chunk > remote_max_frame_size) chunk = remote_max_frame_size;
                 if (chunk > avail) chunk = avail;
-                var slice = new uint8[chunk];
-                Memory.copy (Sys.byte_arr_addr (slice), Sys.byte_arr_addr (bdata) + pending_body_off, (size_t) chunk);
+                int off = pending_body_off;
                 pending_body_off += chunk;
                 conn_send_window -= chunk;
                 stream_send_window -= chunk;
                 uint8 dflags = (pending_body_off >= bdata.length) ? H2Flags.END_STREAM : H2Flags.NONE;
-                write_frame (H2FrameType.DATA, dflags, active_stream_id, slice);
+                write_frame_slice (H2FrameType.DATA, dflags, active_stream_id, bdata, off, chunk);
             }
             if (pending_body_off >= bdata.length) {
                 pending_body = null;
@@ -510,7 +545,10 @@ namespace Soup {
                 in_pos += 9 + len;
                 handle_frame (ftype, flags, sid, p_start, len);
             }
-            if (in_pos > 4096) {
+            if (in_pos >= in_buf.len) {
+                in_buf.len = 0;
+                in_pos = 0;
+            } else if (in_pos > 4096 && in_pos * 2 >= in_buf.len) {
                 in_buf.consume (in_pos);
                 in_pos = 0;
             }
@@ -529,9 +567,12 @@ namespace Soup {
                         if (id == 4) { // SETTINGS_INITIAL_WINDOW_SIZE
                             if (val > 0x7FFFFFFFu)
                                 throw new IOError.INVALID_DATA ("HTTP/2 INITIAL_WINDOW_SIZE overflow");
-                            int delta = (int) val - remote_initial_window;
+                            int64 delta = (int64) val - (int64) remote_initial_window;
+                            int64 next_win = (int64) stream_send_window + delta;
+                            if (next_win > 0x7FFFFFFFL || next_win < -0x80000000L)
+                                throw new IOError.INVALID_DATA ("HTTP/2 stream window overflow");
                             remote_initial_window = (int) val;
-                            stream_send_window += delta;
+                            stream_send_window = (int) next_win;
                         } else if (id == 5) { // SETTINGS_MAX_FRAME_SIZE
                             if (val < 16384u || val > 16777215u)
                                 throw new IOError.INVALID_DATA ("HTTP/2 invalid MAX_FRAME_SIZE");
@@ -573,7 +614,16 @@ namespace Soup {
             }
             if (ftype == H2FrameType.GOAWAY) {
                 goaway_received = true;
-                if (!complete) throw new IOError.FAILED ("HTTP/2 GOAWAY received before stream completion");
+                if (len >= 4) {
+                    int last_sid = (((int) in_buf.buf[p_start] & 0x7F) << 24)
+                                 | ((int) in_buf.buf[p_start + 1] << 16)
+                                 | ((int) in_buf.buf[p_start + 2] << 8)
+                                 | (int) in_buf.buf[p_start + 3];
+                    if (!complete && active_stream_id > last_sid)
+                        throw new IOError.FAILED ("HTTP/2 GOAWAY received before stream completion");
+                } else if (!complete) {
+                    throw new IOError.FAILED ("HTTP/2 GOAWAY received before stream completion");
+                }
                 return;
             }
             if (sid != active_stream_id) return;
@@ -600,6 +650,7 @@ namespace Soup {
                         throw new IOError.INVALID_DATA ("HTTP/2 response headers exceed size limit");
                     hdr_block_acc.append_bytes (in_buf.buf, off, plen);
                 }
+                if ((flags & H2Flags.END_STREAM) != 0) end_stream_pending = true;
                 if ((flags & H2Flags.END_HEADERS) != 0) {
                     var blk = hdr_block_acc.take_all ();
                     uint st = 0;
@@ -610,8 +661,8 @@ namespace Soup {
                     } else if (st > 0) {
                         status_code = st;
                     }
+                    if (end_stream_pending) complete = true;
                 }
-                if ((flags & H2Flags.END_STREAM) != 0) complete = true;
             } else if (ftype == H2FrameType.DATA) {
                 int off = p_start;
                 int plen = len;
@@ -627,13 +678,18 @@ namespace Soup {
                     body_buf.append_bytes (in_buf.buf, off, plen);
                 }
                 if (len > 0) {
-                    var wu = new uint8[4];
-                    wu[0] = (uint8) ((len >> 24) & 0x7F);
-                    wu[1] = (uint8) ((len >> 16) & 0xFF);
-                    wu[2] = (uint8) ((len >> 8) & 0xFF);
-                    wu[3] = (uint8) (len & 0xFF);
-                    write_frame (H2FrameType.WINDOW_UPDATE, H2Flags.NONE, 0, wu);
-                    write_frame (H2FrameType.WINDOW_UPDATE, H2Flags.NONE, sid, wu);
+                    conn_consumed += len;
+                    if (conn_consumed >= H2_WU_THRESHOLD) {
+                        write_window_update (0, conn_consumed);
+                        conn_consumed = 0;
+                    }
+                    if ((flags & H2Flags.END_STREAM) == 0) {
+                        stream_consumed += len;
+                        if (stream_consumed >= H2_WU_THRESHOLD) {
+                            write_window_update (sid, stream_consumed);
+                            stream_consumed = 0;
+                        }
+                    }
                 }
                 if ((flags & H2Flags.END_STREAM) != 0) complete = true;
             }

@@ -740,7 +740,18 @@ namespace PJS {
             }
             var tok = new Token (TokKind.NUMBER, tok_line, tok_col, nl);
             tok.text = num_str;
-            tok.num_val = JSValue.from_string (num_str).to_number ();
+            if (is_int && num_str.length > 0 && num_str.length <= 15) {
+                int64 iv = 0;
+                bool ok = true;
+                for (int k = 0; k < num_str.length; k++) {
+                    uint8 d = num_str[k];
+                    if (d < '0' || d > '9') { ok = false; break; }
+                    iv = iv * 10L + (int64) (d - '0');
+                }
+                tok.num_val = ok ? (double) iv : double.parse (num_str);
+            } else {
+                tok.num_val = double.parse (num_str);
+            }
             return tok;
         }
 
@@ -780,7 +791,33 @@ namespace PJS {
 
         private Token scan_string (uint8 quote, int tok_line, int tok_col, bool nl) {
             advance (); // opening quote
+            int s0 = pos;
+            bool has_esc = false;
+            while (pos < len) {
+                uint8 c = peek ();
+                if (c == quote) {
+                    if (!has_esc) {
+                        var tok = new Token (TokKind.STRING, tok_line, tok_col, nl);
+                        tok.text = (pos > s0) ? src.substring (s0, pos - s0) : "";
+                        advance ();
+                        return tok;
+                    }
+                    break;
+                }
+                if (c == '\n' || c == '\r') {
+                    error_msg = @"Unterminated string literal at $(tok_line):$(tok_col)";
+                    return new Token (TokKind.ERROR, tok_line, tok_col, nl);
+                }
+                if (c == '\\') {
+                    has_esc = true;
+                    break;
+                }
+                advance ();
+            }
             var sb = new StringBuilder ();
+            if (pos > s0) {
+                for (int i = s0; i < pos; i++) sb.append_c ((char) src[i]);
+            }
             while (pos < len) {
                 uint8 c = peek ();
                 if (c == quote) {

@@ -1812,6 +1812,104 @@ window.__t39 = fe.tagName + ',' + le.tagName + ',' + (ne === le) + ',' + (pe ===
             failed++;
         }
 
+        // 41. Compound selectors (.a.b, div#id, #id.cls), set_inner_html, and max-width: none
+        var wv41 = new WebView ();
+        wv41.load_html ("""<html><head><style>
+            .btn.primary { color: rgb(255, 0, 0); }
+            div#box { max-width: none; width: 220px; height: 40px; }
+            #box.active { background-color: rgb(100%, 0%, 0%); }
+        </style></head><body>
+            <div id="box" class="active"><span class="btn primary">OK</span><p>a</p><p>b</p><p>c</p></div>
+            <div id="dst"></div>
+            <script>
+              var dst = document.getElementById('dst');
+              dst.innerHTML = '<span>1</span><span>2</span><span>3</span><span>4</span>';
+              window.__t41 = dst.children.length;
+            </script>
+        </body></html>""", "http://test/reg41");
+        var box41 = ((!) wv41.document).get_element_by_id ("box");
+        var btn41 = ((!) wv41.document).query_selector (".btn.primary");
+        var dst_cnt41 = wv41.eval_console ("window.__t41");
+        bool ok41 = (box41 != null && ((!) box41).computed_style != null
+            && ((!) ((!) box41).computed_style).max_width < 0.0
+            && ((!) ((!) box41).computed_style).has_bg
+            && ((!) ((!) box41).computed_style).background_color.red > 0.9f
+            && btn41 != null && ((!) btn41).computed_style != null
+            && ((!) ((!) btn41).computed_style).color.red > 0.9f
+            && dst_cnt41 == "4");
+        if (ok41) {
+            print ("PASS [pweb_compound_sel_inner_html_max_width_none]\n");
+            passed++;
+        } else {
+            print (@"FAIL [pweb_compound_sel_inner_html_max_width_none] dst=$(dst_cnt41)\n");
+            failed++;
+        }
+
+        // 42. position: absolute Y relative to parent, fixed hit-test when scrolled, direct SVG in flex
+        var wv42 = new WebView ();
+        wv42.load_html ("""<html><head><style>
+            body { margin: 0; padding: 0; }
+            #spacer { height: 100px; }
+            #rel { position: relative; height: 200px; }
+            #abs { position: absolute; top: 30px; left: 10px; width: 50px; height: 20px; }
+            #fix { position: fixed; top: 5px; left: 5px; width: 80px; height: 30px; }
+            #flx { display: flex; }
+        </style></head><body>
+            <div id="spacer"></div>
+            <div id="rel"><div id="abs">A</div></div>
+            <div id="fix">F</div>
+            <div id="flx"><svg id="fsvg" width="40" height="25"><rect width="40" height="25" fill="#00f"/></svg></div>
+        </body></html>""", "http://test/reg42");
+        wv42.scroll_y = 500.0;
+        var abs42 = ((!) wv42.document).get_element_by_id ("abs");
+        var fsvg42 = ((!) wv42.document).get_element_by_id ("fsvg");
+        var hit42 = (wv42.layout_root != null)
+            ? LayoutEngine.hit_test ((!) wv42.layout_root, 20.0, 15.0, wv42.scroll_y, true)
+            : null;
+        bool abs_ok42 = (abs42 != null && ((!) abs42).layout_box != null && ((!) ((!) abs42).layout_box).y >= 129.0);
+        bool svg_ok42 = (fsvg42 != null && ((!) fsvg42).layout_box != null && ((!) ((!) fsvg42).layout_box).is_image
+            && ((!) ((!) fsvg42).layout_box).height >= 24.0);
+        bool fix_ok42 = (hit42 != null && ((!) hit42).get_attr_exact ("id") == "fix");
+        if (abs_ok42 && svg_ok42 && fix_ok42) {
+            print ("PASS [pweb_abs_y_fixed_hit_and_flex_svg]\n");
+            passed++;
+        } else {
+            print (@"FAIL [pweb_abs_y_fixed_hit_and_flex_svg] abs=$(abs_ok42) svg=$(svg_ok42) fix=$(fix_ok42)\n");
+            failed++;
+        }
+
+        // 43. Dynamic classList restyle, detached listener survival, bg-image without <img>, eval_console on scriptless page
+        var wv43 = new WebView ();
+        wv43.load_html ("""<html><head><style>
+            .hi { color: rgb(0, 128, 0); }
+            #bg { width: 40px; height: 40px; background-image: url(http://example.invalid/bg.png); }
+        </style></head><body>
+            <div id="t">hello</div><div id="l">x</div><div id="bg"></div>
+            <script>
+              var b = document.createElement('button');
+              b.addEventListener('click', function() {});
+              document.getElementById('l').innerHTML = '';
+              document.getElementById('t').classList.add('hi');
+              window.__had_bg = 1;
+            </script>
+        </body></html>""", "http://test/reg43");
+        var t43 = ((!) wv43.document).get_element_by_id ("t");
+        wv43.relayout ();
+        bool restyle_ok43 = (t43 != null && ((!) t43).computed_style != null
+            && ((!) ((!) t43).computed_style).color.green > 0.4f);
+        var bg_batch43 = wv43.prepare_images ();
+        bool bg_ok43 = (bg_batch43.total_tasks () == 1);
+        // Navigate to a scriptless page and run eval_console (must not UAF persistent builtins)
+        wv43.load_html ("""<html><body><p id="s43">ok</p></body></html>""", "http://test/reg43_noscript");
+        string ec43 = wv43.eval_console ("console.log('hi'); document.getElementById('s43').textContent");
+        if (restyle_ok43 && bg_ok43 && ec43 == "ok") {
+            print ("PASS [pweb_restyle_bg_no_img_and_scriptless_console]\n");
+            passed++;
+        } else {
+            print (@"FAIL [pweb_restyle_bg_no_img_and_scriptless_console] restyle=$(restyle_ok43) bg=$(bg_ok43) ec=$(ec43)\n");
+            failed++;
+        }
+
         print (@"PWeb Test Suite: $(passed) passed, $(failed) failed\n");
         if (failed == 0) {
             print ("ALL PWEB TESTS PASSED\n");

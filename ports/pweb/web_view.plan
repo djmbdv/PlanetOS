@@ -175,10 +175,52 @@ namespace PWeb {
         public int http_status = 0;
         public int byte_len = 0;
         public string? error = null;
+        private int[] done_word = new int[1];
         public bool done = false;
         public bool applied = false;
         public FetchTask (string u) {
             this.url = u;
+        }
+        public void mark_done () {
+            done = true;
+            AtomicPointer.set (Sys.int_arr_addr (done_word), 1);
+        }
+        public bool is_done () {
+            return AtomicPointer.get (Sys.int_arr_addr (done_word)) != 0 || done;
+        }
+    }
+
+    public sealed class FontBatch : Object {
+        internal GenericArray<CssFontFace> faces;
+        internal GenericArray<string> keys;
+        internal GenericArray<Bytes?> payloads;
+        private int[] done_word = new int[1];
+        private int[] cancel_word = new int[1];
+
+        internal FontBatch () {
+            faces = new GenericArray<CssFontFace> ();
+            keys = new GenericArray<string> ();
+            payloads = new GenericArray<Bytes?> ();
+        }
+
+        public int total_tasks () {
+            return faces.length;
+        }
+
+        public void cancel () {
+            AtomicPointer.set (Sys.int_arr_addr (cancel_word), 1);
+        }
+
+        public bool is_cancelled () {
+            return AtomicPointer.get (Sys.int_arr_addr (cancel_word)) != 0;
+        }
+
+        public void mark_done () {
+            AtomicPointer.set (Sys.int_arr_addr (done_word), 1);
+        }
+
+        public bool is_done () {
+            return AtomicPointer.get (Sys.int_arr_addr (done_word)) != 0;
         }
     }
 
@@ -205,6 +247,10 @@ namespace PWeb {
         internal GenericArray<DomNode> pending_nodes;
         internal GenericArray<int> pending_task_idx;
         internal int applied_count = 0;
+        private int[] cancelled_word = new int[1];
+        private int[] budget_word = new int[1];
+        private int[] assets_done_word = new int[1];
+        private int[] fonts_loaded_word = new int[1];
         public bool cancelled = false;
         public bool budget_exhausted = false;
         public bool assets_done = false;
@@ -216,13 +262,49 @@ namespace PWeb {
             pending_task_idx = new GenericArray<int> ();
         }
 
+        public void cancel () {
+            cancelled = true;
+            AtomicPointer.set (Sys.int_arr_addr (cancelled_word), 1);
+        }
+
+        public bool is_cancelled () {
+            return AtomicPointer.get (Sys.int_arr_addr (cancelled_word)) != 0 || cancelled;
+        }
+
+        public void mark_budget_exhausted () {
+            budget_exhausted = true;
+            AtomicPointer.set (Sys.int_arr_addr (budget_word), 1);
+        }
+
+        public bool is_budget_exhausted () {
+            return AtomicPointer.get (Sys.int_arr_addr (budget_word)) != 0 || budget_exhausted;
+        }
+
+        public void mark_assets_done () {
+            assets_done = true;
+            AtomicPointer.set (Sys.int_arr_addr (assets_done_word), 1);
+        }
+
+        public bool is_assets_done () {
+            return AtomicPointer.get (Sys.int_arr_addr (assets_done_word)) != 0 || assets_done;
+        }
+
+        public void mark_fonts_loaded () {
+            fonts_loaded = true;
+            AtomicPointer.set (Sys.int_arr_addr (fonts_loaded_word), 1);
+        }
+
+        public bool is_fonts_loaded () {
+            return AtomicPointer.get (Sys.int_arr_addr (fonts_loaded_word)) != 0 || fonts_loaded;
+        }
+
         public int total_tasks () {
             return tasks.length;
         }
 
         public bool is_finished () {
             for (int i = 0; i < tasks.length; i++) {
-                if (!tasks[i].done) return false;
+                if (!tasks[i].is_done ()) return false;
             }
             return true;
         }
@@ -241,6 +323,7 @@ namespace PWeb {
         public LayoutBox? layout_root = null;
         public PJS.Engine js;
         private bool js_ready = false;
+        private bool page_bindings_installed = false;
         public Soup.Session session;
         public double viewport_width = 800.0;
         public double viewport_height = 600.0;
@@ -303,6 +386,9 @@ namespace PWeb {
             console_entries = new GenericArray<ConsoleEntry> ();
         }
 
+        private FileStream? log_stream = null;
+        private string? log_stream_path = null;
+
         public void append_debug (string msg) {
             if (debug_lines.length >= 200) {
                 var trimmed = new GenericArray<string> ();
@@ -313,12 +399,19 @@ namespace PWeb {
             debug_lines.add (msg);
             debug_seq++;
             if (log_file_path != null) {
-                var fs = FileStream.open ((!) log_file_path, "a");
-                if (fs != null) {
-                    ((!) fs).puts (msg);
-                    ((!) fs).puts ("\n");
-                    ((!) fs).flush ();
-                    ((!) fs).close ();
+                string lp = (!) log_file_path;
+                if (log_stream == null || log_stream_path != lp) {
+                    if (log_stream != null) {
+                        ((!) log_stream).close ();
+                        log_stream = null;
+                    }
+                    log_stream = FileStream.open (lp, "a");
+                    log_stream_path = lp;
+                }
+                if (log_stream != null) {
+                    ((!) log_stream).puts (msg);
+                    ((!) log_stream).puts ("\n");
+                    ((!) log_stream).flush ();
                 }
             }
             if (log_stdout) {
@@ -509,6 +602,9 @@ namespace PWeb {
             append_console (ConsoleLevel.INFO, "> " + trimmed);
             ensure_js ();
             js.begin_page ();
+            if (document != null && !page_bindings_installed) {
+                install_dom_bindings ();
+            }
             var res = js.eval_script (trimmed, "console", true);
             js.end_page ();
             if (js.ctx.has_exception) {
@@ -524,6 +620,104 @@ namespace PWeb {
             return out_s;
         }
 
+        private void install_persistent_builtins () {
+            weak WebView? wv_weak = this;
+            var ctx = js.ctx;
+            var win_obj = ctx.global_obj;
+
+            var perf_v = win_obj.get_property (ctx.atoms, ctx.atoms.intern ("performance"));
+            var perf_obj = perf_v.is_object () ? (!) perf_v.obj_val : new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            Builtins.def_fn (ctx, perf_obj, "now", (c, tv, a) => {
+                if (wv_weak == null) return JSValue.from_double (0.0);
+                int64 dt = ((int64) Sys.ticks () * 10000L) - ((!) wv_weak).page_start_us;
+                if (dt < 0) dt = 0;
+                return JSValue.from_double ((double) dt / 1000.0);
+            });
+            if (!perf_v.is_object ())
+                win_obj.set_own_property (ctx.atoms.intern ("performance"), JSValue.from_object (perf_obj));
+
+            if (base_fetch_obj == null) {
+                var wa_fetch_v = win_obj.get_property (ctx.atoms, ctx.atoms.intern ("fetch"));
+                if (wa_fetch_v.is_object () && wa_fetch_v.obj_val != null
+                    && ((!) wa_fetch_v.obj_val).class_id == JSClassId.FUNCTION) {
+                    base_fetch_obj = (!) wa_fetch_v.obj_val;
+                }
+            }
+            if (base_fetch_obj != null) {
+                JSObject wa_fetch_obj = (!) base_fetch_obj;
+                Builtins.def_fn (ctx, win_obj, "fetch", (c, tv, a) => {
+                    var fn_v = JSValue.from_object (wa_fetch_obj);
+                    if (wv_weak != null && a.length > 0 && a[0].is_string ()) {
+                        string resolved = WebView.resolve_url (((!) wv_weak).base_href, a[0].to_js_string ());
+                        var na = new JSValue[a.length];
+                        na[0] = JSValue.from_string (resolved);
+                        for (int i = 1; i < a.length; i++) na[i] = a[i];
+                        return VM.call_value (c, fn_v, tv, na);
+                    }
+                    return VM.call_value (c, fn_v, tv, a);
+                });
+            }
+
+            var con_v = win_obj.get_property (ctx.atoms, ctx.atoms.intern ("console"));
+            var con_obj = con_v.is_object () ? (!) con_v.obj_val : new JSObject (JSClassId.OBJECT, ctx.object_proto);
+            Builtins.def_fn (ctx, con_obj, "log", (c, tv, a) => {
+                if (wv_weak == null) return JSValue.undefined ();
+                var sb = new StringBuilder ();
+                for (int i = 0; i < a.length; i++) {
+                    if (i > 0) sb.append_c (' ');
+                    sb.append (a[i].to_js_string ());
+                }
+                ((!) wv_weak).append_console (ConsoleLevel.LOG, sb.str);
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, con_obj, "info", (c, tv, a) => {
+                if (wv_weak == null) return JSValue.undefined ();
+                var sb = new StringBuilder ();
+                for (int i = 0; i < a.length; i++) {
+                    if (i > 0) sb.append_c (' ');
+                    sb.append (a[i].to_js_string ());
+                }
+                ((!) wv_weak).append_console (ConsoleLevel.INFO, sb.str);
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, con_obj, "debug", (c, tv, a) => {
+                if (wv_weak == null) return JSValue.undefined ();
+                var sb = new StringBuilder ();
+                for (int i = 0; i < a.length; i++) {
+                    if (i > 0) sb.append_c (' ');
+                    sb.append (a[i].to_js_string ());
+                }
+                ((!) wv_weak).append_console (ConsoleLevel.LOG, sb.str);
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, con_obj, "warn", (c, tv, a) => {
+                if (wv_weak == null) return JSValue.undefined ();
+                var sb = new StringBuilder ();
+                for (int i = 0; i < a.length; i++) {
+                    if (i > 0) sb.append_c (' ');
+                    sb.append (a[i].to_js_string ());
+                }
+                ((!) wv_weak).append_console (ConsoleLevel.WARN, sb.str);
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, con_obj, "error", (c, tv, a) => {
+                if (wv_weak == null) return JSValue.undefined ();
+                var sb = new StringBuilder ();
+                for (int i = 0; i < a.length; i++) {
+                    if (i > 0) sb.append_c (' ');
+                    sb.append (a[i].to_js_string ());
+                }
+                ((!) wv_weak).append_console (ConsoleLevel.ERROR, sb.str);
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, con_obj, "clear", (c, tv, a) => {
+                if (wv_weak != null) ((!) wv_weak).clear_console ();
+                return JSValue.undefined ();
+            });
+            if (!con_v.is_object ())
+                win_obj.set_own_property (ctx.atoms.intern ("console"), JSValue.from_object (con_obj));
+        }
+
         private void ensure_js () {
             if (js_ready) return;
             // One engine for the whole WebView: the builtin realm is built once
@@ -534,6 +728,9 @@ namespace PWeb {
             js.set_max_steps (1000000);
             js.set_max_exec_ms (1500);
             js_ready = true;
+            js.begin_persist ();
+            install_persistent_builtins ();
+            js.end_persist ();
         }
 
         private static void parse_listener_opts (JSContext ctx, JSValue opt, out bool capture, out bool once) {
@@ -779,6 +976,7 @@ namespace PWeb {
         }
 
         private void install_dom_bindings () {
+            page_bindings_installed = true;
             var ctx = js.ctx;
             var doc_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
 
@@ -1088,12 +1286,12 @@ namespace PWeb {
                 string raw = Builtins.arg_at (a, 0).to_js_string ();
                 var frag = HtmlParser.parse (raw);
                 var fbody = frag.find_first_tag ("body") ?? frag;
-                for (int i = 0; i < fbody.children.length; i++) {
-                    var ch = fbody.children[i];
-                    ch.parent = null;
+                while (fbody.children.length > 0) {
+                    var ch = fbody.children[0];
                     body.append_child (ch);
                 }
                 this.cached_css_text = "";
+                this.css_dirty = true;
                 return JSValue.undefined ();
             });
             Builtins.def_fn (ctx, doc_obj, "writeln", (c, tv, a) => {
@@ -1102,12 +1300,12 @@ namespace PWeb {
                 string raw = Builtins.arg_at (a, 0).to_js_string () + "\n";
                 var frag = HtmlParser.parse (raw);
                 var fbody = frag.find_first_tag ("body") ?? frag;
-                for (int i = 0; i < fbody.children.length; i++) {
-                    var ch = fbody.children[i];
-                    ch.parent = null;
+                while (fbody.children.length > 0) {
+                    var ch = fbody.children[0];
                     body.append_child (ch);
                 }
                 this.cached_css_text = "";
+                this.css_dirty = true;
                 return JSValue.undefined ();
             });
 
@@ -1131,6 +1329,7 @@ namespace PWeb {
                 return (h != null) ? JSValue.from_object (this.wrap_element ((!) h)) : JSValue.null_val ();
             }, ctx.function_proto);
             doc_obj.define_accessor (ctx.atoms.intern ("documentElement"), de_get, null);
+            doc_obj.define_accessor (ctx.atoms.intern ("scrollingElement"), de_get, null);
 
             var title_get = JSObject.new_native_func ("get title", (c, tv, a) => {
                 return JSValue.from_string (this.title);
@@ -1404,7 +1603,6 @@ namespace PWeb {
             win_obj.set_own_property (ctx.atoms.intern ("location"), JSValue.from_object (loc_obj));
             win_obj.set_own_property (ctx.atoms.intern ("window"), JSValue.from_object (win_obj));
             win_obj.set_own_property (ctx.atoms.intern ("self"), JSValue.from_object (win_obj));
-            win_obj.set_own_property (ctx.atoms.intern ("globalThis"), JSValue.from_object (win_obj));
             win_obj.set_own_property (ctx.atoms.intern ("top"), JSValue.from_object (win_obj));
             win_obj.set_own_property (ctx.atoms.intern ("parent"), JSValue.from_object (win_obj));
             win_obj.set_own_property (ctx.atoms.intern ("frames"), JSValue.from_object (win_obj));
@@ -1594,17 +1792,12 @@ namespace PWeb {
                 return JSValue.undefined ();
             });
             nav_obj.set_own_property (ctx.atoms.intern ("credentials"), JSValue.from_object (creds_obj));
+            nav_obj.set_own_property (ctx.atoms.intern ("language"), JSValue.from_string ("en-US"));
+            var wv_nav_langs = JSObject.new_array (ctx.array_proto);
+            wv_nav_langs.set_element (0, JSValue.from_string ("en-US"));
+            wv_nav_langs.set_element (1, JSValue.from_string ("en"));
+            nav_obj.set_own_property (ctx.atoms.intern ("languages"), JSValue.from_object (wv_nav_langs));
             win_obj.set_own_property (ctx.atoms.intern ("navigator"), JSValue.from_object (nav_obj));
-
-            var perf_v = win_obj.get_property (ctx.atoms, ctx.atoms.intern ("performance"));
-            var perf_obj = perf_v.is_object () ? (!) perf_v.obj_val : new JSObject (JSClassId.OBJECT, ctx.object_proto);
-            Builtins.def_fn (ctx, perf_obj, "now", (c, tv, a) => {
-                int64 dt = ((int64) Sys.ticks () * 10000L) - this.page_start_us;
-                if (dt < 0) dt = 0;
-                return JSValue.from_double ((double) dt / 1000.0);
-            });
-            if (!perf_v.is_object ())
-                win_obj.set_own_property (ctx.atoms.intern ("performance"), JSValue.from_object (perf_obj));
 
             var hist_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
             hist_obj.set_own_property (ctx.atoms.intern ("length"), JSValue.from_int (1));
@@ -1627,31 +1820,6 @@ namespace PWeb {
             Builtins.def_fn (ctx, hist_obj, "back", (c, tv, a) => JSValue.undefined ());
             Builtins.def_fn (ctx, hist_obj, "forward", (c, tv, a) => JSValue.undefined ());
             win_obj.set_own_property (ctx.atoms.intern ("history"), JSValue.from_object (hist_obj));
-
-            // Keep WebApi's full URLSearchParams & URL, and wrap fetch only to resolve relative URLs against base_href.
-            // Cache the persistent WebApi.fetch object once because overwriting global_obj.fetch with a per-page
-            // wrapper leaves a released handle in global_obj across reset_page() (since "fetch" is in builtin_atoms).
-            if (base_fetch_obj == null) {
-                var wa_fetch_v = win_obj.get_property (ctx.atoms, ctx.atoms.intern ("fetch"));
-                if (wa_fetch_v.is_object () && wa_fetch_v.obj_val != null
-                    && ((!) wa_fetch_v.obj_val).class_id == JSClassId.FUNCTION) {
-                    base_fetch_obj = (!) wa_fetch_v.obj_val;
-                }
-            }
-            if (base_fetch_obj != null) {
-                JSObject wa_fetch_obj = (!) base_fetch_obj;
-                Builtins.def_fn (ctx, win_obj, "fetch", (c, tv, a) => {
-                    var fn_v = JSValue.from_object (wa_fetch_obj);
-                    if (a.length > 0 && a[0].is_string ()) {
-                        string resolved = WebView.resolve_url (this.base_href, a[0].to_js_string ());
-                        var na = new JSValue[a.length];
-                        na[0] = JSValue.from_string (resolved);
-                        for (int i = 1; i < a.length; i++) na[i] = a[i];
-                        return VM.call_value (c, fn_v, tv, na);
-                    }
-                    return VM.call_value (c, fn_v, tv, a);
-                });
-            }
 
             // Observer & Web API compatibility stubs
             string[] obs_names = { "IntersectionObserver", "ResizeObserver", "MutationObserver" };
@@ -1999,60 +2167,6 @@ namespace PWeb {
             node_ctor.is_constructor = true;
             node_ctor.set_own_property (ctx.atoms.atom_prototype, JSValue.from_object (node_proto), 0);
             win_obj.set_own_property (ctx.atoms.intern ("Node"), JSValue.from_object (node_ctor));
-
-            var con_v = win_obj.get_property (ctx.atoms, ctx.atoms.intern ("console"));
-            var con_obj = con_v.is_object () ? (!) con_v.obj_val : new JSObject (JSClassId.OBJECT, ctx.object_proto);
-            Builtins.def_fn (ctx, con_obj, "log", (c, tv, a) => {
-                var sb = new StringBuilder ();
-                for (int i = 0; i < a.length; i++) {
-                    if (i > 0) sb.append_c (' ');
-                    sb.append (a[i].to_js_string ());
-                }
-                this.append_console (ConsoleLevel.LOG, sb.str);
-                return JSValue.undefined ();
-            });
-            Builtins.def_fn (ctx, con_obj, "info", (c, tv, a) => {
-                var sb = new StringBuilder ();
-                for (int i = 0; i < a.length; i++) {
-                    if (i > 0) sb.append_c (' ');
-                    sb.append (a[i].to_js_string ());
-                }
-                this.append_console (ConsoleLevel.INFO, sb.str);
-                return JSValue.undefined ();
-            });
-            Builtins.def_fn (ctx, con_obj, "debug", (c, tv, a) => {
-                var sb = new StringBuilder ();
-                for (int i = 0; i < a.length; i++) {
-                    if (i > 0) sb.append_c (' ');
-                    sb.append (a[i].to_js_string ());
-                }
-                this.append_console (ConsoleLevel.LOG, sb.str);
-                return JSValue.undefined ();
-            });
-            Builtins.def_fn (ctx, con_obj, "warn", (c, tv, a) => {
-                var sb = new StringBuilder ();
-                for (int i = 0; i < a.length; i++) {
-                    if (i > 0) sb.append_c (' ');
-                    sb.append (a[i].to_js_string ());
-                }
-                this.append_console (ConsoleLevel.WARN, sb.str);
-                return JSValue.undefined ();
-            });
-            Builtins.def_fn (ctx, con_obj, "error", (c, tv, a) => {
-                var sb = new StringBuilder ();
-                for (int i = 0; i < a.length; i++) {
-                    if (i > 0) sb.append_c (' ');
-                    sb.append (a[i].to_js_string ());
-                }
-                this.append_console (ConsoleLevel.ERROR, sb.str);
-                return JSValue.undefined ();
-            });
-            Builtins.def_fn (ctx, con_obj, "clear", (c, tv, a) => {
-                this.clear_console ();
-                return JSValue.undefined ();
-            });
-            if (!con_v.is_object ())
-                win_obj.set_own_property (ctx.atoms.intern ("console"), JSValue.from_object (con_obj));
         }
 
         private static string js_arg_to_string (JSContext ctx, JSValue v) {
@@ -2099,6 +2213,11 @@ namespace PWeb {
 
         private static int utf16_length (string s) {
             int n = s.length;
+            bool ascii = true;
+            for (int k = 0; k < n; k++) {
+                if (((uint8) s[k]) >= 0x80) { ascii = false; break; }
+            }
+            if (ascii) return n;
             int i = 0;
             int u = 0;
             while (i < n) {
@@ -2305,6 +2424,79 @@ namespace PWeb {
                 return JSValue.from_string (dn.outer_html ());
             }, ctx.function_proto);
             obj.define_accessor (ctx.atoms.intern ("outerHTML"), oh_get, null);
+
+            var lang_get = JSObject.new_native_func ("get lang", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_string ("");
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                string? v = dn.get_attr_exact ("lang");
+                return JSValue.from_string ((v != null) ? (!) v : "");
+            }, ctx.function_proto);
+            var lang_set = JSObject.new_native_func ("set lang", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                dn.set_attribute ("lang", Builtins.arg_at (a, 0).to_js_string ());
+                if (wv_weak != null) ((!) wv_weak).css_dirty = true;
+                return JSValue.undefined ();
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("lang"), lang_get, lang_set);
+
+            var ti_get = JSObject.new_native_func ("get tabIndex", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_int (-1);
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                string? v = dn.get_attr_exact ("tabindex");
+                if (v != null && ((!) v).length > 0) return JSValue.from_int (int.parse ((!) v));
+                hstring tn = dn.tag_name;
+                if (tn == "a" || tn == "button" || tn == "input" || tn == "select" || tn == "textarea") {
+                    return JSValue.from_int (0);
+                }
+                return JSValue.from_int (-1);
+            }, ctx.function_proto);
+            var ti_set = JSObject.new_native_func ("set tabIndex", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                dn.set_attribute ("tabindex", Builtins.arg_at (a, 0).to_int32 ().to_string ());
+                return JSValue.undefined ();
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("tabIndex"), ti_get, ti_set);
+
+            var drag_get = JSObject.new_native_func ("get draggable", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_bool (false);
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                string? v = dn.get_attr_exact ("draggable");
+                if (v != null) {
+                    string vl = DomNode.ascii_lower ((!) v);
+                    if (vl == "true") return JSValue.from_bool (true);
+                    if (vl == "false") return JSValue.from_bool (false);
+                }
+                return JSValue.from_bool (dn.tag_name == "img" || (dn.tag_name == "a" && dn.has_attr_exact ("href")));
+            }, ctx.function_proto);
+            var drag_set = JSObject.new_native_func ("set draggable", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                dn.set_attribute ("draggable", Builtins.arg_at (a, 0).to_boolean () ? "true" : "false");
+                return JSValue.undefined ();
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("draggable"), drag_get, drag_set);
+
+            var ce_get = JSObject.new_native_func ("get contentEditable", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_string ("inherit");
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                string? v = dn.get_attr_exact ("contenteditable");
+                if (v == null) return JSValue.from_string ("inherit");
+                string vl = DomNode.ascii_lower ((!) v);
+                if (vl == "" || vl == "true") return JSValue.from_string ("true");
+                if (vl == "false") return JSValue.from_string ("false");
+                return JSValue.from_string (vl);
+            }, ctx.function_proto);
+            var ce_set = JSObject.new_native_func ("set contentEditable", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                string vl = DomNode.ascii_lower (Builtins.arg_at (a, 0).to_js_string ());
+                if (vl == "inherit") dn.remove_attribute ("contenteditable");
+                else dn.set_attribute ("contenteditable", vl);
+                return JSValue.undefined ();
+            }, ctx.function_proto);
+            obj.define_accessor (ctx.atoms.intern ("contentEditable"), ce_get, ce_set);
 
             var id_get = JSObject.new_native_func ("get id", (c, tv, a) => {
                 if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_string ("");
@@ -2592,12 +2784,14 @@ namespace PWeb {
                 if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
                 for (int i = 0; i < a.length; i++) dn.add_class (a[i].to_js_string ());
+                if (wv_weak != null) ((!) wv_weak).css_dirty = true;
                 return JSValue.undefined ();
             });
             Builtins.def_fn (ctx, cl_p, "remove", (c, tv, a) => {
                 if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
                 for (int i = 0; i < a.length; i++) dn.remove_class (a[i].to_js_string ());
+                if (wv_weak != null) ((!) wv_weak).css_dirty = true;
                 return JSValue.undefined ();
             });
             Builtins.def_fn (ctx, cl_p, "contains", (c, tv, a) => {
@@ -2608,7 +2802,9 @@ namespace PWeb {
             Builtins.def_fn (ctx, cl_p, "toggle", (c, tv, a) => {
                 if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_bool (false);
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
-                return JSValue.from_bool (dn.toggle_class (Builtins.arg_at (a, 0).to_js_string ()));
+                bool added = dn.toggle_class (Builtins.arg_at (a, 0).to_js_string ());
+                if (wv_weak != null) ((!) wv_weak).css_dirty = true;
+                return JSValue.from_bool (added);
             });
 
             var st_get = JSObject.new_native_func ("get style", (c, tv, a) => {
@@ -2626,6 +2822,7 @@ namespace PWeb {
                 string val = Builtins.arg_at (a, 1).to_js_string ();
                 string? cur = dn.get_attr_exact ("style");
                 dn.set_attribute ("style", WebView.set_inline_style_prop ((cur != null) ? (!) cur : "", prop, val));
+                if (wv_weak != null) ((!) wv_weak).css_dirty = true;
                 return JSValue.undefined ();
             });
             Builtins.def_fn (ctx, st_p, "getPropertyValue", (c, tv, a) => {
@@ -2641,6 +2838,7 @@ namespace PWeb {
                 string? cur = dn.get_attr_exact ("style");
                 string old = WebView.get_inline_style_prop ((cur != null) ? (!) cur : "", prop);
                 dn.set_attribute ("style", WebView.set_inline_style_prop ((cur != null) ? (!) cur : "", prop, ""));
+                if (wv_weak != null) ((!) wv_weak).css_dirty = true;
                 return JSValue.from_string (old);
             });
             var ct_get = JSObject.new_native_func ("get cssText", (c, tv, a) => {
@@ -2652,6 +2850,7 @@ namespace PWeb {
                 if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
                 dn.set_attribute ("style", Builtins.arg_at (a, 0).to_js_string ());
+                if (wv_weak != null) ((!) wv_weak).css_dirty = true;
                 return JSValue.undefined ();
             }, ctx.function_proto);
             st_p.define_accessor (ctx.atoms.intern ("cssText"), ct_get, ct_set);
@@ -2680,6 +2879,7 @@ namespace PWeb {
                     var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
                     string? cur = dn.get_attr_exact ("style");
                     dn.set_attribute ("style", WebView.set_inline_style_prop ((cur != null) ? (!) cur : "", css_p, Builtins.arg_at (a, 0).to_js_string ()));
+                    if (wv_weak != null) ((!) wv_weak).css_dirty = true;
                     return JSValue.undefined ();
                 }, ctx.function_proto);
                 st_p.define_accessor (ctx.atoms.intern (js_p), sg, ss);
@@ -2690,6 +2890,29 @@ namespace PWeb {
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
                 string? v = dn.get_attribute (Builtins.arg_at (a, 0).to_js_string ());
                 return (v != null) ? JSValue.from_string ((!) v) : JSValue.null_val ();
+            });
+            Builtins.def_fn (ctx, obj, "getAttributeNames", (c, tv, a) => {
+                var arr = JSObject.new_array (c.array_proto);
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_object (arr);
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                var names = dn.get_attribute_names ();
+                for (int i = 0; i < names.length; i++) arr.set_element (i, JSValue.from_string (names[i]));
+                return JSValue.from_object (arr);
+            });
+            Builtins.def_fn (ctx, obj, "toggleAttribute", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.from_bool (false);
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                string name = Builtins.arg_at (a, 0).to_js_string ();
+                bool has = dn.has_attribute (name);
+                bool has_force = (a.length > 1 && !a[1].is_undefined ());
+                bool want = has_force ? a[1].to_boolean () : !has;
+                if (want) {
+                    if (!has) dn.set_attribute (name, "");
+                } else {
+                    if (has) dn.remove_attribute (name);
+                }
+                if (wv_weak != null) ((!) wv_weak).css_dirty = true;
+                return JSValue.from_bool (want);
             });
             Builtins.def_fn (ctx, obj, "getAttributeNode", (c, tv, a) => {
                 if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
@@ -2739,6 +2962,7 @@ namespace PWeb {
                 if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
                 dn.set_attribute (Builtins.arg_at (a, 0).to_js_string (), Builtins.arg_at (a, 1).to_js_string ());
+                if (wv_weak != null) ((!) wv_weak).css_dirty = true;
                 return JSValue.undefined ();
             });
             Builtins.def_fn (ctx, obj, "hasAttribute", (c, tv, a) => {
@@ -2750,6 +2974,7 @@ namespace PWeb {
                 if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
                 dn.remove_attribute (Builtins.arg_at (a, 0).to_js_string ());
+                if (wv_weak != null) ((!) wv_weak).css_dirty = true;
                 return JSValue.undefined ();
             });
             Builtins.def_fn (ctx, obj, "appendChild", (c, tv, a) => {
@@ -2762,6 +2987,7 @@ namespace PWeb {
                 }
                 var ch = (DomNode) ((!) ((!) ch_v.obj_val).native_data);
                 dn.append_child (ch);
+                if (wv_weak != null) ((!) wv_weak).css_dirty = true;
                 return ch_v;
             });
 
@@ -2875,6 +3101,179 @@ namespace PWeb {
                 }
                 dn.insert_before (nc, rc);
                 return new_v;
+            });
+            Builtins.def_fn (ctx, obj, "prepend", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                DomNode? ref_node = (dn.children.length > 0) ? dn.children[0] : null;
+                for (int i = 0; i < a.length; i++) {
+                    var arg = a[i];
+                    if (arg.is_object () && ((!) arg.obj_val).native_data != null) {
+                        var nc = (DomNode) ((!) ((!) arg.obj_val).native_data);
+                        if (nc == ref_node) continue;
+                        if (nc.parent != null) ((!) nc.parent).remove_child (nc);
+                        dn.insert_before (nc, ref_node);
+                    } else if (!arg.is_undefined () && !arg.is_null ()) {
+                        var tn = new DomNode (NodeType.TEXT, "");
+                        tn.text_content = arg.to_js_string ();
+                        dn.insert_before (tn, ref_node);
+                    }
+                }
+                if (wv_weak != null) ((!) wv_weak).css_dirty = true;
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, obj, "replaceChildren", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                while (dn.children.length > 0) dn.remove_child (dn.children[dn.children.length - 1]);
+                for (int i = 0; i < a.length; i++) {
+                    var arg = a[i];
+                    if (arg.is_object () && ((!) arg.obj_val).native_data != null) {
+                        var nc = (DomNode) ((!) ((!) arg.obj_val).native_data);
+                        if (nc.parent != null) ((!) nc.parent).remove_child (nc);
+                        dn.append_child (nc);
+                    } else if (!arg.is_undefined () && !arg.is_null ()) {
+                        var tn = new DomNode (NodeType.TEXT, "");
+                        tn.text_content = arg.to_js_string ();
+                        dn.append_child (tn);
+                    }
+                }
+                if (wv_weak != null) {
+                    ((!) wv_weak).prune_event_listeners ();
+                    ((!) wv_weak).css_dirty = true;
+                }
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, obj, "insertAdjacentElement", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
+                var el_v = Builtins.arg_at (a, 1);
+                if (!el_v.is_object () || ((!) el_v.obj_val).native_data == null) return JSValue.null_val ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                var nc = (DomNode) ((!) ((!) el_v.obj_val).native_data);
+                string pos = DomNode.ascii_lower (Builtins.arg_at (a, 0).to_js_string ());
+                if (pos == "beforebegin") {
+                    if (dn.parent == null) return JSValue.null_val ();
+                    if (nc.parent != null) ((!) nc.parent).remove_child (nc);
+                    ((!) dn.parent).insert_before (nc, dn);
+                } else if (pos == "afterbegin") {
+                    DomNode? ref_node = (dn.children.length > 0) ? dn.children[0] : null;
+                    if (nc.parent != null) ((!) nc.parent).remove_child (nc);
+                    dn.insert_before (nc, ref_node);
+                } else if (pos == "beforeend") {
+                    if (nc.parent != null) ((!) nc.parent).remove_child (nc);
+                    dn.append_child (nc);
+                } else if (pos == "afterend") {
+                    if (dn.parent == null) return JSValue.null_val ();
+                    var par = (!) dn.parent;
+                    int idx = -1;
+                    for (int i = 0; i < par.children.length; i++) {
+                        if (par.children[i] == dn) { idx = i; break; }
+                    }
+                    DomNode? ref_node = (idx >= 0 && idx + 1 < par.children.length) ? par.children[idx + 1] : null;
+                    if (nc.parent != null) ((!) nc.parent).remove_child (nc);
+                    par.insert_before (nc, ref_node);
+                } else {
+                    return JSValue.null_val ();
+                }
+                if (wv_weak != null) ((!) wv_weak).css_dirty = true;
+                return el_v;
+            });
+            Builtins.def_fn (ctx, obj, "insertAdjacentText", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                string pos = DomNode.ascii_lower (Builtins.arg_at (a, 0).to_js_string ());
+                var tn = new DomNode (NodeType.TEXT, "");
+                tn.text_content = Builtins.arg_at (a, 1).to_js_string ();
+                if (pos == "beforebegin" && dn.parent != null) {
+                    ((!) dn.parent).insert_before (tn, dn);
+                } else if (pos == "afterbegin") {
+                    DomNode? ref_node = (dn.children.length > 0) ? dn.children[0] : null;
+                    dn.insert_before (tn, ref_node);
+                } else if (pos == "beforeend") {
+                    dn.append_child (tn);
+                } else if (pos == "afterend" && dn.parent != null) {
+                    var par = (!) dn.parent;
+                    int idx = -1;
+                    for (int i = 0; i < par.children.length; i++) {
+                        if (par.children[i] == dn) { idx = i; break; }
+                    }
+                    DomNode? ref_node = (idx >= 0 && idx + 1 < par.children.length) ? par.children[idx + 1] : null;
+                    par.insert_before (tn, ref_node);
+                }
+                if (wv_weak != null) ((!) wv_weak).css_dirty = true;
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, obj, "focus", (c, tv, a) => {
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                var wv = (!) wv_weak;
+                if (wv.focused_node != null && wv.focused_node != dn) {
+                    ((!) wv.focused_node).is_focused = false;
+                }
+                dn.is_focused = true;
+                wv.focused_node = dn;
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, obj, "blur", (c, tv, a) => {
+                if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                var wv = (!) wv_weak;
+                dn.is_focused = false;
+                if (wv.focused_node == dn) wv.focused_node = null;
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, obj, "checkValidity", (c, tv, a) => {
+                return JSValue.from_bool (true);
+            });
+            Builtins.def_fn (ctx, obj, "reportValidity", (c, tv, a) => {
+                return JSValue.from_bool (true);
+            });
+            Builtins.def_fn (ctx, obj, "requestSubmit", (c, tv, a) => {
+                return JSValue.undefined ();
+            });
+            Builtins.def_fn (ctx, obj, "insertAdjacentHTML", (c, tv, a) => {
+                if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
+                var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                string pos = DomNode.ascii_lower (Builtins.arg_at (a, 0).to_js_string ());
+                string html = Builtins.arg_at (a, 1).to_js_string ();
+                if (html.length == 0) return JSValue.undefined ();
+                var tmp = new DomNode (NodeType.ELEMENT, "div");
+                tmp.set_inner_html (html);
+                var nodes = new GenericArray<DomNode> ();
+                for (int i = 0; i < tmp.children.length; i++) nodes.add (tmp.children[i]);
+                if (pos == "beforebegin") {
+                    if (dn.parent == null) return JSValue.undefined ();
+                    var par = (!) dn.parent;
+                    for (int i = 0; i < nodes.length; i++) {
+                        nodes[i].parent = null;
+                        par.insert_before (nodes[i], dn);
+                    }
+                } else if (pos == "afterbegin") {
+                    DomNode? ref_node = (dn.children.length > 0) ? dn.children[0] : null;
+                    for (int i = 0; i < nodes.length; i++) {
+                        nodes[i].parent = null;
+                        dn.insert_before (nodes[i], ref_node);
+                    }
+                } else if (pos == "beforeend") {
+                    for (int i = 0; i < nodes.length; i++) {
+                        nodes[i].parent = null;
+                        dn.append_child (nodes[i]);
+                    }
+                } else if (pos == "afterend") {
+                    if (dn.parent == null) return JSValue.undefined ();
+                    var par = (!) dn.parent;
+                    int idx = -1;
+                    for (int i = 0; i < par.children.length; i++) {
+                        if (par.children[i] == dn) { idx = i; break; }
+                    }
+                    DomNode? ref_node = (idx >= 0 && idx + 1 < par.children.length) ? par.children[idx + 1] : null;
+                    for (int i = 0; i < nodes.length; i++) {
+                        nodes[i].parent = null;
+                        par.insert_before (nodes[i], ref_node);
+                    }
+                }
+                if (wv_weak != null) ((!) wv_weak).css_dirty = true;
+                return JSValue.undefined ();
             });
             Builtins.def_fn (ctx, obj, "replaceChild", (c, tv, a) => {
                 if (!tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.undefined ();
@@ -3148,6 +3547,27 @@ namespace PWeb {
                 rect.set_own_property (ctx.atoms.intern ("bottom"), JSValue.from_double (ry + rh));
                 return JSValue.from_object (rect);
             });
+            Builtins.def_fn (ctx, obj, "getClientRects", (c, tv, a) => {
+                var arr = JSObject.new_array (c.array_proto);
+                if (tv.is_object () && ((!) tv.obj_val).native_data != null) {
+                    var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
+                    if (dn.layout_box != null) {
+                        var lb = (!) dn.layout_box;
+                        double sy = (wv_weak != null) ? ((!) wv_weak).scroll_y : 0.0;
+                        var rect = new JSObject (JSClassId.OBJECT, c.object_proto);
+                        rect.set_own_property (c.atoms.intern ("x"), JSValue.from_double (lb.x));
+                        rect.set_own_property (c.atoms.intern ("y"), JSValue.from_double (lb.y - sy));
+                        rect.set_own_property (c.atoms.intern ("left"), JSValue.from_double (lb.x));
+                        rect.set_own_property (c.atoms.intern ("top"), JSValue.from_double (lb.y - sy));
+                        rect.set_own_property (c.atoms.intern ("width"), JSValue.from_double (lb.width));
+                        rect.set_own_property (c.atoms.intern ("height"), JSValue.from_double (lb.height));
+                        rect.set_own_property (c.atoms.intern ("right"), JSValue.from_double (lb.x + lb.width));
+                        rect.set_own_property (c.atoms.intern ("bottom"), JSValue.from_double (lb.y - sy + lb.height));
+                        arr.set_element (0, JSValue.from_object (rect));
+                    }
+                }
+                return JSValue.from_object (arr);
+            });
             Builtins.def_fn (ctx, obj, "querySelector", (c, tv, a) => {
                 if (wv_weak == null || !tv.is_object () || ((!) tv.obj_val).native_data == null) return JSValue.null_val ();
                 var dn = (DomNode) ((!) ((!) tv.obj_val).native_data);
@@ -3266,24 +3686,30 @@ namespace PWeb {
                 if (cw <= 0) cw = 300;
                 if (ch <= 0) ch = 150;
                 if (dn.canvas_surface == null || ((!) dn.canvas_surface).width != cw || ((!) dn.canvas_surface).height != ch) {
+                    if (wv_weak == null) return JSValue.null_val ();
+                    var wv = (!) wv_weak;
+                    if (cw > WebView.MAX_IMG_DIM || ch > WebView.MAX_IMG_DIM) return JSValue.null_val ();
+                    int64 need_px = (int64) cw * (int64) ch;
                     if (dn.canvas_surface != null) {
                         var old_s = (!) dn.canvas_surface;
-                        for (int oi = owned_images.length - 1; oi >= 0; oi--) {
-                            if (owned_images[oi] == old_s) {
-                                owned_images.remove_index (oi);
+                        for (int oi = wv.owned_images.length - 1; oi >= 0; oi--) {
+                            if (wv.owned_images[oi] == old_s) {
+                                wv.owned_images.remove_index (oi);
                                 break;
                             }
                         }
-                        owned_image_pixels -= (int64) old_s.get_width () * (int64) old_s.get_height ();
-                        if (owned_image_pixels < 0) owned_image_pixels = 0;
+                        wv.owned_image_pixels -= (int64) old_s.get_width () * (int64) old_s.get_height ();
+                        if (wv.owned_image_pixels < 0) wv.owned_image_pixels = 0;
                         old_s.destroy ();
                         dn.canvas_surface = null;
                     }
+                    if (need_px <= 0 || need_px > WebView.MAX_PAGE_IMAGE_PIXELS - wv.owned_image_pixels) {
+                        return JSValue.null_val ();
+                    }
                     var nsurf = new ImageSurface (Cairo.Format.ARGB32, cw, ch);
-                    if (wv_weak != null && ((!) wv_weak).retain_image_surface (nsurf)) {
+                    if (wv.retain_image_surface (nsurf)) {
                         dn.canvas_surface = nsurf;
                     } else {
-                        nsurf.destroy ();
                         return JSValue.null_val ();
                     }
                 }
@@ -3301,8 +3727,8 @@ namespace PWeb {
                     var fs = (tv2.is_object () && tv2.obj_val != null)
                         ? ((!) tv2.obj_val).get_property (c2.atoms, c2.atoms.intern ("fillStyle")).to_js_string ()
                         : "#000000";
-                    RGBA col = CssStyle.get_def_bg ();
-                    if (!CssEngine.parse_css_color (fs, out col)) col.parse ("#000000");
+                    RGBA col = CssStyle.get_def_black ();
+                    if (!CssEngine.parse_css_color (fs, out col)) col = CssStyle.get_def_black ();
                     cr.set_source_rgba (col.red, col.green, col.blue, col.alpha);
                     cr.rectangle (rx, ry, rw, rh);
                     cr.fill ();
@@ -3319,8 +3745,8 @@ namespace PWeb {
                     double lw = (tv2.is_object () && tv2.obj_val != null)
                         ? ((!) tv2.obj_val).get_property (c2.atoms, c2.atoms.intern ("lineWidth")).to_number ()
                         : 1.0;
-                    RGBA col = CssStyle.get_def_bg ();
-                    if (!CssEngine.parse_css_color (ss, out col)) col.parse ("#000000");
+                    RGBA col = CssStyle.get_def_black ();
+                    if (!CssEngine.parse_css_color (ss, out col)) col = CssStyle.get_def_black ();
                     cr.set_source_rgba (col.red, col.green, col.blue, col.alpha);
                     cr.set_line_width (lw > 0.0 ? lw : 1.0);
                     cr.rectangle (rx, ry, rw, rh);
@@ -3357,8 +3783,8 @@ namespace PWeb {
                     var fs = (tv2.is_object () && tv2.obj_val != null)
                         ? ((!) tv2.obj_val).get_property (c2.atoms, c2.atoms.intern ("fillStyle")).to_js_string ()
                         : "#000000";
-                    RGBA col = CssStyle.get_def_bg ();
-                    if (!CssEngine.parse_css_color (fs, out col)) col.parse ("#000000");
+                    RGBA col = CssStyle.get_def_black ();
+                    if (!CssEngine.parse_css_color (fs, out col)) col = CssStyle.get_def_black ();
                     cr.set_source_rgba (col.red, col.green, col.blue, col.alpha);
                     cr.fill ();
                     return JSValue.undefined ();
@@ -3370,8 +3796,8 @@ namespace PWeb {
                     double lw = (tv2.is_object () && tv2.obj_val != null)
                         ? ((!) tv2.obj_val).get_property (c2.atoms, c2.atoms.intern ("lineWidth")).to_number ()
                         : 1.0;
-                    RGBA col = CssStyle.get_def_bg ();
-                    if (!CssEngine.parse_css_color (ss, out col)) col.parse ("#000000");
+                    RGBA col = CssStyle.get_def_black ();
+                    if (!CssEngine.parse_css_color (ss, out col)) col = CssStyle.get_def_black ();
                     cr.set_source_rgba (col.red, col.green, col.blue, col.alpha);
                     cr.set_line_width (lw > 0.0 ? lw : 1.0);
                     cr.stroke ();
@@ -3384,8 +3810,8 @@ namespace PWeb {
                     var fs = (tv2.is_object () && tv2.obj_val != null)
                         ? ((!) tv2.obj_val).get_property (c2.atoms, c2.atoms.intern ("fillStyle")).to_js_string ()
                         : "#000000";
-                    RGBA col = CssStyle.get_def_bg ();
-                    if (!CssEngine.parse_css_color (fs, out col)) col.parse ("#000000");
+                    RGBA col = CssStyle.get_def_black ();
+                    if (!CssEngine.parse_css_color (fs, out col)) col = CssStyle.get_def_black ();
                     cr.set_source_rgba (col.red, col.green, col.blue, col.alpha);
                     cr.move_to (tx, ty);
                     cr.show_text (txt);
@@ -3467,15 +3893,10 @@ namespace PWeb {
                 if (event_listeners.length > 0) event_listeners = new GenericArray<EventBinding> ();
                 return;
             }
-            var doc = (!) document;
             for (int i = event_listeners.length - 1; i >= 0; i--) {
                 var b = event_listeners[i];
                 if (b.is_window || b.is_document) continue;
-                DomNode? cur = b.node;
-                while (cur != null && cur != doc) {
-                    cur = ((!) cur).parent;
-                }
-                if (cur != doc) {
+                if (b.node == null) {
                     event_listeners.remove_index (i);
                 }
             }
@@ -3544,6 +3965,7 @@ namespace PWeb {
             style_proto = null;
             selection_proto = null;
             clear_console ();
+            page_bindings_installed = false;
             if (js_ready) js.reset_page ();
         }
 
@@ -3874,8 +4296,10 @@ namespace PWeb {
                 var wsess = (single_sess != null) ? (!) single_sess : new Soup.Session ();
                 int prev_to = wsess.timeout_ms;
                 int prev_tot = wsess.total_timeout_ms;
-                wsess.timeout_ms = 6000;
-                wsess.total_timeout_ms = 10000;
+                if (single_sess == null) {
+                    wsess.timeout_ms = 6000;
+                    wsess.total_timeout_ms = 10000;
+                }
                 for (int idx = 0; idx < tasks.length; idx++) {
                     if (cancellable != null && ((!) cancellable).is_cancelled ()) break;
                     try {
@@ -3884,8 +4308,10 @@ namespace PWeb {
                         tasks[idx].text_data = TextCodec.decode (data, "utf-8");
                     } catch {}
                 }
-                wsess.timeout_ms = prev_to;
-                wsess.total_timeout_ms = prev_tot;
+                if (single_sess == null) {
+                    wsess.timeout_ms = prev_to;
+                    wsess.total_timeout_ms = prev_tot;
+                }
                 return;
             }
             var threads = new GenericArray<Thread> ();
@@ -4133,7 +4559,6 @@ namespace PWeb {
                     img_cache.insert (svg_xml, svg_surf);
                 }
             }
-            if (imgs.length == 0) return batch;
 
             var task_map = new HashTable<hstring, int> (hstr_hash, hstr_equal);
             for (int i = 0; i < imgs.length; i++) {
@@ -4233,9 +4658,9 @@ namespace PWeb {
                                              Cancellable? cancellable = null) {
             if (idx < 0 || idx >= batch.tasks.length) return;
             var task = batch.tasks[idx];
-            defer task.done = true;
-            if (batch.cancelled || batch.budget_exhausted) {
-                if (batch.budget_exhausted && task.error == null) {
+            defer task.mark_done ();
+            if (batch.is_cancelled () || batch.is_budget_exhausted ()) {
+                if (batch.is_budget_exhausted () && task.error == null) {
                     task.error = "page image pixel budget exhausted";
                 }
                 return;
@@ -4247,7 +4672,7 @@ namespace PWeb {
                     var msg = new Soup.Message ("GET", u);
                     var body = wsess.send_and_read (msg, cancellable);
                     task.http_status = (int) msg.status_code;
-                    if (batch.cancelled || batch.budget_exhausted) return;
+                    if (batch.is_cancelled () || batch.is_budget_exhausted ()) return;
                     if (msg.status_code < 200 || msg.status_code >= 400) {
                         task.error = @"HTTP $(msg.status_code) $(msg.reason_phrase)";
                         return;
@@ -4260,7 +4685,7 @@ namespace PWeb {
             } else {
                 uint8[] fdata;
                 if (FileUtils.get_data (u, out fdata)) {
-                    if (batch.cancelled || batch.budget_exhausted) return;
+                    if (batch.is_cancelled () || batch.is_budget_exhausted ()) return;
                     decode_image_into_task (fdata, u, task);
                 } else {
                     task.error = "file not found";
@@ -4277,7 +4702,7 @@ namespace PWeb {
             bool changed = false;
             for (int i = 0; i < batch.tasks.length; i++) {
                 var task = batch.tasks[i];
-                if (task.done && !task.applied) {
+                if (task.is_done () && !task.applied) {
                     var surf = materialize_task_surface (task);
                     if (surf != null) {
                         img_cache.insert (task.url, (!) surf);
@@ -4288,7 +4713,7 @@ namespace PWeb {
                         if (owned_image_pixels >= MAX_PAGE_IMAGE_PIXELS
                             || em == "page image pixel budget exhausted"
                             || em == "page image pixel budget exceeded") {
-                            batch.budget_exhausted = true;
+                            batch.mark_budget_exhausted ();
                         }
                         append_debug (@"[img] FAIL ($(em), HTTP $(task.http_status)) $(task.url)");
                     }
@@ -4483,9 +4908,9 @@ namespace PWeb {
                     loaded_font_urls.insert (key, true);
                     uint8[] fbytes = Base64.decode (payload);
                     if (fbytes.length > 0 && register_web_font (ff, fbytes)) {
+                        loaded_font_urls.insert (key, true);
                         loaded_any = true;
-                        debug_lines.add (@"FONT @font-face $(ff.family) loaded ($(fbytes.length)B data:)");
-                        debug_seq++;
+                        append_debug (@"FONT @font-face $(ff.family) loaded ($(fbytes.length)B data:)");
                     }
                     continue;
                 }
@@ -4494,19 +4919,17 @@ namespace PWeb {
                         pending_font_faces.add (new CssFontFace (ff.family, resolved, ff.bold, ff.italic));
                         continue;
                     }
-                    loaded_font_urls.insert (key, true);
                     try {
                         uint8[] fbytes = fetch_bytes! (use_sess, resolved, cancellable);
                         if (cancellable != null && ((!) cancellable).is_cancelled ()) break;
                         if (fbytes.length > 0 && register_web_font (ff, fbytes)) {
+                            loaded_font_urls.insert (key, true);
                             loaded_any = true;
-                            debug_lines.add (@"FONT @font-face $(ff.family) loaded ($(fbytes.length)B)");
-                            debug_seq++;
+                            append_debug (@"FONT @font-face $(ff.family) loaded ($(fbytes.length)B)");
                         }
                     } catch (int code) {
                         if (cancellable != null && ((!) cancellable).is_cancelled ()) break;
-                        debug_lines.add (@"FONT @font-face $(ff.family) failed code=$(code)");
-                        debug_seq++;
+                        append_debug (@"FONT @font-face $(ff.family) failed code=$(code)");
                     }
                 }
             }
@@ -4517,16 +4940,63 @@ namespace PWeb {
             return pending_font_faces.length > 0;
         }
 
-        public bool load_pending_fonts_bg (Soup.Session? sess = null, Cancellable? cancellable = null) {
-            if (pending_font_faces.length == 0) return false;
-            var batch = pending_font_faces;
+        public FontBatch prepare_fonts () {
+            var fb = new FontBatch ();
+            int room = MAX_LOADED_FONTS - loaded_font_urls.size ();
+            for (int i = 0; i < pending_font_faces.length && fb.faces.length < room; i++) {
+                var ff = pending_font_faces[i];
+                string resolved = resolve_url (base_href, ff.src_url);
+                string key = @"$(ff.family)|$(ff.bold ? 1 : 0)|$(ff.italic ? 1 : 0)|$(resolved)";
+                if (loaded_font_urls.contains (key)) continue;
+                fb.faces.add (new CssFontFace (ff.family, resolved, ff.bold, ff.italic));
+                fb.keys.add (key);
+                fb.payloads.add (null);
+            }
             pending_font_faces = new GenericArray<CssFontFace> ();
-            bool loaded = load_font_faces (batch, true, sess, cancellable);
-            if (loaded) {
+            return fb;
+        }
+
+        public static void fetch_fonts_bg (FontBatch batch, Soup.Session? sess = null, Cancellable? cancellable = null) {
+            defer batch.mark_done ();
+            var use_sess = (sess != null) ? (!) sess : new Soup.Session ();
+            for (int i = 0; i < batch.faces.length; i++) {
+                if (batch.is_cancelled () || (cancellable != null && ((!) cancellable).is_cancelled ())) break;
+                try {
+                    uint8[] fbytes = fetch_bytes! (use_sess, batch.faces[i].src_url, cancellable);
+                    if (fbytes.length > 0) batch.payloads[i] = new Bytes.take (fbytes);
+                } catch {}
+            }
+        }
+
+        public bool apply_ready_fonts (FontBatch batch) {
+            bool loaded_any = false;
+            for (int i = 0; i < batch.faces.length; i++) {
+                var pl = batch.payloads[i];
+                if (pl == null) continue;
+                batch.payloads[i] = null;
+                if (loaded_font_urls.size () >= MAX_LOADED_FONTS) break;
+                var ff = batch.faces[i];
+                string key = batch.keys[i];
+                if (loaded_font_urls.contains (key)) continue;
+                uint8[] fbytes = ((!) pl).get_data ();
+                if (register_web_font (ff, fbytes)) {
+                    loaded_font_urls.insert (key, true);
+                    loaded_any = true;
+                    append_debug (@"FONT @font-face $(ff.family) loaded ($(fbytes.length)B)");
+                }
+            }
+            if (loaded_any) {
                 cached_css_text = "";
                 css_dirty = true;
             }
-            return loaded;
+            return loaded_any;
+        }
+
+        public bool load_pending_fonts_bg (Soup.Session? sess = null, Cancellable? cancellable = null) {
+            var fb = prepare_fonts ();
+            if (fb.total_tasks () == 0) return false;
+            fetch_fonts_bg (fb, sess, cancellable);
+            return apply_ready_fonts (fb);
         }
 
         public void relayout () {
@@ -4616,7 +5086,10 @@ namespace PWeb {
         }
 
         public bool has_fixed_position () {
-            return (layout_root != null) && check_fixed_box ((!) layout_root);
+            if (layout_root == null) return false;
+            var r = (!) layout_root;
+            if (r.has_fixed_descendant) return true;
+            return (r.style != null && ((!) r.style).position == "fixed");
         }
 
         public void render_to_context (Cairo.Context cr, int ox, int oy, int width, int height,
@@ -4632,11 +5105,20 @@ namespace PWeb {
         }
 
         public int64 step_timers () {
+            bool fired = false;
+            return step_timers_ex (out fired);
+        }
+
+        public int64 step_timers_ex (out bool fired) {
+            fired = false;
             if (!js_ready) return -1;
             int prev_jobs = js.ctx.job_queue_len ();
             int64 next = js.step_jobs ();
             clear_sticky_js_exception ();
-            if (prev_jobs > 0 || next >= 0) css_dirty = true;
+            if (prev_jobs > 0) {
+                fired = true;
+                css_dirty = true;
+            }
             return next;
         }
 
@@ -4862,10 +5344,19 @@ namespace PWeb {
             last_clicked_href = null;
             if (layout_root == null || document == null) return false;
             var doc_snap = document;
-            var hit = LayoutEngine.hit_test ((!) layout_root, x, y + scroll_y);
-            if (hit == null) return false;
+            var hit = LayoutEngine.hit_test ((!) layout_root, x, y, scroll_y, true);
+            if (hit == null) {
+                if (focused_node != null) {
+                    ((!) focused_node).is_focused = false;
+                    focused_node = null;
+                    css_dirty = true;
+                    relayout ();
+                }
+                return false;
+            }
             bool handled = false;
             bool prevented = dispatch_dom_event ((!) hit, "click", true, true, out handled);
+            if (handled) css_dirty = true;
             if (document != doc_snap) return true;
             if (pending_js_nav_url != null) {
                 string nav_u = (!) pending_js_nav_url;
@@ -4891,6 +5382,7 @@ namespace PWeb {
                         var det = (!) dn.parent;
                         if (det.has_attribute ("open")) det.remove_attribute ("open");
                         else det.set_attribute ("open", "open");
+                        css_dirty = true;
                         if (handled) { js.step_jobs (); clear_sticky_js_exception (); }
                         relayout ();
                         return true;
@@ -4904,6 +5396,7 @@ namespace PWeb {
                             if (dn.has_attribute ("indeterminate")) dn.remove_attribute ("indeterminate");
                             if (dn.has_attribute ("checked")) dn.remove_attribute ("checked");
                             else dn.set_attribute ("checked", "checked");
+                            css_dirty = true;
                             dispatch_dom_event (dn, "input", true, false, out handled);
                             dispatch_dom_event (dn, "change", true, false, out handled);
                             if (handled) { js.step_jobs (); clear_sticky_js_exception (); }
@@ -5055,21 +5548,35 @@ namespace PWeb {
             return sb.str;
         }
 
+        private static string trim_last_utf8_char (string s) {
+            int n = s.length;
+            if (n <= 0) return "";
+            int end = n - 1;
+            while (end > 0 && ((uint8) s[end] & 0xC0) == 0x80) end--;
+            return s.substring (0, end);
+        }
+
         public bool handle_key_press (int key) {
             if (focused_node == null || document == null) return false;
             var fn = (!) focused_node;
             bool handled = false;
-            dispatch_dom_event (fn, "keydown", true, true, out handled);
+            bool prevented = dispatch_dom_event (fn, "keydown", true, true, out handled);
+            if (handled) css_dirty = true;
+            if (prevented) {
+                if (handled) { js.step_jobs (); clear_sticky_js_exception (); relayout (); }
+                return true;
+            }
             if (key == 8 || key == 0xff08) { // Backspace
                 if (fn.tag_name == "textarea") {
                     string cur = fn.inner_text ();
                     if (cur.length > 0) {
-                        fn.set_text_content (cur.substring (0, cur.length - 1));
+                        fn.set_text_content (trim_last_utf8_char (cur));
                     }
                 } else {
                     string cur = fn.get_attr_exact ("value") ?? "";
-                    if (cur.length > 0) fn.set_attribute ("value", cur.substring (0, cur.length - 1));
+                    if (cur.length > 0) fn.set_attribute ("value", trim_last_utf8_char (cur));
                 }
+                css_dirty = true;
                 dispatch_dom_event (fn, "input", true, false, out handled);
                 relayout ();
                 return true;
@@ -5176,8 +5683,27 @@ namespace PWeb {
             return sb.str;
         }
 
+        private static bool has_rfc3986_scheme (string s) {
+            int n = s.length;
+            if (n < 2) return false;
+            uint8 c0 = s[0];
+            if (!((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z'))) return false;
+            for (int i = 1; i < n; i++) {
+                uint8 c = s[i];
+                if (c == ':') return true;
+                bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.';
+                if (!ok) return false;
+            }
+            return false;
+        }
+
         public static string resolve_url (string base_url, string rel) {
-            if (rel.has_prefix ("http://") || rel.has_prefix ("https://") || rel.has_prefix ("data:")) return rel;
+            if (rel.length == 0) {
+                int h = base_url.index_of_char ('#');
+                return (h >= 0) ? base_url.substring (0, h) : base_url;
+            }
+            if (has_rfc3986_scheme (rel)) return rel;
             if (rel.has_prefix ("#")) {
                 int h = base_url.index_of_char ('#');
                 string b = (h >= 0) ? base_url.substring (0, h) : base_url;

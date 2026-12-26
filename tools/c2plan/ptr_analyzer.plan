@@ -96,7 +96,7 @@ namespace C2Plan {
         }
 
         public string format_tag () {
-            var sb = new StrBuilder (name);
+            var sb = new StringBuilder (name);
             sb.append (suffix ());
             sb.append ("[");
             bool first = true;
@@ -162,7 +162,7 @@ namespace C2Plan {
         }
 
         public string format_summary () {
-            var sb = new StrBuilder ();
+            var sb = new StringBuilder ();
             int shown = 0;
             for (int i = 0; i < entries.length; i++) {
                 var pi = entries[i];

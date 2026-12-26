@@ -204,7 +204,7 @@ namespace PJS {
                 shape_transitions = new HashTable<int, HashTable<int, int>?> (int_hash, int_equal);
             }
             var tbl = (!) shape_transitions;
-            if (tbl.size () > 4096) tbl.remove_all ();
+            if (tbl.size () > 32768) return next_shape_id++;
             var sub = tbl.lookup (cur_shape);
             if (sub == null) {
                 sub = new HashTable<int, int> (int_hash, int_equal);
@@ -377,7 +377,7 @@ namespace PJS {
                 return;
             }
             if (prop_atoms == null) {
-                prop_cap = 2;
+                prop_cap = 4;
                 prop_atoms = new int[prop_cap];
                 prop_vals = new JSValue[prop_cap];
                 prop_flags = new uint8[prop_cap];
@@ -410,7 +410,7 @@ namespace PJS {
             prop_count++;
             if (prop_idx_map != null) {
                 ((!) prop_idx_map).insert (atom, idx);
-            } else if (prop_count > 32) {
+            } else if (prop_count > 12) {
                 var ph = new HashTable<int, int> (int_hash, int_equal);
                 for (int i = 0; i < prop_count; i++) ph.insert (pa[i], i);
                 prop_idx_map = ph;
@@ -581,6 +581,30 @@ namespace PJS {
             }
             if (prop_idx_map != null) ((!) prop_idx_map).remove (atom);
             if (prop_count > 0) prop_count--;
+        }
+
+        public void compact_own_props_keep (HashTable<int, bool> keep) {
+            if (prop_atoms == null || prop_vals == null || prop_flags == null) return;
+            var pa = (!) prop_atoms;
+            var pv = (!) prop_vals;
+            var pf = (!) prop_flags;
+            int w = 0;
+            for (int r = 0; r < prop_count; r++) {
+                if (keep.contains (pa[r])) {
+                    if (w != r) {
+                        pa[w] = pa[r];
+                        pv[w] = pv[r];
+                        pf[w] = pf[r];
+                    }
+                    w++;
+                }
+            }
+            prop_count = w;
+            if (prop_idx_map != null) {
+                var ph = (!) prop_idx_map;
+                ph.remove_all ();
+                for (int i = 0; i < prop_count; i++) ph.insert (pa[i], i);
+            }
         }
 
         public void clear_refs () {
@@ -773,7 +797,7 @@ namespace PJS {
                     var item = job_queue[idx++];
                     item.fn (this, JSValue.undefined (), empty);
                 }
-                job_queue = new GenericArray<JSJobItem> ();
+                job_queue.length = 0;
             }
 
             int64 now = (int64) Sys.ticks () * 10000L;
@@ -801,7 +825,7 @@ namespace PJS {
                         var item2 = job_queue[j2++];
                         item2.fn (this, JSValue.undefined (), empty);
                     }
-                    job_queue = new GenericArray<JSJobItem> ();
+                    job_queue.length = 0;
                 }
             }
 
@@ -825,19 +849,19 @@ namespace PJS {
                     var item = job_queue[idx++];
                     item.fn (this, JSValue.undefined (), empty);
                 }
-                job_queue = new GenericArray<JSJobItem> ();
+                job_queue.length = 0;
             }
         }
 
         public void drain_jobs () {
-            var empty = new JSValue[0];
+            var empty = empty_js_args ();
             while (true) {
                 int idx = 0;
                 while (idx < job_queue.length) {
                     var item = job_queue[idx++];
                     item.fn (this, JSValue.undefined (), empty);
                 }
-                job_queue = new GenericArray<JSJobItem> ();
+                job_queue.length = 0;
 
                 // Find earliest active timer
                 int best = -1;
@@ -890,7 +914,7 @@ namespace PJS {
             var err = new JSObject (JSClassId.ERROR, error_proto);
             err.set_own_property (atoms.atom_name, JSValue.from_string (kind));
             err.set_own_property (atoms.atom_message, JSValue.from_string (msg));
-            err.set_own_property (atoms.intern ("stack"), JSValue.from_string (format_stack (@"$(kind): $(msg)")));
+            err.set_own_property (atoms.atom_stack, JSValue.from_string (format_stack (@"$(kind): $(msg)")));
             last_err_loc = "";
             current_exception = JSValue.from_object (err);
             has_exception = true;
@@ -920,11 +944,7 @@ namespace PJS {
         // Drops every global property that is not a builtin (page script vars).
         public void reset_globals () {
             if (builtin_atoms == null) return;
-            var keys = global_obj.own_atoms ();
-            for (int i = 0; i < keys.length; i++) {
-                if (!builtin_atoms.contains (keys[i]))
-                    global_obj.remove_own_prop (keys[i]);
-            }
+            global_obj.compact_own_props_keep ((!) builtin_atoms);
             has_exception = false;
             current_exception = JSValue.undefined ();
         }

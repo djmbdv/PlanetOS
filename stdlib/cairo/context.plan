@@ -916,7 +916,7 @@ namespace Cairo {
         }
 
         public void clip () {
-            if (path_kind != 1) {
+            if (path_kind != 1 && path_kind != 4) {
                 path_kind = 0
                 return;
             }
@@ -1263,25 +1263,43 @@ namespace Cairo {
                 }
             } else if (path_kind == 4) {
                 int r = pr
+                int max_r = (pw < ph ? pw : ph) / 2
+                if (r > max_r) r = max_r
+                if (r < 0) r = 0
                 int r_out = r * r
                 int inner = (r > line_w) ? (r - line_w) : 0
                 int r_in = inner * inner - (r > 1 ? (r - 1) : 0)
                 if (r_in < 0) r_in = 0
-                for (int y = py; y < py + ph; y++) {
-                    int dy = 0
-                    if (y < py + r) dy = (py + r) - y
-                    else if (y >= py + ph - r) dy = y - (py + ph - r - 1)
-                    bool in_y_edge = (y < py + line_w || y >= py + ph - line_w)
-                    for (int x = px; x < px + pw; x++) {
-                        int dx = 0
-                        if (x < px + r) dx = (px + r) - x
-                        else if (x >= px + pw - r) dx = x - (px + pw - r - 1)
-                        if (dx > 0 && dy > 0) {
-                            int d2 = dx * dx + dy * dy
-                            if (d2 <= r_out && d2 >= r_in)
-                                put_px (x, y)
-                        } else if (in_y_edge || x < px + line_w || x >= px + pw - line_w) {
-                            put_px (x, y)
+                int lw = (line_w < ph) ? line_w : ph
+                int lwx = (line_w < pw) ? line_w : pw
+                // Top and bottom horizontal straight edges
+                for (int t = 0; t < lw; t++) {
+                    for (int x = px + r; x < px + pw - r; x++) {
+                        put_px (x, py + t)
+                        put_px (x, py + ph - 1 - t)
+                    }
+                }
+                // Left and right vertical straight edges
+                for (int y = py + r; y < py + ph - r; y++) {
+                    for (int t = 0; t < lwx; t++) {
+                        put_px (px + t, y)
+                        put_px (px + pw - 1 - t, y)
+                    }
+                }
+                // 4 corner quadrants (symmetric)
+                for (int qy = 0; qy < r; qy++) {
+                    int dy = r - qy
+                    int dy2 = dy * dy
+                    int y_top = py + qy
+                    int y_bot = py + ph - 1 - qy
+                    for (int qx = 0; qx < r; qx++) {
+                        int dx = r - qx
+                        int d2 = dx * dx + dy2
+                        if (d2 <= r_out && d2 >= r_in) {
+                            put_px (px + qx, y_top)
+                            put_px (px + pw - 1 - qx, y_top)
+                            put_px (px + qx, y_bot)
+                            put_px (px + pw - 1 - qx, y_bot)
                         }
                     }
                 }
@@ -1494,22 +1512,22 @@ namespace Cairo {
             // Scaled blit: gather each row with 16.16 fixed-point stepping
             // (no integer division per pixel) into a scratch row, then blend the
             // entire row through the AVX2/SSE4.1 __c_blend_bgra_row kernel.
-            int du = (src.width << 16) / w
-            int u_start = ((x0 - dx) * src.width << 16) / w
+            int64 du = (((int64) src.width) << 16) / (int64) w
+            int64 u_start = (((int64) (x0 - dx) * (int64) src.width) << 16) / (int64) w
             int max_sx = src.width - 1
             uint8[] row_buf = new uint8[cw * 4]
             int row_buf_addr = Sys.byte_arr_addr (row_buf)
             int last_sy = -1
             for (int ry = y0; ry < y1; ry++) {
-                int sy = ((ry - dy) * src.height) / h
+                int sy = (int) (((int64) (ry - dy) * (int64) src.height) / (int64) h)
                 if (sy < 0 || sy >= src.height)
                     continue
                 if (sy != last_sy) {
                     last_sy = sy
                     int src_row = src.buf_addr + (sy * src.width) * 4
-                    int u = u_start
+                    int64 u = u_start
                     for (int i = 0; i < cw; i++) {
-                        int sx = u >> 16
+                        int sx = (int) (u >> 16)
                         if (sx < 0) sx = 0
                         else if (sx > max_sx) sx = max_sx
                         __c_poke32 (row_buf_addr + i * 4, __c_peek32 (src_row + sx * 4))
@@ -1532,7 +1550,13 @@ namespace Cairo {
             var (x0, y0, x1, y1) = clip_rect (dx, dy, w, h)
             int cw = x1 - x0
             int sx0 = sx_off + (x0 - dx)
-            if (cw <= 0 || y1 <= y0 || sx0 < 0 || sx0 >= src.width)
+            if (sx0 < 0) {
+                int skip = -sx0
+                sx0 = 0
+                x0 += skip
+                cw -= skip
+            }
+            if (cw <= 0 || y1 <= y0 || sx0 >= src.width)
                 return;
             if (sx0 + cw > src.width)
                 cw = src.width - sx0

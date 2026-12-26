@@ -22,6 +22,9 @@
 .PARAMETER NoBuild
     Skips compiling and reuses the artifacts in <msys64>\tmp\planetos-qemu.
 
+.PARAMETER Rebuild
+    Ignores incremental build stamps and forces recompilation of all targets.
+
 .PARAMETER BuildOnly
     Compiles everything and stops before starting QEMU. Prints the build
     directory so tests/qemu.py can reuse the artifacts.
@@ -109,6 +112,7 @@ param(
     [switch]$Headless,
     [switch]$Display,
     [switch]$NoBuild,
+    [switch]$Rebuild,
     [switch]$BuildOnly,
     [switch]$Vga,
     [switch]$Virtio,
@@ -118,7 +122,7 @@ param(
     [switch]$Serial,
     [switch]$Whpx,
     [switch]$DebugMemory,
-    [int]$Smp = 1,
+    [int]$Smp = 4,
     [ValidateSet('ide','nvme','ahci')][string]$Storage = 'ide',
     [switch]$Usb,
     [switch]$NoUsb,
@@ -150,6 +154,16 @@ function Write-Step([string]$Text) {
 function Fail([string]$Text) {
     Write-Host ("run-qemu: " + $Text) -ForegroundColor Red
     exit 1
+}
+
+if ($NoBuild -and $Add.Count -gt 0) {
+    # The image is only written during the build, so -Add cannot take effect.
+    Fail '-Add needs the image rebuilt; drop -NoBuild'
+}
+
+. (Join-Path $Root 'tools\inc_build.ps1')
+if ($Rebuild) {
+    $script:ForceRebuild = $true
 }
 
 function To-QemuPath([string]$Path) {
@@ -230,86 +244,72 @@ $env:PATH = $UcrtBin + ';' + $env:PATH
 
 # --- planc ----------------------------------------------------------------
 
-$Planc = Join-Path $Root 'planc\build\planc.exe'
-if (-not (Test-Path $Planc)) {
-    $PlancNoExt = Join-Path $Root 'planc\build\planc'
-    if (Test-Path $PlancNoExt) {
-        $Planc = $PlancNoExt
+$PlancFromEnv = $false
+if ($env:PLANC) {
+    $PlancFromEnv = $true
+    $Planc = $env:PLANC
+    if (-not (Test-Path $Planc) -and (Test-Path ($Planc + '.exe'))) {
+        $Planc = $Planc + '.exe'
     }
-}
-# A stage-0 planc built before the last pull rejects the newest flags
-# ("unknown option: --nostdlib"), so rebuild it when its sources are newer and
-# a build is actually going to run.
-$NeedPlanc = -not (Test-Path $Planc)
-if (-not $NeedPlanc -and -not $NoBuild) {
-    $plancTime = (Get-Item $Planc).LastWriteTime
-    $newestSrc = Get-ChildItem -Path @(
-        (Join-Path $Root 'planc\src\*.vala'),
-        (Join-Path $Root 'planc\src\*.plan'),
-        (Join-Path $Root 'planc\stage0\*.vala'),
-        (Join-Path $Root 'tools\build-planc-host.sh'),
-        (Join-Path $Root 'tools\plan2vala\*.vala')
-    ) -ErrorAction SilentlyContinue |
-        Sort-Object LastWriteTime -Descending |
-        Select-Object -First 1
-    if ($newestSrc -and $newestSrc.LastWriteTime -gt $plancTime) {
-        $NeedPlanc = $true
-    }
-}
-if ($NeedPlanc) {
-    # tools/build-planc-host.sh is the MSYS2 UCRT64 valac path; planc/build.sh
-    # needs the Linux Vala oracle and only works where that is installed.
-    Write-Step 'Building the stage-0 planc with valac (tools/build-planc-host.sh)...'
-    $rootUnix = To-MsysPath $Root
-    $bootCode = Invoke-Bash ("cd '" + $rootUnix + "' && ./tools/build-planc-host.sh")
-    if ($bootCode -ne 0) {
-        $bootCode = Invoke-Bash ("cd '" + $rootUnix + "' && ./planc/build.sh")
-    }
-    if ($bootCode -ne 0) {
-        Fail 'planc bootstrap failed (tools/build-planc-host.sh and planc/build.sh)'
-    }
-    if (Test-Path (Join-Path $Root 'planc\build\planc.exe')) {
-        $Planc = Join-Path $Root 'planc\build\planc.exe'
-    } elseif (Test-Path (Join-Path $Root 'planc\build\planc')) {
-        $Planc = Join-Path $Root 'planc\build\planc'
-    } else {
-        Fail 'the planc bootstrap did not produce planc'
-    }
-}
-
-function Invoke-Planc {
-    # Arrays are accepted as elements (e.g. $Opt = @('-O2','--debug-memory'))
-    # and flattened here: [string[]] would otherwise join them into one token.
-    param([object[]]$PlancArgs)
-    $FlatArgs = @()
-    foreach ($Pa in $PlancArgs) {
-        if ($Pa -is [array]) { $FlatArgs += $Pa } else { $FlatArgs += $Pa }
-    }
-    $PlancArgs = $FlatArgs
-    # planc writes diagnostics (warnings included) to stderr. Under
-    # $ErrorActionPreference = 'Stop' PowerShell 5.1 turns that into a
-    # terminating NativeCommandError, which would make any warning fatal, so
-    # stderr is surfaced as plain text and only the exit code decides.
-    $prev = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    if ($env:PLANC_TRACE) {
-        Write-Host ('planc ' + ($PlancArgs -join ' '))
-    }
-    & $Planc @PlancArgs 2>&1 | ForEach-Object {
-        if ($_ -is [System.Management.Automation.ErrorRecord]) {
-            Write-Host $_.Exception.Message
-        } else {
-            Write-Host $_
+} else {
+    $Planc = Join-Path $Root 'planc\build\planc.exe'
+    if (-not (Test-Path $Planc)) {
+        $PlancNoExt = Join-Path $Root 'planc\build\planc'
+        if (Test-Path $PlancNoExt) {
+            $Planc = $PlancNoExt
         }
     }
-    $code = $LASTEXITCODE
-    $ErrorActionPreference = $prev
-    if ($code -ne 0) {
-        Fail ('planc failed: ' + ($PlancArgs -join ' '))
+}
+
+if (-not $NoBuild) {
+    if ($PlancFromEnv) {
+        if (-not (Test-Path $Planc)) {
+            Fail ('PLANC=' + $env:PLANC + ' is not found')
+        }
+    } else {
+        # A stage-0 planc built before the last pull rejects the newest flags
+        # ("unknown option: --nostdlib"), so rebuild it when its sources are newer and
+        # a build is actually going to run.
+        $NeedPlanc = -not (Test-Path $Planc)
+        if (-not $NeedPlanc) {
+            $plancTime = (Get-Item $Planc).LastWriteTime
+            $newestSrc = Get-ChildItem -Path @(
+                (Join-Path $Root 'planc\src\*.vala'),
+                (Join-Path $Root 'planc\src\*.plan'),
+                (Join-Path $Root 'planc\stage0\*.vala'),
+                (Join-Path $Root 'tools\build-planc-host.sh'),
+                (Join-Path $Root 'tools\plan2vala\*.vala')
+            ) -ErrorAction SilentlyContinue |
+                Sort-Object LastWriteTime -Descending |
+                Select-Object -First 1
+            if ($newestSrc -and $newestSrc.LastWriteTime -gt $plancTime) {
+                $NeedPlanc = $true
+            }
+        }
+        if ($NeedPlanc) {
+            # tools/build-planc-host.sh is the MSYS2 UCRT64 valac path; planc/build.sh
+            # needs the Linux Vala oracle and only works where that is installed.
+            Write-Step 'Building the stage-0 planc with valac (tools/build-planc-host.sh)...'
+            $rootUnix = To-MsysPath $Root
+            $bootCode = Invoke-Bash ("cd '" + $rootUnix + "' && ./tools/build-planc-host.sh")
+            if ($bootCode -ne 0) {
+                $bootCode = Invoke-Bash ("cd '" + $rootUnix + "' && ./planc/build.sh")
+            }
+            if ($bootCode -ne 0) {
+                Fail 'planc bootstrap failed (tools/build-planc-host.sh and planc/build.sh)'
+            }
+            if (Test-Path (Join-Path $Root 'planc\build\planc.exe')) {
+                $Planc = Join-Path $Root 'planc\build\planc.exe'
+            } elseif (Test-Path (Join-Path $Root 'planc\build\planc')) {
+                $Planc = Join-Path $Root 'planc\build\planc'
+            } else {
+                Fail 'the planc bootstrap did not produce planc'
+            }
+        }
     }
 }
 
-$Out = Join-Path $Msys 'tmp\planetos-qemu'
+$Out = if ($env:PLANETOS_OUT) { $env:PLANETOS_OUT } else { Join-Path $Msys 'tmp\planetos-qemu' }
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 
 $UserDir = Join-Path $Root 'user'
@@ -322,16 +322,38 @@ function Out-Path([string]$Name) {
     return (Join-Path $Out $Name)
 }
 
+function Invoke-MakeSdkCached {
+    $sdkOut = Out-Path 'c2plan_sdk.plan'
+    $makeSdk = Join-Path $Root 'tools\make_sdk.py'
+    $sig = 'make_sdk:' + $makeSdk
+    $deps = @($makeSdk)
+    $deps += @(Get-ChildItem -Path (Join-Path $StdDir '*.plan') -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
+    $deps += @(Get-ChildItem -Path (Join-Path $StdDir '*\*.plan') -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
+    if (Test-TargetStale -OutPath $sdkOut -Signature $sig -Dependencies $deps) {
+        & $Python $makeSdk $sdkOut
+        if ($LASTEXITCODE -ne 0) {
+            Fail 'tools/make_sdk.py failed'
+        }
+        Write-TargetStamp -OutPath $sdkOut -Signature $sig
+    }
+}
+
 # --- build ----------------------------------------------------------------
 
 if (-not $NoBuild) {
+    Write-Host ('Compiler: ' + $Planc)
     Write-Step 'Building PlanetOS kernel and userland...'
 
     $Opt = @('-O2')
-    if ($env:PLANC_OPT) { $Opt = @($env:PLANC_OPT) }
+    if ($env:PLANC_OPT) {
+        $Opt = @($env:PLANC_OPT -split '\s+' | Where-Object { $_ -ne '' })
+    }
     # Diagnostic build: the allocator never recycles a freed block, so a
     # stale reference panics instead of aliasing a new allocation.
     if ($DebugMemory) { $Opt += '--debug-memory' }
+
+    $Jobs = if ($env:PLANC_JOBS) { [int]$env:PLANC_JOBS } else { [Math]::Max(1, [Environment]::ProcessorCount) }
+    Initialize-PlancWave -MaxJobs $Jobs
 
     $PlanetSys = Join-Path $StdDir 'planet_sys.plan'
     $GlibSrcs = @(
@@ -359,10 +381,10 @@ if (-not $NoBuild) {
         (Join-Path $StdDir 'glib\uri.plan'),
         (Join-Path $StdDir 'glib\bookmark.plan'),
         (Join-Path $StdDir 'glib\arena.plan'),
-        (Join-Path $StdDir 'glib\bigint.plan'),
         (Join-Path $StdDir 'glib\simd.plan'),
         (Join-Path $StdDir 'glib\str_rt.plan'),
-        (Join-Path $StdDir 'glib\float_rt.plan')
+        (Join-Path $StdDir 'glib\float_rt.plan'),
+        (Join-Path $StdDir 'glib\bigint.plan')
     )
     $GeeSrcs = @(
         (Join-Path $StdDir 'gee\base.plan'),
@@ -396,6 +418,8 @@ if (-not $NoBuild) {
         (Join-Path $StdDir 'gdk\clipboard.plan'),
         (Join-Path $StdDir 'gdk\display.plan'),
         (Join-Path $StdDir 'gdk\svg.plan'),
+        (Join-Path $StdDir 'gdk\webp_vp8.plan'),
+        (Join-Path $StdDir 'gdk\webp.plan'),
         (Join-Path $StdDir 'gdk\stb_image.plan')
     )
     $GskSrcs = @(
@@ -440,6 +464,8 @@ if (-not $NoBuild) {
         (Join-Path $Root 'ports\pjs\vm.plan'),
         (Join-Path $Root 'ports\pjs\compiler.plan'),
         (Join-Path $Root 'ports\pjs\builtins.plan'),
+        (Join-Path $Root 'ports\pjs\intl.plan'),
+        (Join-Path $Root 'ports\pjs\es2026.plan'),
         (Join-Path $Root 'ports\pjs\web_api.plan'),
         (Join-Path $Root 'ports\pjs\node_ext.plan'),
         (Join-Path $Root 'ports\pjs\engine.plan')
@@ -458,136 +484,42 @@ if (-not $NoBuild) {
         (Join-Path $UserDir 'compositor\wm.plan'),
         (Join-Path $UserDir 'compositor\main.plan')
     )
-
-    $LibDir = Out-Path 'library'
-    foreach ($pkg in @('glib','gee','gio','cairo','gdk','pango','spirv','venus','gsk','gtk','gobject','gmodule','unsafe','soup','gst','pjs','pweb')) {
-        New-Item -ItemType Directory -Force -Path (Join-Path $LibDir $pkg) | Out-Null
-    }
-    $LibFlags = '--library-dir=' + $LibDir
-    function Lib-Dlib([string]$Pkg) { return (Join-Path (Join-Path $LibDir $Pkg) ($Pkg + '.dlib')) }
-    function Lib-Hlib([string]$Pkg) { return (Join-Path (Join-Path $LibDir $Pkg) ($Pkg + '.hlib')) }
-
-    $BuildLibs = {
-    Invoke-Planc (@('--target=planetos', $Opt, '--nostdlib', '--format=dlib', '--image-base=0x1800000', $PlanetSys) + $GlibSrcs + @('-o', (Lib-Dlib 'glib')))
-    $DlibBases = @{}
-    foreach ($line in (& python (Join-Path $Root 'tools/dlib_layout.py') plan $LibDir --ps1)) {
-        $kv = $line -split '=', 2
-        if ($kv.Count -eq 2) { $DlibBases[$kv[0]] = $kv[1] }
-    }
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--format=dlib', "--image-base=$($DlibBases['unsafe'])", (Join-Path $StdDir 'planet_unsafe.plan'), '-o', (Lib-Dlib 'unsafe'))
-    Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--format=dlib', "--image-base=$($DlibBases['gee'])") + $GeeSrcs + @('-o', (Lib-Dlib 'gee')))
-    Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--format=dlib', "--image-base=$($DlibBases['gio'])") + $GioSrcs + @('-o', (Lib-Dlib 'gio')))
-    Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=gio', '--format=dlib', "--image-base=$($DlibBases['soup'])") + $SoupSrcs + @('-o', (Lib-Dlib 'soup')))
-    Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=gio', '--format=dlib', "--image-base=$($DlibBases['gst'])") + $GstSrcs + @('-o', (Lib-Dlib 'gst')))
-    Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--format=dlib', "--image-base=$($DlibBases['cairo'])") + $CairoSrcs + @('-o', (Lib-Dlib 'cairo')))
-    Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--import-lib=cairo', '--format=dlib', "--image-base=$($DlibBases['gdk'])") + $GdkSrcs + @('-o', (Lib-Dlib 'gdk')))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=cairo', '--format=dlib', "--image-base=$($DlibBases['pango'])", (Join-Path $StdDir 'schrift.plan'), (Join-Path $StdDir 'pango_compat.plan'), '-o', (Lib-Dlib 'pango'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--format=dlib', "--image-base=$($DlibBases['spirv'])", (Join-Path $StdDir 'spirv_compat.plan'), '-o', (Lib-Dlib 'spirv'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--format=dlib', "--image-base=$($DlibBases['venus'])", (Join-Path $StdDir 'venus_compat.plan'), '-o', (Lib-Dlib 'venus'))
-    Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=spirv', '--import-lib=venus', '--format=dlib', "--image-base=$($DlibBases['gsk'])") + $GskSrcs + @('-o', (Lib-Dlib 'gsk')))
-    Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=gio', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=gsk', '--import-lib=pango', '--import-lib=spirv', '--import-lib=venus', '--format=dlib', "--image-base=$($DlibBases['gtk'])") + $GtkSrcs + @('-o', (Lib-Dlib 'gtk')))
-    Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=gio', '--import-lib=soup', '--format=dlib', "--image-base=$($DlibBases['pjs'])") + $PjsSrcs + @('-o', (Lib-Dlib 'pjs')))
-    Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=gee', '--import-lib=gio', '--import-lib=soup', '--import-lib=cairo', '--import-lib=pango', '--import-lib=gdk', '--import-lib=pjs', '--format=dlib', "--image-base=$($DlibBases['pweb'])") + $PwebSrcs + @('-o', (Lib-Dlib 'pweb')))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--format=dlib', "--image-base=$($DlibBases['gobject'])", (Join-Path $StdDir 'gobject_compat.plan'), '-o', (Lib-Dlib 'gobject'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--format=dlib', "--image-base=$($DlibBases['gmodule'])", (Join-Path $StdDir 'gmodule_compat.plan'), '-o', (Lib-Dlib 'gmodule'))
-    }
-    & $BuildLibs
-    & python (Join-Path $Root 'tools/dlib_layout.py') verify $LibDir
-    if ($LASTEXITCODE -ne 0) {
-        # A library that grew (e.g. gdk with svg/stb_image) can outgrow the
-        # spans used for the first packing pass; rebuild once with measured sizes.
-        Write-Step 'Re-packing .dlib image bases with measured sizes...'
-        & $BuildLibs
-        & python (Join-Path $Root 'tools/dlib_layout.py') verify $LibDir
-        if ($LASTEXITCODE -ne 0) { throw "dlib_layout verify failed" }
-    }
-
-    # In-guest compiles need the GLib declarations (c2plan_sdk.plan),
-    # packed into one file because the guest shell line buffer is only 480 bytes.
-    & $Python (Join-Path $Root 'tools\make_sdk.py') (Out-Path 'c2plan_sdk.plan')
-    if ($LASTEXITCODE -ne 0) {
-        Fail 'tools/make_sdk.py failed'
-    }
-
-    Invoke-Planc @('--target=planetos', $Opt, '--nostdlib', (Join-Path $UserDir 'init.vala'), '-o', (Out-Path 'init.elf'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, (Join-Path $UserDir 'worker.vala'), '-o', (Out-Path 'worker.elf'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, (Join-Path $UserDir 'banner.vala'), '-o', (Out-Path 'banner.elf'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gee', (Join-Path $UserDir 'wc.plan'), '-o', (Out-Path 'wc.elf'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, (Join-Path $UserDir 'top.plan'), '-o', (Out-Path 'top.elf'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, (Join-Path $UserDir 'colors.plan'), '-o', (Out-Path 'colors.elf'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gio', (Join-Path $UserDir 'gio_demo.vala'), '-o', (Out-Path 'gio_demo.elf'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gee', '--import-lib=gio', '--import-lib=soup', (Join-Path $UserDir 'curl.plan'), '-o', (Out-Path 'curl.elf'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gobject', (Join-Path $UserDir 'gobject_demo.vala'), '-o', (Out-Path 'gobject_demo.elf'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gmodule', (Join-Path $UserDir 'gmodule_demo.vala'), '-o', (Out-Path 'gmodule_demo.elf'))
-    # --format=dlib defaults to image base 0x1800000 (glib's); a dlib loaded at
-    # runtime must sit above the packed library window instead.
-    Invoke-Planc @('--target=planetos', $Opt, '--nostdlib', '--image-base=0x1C00000', (Join-Path $StdDir 'planet_math_kernels.plan'), (Join-Path $UserDir 'mathlib.plan'), '-o', (Out-Path 'mathlib.dlib'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--import-lib=gmodule', (Join-Path $UserDir 'plan_demo.plan'), '-o', (Out-Path 'plan_demo.b'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gio', (Join-Path $UserDir 'mainloop_demo.vala'), '-o', (Out-Path 'mainloop_demo.elf'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=cairo', '--import-lib=gdk', (Join-Path $UserDir 'cairo_demo.vala'), '-o', (Out-Path 'cairo_demo.elf'))
-    Invoke-Planc @('--target=spirv', (Join-Path $UserDir 'frag_planet.vala'), '-o', (Out-Path 'frag.spv'))
-    Invoke-Planc @('--target=spirv', (Join-Path $UserDir 'frag_pattern.vala'), '-o', (Out-Path 'frag_pattern.spv'))
-    Invoke-Planc @('--target=spirv', (Join-Path $UserDir 'quad_tex.vala'), '-o', (Out-Path 'quad_tex.spv'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=spirv', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=unsafe', (Join-Path $UserDir 'spv_demo.vala'), '-o', (Out-Path 'spv_demo.elf'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=spirv', '--import-lib=venus', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=gsk', (Join-Path $UserDir 'vk_demo.vala'), '-o', (Out-Path 'vk_demo.elf'))
-    Invoke-Planc (@('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--import-lib=gio', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=pango', '--import-lib=spirv', '--import-lib=venus', '--import-lib=gsk', '--import-lib=gtk') + $CompositorSrcs + @('-o', (Out-Path 'compositor.elf')))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=cairo', '--import-lib=pango', (Join-Path $UserDir 'pango_demo.vala'), '-o', (Out-Path 'pango_demo.elf'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gee', '--import-lib=gio', '--import-lib=spirv', '--import-lib=venus', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=gsk', '--import-lib=pango', '--import-lib=gtk', (Join-Path $UserDir 'pcm4.plan'), '-o', (Out-Path 'pcm4.elf'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gst', (Join-Path $UserDir 'mp3play.plan'), '-o', (Out-Path 'mp3play.elf'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, (Join-Path $UserDir 'pluto.plan'), '-o', (Out-Path 'pluto.elf'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--import-lib=gee', '--import-lib=gio', '--import-lib=spirv', '--import-lib=venus', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=gsk', '--import-lib=pango', '--import-lib=gtk', (Join-Path $UserDir 'saturn.plan'), '-o', (Out-Path 'saturn.elf'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', '--import-lib=gee', '--import-lib=gio', '--import-lib=spirv', '--import-lib=venus', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=gsk', '--import-lib=pango', '--import-lib=gtk', (Join-Path $UserDir 'gtk_demo.vala'), '-o', (Out-Path 'gtk_demo.elf'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, (Join-Path $UserDir 'jsmn_demo.vala'), (Join-Path (Join-Path $Root 'tools') 'c2plan_rt.plan'), '-o', (Out-Path 'jsmn_demo.elf'))
-    # sys_demo carries the `system` case checks (handles, grants, rings, blk):
-    # without this line the suite runs whatever stale binary the image had.
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=unsafe', (Join-Path $UserDir 'sys_demo.vala'), '-o', (Out-Path 'sys_demo.elf'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gio', (Join-Path $UserDir 'mercury.plan'), '-o', (Out-Path 'mercury.elf'))
-
     $C2planDir = Join-Path $Root 'tools\c2plan'
-    Invoke-Planc (@(
-        '--target=planetos', $Opt, $LibFlags,
-        (Join-Path $SrcDir 'buffer.vala'),
-        (Join-Path $SrcDir 'host_planetos.vala'),
-        (Join-Path $C2planDir 'ast.vala'),
-        (Join-Path $C2planDir 'preproc.vala'),
-        (Join-Path $C2planDir 'lexer.vala'),
-        (Join-Path $C2planDir 'parser.vala'),
-        (Join-Path $C2planDir 'ptr_analyzer.vala'),
-        (Join-Path $C2planDir 'translator_models.vala'),
-        (Join-Path $C2planDir 'translator.vala'),
-        (Join-Path $C2planDir 'main.vala'),
-        '-o', (Out-Path 'c2plan.elf')
-    ))
-
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gee', (Join-Path $UserDir 'shell.plan'), '-o', (Out-Path 'shell.elf'))
-    Invoke-Planc @('--target=planetos', $Opt, $LibFlags, '--import-lib=gee', (Join-Path $UserDir 'shell.plan'), '-o', (Out-Path 'vte_sh.elf'))
-
-    Invoke-Planc @(
-        '--target=planetos', $Opt, $LibFlags,
-        (Join-Path $SrcDir 'buffer.vala'),
-        (Join-Path $SrcDir 'host_planetos.vala'),
-        (Join-Path $SrcDir 'ast.vala'),
-        (Join-Path $SrcDir 'diag.vala'),
-        (Join-Path $SrcDir 'preproc.vala'),
-        (Join-Path $SrcDir 'lexer.vala'),
-        (Join-Path $SrcDir 'parser.vala'),
-        (Join-Path $SrcDir 'asm.vala'),
-        (Join-Path $SrcDir 'emitter.vala'),
-        (Join-Path $SrcDir 'elf.vala'),
+    $C2planSrcs = @(
+        (Join-Path $SrcDir 'buffer.plan'),
+        (Join-Path $SrcDir 'host_planetos.plan'),
+        (Join-Path $C2planDir 'ast.plan'),
+        (Join-Path $C2planDir 'preproc.plan'),
+        (Join-Path $C2planDir 'lexer.plan'),
+        (Join-Path $C2planDir 'parser.plan'),
+        (Join-Path $C2planDir 'ptr_analyzer.plan'),
+        (Join-Path $C2planDir 'translator_models.plan'),
+        (Join-Path $C2planDir 'translator.plan'),
+        (Join-Path $C2planDir 'main.plan')
+    )
+    $PlancSrcs = @(
+        (Join-Path $SrcDir 'buffer.plan'),
+        (Join-Path $SrcDir 'host_planetos.plan'),
+        (Join-Path $SrcDir 'ast.plan'),
+        (Join-Path $SrcDir 'diag.plan'),
+        (Join-Path $SrcDir 'preproc.plan'),
+        (Join-Path $SrcDir 'lexer.plan'),
+        (Join-Path $SrcDir 'parser.plan'),
+        (Join-Path $SrcDir 'asm.plan'),
+        (Join-Path $SrcDir 'emitter.plan'),
+        (Join-Path $SrcDir 'elf.plan'),
         (Join-Path $SrcDir 'dwarf.plan'),
-        (Join-Path $SrcDir 'spirv.vala'),
-        (Join-Path $SrcDir 'opt.vala'),
+        (Join-Path $SrcDir 'spirv.plan'),
+        (Join-Path $SrcDir 'opt.plan'),
         (Join-Path $SrcDir 'pe.plan'),
         (Join-Path $SrcDir 'elem_layout.plan'),
         (Join-Path $SrcDir 'effects.plan'),
-        (Join-Path $SrcDir 'puzzle_ra.vala'),
-        (Join-Path $SrcDir 'codegen.vala'),
-        (Join-Path $SrcDir 'main.vala'),
-        '-o', (Out-Path 'planc.elf')
+        (Join-Path $SrcDir 'ir.plan'),
+        (Join-Path $SrcDir 'puzzle_ra.plan'),
+        (Join-Path $SrcDir 'codegen.plan'),
+        (Join-Path $SrcDir 'main.plan')
     )
-
-    Invoke-Planc @(
-        $Opt, '-D', 'KERNEL', '--strict-ownership', '--freestanding',
+    $KernelSrcs = @(
         (Join-Path $RtDir 'boot_mb2.plan'),
         (Join-Path $RtDir 'serial.plan'),
         (Join-Path $StdDir 'glib\str_rt.plan'),
@@ -635,11 +567,119 @@ if (-not $NoBuild) {
         (Join-Path $KernelDir 'elf_loader.plan'),
         (Join-Path $KernelDir 'sched.plan'),
         (Join-Path $KernelDir 'smp.plan'),
-        (Join-Path $KernelDir 'main.plan'),
-        '-o', (Out-Path 'planet-kernel')
+        (Join-Path $KernelDir 'main.plan')
     )
 
-    # Fails the build when the fixed low-memory window in kernel/layout.vala is
+    $LibDir = Out-Path 'library'
+    foreach ($pkg in @('glib','gee','gio','cairo','gdk','pango','spirv','venus','gsk','gtk','gobject','gmodule','unsafe','soup','gst','pjs','pweb')) {
+        New-Item -ItemType Directory -Force -Path (Join-Path $LibDir $pkg) | Out-Null
+    }
+    $LibFlags = '--library-dir=' + $LibDir
+    function Lib-Dlib([string]$Pkg) { return (Join-Path (Join-Path $LibDir $Pkg) ($Pkg + '.dlib')) }
+    function Lib-Hlib([string]$Pkg) { return (Join-Path (Join-Path $LibDir $Pkg) ($Pkg + '.hlib')) }
+
+    # Wave 1: glib root (always starts at 0x1800000)
+    Invoke-PlancCached $Planc (@($Opt, '--target=planetos', '--nostdlib', '--format=dlib', '--image-base=0x1800000', $PlanetSys) + $GlibSrcs + @('-o', (Lib-Dlib 'glib')))
+
+    $BuildDlibWaves = {
+        $DlibBases = @{}
+        $layoutLines = & $Python (Join-Path $Root 'tools\dlib_layout.py') plan $LibDir --ps1
+        if ($LASTEXITCODE -ne 0) {
+            Fail 'tools/dlib_layout.py plan failed'
+        }
+        foreach ($line in $layoutLines) {
+            $kv = $line -split '=', 2
+            if ($kv.Count -eq 2) { $DlibBases[$kv[0]] = $kv[1] }
+        }
+
+        # Wave 2: base libs + freestanding/glib-only binaries
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--format=dlib', "--image-base=$($DlibBases['unsafe'])", (Join-Path $StdDir 'planet_unsafe.plan'), '-o', (Lib-Dlib 'unsafe')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--format=dlib', "--image-base=$($DlibBases['gee'])") + $GeeSrcs + @('-o', (Lib-Dlib 'gee')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--format=dlib', "--image-base=$($DlibBases['cairo'])") + $CairoSrcs + @('-o', (Lib-Dlib 'cairo')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--format=dlib', "--image-base=$($DlibBases['spirv'])", (Join-Path $StdDir 'spirv_compat.plan'), '-o', (Lib-Dlib 'spirv')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--format=dlib', "--image-base=$($DlibBases['venus'])", (Join-Path $StdDir 'venus_compat.plan'), '-o', (Lib-Dlib 'venus')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--format=dlib', "--image-base=$($DlibBases['gobject'])", (Join-Path $StdDir 'gobject_compat.plan'), '-o', (Lib-Dlib 'gobject')))
+        # In-guest compiles need the GLib declarations (c2plan_sdk.plan),
+        # packed into one file because the guest shell line buffer is only 480 bytes.
+        Invoke-MakeSdkCached
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', '--nostdlib', (Join-Path $UserDir 'init.plan'), '-o', (Out-Path 'init.elf')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, (Join-Path $UserDir 'worker.plan'), '-o', (Out-Path 'worker.elf')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, (Join-Path $UserDir 'banner.plan'), '-o', (Out-Path 'banner.elf')))
+        # --format=dlib defaults to image base 0x1800000 (glib's); a dlib loaded at
+        # runtime (GModule.open) must sit above the packed library window instead.
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', '--nostdlib', '--image-base=0x1C00000', (Join-Path $StdDir 'planet_math_kernels.plan'), (Join-Path $UserDir 'mathlib.plan'), '-o', (Out-Path 'mathlib.dlib')))
+        Start-PlancWaveJob $Planc @('--target=spirv', (Join-Path $UserDir 'frag_planet.plan'), '-o', (Out-Path 'frag.spv'))
+        Start-PlancWaveJob $Planc @('--target=spirv', (Join-Path $UserDir 'frag_pattern.plan'), '-o', (Out-Path 'frag_pattern.spv'))
+        Start-PlancWaveJob $Planc @('--target=spirv', (Join-Path $UserDir 'quad_tex.plan'), '-o', (Out-Path 'quad_tex.spv'))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, (Join-Path $UserDir 'pluto.plan'), '-o', (Out-Path 'pluto.elf')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, (Join-Path $UserDir 'jsmn_demo.plan'), (Join-Path (Join-Path $Root 'tools') 'c2plan_rt.plan'), '-o', (Out-Path 'jsmn_demo.elf')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags) + $C2planSrcs + @('-o', (Out-Path 'c2plan.elf')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags) + $PlancSrcs + @('-o', (Out-Path 'planc.elf')))
+        Start-PlancWaveJob $Planc (@($Opt, '-D', 'KERNEL', '--strict-ownership', '--freestanding') + $KernelSrcs + @('-o', (Out-Path 'planet-kernel')))
+        Wait-PlancWave
+
+        # Wave 3: mid-tier libs + binaries using Wave 2 libs
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--import-lib=unsafe', '--format=dlib', "--image-base=$($DlibBases['gio'])") + $GioSrcs + @('-o', (Lib-Dlib 'gio')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--import-lib=unsafe', '--import-lib=cairo', '--format=dlib', "--image-base=$($DlibBases['gdk'])") + $GdkSrcs + @('-o', (Lib-Dlib 'gdk')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--import-lib=cairo', '--format=dlib', "--image-base=$($DlibBases['pango'])", (Join-Path $StdDir 'schrift.plan'), (Join-Path $StdDir 'pango_compat.plan'), '-o', (Lib-Dlib 'pango')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--import-lib=unsafe', '--format=dlib', "--image-base=$($DlibBases['gmodule'])", (Join-Path $StdDir 'gmodule_compat.plan'), '-o', (Lib-Dlib 'gmodule')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--import-lib=gee', (Join-Path $UserDir 'wc.plan'), '-o', (Out-Path 'wc.elf')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, (Join-Path $UserDir 'top.plan'), '-o', (Out-Path 'top.elf')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, (Join-Path $UserDir 'colors.plan'), '-o', (Out-Path 'colors.elf')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--import-lib=gobject', (Join-Path $UserDir 'gobject_demo.plan'), '-o', (Out-Path 'gobject_demo.elf')))
+        # sys_demo carries the `system` case checks (handles, grants, rings, blk):
+        # without this line the suite runs whatever stale binary the image had.
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--import-lib=unsafe', (Join-Path $UserDir 'sys_demo.plan'), '-o', (Out-Path 'sys_demo.elf')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--import-lib=gee', (Join-Path $UserDir 'shell.plan'), '-o', (Out-Path 'shell.elf')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--import-lib=gee', (Join-Path $UserDir 'shell.plan'), '-o', (Out-Path 'vte_sh.elf')))
+        Wait-PlancWave
+
+        # Wave 4: gsk + binaries using Wave 3 libs
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--import-lib=unsafe', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=spirv', '--import-lib=venus', '--format=dlib', "--image-base=$($DlibBases['gsk'])") + $GskSrcs + @('-o', (Lib-Dlib 'gsk')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--import-lib=gio', (Join-Path $UserDir 'gio_demo.plan'), '-o', (Out-Path 'gio_demo.elf')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--import-lib=gmodule', (Join-Path $UserDir 'gmodule_demo.plan'), '-o', (Out-Path 'gmodule_demo.elf')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--import-lib=unsafe', '--import-lib=gmodule', (Join-Path $UserDir 'plan_demo.plan'), '-o', (Out-Path 'plan_demo.b')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--import-lib=gio', (Join-Path $UserDir 'mainloop_demo.plan'), '-o', (Out-Path 'mainloop_demo.elf')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--import-lib=cairo', '--import-lib=gdk', (Join-Path $UserDir 'cairo_demo.plan'), '-o', (Out-Path 'cairo_demo.elf')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--import-lib=unsafe', '--import-lib=spirv', '--import-lib=cairo', '--import-lib=gdk', (Join-Path $UserDir 'spv_demo.plan'), '-o', (Out-Path 'spv_demo.elf')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--import-lib=cairo', '--import-lib=pango', (Join-Path $UserDir 'pango_demo.plan'), '-o', (Out-Path 'pango_demo.elf')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--import-lib=gio', (Join-Path $UserDir 'mercury.plan'), '-o', (Out-Path 'mercury.elf')))
+        Wait-PlancWave
+
+        # Wave 5: gtk + soup + gst + vk_demo
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--import-lib=gio', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=gsk', '--import-lib=pango', '--import-lib=spirv', '--import-lib=venus', '--format=dlib', "--image-base=$($DlibBases['gtk'])") + $GtkSrcs + @('-o', (Lib-Dlib 'gtk')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--import-lib=gio', '--format=dlib', "--image-base=$($DlibBases['soup'])") + $SoupSrcs + @('-o', (Lib-Dlib 'soup')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--import-lib=gio', '--format=dlib', "--image-base=$($DlibBases['gst'])") + $GstSrcs + @('-o', (Lib-Dlib 'gst')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--import-lib=spirv', '--import-lib=venus', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=gsk', (Join-Path $UserDir 'vk_demo.plan'), '-o', (Out-Path 'vk_demo.elf')))
+        Wait-PlancWave
+
+        # Wave 6: pjs + gtk apps
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--import-lib=gio', '--import-lib=soup', '--format=dlib', "--image-base=$($DlibBases['pjs'])") + $PjsSrcs + @('-o', (Lib-Dlib 'pjs')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--import-lib=gee', '--import-lib=gio', '--import-lib=soup', (Join-Path $UserDir 'curl.plan'), '-o', (Out-Path 'curl.elf')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--import-lib=unsafe', '--import-lib=gio', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=pango', '--import-lib=spirv', '--import-lib=venus', '--import-lib=gsk', '--import-lib=gtk') + $CompositorSrcs + @('-o', (Out-Path 'compositor.elf')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--import-lib=gee', '--import-lib=gio', '--import-lib=spirv', '--import-lib=venus', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=gsk', '--import-lib=pango', '--import-lib=gtk', (Join-Path $UserDir 'pcm4.plan'), '-o', (Out-Path 'pcm4.elf')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--import-lib=gst', (Join-Path $UserDir 'mp3play.plan'), '-o', (Out-Path 'mp3play.elf')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--import-lib=unsafe', '--import-lib=gee', '--import-lib=gio', '--import-lib=spirv', '--import-lib=venus', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=gsk', '--import-lib=pango', '--import-lib=gtk', (Join-Path $UserDir 'saturn.plan'), '-o', (Out-Path 'saturn.elf')))
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--import-lib=unsafe', '--import-lib=gee', '--import-lib=gio', '--import-lib=spirv', '--import-lib=venus', '--import-lib=cairo', '--import-lib=gdk', '--import-lib=gsk', '--import-lib=pango', '--import-lib=gtk', (Join-Path $UserDir 'gtk_demo.plan'), '-o', (Out-Path 'gtk_demo.elf')))
+        Wait-PlancWave
+
+        # Wave 7: pweb (depends on soup + pjs)
+        Start-PlancWaveJob $Planc (@($Opt, '--target=planetos', $LibFlags, '--import-lib=gee', '--import-lib=gio', '--import-lib=soup', '--import-lib=cairo', '--import-lib=pango', '--import-lib=gdk', '--import-lib=pjs', '--format=dlib', "--image-base=$($DlibBases['pweb'])") + $PwebSrcs + @('-o', (Lib-Dlib 'pweb')))
+        Wait-PlancWave
+    }
+
+    & $BuildDlibWaves
+    & $Python (Join-Path $Root 'tools\dlib_layout.py') verify $LibDir
+    if ($LASTEXITCODE -ne 0) {
+        # A library that grew (e.g. gdk with svg/stb_image) can outgrow the
+        # spans used for the first packing pass; rebuild once with measured sizes.
+        Write-Step 'Re-packing .dlib image bases with measured sizes...'
+        & $BuildDlibWaves
+        & $Python (Join-Path $Root 'tools\dlib_layout.py') verify $LibDir
+        if ($LASTEXITCODE -ne 0) { Fail 'dlib_layout verify failed' }
+    }
+
+    # Fails the build when the fixed low-memory window in kernel/layout.plan is
     # broken (overlapping regions, image reaching into it, asm literals drifted).
     & $Python (Join-Path $Root 'tools\check_layout.py') (Out-Path 'planet-kernel')
     if ($LASTEXITCODE -ne 0) {
@@ -676,8 +716,8 @@ foreach ($addFile in $Add) {
         (Out-Path 'frag.spv') `
         (Out-Path 'spv_demo.elf') `
         (Out-Path 'gio_demo.elf') `
-        (Join-Path $Root 'planc\tests\valid\utf8.vala') `
-        (Join-Path $Root 'planc\tests\valid\class_basic.vala') `
+        (Join-Path $Root 'planc\tests\valid\utf8.plan') `
+        (Join-Path $Root 'planc\tests\valid\class_basic.plan') `
         (Out-Path 'gobject_demo.elf') `
         (Out-Path 'gmodule_demo.elf') `
         (Out-Path 'mainloop_demo.elf') `
@@ -738,11 +778,6 @@ $diskPath = Out-Path 'disk.img'
 if (-not (Test-Path $kernelPath)) { Fail ('missing ' + $kernelPath + ' (run without -NoBuild)') }
 if (-not (Test-Path $diskPath)) { Fail ('missing ' + $diskPath + ' (run without -NoBuild)') }
 
-if ($NoBuild -and $Add.Count -gt 0) {
-    # The image is only written during the build, so -Add cannot take effect.
-    Fail '-Add needs the image rebuilt; drop -NoBuild'
-}
-
 if ($BuildOnly) {
     Write-Host ('PLANETOS_OUT=' + $Out)
     Write-Host ('PLANETOS_QEMU=' + $Qemu)
@@ -767,7 +802,7 @@ if ($gpuSwitches.Count -gt 1) {
     Fail ('use only one GPU mode, not ' + ($gpuSwitches -join ' + '))
 }
 
-# virtio-gpu with virgl is the default: the guest driver (kernel/virtio_gpu.vala)
+# virtio-gpu with virgl is the default: the guest driver (kernel/virtio_gpu.plan)
 # negotiates VIRGL and the compositor draws through it. blob=on exposes
 # RESOURCE_BLOB so the Phase 3 context/blob path can be probed; it needs no
 # hostmem for guest blobs. -Vga goes back to the plain BGA/VGA path, -Virtio
@@ -863,8 +898,6 @@ $qemuArgs = $accelArgs + @(
     '-m', '1024M',
     '-kernel', (To-QemuPath $kernelPath)
 ) + $storageArgs + $usbArgs + $audioArgs + @(
-    '-drive', ('file=' + (To-QemuPath $diskPath) + ',format=raw,if=none,id=vd0,readonly=on'),
-    '-device', 'virtio-blk-pci,drive=vd0',
     '-netdev', 'user,id=net0',
     '-device', ($(if ($Net -eq 'e1000') { 'e1000' } else { 'virtio-net-pci' }) + ',netdev=net0')
 ) + $vgaArgs + @(

@@ -31,6 +31,13 @@ namespace PJS {
         public int atom_push = 0;
         public int atom_get = 0;
         public int atom_set = 0;
+        public int atom_init_fields = 0;
+        public int atom_toJSON = 0;
+        public int atom_raw_json = 0;
+        public int atom_lastIndex = 0;
+        public int atom_index = 0;
+        public int atom_input = 0;
+        public int atom_groups = 0;
 
         public JSAtomTable () {
             map = new HashTable<hstring, int> (hstr_hash, hstr_equal);
@@ -59,6 +66,18 @@ namespace PJS {
             atom_push = intern ("push");
             atom_get = intern ("get");
             atom_set = intern ("set");
+            atom_init_fields = intern ("__init_fields");
+            atom_toJSON = intern ("toJSON");
+            atom_raw_json = intern ("__pjs_raw_json");
+            atom_lastIndex = intern ("lastIndex");
+            atom_index = intern ("index");
+            atom_input = intern ("input");
+            atom_groups = intern ("groups");
+        }
+
+        public int lookup_existing (hstring s) {
+            if (map.contains (s)) return map.lookup (s);
+            return 0;
         }
 
         public int intern (hstring s) {

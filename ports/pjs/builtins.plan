@@ -1195,11 +1195,11 @@ namespace PJS {
             var cb = arg_at (args, 0);
             var cb_this = arg_at (args, 1);
             int len = arr.elem_count;
+            var argv = new JSValue[3];
+            argv[2] = this_val;
             for (int i = 0; i < len; i++) {
-                var argv = new JSValue[3];
                 argv[0] = arr.get_element (i);
                 argv[1] = JSValue.from_int (i);
-                argv[2] = this_val;
                 var r = VM.call_value (ctx, cb, cb_this, argv);
                 if (r.is_exception ()) return r;
             }
@@ -1213,12 +1213,12 @@ namespace PJS {
             var cb = arg_at (args, 0);
             var cb_this = arg_at (args, 1);
             int len = arr.elem_count;
-            var res = JSObject.new_array (ctx.array_proto);
+            var res = JSObject.new_array_cap (ctx.array_proto, len);
+            var argv = new JSValue[3];
+            argv[2] = this_val;
             for (int i = 0; i < len; i++) {
-                var argv = new JSValue[3];
                 argv[0] = arr.get_element (i);
                 argv[1] = JSValue.from_int (i);
-                argv[2] = this_val;
                 var r = VM.call_value (ctx, cb, cb_this, argv);
                 if (r.is_exception ()) return r;
                 res.set_element (i, r);
@@ -1234,12 +1234,12 @@ namespace PJS {
             var cb_this = arg_at (args, 1);
             int len = arr.elem_count;
             var res = JSObject.new_array (ctx.array_proto);
+            var argv = new JSValue[3];
+            argv[2] = this_val;
             for (int i = 0; i < len; i++) {
                 var el = arr.get_element (i);
-                var argv = new JSValue[3];
                 argv[0] = el;
                 argv[1] = JSValue.from_int (i);
-                argv[2] = this_val;
                 var r = VM.call_value (ctx, cb, cb_this, argv);
                 if (r.is_exception ()) return r;
                 if (r.to_boolean ()) res.set_element (res.elem_count, el);
@@ -1446,7 +1446,13 @@ namespace PJS {
             if (n <= 1) return this_val;
             var work = new JSValue[n];
             var tmp = new JSValue[n];
-            for (int i = 0; i < n; i++) work[i] = arr.get_element (i);
+            string[]? skeys = has_cmp ? null : new string[n];
+            string[]? stmp = has_cmp ? null : new string[n];
+            for (int i = 0; i < n; i++) {
+                work[i] = arr.get_element (i);
+                if (skeys != null) ((!) skeys)[i] = work[i].to_js_string ();
+            }
+            var cmp_argv = has_cmp ? new JSValue[2] : null;
             for (int width = 1; width < n; width *= 2) {
                 for (int left = 0; left < n; left += 2 * width) {
                     int mid = (left + width < n) ? (left + width) : n;
@@ -1457,19 +1463,39 @@ namespace PJS {
                     while (i < mid && j < right) {
                         double diff = 0.0;
                         if (has_cmp) {
-                            var cr = VM.call_value (ctx, cmp, JSValue.undefined (), JSValue.arr2 (work[i], work[j]));
+                            var ca = (!) cmp_argv;
+                            ca[0] = work[i];
+                            ca[1] = work[j];
+                            var cr = VM.call_value (ctx, cmp, JSValue.undefined (), ca);
                             if (cr.is_exception ()) return cr;
                             diff = cr.to_number ();
                         } else {
-                            diff = (double) VM.compare_strings (work[i].to_js_string (), work[j].to_js_string ());
+                            var sk = (!) skeys;
+                            diff = (double) VM.compare_strings (sk[i], sk[j]);
                         }
-                        if (diff <= 0.0) tmp[k++] = work[i++];
-                        else tmp[k++] = work[j++];
+                        if (diff <= 0.0) {
+                            tmp[k] = work[i];
+                            if (stmp != null) ((!) stmp)[k] = ((!) skeys)[i];
+                            k++; i++;
+                        } else {
+                            tmp[k] = work[j];
+                            if (stmp != null) ((!) stmp)[k] = ((!) skeys)[j];
+                            k++; j++;
+                        }
                     }
-                    while (i < mid) tmp[k++] = work[i++];
-                    while (j < right) tmp[k++] = work[j++];
-                    for (int m = left; m < right; m++) work[m] = tmp[m];
+                    while (i < mid) {
+                        tmp[k] = work[i];
+                        if (stmp != null) ((!) stmp)[k] = ((!) skeys)[i];
+                        k++; i++;
+                    }
+                    while (j < right) {
+                        tmp[k] = work[j];
+                        if (stmp != null) ((!) stmp)[k] = ((!) skeys)[j];
+                        k++; j++;
+                    }
                 }
+                var wswap = work; work = tmp; tmp = wswap;
+                if (skeys != null) { var sswap = skeys; skeys = stmp; stmp = sswap; }
             }
             for (int i = 0; i < n; i++) arr.set_element (i, work[i]);
             return this_val;
@@ -1589,12 +1615,11 @@ namespace PJS {
                             for (int d = 0; d < depth + 1; d++) sb.append (indent_unit);
                         }
                         var el = obj.get_element (i);
-                        var el_sb = new StringBuilder ();
-                        if (!json_stringify_val (ctx, el_sb, v, @"$(i)", el, replacer_fn, prop_list, indent_unit, depth + 1)) {
+                        int mark = (int) sb.len;
+                        if (!json_stringify_val (ctx, sb, v, @"$(i)", el, replacer_fn, prop_list, indent_unit, depth + 1)) {
                             if (ctx.has_exception) return false;
+                            sb.truncate (mark);
                             sb.append ("null");
-                        } else {
-                            sb.append (el_sb.str);
                         }
                     }
                     if (indent_unit.length > 0) {
@@ -1611,31 +1636,31 @@ namespace PJS {
                         var atoms = obj.own_enumerable_atoms ();
                         for (int i = 0; i < atoms.length; i++) key_list.add (ctx.atoms.get_name (atoms[i]));
                     }
-                    var body_sb = new StringBuilder ();
+                    int start_mark = (int) sb.len;
+                    sb.append_c ('{');
                     bool first = true;
                     for (int i = 0; i < key_list.length; i++) {
                         string k = key_list[i];
                         var pv = obj.get_property (ctx.atoms, ctx.atoms.intern (k));
-                        var val_sb = new StringBuilder ();
-                        if (!json_stringify_val (ctx, val_sb, v, k, pv, replacer_fn, prop_list, indent_unit, depth + 1)) {
+                        int prop_mark = (int) sb.len;
+                        if (!first) sb.append_c (',');
+                        if (indent_unit.length > 0) {
+                            sb.append_c ('\n');
+                            for (int d = 0; d < depth + 1; d++) sb.append (indent_unit);
+                        }
+                        json_escape_str (sb, k);
+                        sb.append (indent_unit.length > 0 ? ": " : ":");
+                        if (!json_stringify_val (ctx, sb, v, k, pv, replacer_fn, prop_list, indent_unit, depth + 1)) {
                             if (ctx.has_exception) return false;
+                            sb.truncate (prop_mark);
                             continue;
                         }
-                        if (!first) body_sb.append_c (',');
                         first = false;
-                        if (indent_unit.length > 0) {
-                            body_sb.append_c ('\n');
-                            for (int d = 0; d < depth + 1; d++) body_sb.append (indent_unit);
-                        }
-                        json_escape_str (body_sb, k);
-                        body_sb.append (indent_unit.length > 0 ? ": " : ":");
-                        body_sb.append (val_sb.str);
                     }
                     if (first) {
+                        sb.truncate (start_mark);
                         sb.append ("{}");
                     } else {
-                        sb.append_c ('{');
-                        sb.append (body_sb.str);
                         if (indent_unit.length > 0) {
                             sb.append_c ('\n');
                             for (int d = 0; d < depth; d++) sb.append (indent_unit);
@@ -1861,9 +1886,9 @@ namespace PJS {
         private static JSValue json_parse_primitive_strict (JSContext ctx, string s, ref int pos) {
             char c = s[pos];
             if (c == '"') return json_parse_str (ctx, s, ref pos);
-            if (pos + 4 <= s.length && s.substring (pos, 4) == "true") { pos += 4; return JSValue.from_bool (true); }
-            if (pos + 5 <= s.length && s.substring (pos, 5) == "false") { pos += 5; return JSValue.from_bool (false); }
-            if (pos + 4 <= s.length && s.substring (pos, 4) == "null") { pos += 4; return JSValue.null_val (); }
+            if (c == 't' && pos + 4 <= s.length && s[pos + 1] == 'r' && s[pos + 2] == 'u' && s[pos + 3] == 'e') { pos += 4; return JSValue.from_bool (true); }
+            if (c == 'f' && pos + 5 <= s.length && s[pos + 1] == 'a' && s[pos + 2] == 'l' && s[pos + 3] == 's' && s[pos + 4] == 'e') { pos += 5; return JSValue.from_bool (false); }
+            if (c == 'n' && pos + 4 <= s.length && s[pos + 1] == 'u' && s[pos + 2] == 'l' && s[pos + 3] == 'l') { pos += 4; return JSValue.null_val (); }
             if (c == '-' || (c >= '0' && c <= '9')) {
                 int start = pos;
                 if (s[pos] == '-') pos++;
@@ -2924,6 +2949,11 @@ namespace PJS {
 
         // ---- RegExp (§21.2, backed by GLib.Regex) ----
 
+        private static HashTable<hstring, Regex?>? regex_cache_0;
+        private static HashTable<hstring, Regex?>? regex_cache_i;
+        private static HashTable<hstring, Regex?>? regex_cache_m;
+        private static HashTable<hstring, Regex?>? regex_cache_im;
+
         private static JSValue js_regexp_ctor (JSContext ctx, JSValue this_val, JSValue[] args) {
             string pattern = (args.length > 0 && !args[0].is_undefined ()) ? args[0].to_js_string () : "(?:)";
             string flags = (args.length > 1 && !args[1].is_undefined ()) ? args[1].to_js_string () : "";
@@ -2937,11 +2967,32 @@ namespace PJS {
                 else if (fc == 'i') { is_icase = true; cflags |= RegexCompileFlags.CASELESS; }
                 else if (fc == 'm') { is_multi = true; cflags |= RegexCompileFlags.MULTILINE; }
             }
+            HashTable<hstring, Regex?> rcache;
+            if (is_icase && is_multi) {
+                if (regex_cache_im == null) regex_cache_im = new HashTable<hstring, Regex?> (GLib.hstr_hash, GLib.hstr_equal);
+                rcache = (!) regex_cache_im;
+            } else if (is_icase) {
+                if (regex_cache_i == null) regex_cache_i = new HashTable<hstring, Regex?> (GLib.hstr_hash, GLib.hstr_equal);
+                rcache = (!) regex_cache_i;
+            } else if (is_multi) {
+                if (regex_cache_m == null) regex_cache_m = new HashTable<hstring, Regex?> (GLib.hstr_hash, GLib.hstr_equal);
+                rcache = (!) regex_cache_m;
+            } else {
+                if (regex_cache_0 == null) regex_cache_0 = new HashTable<hstring, Regex?> (GLib.hstr_hash, GLib.hstr_equal);
+                rcache = (!) regex_cache_0;
+            }
+            hstring rkey = pattern;
+            Regex? cached_re = rcache.lookup (rkey);
             Regex re;
-            try {
-                re = new Regex (pattern, cflags, RegexMatchFlags.DEFAULT);
-            } catch (RegexError e) {
-                return ctx.throw_error ("SyntaxError", e.message);
+            if (cached_re != null) {
+                re = (!) cached_re;
+            } else {
+                try {
+                    re = new Regex (pattern, cflags, RegexMatchFlags.DEFAULT);
+                } catch (RegexError e) {
+                    return ctx.throw_error ("SyntaxError", e.message);
+                }
+                if (rcache.size () < 256) rcache.insert (rkey, re);
             }
             var obj = new JSObject (JSClassId.REGEXP, ctx.regexp_proto);
             obj.aux.regex_val = re;
@@ -2952,14 +3003,52 @@ namespace PJS {
             obj.set_own_property (ctx.atoms.intern ("global"), JSValue.from_bool (is_global), 0);
             obj.set_own_property (ctx.atoms.intern ("ignoreCase"), JSValue.from_bool (is_icase), 0);
             obj.set_own_property (ctx.atoms.intern ("multiline"), JSValue.from_bool (is_multi), 0);
-            obj.set_own_property (ctx.atoms.intern ("lastIndex"), JSValue.from_int (0));
+            obj.set_own_property (ctx.atoms.atom_lastIndex, JSValue.from_int (0));
             return JSValue.from_object (obj);
         }
 
         private static JSValue js_regexp_test (JSContext ctx, JSValue this_val, JSValue[] args) {
-            var res = js_regexp_exec (ctx, this_val, args);
-            if (res.is_exception ()) return res;
-            return JSValue.from_bool (!res.is_null ());
+            if (!this_val.is_object () || ((!) this_val.obj_val).class_id != JSClassId.REGEXP) {
+                return ctx.throw_error ("TypeError", "RegExp.prototype.test called on non-RegExp");
+            }
+            var obj = (!) this_val.obj_val;
+            var re = (!) obj.aux.regex_val;
+            string input = arg_at (args, 0).to_js_string ();
+            bool is_g = obj.aux.regex_flags.index_of_char ('g') >= 0;
+            bool is_y = obj.aux.regex_flags.index_of_char ('y') >= 0;
+            int start_pos = 0;
+            if (is_g || is_y) {
+                start_pos = obj.get_property (ctx.atoms, ctx.atoms.atom_lastIndex).to_int32 ();
+                if (start_pos < 0) start_pos = 0;
+                if (start_pos > input.length) {
+                    obj.set_own_property (ctx.atoms.atom_lastIndex, JSValue.from_int (0));
+                    return JSValue.from_bool (false);
+                }
+            }
+            MatchInfo? mi = null;
+            bool matched = false;
+            try {
+                matched = re.match_full (input, input.length, start_pos, RegexMatchFlags.DEFAULT, out mi);
+            } catch (RegexError e) {
+                matched = false;
+            }
+            if (!matched || mi == null) {
+                if (is_g || is_y) obj.set_own_property (ctx.atoms.atom_lastIndex, JSValue.from_int (0));
+                return JSValue.from_bool (false);
+            }
+            int spos = 0;
+            int epos = 0;
+            ((!) mi).fetch_pos (0, out spos, out epos);
+            if (is_y && spos != start_pos) {
+                obj.set_own_property (ctx.atoms.atom_lastIndex, JSValue.from_int (0));
+                return JSValue.from_bool (false);
+            }
+            if (is_g || is_y) {
+                int next_li = epos;
+                if (epos == spos && next_li <= input.length) next_li++;
+                obj.set_own_property (ctx.atoms.atom_lastIndex, JSValue.from_int (next_li));
+            }
+            return JSValue.from_bool (true);
         }
 
         private static JSValue js_regexp_exec (JSContext ctx, JSValue this_val, JSValue[] args) {
@@ -2969,8 +3058,9 @@ namespace PJS {
             var obj = (!) this_val.obj_val;
             var re = (!) obj.aux.regex_val;
             string input = arg_at (args, 0).to_js_string ();
-            bool is_global = (obj.aux.regex_flags.index_of_char ('g') >= 0 || obj.aux.regex_flags.index_of_char ('y') >= 0);
-            int li_atom = ctx.atoms.intern ("lastIndex");
+            bool is_y = (obj.aux.regex_flags.index_of_char ('y') >= 0);
+            bool is_global = (obj.aux.regex_flags.index_of_char ('g') >= 0 || is_y);
+            int li_atom = ctx.atoms.atom_lastIndex;
             int start_pos = 0;
             if (is_global) {
                 start_pos = obj.get_property (ctx.atoms, li_atom).to_int32 ();
@@ -2980,9 +3070,14 @@ namespace PJS {
                     return JSValue.null_val ();
                 }
             }
-            string sub = (start_pos > 0) ? input.substring (start_pos) : input;
             MatchInfo? mi = null;
-            if (!re.match (sub, out mi) || mi == null) {
+            bool ok = false;
+            try {
+                ok = re.match_full (input, input.length, start_pos, RegexMatchFlags.DEFAULT, out mi);
+            } catch (RegexError e) {
+                ok = false;
+            }
+            if (!ok || mi == null) {
                 if (is_global) obj.set_own_property (li_atom, JSValue.from_int (0));
                 return JSValue.null_val ();
             }
@@ -2990,7 +3085,7 @@ namespace PJS {
             int spos = 0;
             int epos = 0;
             info.fetch_pos (0, out spos, out epos);
-            if (obj.aux.regex_flags.index_of_char ('y') >= 0 && spos != 0) {
+            if (is_y && spos != start_pos) {
                 obj.set_own_property (li_atom, JSValue.from_int (0));
                 return JSValue.null_val ();
             }
@@ -3001,12 +3096,12 @@ namespace PJS {
                 arr.set_element (i, (cap != null) ? JSValue.from_string ((!) cap) : JSValue.undefined ());
             }
             if (is_global) {
-                int next_li = start_pos + epos;
-                if (epos == 0 && next_li <= input.length) next_li++;
+                int next_li = epos;
+                if (epos == spos && next_li <= input.length) next_li++;
                 obj.set_own_property (li_atom, JSValue.from_int (next_li));
             }
-            arr.set_own_property (ctx.atoms.intern ("index"), JSValue.from_int (start_pos + spos));
-            arr.set_own_property (ctx.atoms.intern ("input"), JSValue.from_string (input));
+            arr.set_own_property (ctx.atoms.atom_index, JSValue.from_int (spos));
+            arr.set_own_property (ctx.atoms.atom_input, JSValue.from_string (input));
             string[] gnames = re.get_group_names ();
             if (gnames.length > 0) {
                 var gobj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
@@ -3017,9 +3112,9 @@ namespace PJS {
                         gobj.set_own_property (ctx.atoms.intern (gnames[gi]), (gcap != null) ? JSValue.from_string ((!) gcap) : JSValue.undefined ());
                     }
                 }
-                arr.set_own_property (ctx.atoms.intern ("groups"), JSValue.from_object (gobj));
+                arr.set_own_property (ctx.atoms.atom_groups, JSValue.from_object (gobj));
             } else {
-                arr.set_own_property (ctx.atoms.intern ("groups"), JSValue.undefined ());
+                arr.set_own_property (ctx.atoms.atom_groups, JSValue.undefined ());
             }
             return JSValue.from_object (arr);
         }
@@ -3044,14 +3139,19 @@ namespace PJS {
                     int pos = 0;
                     var re = (!) re_obj.aux.regex_val;
                     while (pos <= s.length) {
-                        string sub = (pos > 0) ? s.substring (pos) : s;
                         MatchInfo? mi = null;
-                        if (!re.match (sub, out mi) || mi == null) break;
+                        bool ok = false;
+                        try {
+                            ok = re.match_full (s, s.length, pos, RegexMatchFlags.DEFAULT, out mi);
+                        } catch (RegexError e) {
+                            ok = false;
+                        }
+                        if (!ok || mi == null) break;
                         string? m0 = ((!) mi).fetch (0);
                         out_arr.set_element (idx++, JSValue.from_string ((m0 != null) ? (!) m0 : ""));
                         int sp = 0; int ep = 0;
                         ((!) mi).fetch_pos (0, out sp, out ep);
-                        pos += (ep > 0) ? ep : 1;
+                        pos = (ep > sp) ? ep : (sp + 1);
                     }
                     return (idx > 0) ? JSValue.from_object (out_arr) : JSValue.null_val ();
                 }

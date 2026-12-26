@@ -220,6 +220,7 @@ namespace PWebApp {
         public int hist_idx = -1;
         public GenericArray<Thread> retired_threads;
         public ImageBatch? active_img_batch = null;
+        public FontBatch? active_font_batch = null;
         private int imgs_since_relayout = 0;
         public string[]? nav_queue = null;
         public int nav_queue_idx = 0;
@@ -341,14 +342,23 @@ namespace PWebApp {
 
         public void start_js_timer_pump () {
             if (js_timer_id != 0) return;
-            if (wv.step_timers () < 0) return;
+            bool init_fired = false;
+            if (wv.step_timers_ex (out init_fired) < 0) return;
+            if (init_fired) {
+                wv.relayout ();
+                cache_dirty = true;
+                canvas.queue_draw ();
+            }
             weak BrowserState? self_weak = this;
             js_timer_id = GLib.timeout_add (50, () => {
                 if (self_weak == null) return false;
-                int64 next = self_weak.wv.step_timers ();
-                self_weak.wv.relayout ();
-                self_weak.cache_dirty = true;
-                self_weak.canvas.queue_draw ();
+                bool fired = false;
+                int64 next = self_weak.wv.step_timers_ex (out fired);
+                if (fired) {
+                    self_weak.wv.relayout ();
+                    self_weak.cache_dirty = true;
+                    self_weak.canvas.queue_draw ();
+                }
                 if (next < 0) {
                     self_weak.js_timer_id = 0;
                     return false;
@@ -375,8 +385,12 @@ namespace PWebApp {
             css_result = null;
             js_result = null;
             if (active_img_batch != null) {
-                ((!) active_img_batch).cancelled = true;
+                ((!) active_img_batch).cancel ();
                 active_img_batch = null;
+            }
+            if (active_font_batch != null) {
+                ((!) active_font_batch).cancel ();
+                active_font_batch = null;
             }
             if (fetch_thread != null) {
                 retired_threads.add ((!) fetch_thread);
@@ -497,7 +511,9 @@ namespace PWebApp {
             canvas.queue_draw ();
 
             int total_imgs = img_batch.total_tasks ();
-            bool need_fonts = wv.has_pending_fonts ();
+            var font_batch = wv.prepare_fonts ();
+            active_font_batch = font_batch;
+            bool need_fonts = (font_batch.total_tasks () > 0);
             log_step (@"[img] $(total_imgs) image(s) queued");
             if (total_imgs > 0 || need_fonts) {
                 int workers = 1;
@@ -510,15 +526,13 @@ namespace PWebApp {
                     var t = new Thread ("pweb_img", () => {
                         var wsess = (workers == 1 && wid == 0) ? shared_sess : new Soup.Session ();
                         if (need_fonts && wid == 0) {
-                            if (wv.load_pending_fonts_bg (wsess, cancellable)) {
-                                if (!img_batch.cancelled) img_batch.fonts_loaded = true;
-                            }
+                            WebView.fetch_fonts_bg (font_batch, wsess, cancellable);
                         }
                         for (int idx = wid; idx < total_imgs; idx += workers) {
-                            if (img_batch.cancelled || (cancellable != null && ((!) cancellable).is_cancelled ())) break;
+                            if (img_batch.is_cancelled () || (cancellable != null && ((!) cancellable).is_cancelled ())) break;
                             WebView.fetch_image_task (img_batch, idx, wsess, cancellable);
                         }
-                        if (wid == 0) img_batch.assets_done = true;
+                        if (wid == 0) img_batch.mark_assets_done ();
                     });
                     threads.add (t);
                 }
@@ -532,6 +546,7 @@ namespace PWebApp {
         private void finish_navigation () {
             log_step ("[nav] done");
             active_img_batch = null;
+            active_font_batch = null;
             nav_cancellable = null;
             is_loading = false;
             nav_stage = 0;
@@ -721,13 +736,14 @@ namespace PWebApp {
                         if (!warr[i].is_finished ()) dead = false;
                     }
                 }
-                bool complete = batch.is_finished () && batch.assets_done;
+                bool complete = batch.is_finished () && batch.is_assets_done ();
                 if (!complete) {
                     if (!dead && stage_ticks <= STAGE_TIMEOUT_TICKS) return true;
                     log_step (dead
                         ? "[img] ERROR: asset worker crashed, see the console; showing what loaded"
                         : "[img] ERROR: assets timed out; showing what loaded");
-                    batch.cancelled = true;
+                    batch.cancel ();
+                    if (active_font_batch != null) ((!) active_font_batch).cancel ();
                     if (nav_cancellable != null)
                         ((!) nav_cancellable).cancel ();
                 }
@@ -739,7 +755,15 @@ namespace PWebApp {
                     }
                     img_threads = null;
                 }
-                if (wv.apply_ready_images (batch) || batch.fonts_loaded || imgs_since_relayout > 0) {
+                bool fonts_applied = false;
+                if (active_font_batch != null) {
+                    var fb = (!) active_font_batch;
+                    if (fb.is_done ()) {
+                        fonts_applied = wv.apply_ready_fonts (fb);
+                        active_font_batch = null;
+                    }
+                }
+                if (wv.apply_ready_images (batch) || fonts_applied || imgs_since_relayout > 0) {
                     imgs_since_relayout = 0;
                     wv.relayout ();
                 }
@@ -982,8 +1006,9 @@ namespace PWebApp {
                 } else if (bs.cache_scroll_y != wv.scroll_y) {
                     if (bs.cache_cr == null) bs.cache_cr = new Context (pc);
                     var ccr = (!) bs.cache_cr;
-                    int dy = (int) (wv.scroll_y - bs.cache_scroll_y);
-                    if (dy != 0 && dy > -h && dy < h && pc.buf_addr != 0 && !wv.has_fixed_position ()) {
+                    double delta = wv.scroll_y - bs.cache_scroll_y;
+                    int dy = (int) delta;
+                    if ((double) dy == delta && dy != 0 && dy > -h && dy < h && pc.buf_addr != 0 && !wv.has_fixed_position ()) {
                         int stride = w * 4;
                         if (dy > 0) {
                             Memory.move (pc.buf_addr, pc.buf_addr + dy * stride, (size_t) ((h - dy) * stride));

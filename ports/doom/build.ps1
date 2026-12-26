@@ -36,20 +36,60 @@ $Upstream = Join-Path $Port 'upstream'
 $Combined = Join-Path $Port 'doom.plan'
 $Tables = Join-Path $Port 'tables.plan'
 $Glue = Join-Path $Port 'doom_platform.plan'
-$Runtime = Join-Path $Root 'tools\c2plan_rt.plan'
-$Planc = Join-Path $Root 'planc\build\planc.exe'
 
 function Fail([string]$Text) {
     Write-Host ('build: ' + $Text) -ForegroundColor Red
     exit 1
 }
 
+# Discover MSYS2 root for the default artifact directory and UCRT64 DLLs.
+$MsysCandidates = @()
+if ($env:MSYS2_ROOT) { $MsysCandidates += $env:MSYS2_ROOT }
+$MsysCandidates += 'C:\msys64'
+if ($env:USERPROFILE) { $MsysCandidates += (Join-Path $env:USERPROFILE 'msys64') }
+if ($env:LOCALAPPDATA) { $MsysCandidates += (Join-Path $env:LOCALAPPDATA 'msys64') }
+$Msys = $null
+foreach ($candidate in $MsysCandidates) {
+    if ($candidate -and (Test-Path (Join-Path $candidate 'usr\bin\bash.exe'))) {
+        $Msys = $candidate
+        break
+    }
+}
+if ($Msys) {
+    $UcrtBin = Join-Path $Msys 'ucrt64\bin'
+    if (Test-Path $UcrtBin) {
+        $env:PATH = $UcrtBin + ';' + $env:PATH
+    }
+}
+
+$PlancFromEnv = $false
+if ($env:PLANC) {
+    $PlancFromEnv = $true
+    $Planc = $env:PLANC
+} else {
+    $Planc = Join-Path $Root 'planc\build\planc'
+}
+if (-not (Test-Path $Planc) -and (Test-Path ($Planc + '.exe'))) {
+    $Planc = $Planc + '.exe'
+}
+
 if ($Out -eq '') { $Out = $env:PLANETOS_OUT }
-if (-not $Out) { $Out = Join-Path $env:USERPROFILE 'msys64\tmp\planetos-qemu' }
+if (-not $Out) {
+    if ($Msys) {
+        $Out = Join-Path $Msys 'tmp\planetos-qemu'
+    } else {
+        $Out = Join-Path $env:USERPROFILE 'msys64\tmp\planetos-qemu'
+    }
+}
+if (-not (Test-Path $Planc)) {
+    if ($PlancFromEnv) {
+        Fail ("PLANC=$env:PLANC is not found")
+    }
+    Fail ('missing ' + $Planc + '; run .\planc\build.sh')
+}
 if (-not (Test-Path (Join-Path $Out 'library'))) {
     Fail ('no SDK in ' + $Out + '; run .\run-qemu.ps1 -BuildOnly first (or set -Out)')
 }
-if (-not (Test-Path $Planc)) { Fail ('missing ' + $Planc + '; run .\planc\build.sh') }
 
 if ($Regenerate) {
     # doom.plan is maintained by hand: c2vala's output needs structural port
@@ -68,7 +108,13 @@ $prev = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
 try {
     & $Planc -O2 --target=planetos ('--library-dir=' + (Join-Path $Out 'library')) `
-        --import-lib=cairo --import-lib=gdk $Runtime $Combined $Tables $Glue -o $elf
+        --import-lib=cairo --import-lib=gdk $Combined $Tables $Glue -o $elf 2>&1 | ForEach-Object {
+            if ($_ -is [System.Management.Automation.ErrorRecord]) {
+                Write-Host $_.Exception.Message
+            } else {
+                Write-Host $_
+            }
+        }
     $plancExit = $LASTEXITCODE
 } finally {
     $ErrorActionPreference = $prev

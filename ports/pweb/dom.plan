@@ -24,7 +24,7 @@ namespace PWeb {
         public GenericArray<DomNode> children;
         public weak DomNode? parent = null;
         public CssStyle? computed_style = null;
-        public LayoutBox? layout_box = null;
+        public weak LayoutBox? layout_box = null;
         public ImageSurface? img_surface = null;
         public ImageSurface? canvas_surface = null;
         public bool is_focused = false;
@@ -34,7 +34,7 @@ namespace PWeb {
         public DomNode (NodeType t, hstring tag = "") {
             this.node_type = t;
             this.tag_name = ascii_lower (tag);
-            this.tag_name_upper = ascii_upper (this.tag_name);
+            this.tag_name_upper = (this.tag_name.length > 0) ? ascii_upper (this.tag_name) : "";
             this.children = new GenericArray<DomNode> ();
         }
 
@@ -156,6 +156,11 @@ namespace PWeb {
                 if (children[i] == old_child) { idx = i; break; }
             }
             if (idx < 0) return false;
+            if (new_child.tag_name == "#fragment") {
+                insert_before (new_child, old_child);
+                remove_child (old_child);
+                return true;
+            }
             if (new_child.parent != null) {
                 if (new_child.parent == this) {
                     for (int i = 0; i < children.length; i++) {
@@ -220,23 +225,13 @@ namespace PWeb {
 
         public void set_attribute (string name, string val) {
             hstring k = ascii_lower (name);
-            string? old_id = null;
             if (attr_keys != null && attr_vals != null) {
                 var aks = (!) attr_keys;
                 var avs = (!) attr_vals;
                 for (int i = 0; i < attr_count; i++) {
                     if (aks[i] == k) {
-                        if (k == "id") old_id = avs[i];
                         avs[i] = val;
-                        if (k == "id") {
-                            DomNode cur = this;
-                            while (cur.parent != null) cur = (!) cur.parent;
-                            if (cur.id_index != null) {
-                                var idx = (!) cur.id_index;
-                                if (old_id != null && ((!) old_id).length > 0) idx.remove ((!) old_id);
-                                if (val.length > 0) idx.set (val, this);
-                            }
-                        }
+                        if (k == "id") invalidate_root_id_index ();
                         return;
                     }
                 }
@@ -373,13 +368,19 @@ namespace PWeb {
             string c = cls.strip ();
             string? cur = get_attr_exact ("class");
             if (c.length == 0 || cur == null) return;
-            string[] parts = ((!) cur).split (" ");
+            string s = (!) cur;
             var sb = new StringBuilder ();
-            for (int i = 0; i < parts.length; i++) {
-                string p = parts[i].strip ();
-                if (p.length == 0 || p == c) continue;
-                if (sb.len > 0) sb.append_c (' ');
-                sb.append (p);
+            int p = 0;
+            while (p < s.length) {
+                while (p < s.length && (s[p] == ' ' || s[p] == '\t' || s[p] == '\n' || s[p] == '\r' || s[p] == '\f')) p++;
+                int st = p;
+                while (p < s.length && s[p] != ' ' && s[p] != '\t' && s[p] != '\n' && s[p] != '\r' && s[p] != '\f') p++;
+                if (p > st) {
+                    if (!str_eq_slice (c, s, st, p - st)) {
+                        if (sb.len > 0) sb.append_c (' ');
+                        for (int k = st; k < p; k++) sb.append_c ((char) s[k]);
+                    }
+                }
             }
             set_attribute ("class", sb.str);
         }
@@ -421,9 +422,9 @@ namespace PWeb {
             string s = (!) ca;
             int p = 0;
             while (p < s.length) {
-                while (p < s.length && (s[p] == ' ' || s[p] == '\t' || s[p] == '\n')) p++;
+                while (p < s.length && (s[p] == ' ' || s[p] == '\t' || s[p] == '\n' || s[p] == '\r' || s[p] == '\f')) p++;
                 int st = p;
-                while (p < s.length && s[p] != ' ' && s[p] != '\t' && s[p] != '\n') p++;
+                while (p < s.length && s[p] != ' ' && s[p] != '\t' && s[p] != '\n' && s[p] != '\r' && s[p] != '\f') p++;
                 if (p - st == cls_len) {
                     bool eq = true;
                     for (int k = 0; k < cls_len; k++) {
@@ -525,8 +526,14 @@ namespace PWeb {
                 }
                 sb.append_c ('>');
                 if (!HtmlParser.is_void_tag (tag_name)) {
+                    bool is_raw = (tag_name == "script" || tag_name == "style" || tag_name == "xmp"
+                                   || tag_name == "noembed" || tag_name == "noframes" || tag_name == "plaintext");
                     for (int i = 0; i < children.length; i++) {
-                        children[i].append_serialized (sb);
+                        if (is_raw && children[i].node_type == NodeType.TEXT) {
+                            sb.append (children[i].text_content);
+                        } else {
+                            children[i].append_serialized (sb);
+                        }
                     }
                     sb.append ("</");
                     sb.append (tag_name);
@@ -577,8 +584,8 @@ namespace PWeb {
             var doc = HtmlParser.parse (html);
             DomNode? body = doc.find_first_tag ("body");
             DomNode src = (body != null) ? (!) body : doc;
-            for (int i = 0; i < src.children.length; i++) {
-                append_child (src.children[i]);
+            while (src.children.length > 0) {
+                append_child (src.children[0]);
             }
         }
 
@@ -637,7 +644,9 @@ namespace PWeb {
         private void populate_id_index (AdaptiveRadixTree<DomNode> idx) {
             if (node_type == NodeType.ELEMENT) {
                 string? iv = get_attribute ("id");
-                if (iv != null && ((!) iv).length > 0) idx.set ((!) iv, this);
+                if (iv != null && ((!) iv).length > 0 && idx.get ((!) iv) == null) {
+                    idx.set ((!) iv, this);
+                }
             }
             for (int i = 0; i < children.length; i++) {
                 children[i].populate_id_index (idx);
@@ -695,9 +704,29 @@ namespace PWeb {
             return null;
         }
 
+        private DomNode? find_first_matching_branches (GenericArray<string> branches) {
+            if (node_type == NodeType.ELEMENT) {
+                for (int i = 0; i < branches.length; i++) {
+                    if (CssEngine.matches_selector (this, branches[i])) return this;
+                }
+            }
+            for (int i = 0; i < children.length; i++) {
+                var r = children[i].find_first_matching_branches (branches);
+                if (r != null) return r;
+            }
+            return null;
+        }
+
         public DomNode? query_selector (string sel) {
-            var all = query_selector_all (sel);
-            return (all.length > 0) ? all[0] : null;
+            string s = sel.strip ();
+            if (s.length == 0) return null;
+            var branches = CssEngine.split_top_level (s, ',');
+            if (branches.length == 0) return null;
+            for (int i = 0; i < children.length; i++) {
+                var r = children[i].find_first_matching_branches (branches);
+                if (r != null) return r;
+            }
+            return null;
         }
 
         public GenericArray<DomNode> query_selector_all (string sel) {
@@ -1056,12 +1085,19 @@ namespace PWeb {
                 }
 
                 // Opening tag
+                if (p < n && !((html[p] >= 'a' && html[p] <= 'z') || (html[p] >= 'A' && html[p] <= 'Z'))) {
+                    var tn = new DomNode (NodeType.TEXT);
+                    tn.text_content = "<";
+                    stack[stack.length - 1].append_child (tn);
+                    continue;
+                }
                 int ts = p;
                 while (p < n && html[p] != '>' && html[p] != '/' && html[p] != ' ' && html[p] != '\t' && html[p] != '\n' && html[p] != '\r') p++;
                 string tname = DomNode.ascii_lower (html.substring (ts, p - ts));
                 if (tname.length == 0) {
-                    int gt0 = html.index_of_char ('>', p);
-                    p = (gt0 >= 0) ? (gt0 + 1) : n;
+                    var tn = new DomNode (NodeType.TEXT);
+                    tn.text_content = "<";
+                    stack[stack.length - 1].append_child (tn);
                     continue;
                 }
 
@@ -1084,10 +1120,10 @@ namespace PWeb {
                     }
                     string aname = html.substring (as0, p - as0);
                     string aval = "";
-                    while (p < n && (html[p] == ' ' || html[p] == '\t')) p++;
+                    while (p < n && (html[p] == ' ' || html[p] == '\t' || html[p] == '\n' || html[p] == '\r')) p++;
                     if (p < n && html[p] == '=') {
                         p++;
-                        while (p < n && (html[p] == ' ' || html[p] == '\t')) p++;
+                        while (p < n && (html[p] == ' ' || html[p] == '\t' || html[p] == '\n' || html[p] == '\r')) p++;
                         if (p < n && (html[p] == '"' || html[p] == '\'')) {
                             uint8 q = html[p++];
                             int vs = p;

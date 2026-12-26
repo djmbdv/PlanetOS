@@ -66,6 +66,7 @@ namespace PJS {
 
     internal sealed class ReadableStreamState : Object {
         public GenericArray<JSValBox> queue = new GenericArray<JSValBox> ();
+        public int head = 0;
         public bool closed = false;
         public bool errored = false;
         public JSValue error_val = JSValue.undefined ();
@@ -73,6 +74,30 @@ namespace PJS {
         public JSValue pull_fn = JSValue.undefined ();
         public JSValue cancel_fn = JSValue.undefined ();
         public JSObject? ctrl_obj = null;
+
+        public int qlen () {
+            return queue.length - head;
+        }
+
+        public JSValue dequeue () {
+            var v = queue[head].val;
+            head++;
+            if (head >= queue.length) {
+                queue.length = 0;
+                head = 0;
+            } else if (head >= 64 && head * 2 >= queue.length) {
+                int rem = queue.length - head;
+                for (int i = 0; i < rem; i++) queue[i] = queue[head + i];
+                queue.length = rem;
+                head = 0;
+            }
+            return v;
+        }
+
+        public void qclear () {
+            queue.length = 0;
+            head = 0;
+        }
     }
 
     internal sealed class WritableStreamState : Object {
@@ -121,6 +146,44 @@ namespace PJS {
     }
 
     public sealed class WebApi : Object {
+
+        public static JSValue structured_clone_val (JSContext ctx, JSValue v, int depth) {
+            if (!v.is_object () || v.obj_val == null || depth >= 32) return v;
+            var o = (!) v.obj_val;
+            if (o.class_id == JSClassId.ARRAY) {
+                var arr = JSObject.new_array (ctx.array_proto);
+                for (int i = 0; i < o.elem_count; i++) {
+                    arr.set_element (i, structured_clone_val (ctx, o.get_element (i), depth + 1));
+                }
+                return JSValue.from_object (arr);
+            }
+            if (o.class_id == JSClassId.DATE) {
+                var d = new JSObject (JSClassId.DATE, ctx.object_proto);
+                d.aux.date_ms = o.aux.date_ms;
+                return JSValue.from_object (d);
+            }
+            if (o.class_id == JSClassId.ARRAY_BUFFER && o.aux.buf_data != null) {
+                var src = (!) o.aux.buf_data;
+                var cp = new uint8[src.length];
+                if (src.length > 0) Memory.copy (Sys.byte_arr_addr (cp), Sys.byte_arr_addr (src), (size_t) src.length);
+                var ab = new JSObject (JSClassId.ARRAY_BUFFER, ctx.object_proto);
+                ab.aux.buf_data = cp;
+                return JSValue.from_object (ab);
+            }
+            if (o.class_id == JSClassId.OBJECT) {
+                var cp = new JSObject (JSClassId.OBJECT, ctx.object_proto);
+                int pc = o.own_prop_count ();
+                if (pc > 0 && o.prop_atoms != null && o.prop_vals != null) {
+                    var pa = (!) o.prop_atoms;
+                    var pv = (!) o.prop_vals;
+                    for (int i = 0; i < pc; i++) {
+                        cp.set_own_property (pa[i], structured_clone_val (ctx, pv[i], depth + 1));
+                    }
+                }
+                return JSValue.from_object (cp);
+            }
+            return v;
+        }
 
         private static int ta_elem_bytes (int ta_kind) {
             if (ta_kind == 0) return 1;
@@ -1176,7 +1239,16 @@ namespace PJS {
 
             var nav_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
             nav_obj.set_own_property (ctx.atoms.intern ("userAgent"), JSValue.from_string ("PlanetOS-PJS/1.0"));
+            nav_obj.set_own_property (ctx.atoms.intern ("language"), JSValue.from_string ("en-US"));
+            var nav_langs = JSObject.new_array (ctx.array_proto);
+            nav_langs.set_element (0, JSValue.from_string ("en-US"));
+            nav_langs.set_element (1, JSValue.from_string ("en"));
+            nav_obj.set_own_property (ctx.atoms.intern ("languages"), JSValue.from_object (nav_langs));
             ctx.global_obj.set_own_property (ctx.atoms.intern ("navigator"), JSValue.from_object (nav_obj));
+
+            Builtins.def_fn (ctx, ctx.global_obj, "structuredClone", (c, tv, a) => {
+                return WebApi.structured_clone_val (c, Builtins.arg_at (a, 0), 0);
+            });
 
             var crypto_obj = new JSObject (JSClassId.OBJECT, ctx.object_proto);
             Builtins.def_fn (ctx, crypto_obj, "randomUUID", (c, tv, a) => {
@@ -1236,7 +1308,7 @@ namespace PJS {
             var ds_get = JSObject.new_native_func ("get desiredSize", (c, tv, a) => {
                 if (st.errored) return JSValue.null_val ();
                 if (st.closed) return JSValue.from_int (0);
-                int rem = 1 - st.queue.length;
+                int rem = 1 - st.qlen ();
                 return JSValue.from_int (rem > 0 ? rem : 0);
             }, ctx.function_proto);
             ctrl.define_accessor (ctx.atoms.intern ("desiredSize"), ds_get, null);
@@ -1267,13 +1339,12 @@ namespace PJS {
                         Builtins.promise_reject (c2, rp, st.error_val);
                         return JSValue.from_object (rp);
                     }
-                    if (st.queue.length == 0 && !st.closed && st.pull_fn.is_object () && src_obj != null) {
+                    if (st.qlen () == 0 && !st.closed && st.pull_fn.is_object () && src_obj != null) {
                         VM.call_value (c2, st.pull_fn, JSValue.from_object ((!) src_obj), JSValue.arr1 (JSValue.from_object (ctrl)));
                     }
                     var res_o = new JSObject (JSClassId.OBJECT, c2.object_proto);
-                    if (st.queue.length > 0) {
-                        var chunk = st.queue[0].val;
-                        st.queue.remove_index (0);
+                    if (st.qlen () > 0) {
+                        var chunk = st.dequeue ();
                         res_o.set_own_property (c2.atoms.intern ("value"), chunk);
                         res_o.set_own_property (c2.atoms.intern ("done"), JSValue.from_bool (false));
                     } else {
@@ -1291,7 +1362,7 @@ namespace PJS {
                 });
                 Builtins.def_fn (c, rdr, "cancel", (c2, tv2, a2) => {
                     st.closed = true;
-                    st.queue = new GenericArray<JSValBox> ();
+                    st.qclear ();
                     if (st.cancel_fn.is_object () && src_obj != null) {
                         VM.call_value (c2, st.cancel_fn, JSValue.from_object ((!) src_obj), JSValue.arr1 (Builtins.arg_at (a2, 0)));
                     }
@@ -1304,7 +1375,7 @@ namespace PJS {
 
             Builtins.def_fn (ctx, rs, "cancel", (c, tv, a) => {
                 st.closed = true;
-                st.queue = new GenericArray<JSValBox> ();
+                st.qclear ();
                 if (st.cancel_fn.is_object () && src_obj != null) {
                     VM.call_value (c, st.cancel_fn, JSValue.from_object ((!) src_obj), JSValue.arr1 (Builtins.arg_at (a, 0)));
                 }
@@ -1338,12 +1409,11 @@ namespace PJS {
                 var w_fn = wo.get_property (c.atoms, c.atoms.intern ("write"));
                 var c_fn = wo.get_property (c.atoms, c.atoms.intern ("close"));
                 while (true) {
-                    if (st.queue.length == 0 && !st.closed && st.pull_fn.is_object () && src_obj != null) {
+                    if (st.qlen () == 0 && !st.closed && st.pull_fn.is_object () && src_obj != null) {
                         VM.call_value (c, st.pull_fn, JSValue.from_object ((!) src_obj), JSValue.arr1 (JSValue.from_object (ctrl)));
                     }
-                    if (st.queue.length == 0) break;
-                    var chunk = st.queue[0].val;
-                    st.queue.remove_index (0);
+                    if (st.qlen () == 0) break;
+                    var chunk = st.dequeue ();
                     if (w_fn.is_object ()) VM.call_value (c, w_fn, wtr, JSValue.arr1 (chunk));
                 }
                 st.closed = true;
@@ -1372,13 +1442,13 @@ namespace PJS {
                 var s2 = WebApi.make_readable_stream (c);
                 var st1 = (ReadableStreamState) ((!) s1.native_data);
                 var st2 = (ReadableStreamState) ((!) s2.native_data);
-                for (int i = 0; i < st.queue.length; i++) {
+                for (int i = st.head; i < st.queue.length; i++) {
                     st1.queue.add (st.queue[i]);
                     st2.queue.add (st.queue[i]);
                 }
                 st1.closed = true;
                 st2.closed = true;
-                st.queue = new GenericArray<JSValBox> ();
+                st.qclear ();
                 st.closed = true;
                 var pair = JSObject.new_array (c.array_proto);
                 pair.set_element (0, JSValue.from_object (s1));

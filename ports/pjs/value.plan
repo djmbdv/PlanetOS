@@ -223,8 +223,6 @@ namespace PJS {
                     for (int i = 0; i < n_strs; i++) no[i] = ow[i];
                     str_owner = no;
                     var nf = new int[nc];
-                    var fo = (!) str_free;
-                    for (int i = 0; i < n_str_free; i++) nf[i] = fo[i];
                     str_free = nf;
                 }
                 id = n_strs++;
@@ -241,6 +239,7 @@ namespace PJS {
             for (int i = 129; i < n_strs; i++) { // never recycle the ASCII block
                 if (arr[i] != null && own[i] == owner) {
                     arr[i] = "";
+                    own[i] = 0;
                     push_str_free (i);
                 }
             }

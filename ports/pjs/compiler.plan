@@ -217,15 +217,21 @@ namespace PJS {
             return g;
         }
 
+        private int closure_cap = 0;
+
         private int add_closure_var (int atom, bool is_local, bool is_arg, int var_idx) {
             for (int i = 0; i < bc.closure_count; i++) {
                 if (bc.closure_vars[i].atom == atom) return i;
             }
             int n = bc.closure_count;
-            var next = new JSClosureVarDef[n + 1];
-            for (int i = 0; i < n; i++) next[i] = bc.closure_vars[i];
-            next[n] = new JSClosureVarDef (atom, is_local, is_arg, var_idx);
-            bc.closure_vars = next;
+            if (n >= closure_cap) {
+                int ncap = (closure_cap > 0) ? (closure_cap * 2) : 8;
+                var next = new JSClosureVarDef[ncap];
+                for (int i = 0; i < n; i++) next[i] = bc.closure_vars[i];
+                bc.closure_vars = next;
+                closure_cap = ncap;
+            }
+            bc.closure_vars[n] = new JSClosureVarDef (atom, is_local, is_arg, var_idx);
             bc.closure_count = n + 1;
             return n;
         }
@@ -3148,14 +3154,16 @@ namespace PJS {
                 parse_primary ();
             }
 
-            var opt_patches = new int[16];
+            int[]? opt_patches = null;
             int opt_count = 0;
 
             while (!has_error) {
                 if (match (TokKind.QUESTION_DOT)) {
+                    if (opt_patches == null) opt_patches = new int[16];
+                    var op_arr = (!) opt_patches;
                     fc.bc.emit_op (OpCode.IS_NULLISH);
-                    if (opt_count < opt_patches.length) {
-                        opt_patches[opt_count++] = emit_jump (OpCode.JUMP_IF_TRUE);
+                    if (opt_count < op_arr.length) {
+                        op_arr[opt_count++] = emit_jump (OpCode.JUMP_IF_TRUE);
                     }
                     if (match (TokKind.LPAREN)) {
                         bool is_spread = false;
@@ -3389,7 +3397,7 @@ namespace PJS {
             }
             if (opt_count > 0) {
                 int j_done = emit_jump (OpCode.JUMP);
-                for (int i = 0; i < opt_count; i++) patch_jump (opt_patches[i]);
+                for (int i = 0; i < opt_count; i++) patch_jump (((!) opt_patches)[i]);
                 fc.bc.emit_op (OpCode.POP);
                 fc.bc.emit_op (OpCode.PUSH_UNDEF);
                 patch_jump (j_done);

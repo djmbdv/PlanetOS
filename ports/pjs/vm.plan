@@ -202,7 +202,7 @@ namespace PJS {
             }
             var instance = new JSObject (JSClassId.OBJECT, proto);
             var this_val = JSValue.from_object (instance);
-            int init_atom = ctx.atoms.intern ("__init_fields");
+            int init_atom = ctx.atoms.atom_init_fields;
             var empty_args = empty_args ();
             if (fn_obj.proto == null || ((!) fn_obj.proto).class_id != JSClassId.FUNCTION) {
                 int iidx = fn_obj.find_own_index (init_atom);
@@ -605,6 +605,11 @@ namespace PJS {
                     if ((double) idx == d && idx >= 0) {
                         if (obj.own_prop_count () == 0 && idx < obj.elem_count && obj.elements != null && !((!) obj.elements)[idx].is_undefined ()) {
                             return obj.get_element (idx);
+                        }
+                        if (idx >= obj.elem_count && obj.sparse_elems == null && obj.own_prop_count () == 0
+                            && (obj.proto == null || ((!) obj.proto).own_prop_count () <= 32)) {
+                            int katom_chk = ctx.atoms.lookup_existing (idx.to_string ());
+                            if (katom_chk == 0) return JSValue.undefined ();
                         }
                         int katom = ctx.atoms.intern (idx.to_string ());
                         JSObject? kcur = obj;
@@ -1604,6 +1609,17 @@ namespace PJS {
                             var val = stack[sp - 1];
                             var key_v = stack[sp - 2];
                             var obj_v = stack[sp - 3];
+                            if (obj_v.is_object () && key_v.is_int ()) {
+                                var obj = (!) obj_v.obj_val;
+                                int idx = (int) key_v.int_val;
+                                if (obj.class_id == JSClassId.ARRAY && idx >= 0 && idx < obj.elem_cap && obj.elements != null) {
+                                    ((!) obj.elements)[idx] = val;
+                                    if (idx >= obj.elem_count) obj.elem_count = idx + 1;
+                                    sp -= 3;
+                                    stack[sp++] = val;
+                                    break;
+                                }
+                            }
                             if (fast_mode) ctx.vm_sp = sp;
                             var res = set_elem_val (ctx, obj_v, key_v, val);
                             if (fast_mode) stack = ctx.vm_stack;
@@ -1641,7 +1657,9 @@ namespace PJS {
                                 if (a.is_object () && a.obj_val != null) {
                                     var ts = ((!) a.obj_val).get_property (ctx.atoms, ctx.atom_to_string);
                                     if (ts.is_object () && ts.obj_val != null && ((!) ts.obj_val).class_id == JSClassId.FUNCTION) {
+                                        if (fast_mode) ctx.vm_sp = sp;
                                         var r = call_value (ctx, ts, a, empty_args ());
+                                        if (fast_mode) stack = ctx.vm_stack;
                                         if (!ctx.has_exception) a = r;
                                         else ctx.has_exception = false;
                                     }
@@ -1649,7 +1667,9 @@ namespace PJS {
                                 if (b.is_object () && b.obj_val != null) {
                                     var ts = ((!) b.obj_val).get_property (ctx.atoms, ctx.atom_to_string);
                                     if (ts.is_object () && ts.obj_val != null && ((!) ts.obj_val).class_id == JSClassId.FUNCTION) {
+                                        if (fast_mode) ctx.vm_sp = sp;
                                         var r = call_value (ctx, ts, b, empty_args ());
+                                        if (fast_mode) stack = ctx.vm_stack;
                                         if (!ctx.has_exception) b = r;
                                         else ctx.has_exception = false;
                                     }
@@ -1923,14 +1943,22 @@ namespace PJS {
                         {
                             var b = stack[--sp];
                             var a = stack[--sp];
-                            stack[sp++] = JSValue.from_bool (JSValue.strict_equals (a, b));
+                            if (a.raw == b.raw && (!a.is_number () || a.is_int ())) {
+                                stack[sp++] = JSValue.from_bool (true);
+                            } else {
+                                stack[sp++] = JSValue.from_bool (JSValue.strict_equals (a, b));
+                            }
                         }
                         break;
                     case OpCode.STRICT_NEQ:
                         {
                             var b = stack[--sp];
                             var a = stack[--sp];
-                            stack[sp++] = JSValue.from_bool (!JSValue.strict_equals (a, b));
+                            if (a.raw == b.raw && (!a.is_number () || a.is_int ())) {
+                                stack[sp++] = JSValue.from_bool (false);
+                            } else {
+                                stack[sp++] = JSValue.from_bool (!JSValue.strict_equals (a, b));
+                            }
                         }
                         break;
                     case OpCode.LT:
@@ -2042,10 +2070,10 @@ namespace PJS {
 
                     case OpCode.JGE_IMM:
                         {
-                            if (!ctx.check_exec_budget ()) { unwind_exc = true; break; }
                             int32 imm = (int32) ((uint32) code[pc] | ((uint32) code[pc + 1] << 8) | ((uint32) code[pc + 2] << 16) | ((uint32) code[pc + 3] << 24));
                             int32 off = (int32) ((uint32) code[pc + 4] | ((uint32) code[pc + 5] << 8) | ((uint32) code[pc + 6] << 16) | ((uint32) code[pc + 7] << 24));
                             pc += 8;
+                            if (off < 0 && !ctx.check_exec_budget ()) { unwind_exc = true; break; }
                             var a = stack[--sp];
                             if (a.is_int ()) {
                                 if (a.int_val >= imm) pc += (int) off;
@@ -2056,16 +2084,16 @@ namespace PJS {
                         break;
                     case OpCode.JUMP:
                         {
-                            if (!ctx.check_exec_budget ()) { unwind_exc = true; break; }
                             int32 off = (int32) ((uint32) code[pc] | ((uint32) code[pc + 1] << 8) | ((uint32) code[pc + 2] << 16) | ((uint32) code[pc + 3] << 24));
+                            if (off < 0 && !ctx.check_exec_budget ()) { unwind_exc = true; break; }
                             pc += 4 + (int) off;
                         }
                         break;
                     case OpCode.JUMP_IF_FALSE:
                         {
-                            if (!ctx.check_exec_budget ()) { unwind_exc = true; break; }
                             int32 off = (int32) ((uint32) code[pc] | ((uint32) code[pc + 1] << 8) | ((uint32) code[pc + 2] << 16) | ((uint32) code[pc + 3] << 24));
                             pc += 4;
+                            if (off < 0 && !ctx.check_exec_budget ()) { unwind_exc = true; break; }
                             if (!stack[--sp].to_boolean ()) {
                                 pc += (int) off;
                             }
@@ -2073,9 +2101,9 @@ namespace PJS {
                         break;
                     case OpCode.JUMP_IF_TRUE:
                         {
-                            if (!ctx.check_exec_budget ()) { unwind_exc = true; break; }
                             int32 off = (int32) ((uint32) code[pc] | ((uint32) code[pc + 1] << 8) | ((uint32) code[pc + 2] << 16) | ((uint32) code[pc + 3] << 24));
                             pc += 4;
+                            if (off < 0 && !ctx.check_exec_budget ()) { unwind_exc = true; break; }
                             if (stack[--sp].to_boolean ()) {
                                 pc += (int) off;
                             }
@@ -2623,9 +2651,20 @@ namespace PJS {
                             if (dst_v.is_object () && src_v.is_object ()) {
                                 var dst = (!) dst_v.obj_val;
                                 var src = (!) src_v.obj_val;
-                                var atoms = src.own_enumerable_atoms ();
-                                for (int i = 0; i < atoms.length; i++) {
-                                    dst.set_own_property (atoms[i], src.get_property (ctx.atoms, atoms[i]));
+                                int spc = src.own_prop_count ();
+                                if (src.prop_atoms != null && src.prop_vals != null && src.prop_flags != null) {
+                                    var pa = (!) src.prop_atoms;
+                                    var pv = (!) src.prop_vals;
+                                    var pf = (!) src.prop_flags;
+                                    for (int i = 0; i < spc; i++) {
+                                        if ((pf[i] & (uint8) JSPropFlags.ENUMERABLE) != 0) {
+                                            if ((pf[i] & (uint8) JSPropFlags.GETSET) != 0) {
+                                                dst.set_own_property (pa[i], src.get_property (ctx.atoms, pa[i]));
+                                            } else {
+                                                dst.set_own_property (pa[i], pv[i]);
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

@@ -30,6 +30,9 @@ namespace Gio {
         public uint32 rcv_nxt;
         public bool connected = false;
         public bool peer_fin = false;
+        public bool peer_rst = false;
+        private bool has_fin = false;
+        private uint32 fin_seq = 0;
         public bool closed = false;
         private ByteArray rx_q = new ByteArray.sized (4096);
         private int rx_q_pos = 0;
@@ -123,7 +126,7 @@ namespace Gio {
             }
         }
 
-        private void process_incoming (uint8[] p) throws IOError {
+        private void process_incoming (uint8[] p, bool defer_ack = false) throws IOError {
             if (!matches_tuple (p))
                 return;
             int ihl = (p[14] & 0x0F) * 4;
@@ -144,6 +147,7 @@ namespace Gio {
             uint32 seq = VirtioNetStack.read_be32 (p, toff + 4);
             uint8 fl = p[toff + 13];
             if ((fl & 0x04) != 0) { // RST
+                peer_rst = true;
                 peer_fin = true;
                 return;
             }
@@ -151,18 +155,18 @@ namespace Gio {
             if (pay_len > 0 && seq == rcv_nxt) {
                 if ((rx_q.len - rx_q_pos) + pay_len <= MAX_RX_QUEUE_BYTES) {
                     rx_q.append_slice (p, pay_off, pay_len);
+                    rcv_nxt += (uint32) pay_len;
+                    drain_ooo ();
                 }
-                rcv_nxt += (uint32) pay_len;
-                drain_ooo ();
                 need_ack = true;
             } else if (pay_len > 0 && (int32) (seq - rcv_nxt) < 0) {
                 if ((int32) ((seq + (uint32) pay_len) - rcv_nxt) > 0) {
                     int skip = (int) (rcv_nxt - seq);
                     if ((rx_q.len - rx_q_pos) + (pay_len - skip) <= MAX_RX_QUEUE_BYTES) {
                         rx_q.append_slice (p, pay_off + skip, pay_len - skip);
+                        rcv_nxt += (uint32) (pay_len - skip);
+                        drain_ooo ();
                     }
-                    rcv_nxt += (uint32) (pay_len - skip);
-                    drain_ooo ();
                 }
                 need_ack = true;
             } else if (pay_len > 0 && (int32) (seq - rcv_nxt) > 0) {
@@ -180,12 +184,16 @@ namespace Gio {
                 need_ack = true;
             }
             if ((fl & 0x01) != 0) { // FIN
-                if (seq + (uint32) pay_len == rcv_nxt)
-                    rcv_nxt++;
+                has_fin = true;
+                fin_seq = seq + (uint32) pay_len;
+                need_ack = true;
+            }
+            if (has_fin && !peer_fin && rcv_nxt == fin_seq) {
+                rcv_nxt++;
                 peer_fin = true;
                 need_ack = true;
             }
-            if (need_ack)
+            if (need_ack && !defer_ack)
                 stack.send_tcp_segment (dst_ip, src_port, dst_port, snd_nxt, rcv_nxt, 0x10, new uint8[0], new uint8[0]);
         }
 
@@ -198,7 +206,7 @@ namespace Gio {
             uint32 base_seq = snd_nxt;
             int acked_off = 0;
             int sent_off = 0;
-            const int MAX_WIN = 5600; // up to 4 x 1400B segments in flight
+            const int MAX_WIN = 29200; // up to 20 x 1460B MSS segments in flight
             int retries = 0;
 
             while (acked_off < total) {
@@ -208,13 +216,11 @@ namespace Gio {
                 // Send up to MAX_WIN bytes ahead of acked_off
                 while (sent_off < total && (sent_off - acked_off) < MAX_WIN) {
                     int chunk = total - sent_off;
-                    if (chunk > 1400) chunk = 1400;
-                    var seg = new uint8[chunk];
-                    Memory.copy (Sys.byte_arr_addr (seg), Sys.byte_arr_addr (buf) + sent_off, (size_t) chunk);
+                    if (chunk > 1460) chunk = 1460;
                     uint32 seg_seq = base_seq + (uint32) sent_off;
-                    stack.send_tcp_segment (dst_ip, src_port, dst_port, seg_seq, rcv_nxt, 0x18, new uint8[0], seg);
+                    stack.send_tcp_segment_slice (dst_ip, src_port, dst_port, seg_seq, rcv_nxt, 0x18, new uint8[0], buf, sent_off, chunk);
                     sent_off += chunk;
-                    if (base_seq + (uint32) sent_off > snd_nxt)
+                    if ((int32) ((base_seq + (uint32) sent_off) - snd_nxt) > 0)
                         snd_nxt = base_seq + (uint32) sent_off;
                 }
 
@@ -230,6 +236,8 @@ namespace Gio {
                     if (!matches_tuple (p))
                         continue;
                     process_incoming (p);
+                    if (peer_rst)
+                        throw new IOError.CLOSED ("TCP connection reset by peer");
                     int ihl = (p[14] & 0x0F) * 4;
                     uint32 ack = VirtioNetStack.read_be32 (p, 14 + ihl + 8);
                     if ((p[14 + ihl + 13] & 0x10) != 0) {
@@ -275,18 +283,29 @@ namespace Gio {
                         process_incoming ((!) pkt);
                 }
             }
-            // Non-blocking drain of any additional burst packets already queued in VirtIO-Net RX
+            // Non-blocking drain of any additional burst packets already queued in VirtIO-Net RX;
+            // batch ACKs into a single cumulative ACK at the end of the burst.
+            uint32 prev_rcv = rcv_nxt;
+            bool prev_fin = peer_fin;
+            int burst_pkts = 0;
             for (int d = 0; d < 16 && !peer_fin; d++) {
                 uint8[]? extra = stack.poll_tcp_for (this, 0, cancellable);
                 if (extra == null) break;
-                process_incoming ((!) extra);
+                process_incoming ((!) extra, true);
+                burst_pkts++;
+            }
+            if (burst_pkts > 0 && (rcv_nxt != prev_rcv || peer_fin != prev_fin)) {
+                stack.send_tcp_segment (dst_ip, src_port, dst_port, snd_nxt, rcv_nxt, 0x10, new uint8[0], new uint8[0]);
             }
             int avail = rx_q.len - rx_q_pos;
             if (avail <= 0)
                 return 0;
             int take = rx_q.copy_to (rx_q_pos, buf, 0, avail);
             rx_q_pos += take;
-            if (rx_q_pos >= 4096) {
+            if (rx_q_pos >= rx_q.len) {
+                rx_q.remove_range (0, rx_q.len);
+                rx_q_pos = 0;
+            } else if (rx_q_pos >= 4096 && rx_q_pos * 2 >= rx_q.len) {
                 rx_q.remove_range (0, rx_q_pos);
                 rx_q_pos = 0;
             }
@@ -428,16 +447,19 @@ namespace Gio {
         }
 
         public void ensure_gateway_mac (Cancellable? cancellable = null) throws IOError {
+            PlanetRing r;
+            int[] pfd = new int[1];
             io_mutex.lock ();
-            ensure_init ();
-            if (gw_mac_ok) {
+            try {
+                ensure_init ();
+                if (gw_mac_ok)
+                    return;
+                r = (!) ring;
+                pfd[0] = r.get_fd ();
+            } finally {
                 io_mutex.unlock ();
-                return;
             }
-            var r = (!) ring;
             var g = r.grant;
-            int[] pfd = { r.get_fd () };
-            io_mutex.unlock ();
 
             for (int tries = 0; tries < 50; tries++) {
                 if (cancellable != null && ((!) cancellable).is_cancelled ())
@@ -531,7 +553,9 @@ namespace Gio {
                                     break;
                                 }
                             }
-                        } else if (udp_rx.length < 64) {
+                        } else {
+                            if (udp_rx.length >= 64)
+                                udp_rx.remove_index (0);
                             udp_rx.add (new NetPkt (pkt));
                         }
                     }
@@ -623,12 +647,18 @@ namespace Gio {
         public void send_tcp_segment (uint8[] dst_ip, uint16 src_port, uint16 dst_port,
                                       uint32 seq, uint32 ack, uint8 flags,
                                       uint8[] opts, uint8[] payload) throws IOError {
+            send_tcp_segment_slice (dst_ip, src_port, dst_port, seq, ack, flags, opts, payload, 0, payload.length);
+        }
+
+        public void send_tcp_segment_slice (uint8[] dst_ip, uint16 src_port, uint16 dst_port,
+                                            uint32 seq, uint32 ack, uint8 flags,
+                                            uint8[] opts, uint8[] payload, int pay_off, int pay_len) throws IOError {
             io_mutex.lock ();
             defer io_mutex.unlock ();
             var r = (!) ring;
             var g = r.grant;
             int hdr_len = 20 + opts.length;
-            int tcp_len = hdr_len + payload.length;
+            int tcp_len = hdr_len + pay_len;
             if (14 + 20 + tcp_len > 2048)
                 throw new IOError.INVALID_ARGUMENT ("TCP segment exceeds MTU");
             write_eth_ipv4 (g, tx_off, dst_ip, 6, tcp_len);
@@ -641,13 +671,13 @@ namespace Gio {
             g.put_be16 (toff + 10, (int) (ack & 0xFFFF));
             g.put_u8 (toff + 12, ((hdr_len / 4) << 4) & 0xF0);
             g.put_u8 (toff + 13, flags);
-            g.put_be16 (toff + 14, 16384); // window
+            g.put_be16 (toff + 14, 65535); // max non-scaled window
             g.put_be16 (toff + 16, 0);
             g.put_be16 (toff + 18, 0);
             for (int i = 0; i < opts.length; i++)
                 g.put_u8 (toff + 20 + i, opts[i]);
-            for (int i = 0; i < payload.length; i++)
-                g.put_u8 (toff + hdr_len + i, payload[i]);
+            if (pay_len > 0)
+                Memory.copy (g.base_addr + toff + hdr_len, Sys.byte_arr_addr (payload) + pay_off, (size_t) pay_len);
             g.put_be16 (toff + 16, l4_checksum (g, local_ip, dst_ip, 6, toff, tcp_len));
             r.submit_net_tx (tx_buf, 14 + 20 + tcp_len, tx_lease);
             r.kick ();
@@ -659,14 +689,16 @@ namespace Gio {
             var r = (!) ring;
             var g = r.grant;
             int udp_len = 8 + payload.length;
+            if (14 + 20 + udp_len > 2048)
+                throw new IOError.INVALID_ARGUMENT ("UDP packet too large");
             write_eth_ipv4 (g, tx_off, dst_ip, 17, udp_len);
             int uoff = tx_off + 34;
             g.put_be16 (uoff + 0, src_port);
             g.put_be16 (uoff + 2, dst_port);
             g.put_be16 (uoff + 4, udp_len);
             g.put_be16 (uoff + 6, 0);
-            for (int i = 0; i < payload.length; i++)
-                g.put_u8 (uoff + 8 + i, payload[i]);
+            if (payload.length > 0)
+                Memory.copy (g.base_addr + uoff + 8, Sys.byte_arr_addr (payload), (size_t) payload.length);
             g.put_be16 (uoff + 6, l4_checksum (g, local_ip, dst_ip, 17, uoff, udp_len));
             r.submit_net_tx (tx_buf, 14 + 20 + udp_len, tx_lease);
             r.kick ();
@@ -723,6 +755,10 @@ namespace Gio {
                 sess.connect_handshake (cancellable);
             } catch (IOError e) {
                 unregister_tcp (sess);
+                if (e.code == IOError.CANCELLED) throw new IOError.CANCELLED (e.message);
+                if (e.code == IOError.TIMED_OUT) throw new IOError.TIMED_OUT (e.message);
+                if (e.code == IOError.CONNECTION_REFUSED) throw new IOError.CONNECTION_REFUSED (e.message);
+                if (e.code == IOError.CLOSED) throw new IOError.CLOSED (e.message);
                 throw new IOError.FAILED (e.message);
             }
             return sess;

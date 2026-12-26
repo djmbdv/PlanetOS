@@ -114,6 +114,7 @@ namespace Pango {
         public int16 adv = 0
         public int16 lsb = 0
         public int16 y_off = 0
+        public bool img_rendered = false
     }
 
     public class FontSlot : Object {
@@ -359,6 +360,10 @@ namespace Pango {
         }
 
         public static GlyphEntry? get_glyph_from (FontSlot? slot, int cp, int size_px) {
+            return get_glyph_impl (slot, cp, size_px, true)
+        }
+
+        private static GlyphEntry? get_glyph_impl (FontSlot? slot, int cp, int size_px, bool need_img) {
             if (slot == null || slot.font == null)
                 return null
             if (cp < 0 || cp > 0x10FFFF)
@@ -375,12 +380,18 @@ namespace Pango {
             int32 key = (int32) ((cp << 10) | (size_px & 0x3FF))
             int h = (int) ((((uint32) key * 2654435761u) >> 16) & (uint32) mask)
             int probe = h
+            GlyphEntry? existing = null
             for (int step = 0; step < FontSlot.HTAB_SIZE; step++) {
                 int idx = (int) slot.htab[probe]
                 if (idx < 0)
                     break
-                if (slot.cache[idx].key == key)
-                    return slot.cache[idx]
+                if (slot.cache[idx].key == key) {
+                    var hit = slot.cache[idx]
+                    if (!need_img || hit.img_rendered)
+                        return hit
+                    existing = hit
+                    break
+                }
                 probe = (probe + 1) & mask
             }
             if (slot.font_sft == null)
@@ -435,16 +446,21 @@ namespace Pango {
             var gm = (!) slot.gm_tmp
             if (sft.gmetrics (gid, gm) != 0)
                 return null
-            var ge = new GlyphEntry ()
+            var ge = (existing != null) ? (!) existing : new GlyphEntry ()
             ge.key = key
             ge.adv = (int16) (gm.advance_width + 0.5)
             ge.lsb = (int16) gm.left_side_bearing
             ge.y_off = (int16) gm.y_offset
-            if (gm.min_width > 0 && gm.min_height > 0) {
-                var img = new SftImage (gm.min_width, gm.min_height)
-                if (sft.render (gid, img) == 0)
-                    ge.img = img
+            if (need_img && !ge.img_rendered) {
+                ge.img_rendered = true
+                if (gm.min_width > 0 && gm.min_height > 0) {
+                    var img = new SftImage (gm.min_width, gm.min_height)
+                    if (sft.render (gid, img) == 0)
+                        ge.img = img
+                }
             }
+            if (existing != null)
+                return ge
             if (slot.cache.length < FontSlot.CACHE_CAP) {
                 int new_idx = slot.cache.length
                 slot.cache.add (ge)
@@ -505,7 +521,7 @@ namespace Pango {
             if (cp == '\r')
                 return 0
             if (slot != null && slot.font != null) {
-                var ge = get_glyph_from (slot, cp, size_px)
+                var ge = get_glyph_impl (slot, cp, size_px, false)
                 return (ge != null) ? (int) ge.adv : (size_px / 2)
             }
             int sc = size_px / 8
@@ -550,7 +566,7 @@ namespace Pango {
                 int pos = 0
                 while (pos < text.length) {
                     int cp = next_utf8 (text, ref pos)
-                    var ge = get_glyph_from (slot, cp, px)
+                    var ge = get_glyph_impl (slot, cp, px, false)
                     cx += (ge != null) ? ge.adv : (px / 2)
                 }
                 int w = (text.length == 0) ? 0 : (cx + 2)

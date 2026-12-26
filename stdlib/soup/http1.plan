@@ -72,8 +72,16 @@ namespace Soup {
             if (pos <= 0) return;
             if (pos >= len) { len = 0; return; }
             int rem = len - pos;
-            Memory.copy (Sys.byte_arr_addr (buf), Sys.byte_arr_addr (buf) + pos, (size_t) rem);
+            Memory.move (Sys.byte_arr_addr (buf), Sys.byte_arr_addr (buf) + pos, (size_t) rem);
             len = rem;
+        }
+
+        public void ensure_cap (int need_total) {
+            if (need_total <= buf.length || need_total <= 0) return;
+            if (need_total > 64 * 1024 * 1024) return;
+            var nb = new uint8[need_total];
+            if (len > 0) Memory.copy (Sys.byte_arr_addr (nb), Sys.byte_arr_addr (buf), (size_t) len);
+            buf = nb;
         }
 
         public uint8[] take_all () {
@@ -175,7 +183,11 @@ namespace Soup {
         public void receive_slice (uint8[] data, int len) throws IOError {
             in_buf.append_bytes (data, 0, len);
             process_input ();
-            if (in_pos > 4096) {
+            if (in_pos >= in_buf.len) {
+                in_buf.len = 0;
+                in_pos = 0;
+                hdr_scan_pos = 0;
+            } else if (in_pos > 4096 && in_pos * 2 >= in_buf.len) {
                 hdr_scan_pos -= in_pos;
                 if (hdr_scan_pos < 0) hdr_scan_pos = 0;
                 in_buf.consume (in_pos);
@@ -225,11 +237,16 @@ namespace Soup {
                     is_chunked = true;
                 } else {
                     content_length = resp_headers.get_content_length ();
+                    if (content_length == -2)
+                        throw new IOError.INVALID_DATA ("Invalid or conflicting HTTP Content-Length header");
                     if (content_length > MAX_RESPONSE_BODY_BYTES)
                         throw new IOError.INVALID_DATA ("HTTP response body exceeds size limit");
                     if (content_length == 0) {
                         complete = true;
                         return;
+                    }
+                    if (content_length > 0 && content_length <= MAX_RESPONSE_BODY_BYTES) {
+                        body_buf.ensure_cap ((int) content_length);
                     }
                 }
             }
@@ -324,7 +341,11 @@ namespace Soup {
             while (!complete) {
                 if (chunk_trailers) {
                     int nl = find_crlf (in_pos);
-                    if (nl < 0) return;
+                    if (nl < 0) {
+                        if (in_buf.len - in_pos > MAX_RESPONSE_HEADER_BYTES)
+                            throw new IOError.INVALID_DATA ("HTTP chunk trailers exceed size limit");
+                        return;
+                    }
                     if (nl == in_pos) {
                         in_pos = nl + 2;
                         complete = true;
@@ -354,13 +375,13 @@ namespace Soup {
                     continue;
                 }
                 int nl = find_crlf (in_pos);
-                if (nl < 0) return;
-                string sz_line = slice_str (in_pos, nl);
+                if (nl < 0) {
+                    if (in_buf.len - in_pos > MAX_RESPONSE_HEADER_BYTES)
+                        throw new IOError.INVALID_DATA ("HTTP chunk size line exceeds size limit");
+                    return;
+                }
+                int sz = parse_hex_slice (in_buf.buf, in_pos, nl);
                 in_pos = nl + 2;
-                int semi = sz_line.index_of_char (';');
-                if (semi >= 0) sz_line = sz_line.substring (0, semi);
-                sz_line = sz_line.strip ();
-                int sz = parse_hex_int (sz_line);
                 if (sz < 0) throw new IOError.INVALID_DATA ("Invalid chunk size");
                 if (sz == 0) {
                     chunk_trailers = true;
@@ -368,6 +389,29 @@ namespace Soup {
                 }
                 chunk_rem = sz;
             }
+        }
+
+        private static int parse_hex_slice (in uint8[] b, int start, int end) {
+            int p = start;
+            int lim = end;
+            for (int k = start; k < end; k++) {
+                if (b[k] == ';') { lim = k; break; }
+            }
+            while (p < lim && (b[p] == ' ' || b[p] == '\t')) p++;
+            while (lim > p && (b[lim - 1] == ' ' || b[lim - 1] == '\t')) lim--;
+            if (p >= lim) return -1;
+            int v = 0;
+            for (int i = p; i < lim; i++) {
+                uint8 c = b[i];
+                int d = -1;
+                if (c >= '0' && c <= '9') d = (int) (c - '0');
+                else if (c >= 'a' && c <= 'f') d = 10 + (int) (c - 'a');
+                else if (c >= 'A' && c <= 'F') d = 10 + (int) (c - 'A');
+                else return -1;
+                if (v > 0x07FFFFFF) return -1;
+                v = (v << 4) | d;
+            }
+            return v;
         }
 
         private static int parse_hex_int (string s) {

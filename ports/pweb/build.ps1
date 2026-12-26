@@ -12,6 +12,9 @@
     Artifact directory with the built SDK (library/). Defaults to
     $env:PLANETOS_OUT, or <msys64>\tmp\planetos-qemu.
 
+.PARAMETER Rebuild
+    Ignores incremental build stamps and forces recompilation.
+
 .EXAMPLE
     .\run-qemu.ps1 -BuildOnly
     .\ports\pweb\build.ps1
@@ -20,38 +23,85 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Out = ''
+    [string]$Out = '',
+    [switch]$Rebuild,
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$ExtraArgs = @()
 )
 
 $ErrorActionPreference = 'Stop'
 
 $Port = $PSScriptRoot
 $Root = Split-Path -Parent (Split-Path -Parent $Port)
-$Planc = Join-Path $Root 'planc\build\planc.exe'
 
 function Fail([string]$Text) {
     Write-Host ('build: ' + $Text) -ForegroundColor Red
     exit 1
 }
 
+. (Join-Path $Root 'tools\inc_build.ps1')
+if ($Rebuild) {
+    $script:ForceRebuild = $true
+}
+
+# Discover MSYS2 root for the default artifact directory, Python fallback, and UCRT64 DLLs.
+$MsysCandidates = @()
+if ($env:MSYS2_ROOT) { $MsysCandidates += $env:MSYS2_ROOT }
+$MsysCandidates += 'C:\msys64'
+if ($env:USERPROFILE) { $MsysCandidates += (Join-Path $env:USERPROFILE 'msys64') }
+if ($env:LOCALAPPDATA) { $MsysCandidates += (Join-Path $env:LOCALAPPDATA 'msys64') }
+$Msys = $null
+foreach ($candidate in $MsysCandidates) {
+    if ($candidate -and (Test-Path (Join-Path $candidate 'usr\bin\bash.exe'))) {
+        $Msys = $candidate
+        break
+    }
+}
+if ($Msys) {
+    $UcrtBin = Join-Path $Msys 'ucrt64\bin'
+    if (Test-Path $UcrtBin) {
+        $env:PATH = $UcrtBin + ';' + $env:PATH
+    }
+}
+
+$PlancFromEnv = $false
+if ($env:PLANC) {
+    $PlancFromEnv = $true
+    $Planc = $env:PLANC
+} else {
+    $Planc = Join-Path $Root 'planc\build\planc'
+}
+if (-not (Test-Path $Planc) -and (Test-Path ($Planc + '.exe'))) {
+    $Planc = $Planc + '.exe'
+}
+
 if ($Out -eq '') { $Out = $env:PLANETOS_OUT }
 if (-not $Out) {
-    $msys = if ($env:MSYS2_ROOT) { $env:MSYS2_ROOT } else { Join-Path $env:USERPROFILE 'msys64' }
-    $Out = Join-Path $msys 'tmp\planetos-qemu'
+    if ($Msys) {
+        $Out = Join-Path $Msys 'tmp\planetos-qemu'
+    } else {
+        $Out = Join-Path $env:USERPROFILE 'msys64\tmp\planetos-qemu'
+    }
 }
 $LibDir = Join-Path $Out 'library'
+if (-not (Test-Path $Planc)) {
+    if ($PlancFromEnv) {
+        Fail ("PLANC=$env:PLANC is not found")
+    }
+    Fail ('missing ' + $Planc + '; run .\run-qemu.ps1 -BuildOnly')
+}
 if (-not (Test-Path $LibDir)) {
     Fail ('no SDK in ' + $Out + '; run .\run-qemu.ps1 -BuildOnly first (or set -Out)')
 }
-if (-not (Test-Path $Planc)) { Fail ('missing ' + $Planc + '; run .\run-qemu.ps1 -BuildOnly') }
 
 # python is used only to read the shared dlib image-base plan, so pweb.dlib
 # lands at the same address the image and other ports expect.
 $Python = 'python'
 if (-not (Get-Command $Python -ErrorAction SilentlyContinue)) {
-    $msys = if ($env:MSYS2_ROOT) { $env:MSYS2_ROOT } else { Join-Path $env:USERPROFILE 'msys64' }
-    $pyExe = Join-Path $msys 'ucrt64\bin\python.exe'
-    if (Test-Path $pyExe) { $Python = $pyExe }
+    if ($Msys) {
+        $pyExe = Join-Path $Msys 'ucrt64\bin\python.exe'
+        if (Test-Path $pyExe) { $Python = $pyExe }
+    }
 }
 $BasePweb = ''
 $layout = & $Python (Join-Path $Root 'tools\dlib_layout.py') plan $LibDir --ps1
@@ -72,43 +122,34 @@ $Browser = Join-Path $Port 'pweb_app.plan'
 $LibFlags = '--library-dir=' + $LibDir
 $Dlib = Join-Path $LibDir 'pweb\pweb.dlib'
 
-# planc writes warnings to stderr; under $ErrorActionPreference = 'Stop' that
-# would become a terminating NativeCommandError, so only the exit code decides.
-function Invoke-Planc([object[]]$PlancArgs) {
-    $prev = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        & $Planc @PlancArgs
-        $code = $LASTEXITCODE
-    } finally {
-        $ErrorActionPreference = $prev
-    }
-    if ($code -ne 0) { Fail ('planc failed: ' + ($PlancArgs -join ' ')) }
-}
-
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Dlib) | Out-Null
 
+$Extra = @()
+if ($ExtraArgs -and $ExtraArgs.Count -gt 0) {
+    $Extra = @($ExtraArgs | Where-Object { $null -ne $_ -and $_ -ne '' })
+}
+
 Write-Host 'planc: compiling pweb.dlib...'
-Invoke-Planc @('-O2', '--target=planetos', $LibFlags,
+Invoke-PlancCached $Planc (@('-O2', '--target=planetos', $LibFlags,
     '--import-lib=gee', '--import-lib=gio', '--import-lib=soup', '--import-lib=cairo',
     '--import-lib=pango', '--import-lib=gdk', '--import-lib=pjs',
     '--format=dlib', "--image-base=$BasePweb",
-    $Dom, $Css, $Layout, $Paint, $WebView, '-o', $Dlib)
+    $Dom, $Css, $Layout, $Paint, $WebView, '-o', $Dlib) + $Extra)
 
 Write-Host 'planc: compiling pweb_test.elf...'
 $TestElf = Join-Path $Out 'pweb_test.elf'
-Invoke-Planc @('-O2', '--target=planetos', $LibFlags,
+Invoke-PlancCached $Planc (@('-O2', '--target=planetos', $LibFlags,
     '--import-lib=gee', '--import-lib=gio', '--import-lib=soup', '--import-lib=cairo',
     '--import-lib=pango', '--import-lib=gdk', '--import-lib=pjs', '--import-lib=pweb',
-    $TestApp, '-o', $TestElf)
+    $TestApp, '-o', $TestElf) + $Extra)
 
 Write-Host 'planc: compiling pweb.elf...'
 $BrowserElf = Join-Path $Out 'pweb.elf'
-Invoke-Planc @('-O2', '--target=planetos', $LibFlags,
+Invoke-PlancCached $Planc (@('-O2', '--target=planetos', $LibFlags,
     '--import-lib=gee', '--import-lib=gio', '--import-lib=soup', '--import-lib=cairo',
     '--import-lib=pango', '--import-lib=gdk', '--import-lib=spirv', '--import-lib=venus',
     '--import-lib=gsk', '--import-lib=gtk', '--import-lib=pjs', '--import-lib=pweb',
-    $Browser, '-o', $BrowserElf)
+    $Browser, '-o', $BrowserElf) + $Extra)
 
 Write-Host ''
 Write-Host ('Built ' + $Dlib + ', ' + $TestElf + ', and ' + $BrowserElf)

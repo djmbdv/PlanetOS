@@ -182,7 +182,7 @@ namespace Gio {
                     if (off + 1 >= msg.length || ++jumps > 16)
                         return false;
                     int ptr = (((int) (len & 0x3F)) << 8) | (int) msg[off + 1];
-                    if (ptr >= off)
+                    if (ptr < 12 || ptr >= off)
                         return false;
                     if (!jumped)
                         next_off = off + 2;
@@ -442,6 +442,8 @@ namespace Gio {
 
         private static void read_exact (InputStream ins, uint8[] dst, Cancellable? cancellable = null) throws IOError {
             int got = 0;
+            int waited_ms = 0;
+            const int MAX_WAIT_MS = 3000;
             uint8[]? tmp = null;
             while (got < dst.length) {
                 if (cancellable != null && ((!) cancellable).is_cancelled ())
@@ -450,8 +452,14 @@ namespace Gio {
                     int n = ins.read (dst, cancellable);
                     if (n < 0)
                         throw new IOError.FAILED ("DNS frame unexpected EOF");
-                    if (n == 0)
-                        throw new IOError.FAILED ("DNS frame truncated");
+                    if (n == 0) {
+                        if (waited_ms >= MAX_WAIT_MS)
+                            throw new IOError.TIMED_OUT ("DNS frame read timed out");
+                        Sys.sleep_ms (2);
+                        waited_ms += 2;
+                        continue;
+                    }
+                    waited_ms = 0;
                     got = n;
                     continue;
                 }
@@ -462,8 +470,14 @@ namespace Gio {
                 int n = ins.read (buf, cancellable);
                 if (n < 0)
                     throw new IOError.FAILED ("DNS frame unexpected EOF");
-                if (n == 0)
-                    throw new IOError.FAILED ("DNS frame truncated");
+                if (n == 0) {
+                    if (waited_ms >= MAX_WAIT_MS)
+                        throw new IOError.TIMED_OUT ("DNS frame read timed out");
+                    Sys.sleep_ms (2);
+                    waited_ms += 2;
+                    continue;
+                }
+                waited_ms = 0;
                 Memory.copy (Sys.byte_arr_addr (dst) + got, Sys.byte_arr_addr (buf), (size_t) n);
                 got += n;
             }

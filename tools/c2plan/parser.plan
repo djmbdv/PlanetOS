@@ -171,7 +171,7 @@ namespace C2Plan {
             while (at (TokKind.IDENT)) {
                 string kw = cur ().text;
                 if (kw == "__attribute__" || kw == "__attribute" || kw == "__declspec" || kw == "__asm__" || kw == "__asm") {
-                    var sb = new StrBuilder (kw);
+                    var sb = new StringBuilder (kw);
                     advance ();
                     if (at (TokKind.LPAREN)) {
                         int depth = 0;
