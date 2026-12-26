@@ -1728,7 +1728,7 @@ namespace Planc {
         private bool class_new_supported (ClassNewExpr cn) {
             if (!program_uses_heap || cn.class_name == "Mutex" || cn.class_name.has_prefix ("Channel__"))
                 return false;
-            if (cn.ctor_name != "" || cn.init_names.length > 0 || cn.args.length > 5)
+            if (cn.ctor_name != "" || cn.args.length > 5)
                 return false;
             unowned var cd = program.find_class (cn.class_name);
             if (cd == null || cd.is_compact || cd.is_abstract || cd.vtable_rodata_offset < 0 || cd.needs_finalizer)
@@ -1752,6 +1752,18 @@ namespace Planc {
             }
             for (int i = 0; i < cn.args.length; i++) {
                 if (!check_expr_supported (cn.args[i]))
+                    return false;
+            }
+            for (int i = 0; i < cn.init_names.length; i++) {
+                ClassField? fld = null;
+                if (class_field_offset_bytes (cd, cn.init_names[i], out fld) < 0 || fld == null)
+                    return false;
+                if (is_ref_str_field (fld) || is_ref_cls_field (fld) || is_ref_arr_field (fld)) {
+                    if (!is_assignable_ref_rhs (cn.init_values[i])) return false;
+                } else if (!is_scalar_field (fld)) {
+                    return false;
+                }
+                if (!check_expr_supported (cn.init_values[i]))
                     return false;
             }
             return true;
@@ -3979,6 +3991,19 @@ namespace Planc {
                     for (int i = 0; i < cn.args.length; i++)
                         c_ins.args.add (lower_expr (cn.args[i]));
                     emit_ir (c_ins);
+                }
+                for (int i = 0; i < cn.init_names.length; i++) {
+                    ClassField? fld = null;
+                    int off = class_field_offset_bytes (cd, cn.init_names[i], out fld);
+                    int vv = lower_expr (cn.init_values[i]);
+                    if (fld != null && (fld.field_type == ValaType.FLOAT || fld.field_type == ValaType.DOUBLE))
+                        vv = coerce_vreg (vv, true, fld.field_type == ValaType.FLOAT);
+                    string sop = (fld != null && (is_ref_str_field (fld) || is_ref_cls_field (fld) || is_ref_arr_field (fld)))
+                        ? ref_store_op (cn.init_values[i]) : "=";
+                    emit_ir (new IRInst () {
+                        op = IROp.FLD_STORE, dst = d, lhs = vv, imm = off,
+                        sop = sop, bounds_check = false
+                    });
                 }
                 return d;
             }
