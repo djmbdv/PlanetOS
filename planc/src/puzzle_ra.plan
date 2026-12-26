@@ -108,6 +108,8 @@ namespace Planc {
 
         private GenericArray<int> break_bbs = new GenericArray<int> ();
         private GenericArray<int> continue_bbs = new GenericArray<int> ();
+        private GenericArray<int> eh_catch_bbs = new GenericArray<int> ();
+        private GenericArray<string> eh_check_domains = new GenericArray<string> ();
         private GenericArray<int> arr_locals = new GenericArray<int> ();
         private GenericArray<int> ref_locals = new GenericArray<int> ();
         private GenericArray<int> borrowed_locals = new GenericArray<int> ();
@@ -293,6 +295,12 @@ namespace Planc {
         }
 
         private void emit_ir (IRInst ins) {
+            if (eh_catch_bbs.length > 0
+                && (ins.op == IROp.THROW_ERR || ((ins.op == IROp.CALL || ins.op == IROp.CALL_VTABLE) && ins.aux1 == -2))) {
+                int cbb = eh_catch_bbs[eh_catch_bbs.length - 1];
+                ins.target_bb = cbb;
+                blocks[cur_bb].succs.add (cbb);
+            }
             touch_vreg (ins.dst);
             touch_vreg (ins.lhs);
             touch_vreg (ins.rhs);
@@ -2131,7 +2139,8 @@ namespace Planc {
                     }
                     return true;
                 }
-                bool fn_thr = fn.can_throw && (cur_fn != null && cur_fn.can_throw && !cur_fn.is_bang_err && !fn.is_bang_err);
+                bool fn_thr = fn.can_throw && !fn.is_bang_err
+                    && (eh_check_domains.length > 0 || (cur_fn != null && cur_fn.can_throw && !cur_fn.is_bang_err));
                 if (fn.is_async || (fn.can_throw && !fn_thr) || fn.is_varargs) return false;
                 if (fn.params.length != c.args.length) return false;
                 if (fn.return_type != ValaType.VOID && !is_supported_type (program, fn.return_type, fn.return_type_name))
@@ -2654,7 +2663,15 @@ namespace Planc {
             if (s is BreakStatement || s is ContinueStatement) return true;
             if (s is ThrowStatement) {
                 var ts = (ThrowStatement) s;
-                if (ts.is_light_code || cur_fn == null || !cur_fn.can_throw || cur_fn.is_bang_err)
+                if (ts.is_light_code) return false;
+                bool caught = false;
+                for (int di = 0; di < eh_check_domains.length; di++) {
+                    if (eh_check_domains[di] == "Error" || eh_check_domains[di] == ts.domain_name) {
+                        caught = true;
+                        break;
+                    }
+                }
+                if (!caught && (cur_fn == null || !cur_fn.can_throw || cur_fn.is_bang_err))
                     return false;
                 unowned var ed = program.find_error_domain (ts.domain_name);
                 unowned var em = (ed != null) ? ed.find_code (ts.code_name) : null;
@@ -2677,6 +2694,49 @@ namespace Planc {
                       || (ts.message is BinaryExpr && ((BinaryExpr) ts.message).op == "+")))
                     return false;
                 return expr_is_str_kind (ts.message, out mh) && !mh && check_expr_supported (ts.message);
+            }
+            if (s is TryStatement) {
+                var tr = (TryStatement) s;
+                if (tr.has_finally || tr.catches.length == 0) return false;
+                int saved_eh = eh_check_domains.length;
+                for (int ci = 0; ci < tr.catches.length; ci++) {
+                    var cc = tr.catches[ci];
+                    if (cc.domain_name != "Error" && program.find_error_domain (cc.domain_name) == null) {
+                        eh_check_domains.length = saved_eh;
+                        return false;
+                    }
+                    eh_check_domains.add (cc.domain_name);
+                }
+                int tmark = var_names.length;
+                check_block_depth++;
+                bool tok = true;
+                for (int i = 0; i < tr.try_body.length; i++) {
+                    if (!check_stmt_supported (tr.try_body[i])) { tok = false; break; }
+                }
+                check_block_depth--;
+                var_names.length = tmark;
+                var_vregs.length = tmark;
+                var_types.length = tmark;
+                var_tnames.length = tmark;
+                eh_check_domains.length = saved_eh;
+                if (!tok) return false;
+                for (int ci = 0; ci < tr.catches.length; ci++) {
+                    var cc = tr.catches[ci];
+                    if (cc.var_name != "" && lookup_var (cc.var_name) >= 0) return false;
+                    int cmark = var_names.length;
+                    check_block_depth++;
+                    bool cok = true;
+                    for (int bi = 0; bi < cc.body.length; bi++) {
+                        if (!check_stmt_supported (cc.body[bi])) { cok = false; break; }
+                    }
+                    check_block_depth--;
+                    var_names.length = cmark;
+                    var_vregs.length = cmark;
+                    var_types.length = cmark;
+                    var_tnames.length = cmark;
+                    if (!cok) return false;
+                }
+                return true;
             }
             return false;
         }
@@ -6304,6 +6364,70 @@ namespace Planc {
                 cur_bb = new_bb ();
                 return;
             }
+            if (s is TryStatement) {
+                var tr = (TryStatement) s;
+                int bb_dispatch = new_bb ();
+                int bb_end = new_bb ();
+                var catch_bbs = new GenericArray<int> ();
+                for (int ci = 0; ci < tr.catches.length; ci++)
+                    catch_bbs.add (new_bb ());
+                eh_catch_bbs.add (bb_dispatch);
+                int tmark = var_names.length;
+                for (int i = 0; i < tr.try_body.length; i++)
+                    lower_stmt (tr.try_body[i]);
+                pop_vars_lower (tmark);
+                eh_catch_bbs.length = eh_catch_bbs.length - 1;
+                if (!bb_ends_with_term (cur_bb)) {
+                    emit_ir (new IRInst () { op = IROp.JMP, target_bb = bb_end });
+                    blocks[cur_bb].succs.add (bb_end);
+                }
+
+                cur_bb = bb_dispatch;
+                int err_v = new_vreg ();
+                emit_ir (new IRInst () { op = IROp.ERR_TAKE, dst = err_v });
+                for (int ci = 0; ci < tr.catches.length; ci++) {
+                    var cc = tr.catches[ci];
+                    if (cc.domain_name == "Error") {
+                        emit_ir (new IRInst () { op = IROp.JMP, target_bb = catch_bbs[ci] });
+                        blocks[cur_bb].succs.add (catch_bbs[ci]);
+                    } else {
+                        unowned var ed = program.find_error_domain (cc.domain_name);
+                        int dom_v = new_vreg ();
+                        emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = dom_v, lhs = err_v, imm = 24, bounds_check = false });
+                        int id_v = new_vreg ();
+                        emit_ir (new IRInst () { op = IROp.MOV_IMM, dst = id_v, imm = (ed != null) ? ed.domain_id : -1 });
+                        int eq_v = new_vreg ();
+                        emit_ir (new IRInst () { op = IROp.BIN, sop = "==", dst = eq_v, lhs = dom_v, rhs = id_v });
+                        int bb_next = new_bb ();
+                        emit_ir (new IRInst () { op = IROp.TEST_JMP_FALSE, lhs = eq_v, target_bb = bb_next });
+                        emit_ir (new IRInst () { op = IROp.JMP, target_bb = catch_bbs[ci] });
+                        blocks[cur_bb].succs.add (catch_bbs[ci]);
+                        blocks[cur_bb].succs.add (bb_next);
+                        cur_bb = bb_next;
+                    }
+                }
+                if (!bb_ends_with_term (cur_bb))
+                    emit_ir (new IRInst () { op = IROp.THROW_ERR, lhs = err_v });
+
+                for (int ci = 0; ci < tr.catches.length; ci++) {
+                    cur_bb = catch_bbs[ci];
+                    var cc = tr.catches[ci];
+                    int cmark = var_names.length;
+                    for (int bi = 0; bi < cc.body.length; bi++)
+                        lower_stmt (cc.body[bi]);
+                    pop_vars_lower (cmark);
+                    // Release caught error object (if control didn't return/throw).
+                    if (!bb_ends_with_term (cur_bb)) {
+                        var u_ins = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_unref", bounds_check = false };
+                        u_ins.args.add (err_v);
+                        emit_ir (u_ins);
+                        emit_ir (new IRInst () { op = IROp.JMP, target_bb = bb_end });
+                        blocks[cur_bb].succs.add (bb_end);
+                    }
+                }
+                cur_bb = bb_end;
+                return;
+            }
             if (s is ContinueStatement && continue_bbs.length > 0) {
                 int t = continue_bbs[continue_bbs.length - 1];
                 emit_ir (new IRInst () { op = IROp.JMP, target_bb = t });
@@ -8252,12 +8376,20 @@ namespace Planc {
                             emitter.branch (BranchKind.JMP, bounds_panic_label);
                             break;
                         }
+                        case IROp.ERR_TAKE: {
+                            write_vreg_from (ins.dst, Reg.RDX);
+                            break;
+                        }
                         case IROp.THROW_ERR: {
                             Reg ev = read_vreg (ins.lhs, Reg.RDX);
                             if (ev != Reg.RDX) emit_mov_rr (Reg.RDX, ev);
-                            if (err_epilogue_label == null)
-                                err_epilogue_label = emitter.new_label ();
-                            emitter.branch (BranchKind.JMP, (Label) err_epilogue_label);
+                            if (ins.target_bb >= 0) {
+                                emitter.branch (BranchKind.JMP, (Label) blocks[ins.target_bb].label);
+                            } else {
+                                if (err_epilogue_label == null)
+                                    err_epilogue_label = emitter.new_label ();
+                                emitter.branch (BranchKind.JMP, (Label) err_epilogue_label);
+                            }
                             break;
                         }
                         case IROp.CALL: {
@@ -8271,10 +8403,14 @@ namespace Planc {
                             emitter.call_rel32 (ins.str_val);
                             if (stk_c > 0) emitter.add_rsp (stk_c);
                             if (ins.aux1 == -2) {
-                                if (err_epilogue_label == null)
-                                    err_epilogue_label = emitter.new_label ();
                                 emit_test_rr (Reg.RDX, Reg.RDX);
-                                emitter.branch (BranchKind.JNE, (Label) err_epilogue_label);
+                                if (ins.target_bb >= 0) {
+                                    emitter.branch (BranchKind.JNE, (Label) blocks[ins.target_bb].label);
+                                } else {
+                                    if (err_epilogue_label == null)
+                                        err_epilogue_label = emitter.new_label ();
+                                    emitter.branch (BranchKind.JNE, (Label) err_epilogue_label);
+                                }
                             }
                             if (ins.dst >= 0) {
                                 if (vreg_is_fp[ins.dst])
@@ -8297,10 +8433,14 @@ namespace Planc {
                             code.u8 (0xFF); code.u8 (0xD0); // call rax
                             if (stk_v > 0) emitter.add_rsp (stk_v);
                             if (ins.aux1 == -2) {
-                                if (err_epilogue_label == null)
-                                    err_epilogue_label = emitter.new_label ();
                                 emit_test_rr (Reg.RDX, Reg.RDX);
-                                emitter.branch (BranchKind.JNE, (Label) err_epilogue_label);
+                                if (ins.target_bb >= 0) {
+                                    emitter.branch (BranchKind.JNE, (Label) blocks[ins.target_bb].label);
+                                } else {
+                                    if (err_epilogue_label == null)
+                                        err_epilogue_label = emitter.new_label ();
+                                    emitter.branch (BranchKind.JNE, (Label) err_epilogue_label);
+                                }
                             }
                             if (ins.dst >= 0) {
                                 if (vreg_is_fp[ins.dst])
