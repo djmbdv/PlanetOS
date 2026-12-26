@@ -65,6 +65,7 @@ namespace Planc {
         public bool used_hstr_concat = false;
         public bool used_str_has_prefix = false;
         public bool used_str_has_suffix = false;
+        public bool used_is_instance = false;
         // Set when a function indexes an array whose element layout could not
         // be established: the caller then keeps that function on the AST
         // backend instead of guessing a stride.
@@ -1505,6 +1506,12 @@ namespace Planc {
             }
             if (e is TypeCheckExpr) {
                 var tc = (TypeCheckExpr) e;
+                if (tc.op == "is" && tc.bind_name == "" && tc.target_type == ValaType.CLASS && tc.target_type_name != "") {
+                    unowned var tcd = program.find_class (strip_q (tc.target_type_name));
+                    if (tcd != null && !tcd.is_compact && tcd.vtable_rodata_offset >= 0
+                        && !expr_has_owned_alloc (tc.operand) && check_expr_supported (tc.operand))
+                        return true;
+                }
                 return tc.op == "cast"
                     && (tc.target_type == ValaType.INT || tc.target_type == ValaType.BOOL
                         || tc.target_type == ValaType.FLOAT || tc.target_type == ValaType.DOUBLE
@@ -2153,6 +2160,16 @@ namespace Planc {
             }
             if (e is TypeCheckExpr) {
                 var tc = (TypeCheckExpr) e;
+                if (tc.op == "is" && tc.target_type == ValaType.CLASS) {
+                    unowned var tcd = (!) program.find_class (strip_q (tc.target_type_name));
+                    int obj_v = lower_expr (tc.operand);
+                    int d_is = new_vreg ();
+                    emit_ir (new IRInst () {
+                        op = IROp.IS_INSTANCE, dst = d_is, lhs = obj_v,
+                        imm = (int64) tcd.vtable_rodata_offset
+                    });
+                    return d_is;
+                }
                 int64 cval = 0;
                 if (tc.op == "cast" && tc.target_type == ValaType.INT && eval_const_int (tc, out cval)) {
                     int d = new_vreg (false, is_unsigned_name (tc.target_type_name));
@@ -4973,7 +4990,7 @@ namespace Planc {
                             || ins.op == IROp.RET_VOID || ins.op == IROp.TRE_JUMP
                             || ins.op == IROp.ARR_NEW || ins.op == IROp.CLS_NEW || ins.op == IROp.ARR_STACK
                             || ins.op == IROp.PRINT_STR || ins.op == IROp.PRINT_STR_VAR || ins.op == IROp.PRINT_INT
-                            || ins.op == IROp.STR_EQ || ins.op == IROp.STR_CONV || ins.op == IROp.STR_CONCAT
+                            || ins.op == IROp.STR_EQ || ins.op == IROp.STR_CONV || ins.op == IROp.STR_CONCAT || ins.op == IROp.IS_INSTANCE
                             || ins.op == IROp.REF_ASSIGN
                             || ins.op == IROp.BOUNDS_PANIC) {
                             safe = false; break;
@@ -5364,7 +5381,7 @@ namespace Planc {
                     bool is_call = (ins.op == IROp.CALL || ins.op == IROp.CALL_VTABLE
                                     || ins.op == IROp.ARR_NEW || ins.op == IROp.CLS_NEW
                                     || ins.op == IROp.PRINT_STR || ins.op == IROp.PRINT_STR_VAR || ins.op == IROp.PRINT_INT
-                                    || ins.op == IROp.STR_EQ || ins.op == IROp.STR_CONV || ins.op == IROp.STR_CONCAT
+                                    || ins.op == IROp.STR_EQ || ins.op == IROp.STR_CONV || ins.op == IROp.STR_CONCAT || ins.op == IROp.IS_INSTANCE
                                     || ins.op == IROp.REF_ASSIGN
                                     || (ins.op == IROp.FLD_STORE && ins.sop == "=ref"));
                     if (is_call) has_calls = true;
@@ -8159,6 +8176,15 @@ namespace Planc {
                             if (vreg_phys[ins.dst] < 0) emit_store_rbp (spill_disp (vreg_spill[ins.dst]), d);
                             break;
                         }
+                        case IROp.IS_INSTANCE: {
+                            Reg obj_r = read_vreg (ins.lhs, Reg.RDI);
+                            emit_mov_rr (Reg.RDI, obj_r);
+                            emitter.lea_rsi_rip ((int) ins.imm);
+                            used_is_instance = true;
+                            emitter.call_rel32 ("__planc_is_instance");
+                            write_vreg_from (ins.dst, Reg.RAX);
+                            break;
+                        }
                         case IROp.STR_EQ: {
                             Reg l = read_vreg (ins.lhs, Reg.R10);
                             Reg r = read_vreg (ins.rhs, Reg.R11);
@@ -8560,6 +8586,7 @@ namespace Planc {
                                                  out bool used_str_from_hstr,
                                                  out bool used_str_concat, out bool used_hstr_concat,
                                                  out bool used_str_has_prefix, out bool used_str_has_suffix,
+                                                 out bool used_is_instance,
                                                  out int miss_reason) {
             used_write_str = false;
             used_write_int = false;
@@ -8574,6 +8601,7 @@ namespace Planc {
             used_hstr_concat = false;
             used_str_has_prefix = false;
             used_str_has_suffix = false;
+            used_is_instance = false;
             miss_reason = 0; // 0=hit, 1=flags(other), 2=owner, 3=params, 4=ret_ref, 5=ret_type, 6=body, 7=layout, 8=ctor, 9=dtor, 10=throws, 11=lambda
             if (f.is_ctor && (f.has_this_call || f.has_base_call || f.base_args.length > 0)) {
                 miss_reason = 8;
@@ -8746,6 +8774,7 @@ namespace Planc {
             used_hstr_concat = ra.used_hstr_concat;
             used_str_has_prefix = ra.used_str_has_prefix;
             used_str_has_suffix = ra.used_str_has_suffix;
+            used_is_instance = ra.used_is_instance;
             return true;
         }
     }
