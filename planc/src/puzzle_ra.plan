@@ -490,6 +490,25 @@ namespace Planc {
                         return true;
                     }
                 }
+                if (mc_s.target != null) {
+                    string en_s = "";
+                    if (mc_s.target is VarRef) {
+                        int evi = lookup_var (((VarRef) mc_s.target).name);
+                        if (evi >= 0 && var_types[evi] == ValaType.ENUM) en_s = strip_q (var_tnames[evi]);
+                    } else if (mc_s.target is MemberAccessExpr) {
+                        ValaType evt = ValaType.NULL; string evtn = "";
+                        if (infer_member_type ((MemberAccessExpr) mc_s.target, out evt, out evtn) && evt == ValaType.ENUM)
+                            en_s = strip_q (evtn);
+                    }
+                    if (en_s != "") {
+                        unowned var ed_s = program.find_enum (en_s);
+                        unowned var em_s = (ed_s != null) ? ed_s.find_method (mc_s.method_name) : null;
+                        if (em_s != null && em_s.return_type == ValaType.STRING) {
+                            is_hstr = is_hstr_tn (em_s.return_type_name);
+                            return true;
+                        }
+                    }
+                }
             }
             if (e is CallExpr) {
                 unowned var fn = program.find (((CallExpr) e).callee);
@@ -2451,6 +2470,36 @@ namespace Planc {
                     int vi = lookup_var (((VarRef) mc.target).name);
                     if (vi >= 0 && var_types[vi] == ValaType.CLASS)
                         cls_tname = var_tnames[vi];
+                }
+                if (cls_tname == "") {
+                    string en_c = "";
+                    if (mc.target is VarRef) {
+                        int evi_c = lookup_var (((VarRef) mc.target).name);
+                        if (evi_c >= 0 && var_types[evi_c] == ValaType.ENUM) en_c = strip_q (var_tnames[evi_c]);
+                    } else if (mc.target is MemberAccessExpr) {
+                        ValaType evt_c = ValaType.NULL; string evtn_c = "";
+                        if (infer_member_type ((MemberAccessExpr) mc.target, out evt_c, out evtn_c) && evt_c == ValaType.ENUM)
+                            en_c = strip_q (evtn_c);
+                    }
+                    if (en_c != "") {
+                        unowned var ed_c = program.find_enum (en_c);
+                        unowned var em_c = (ed_c != null) ? ed_c.find_method (mc.method_name) : null;
+                        if (em_c != null && !em_c.is_static && !em_c.is_async && !em_c.is_varargs && !em_c.can_throw
+                            && em_c.params.length == 1 + mc.args.length
+                            && (em_c.return_type == ValaType.VOID || is_supported_type (program, em_c.return_type, em_c.return_type_name))
+                            && check_expr_supported (mc.target)) {
+                            bool ok_em = true;
+                            for (int i = 0; i < mc.args.length; i++) {
+                                var p_em = em_c.params[1 + i];
+                                if (p_em.is_ref || p_em.is_out || !is_supported_type (program, p_em.param_type, p_em.type_name)
+                                    || !check_expr_supported (mc.args[i])) {
+                                    ok_em = false; break;
+                                }
+                            }
+                            if (ok_em) return true;
+                        }
+                        return false;
+                    }
                 }
                 if (cls_tname == "") {
                     int fov = -1; int foff = -1; bool fthis = false;
@@ -4686,6 +4735,32 @@ namespace Planc {
                         tv = var_vregs[vi];
                         cls_tname = var_tnames[vi];
                         touch_vreg (tv);
+                    }
+                }
+                if (cls_tname == "") {
+                    string en_l = "";
+                    if (mc.target is VarRef) {
+                        int evi_l = lookup_var (((VarRef) mc.target).name);
+                        if (evi_l >= 0 && var_types[evi_l] == ValaType.ENUM) en_l = strip_q (var_tnames[evi_l]);
+                    } else if (mc.target is MemberAccessExpr) {
+                        ValaType evt_l = ValaType.NULL; string evtn_l = "";
+                        if (infer_member_type ((MemberAccessExpr) mc.target, out evt_l, out evtn_l) && evt_l == ValaType.ENUM)
+                            en_l = strip_q (evtn_l);
+                    }
+                    if (en_l != "") {
+                        unowned var ed_l = program.find_enum (en_l);
+                        unowned var em_l = (ed_l != null) ? ed_l.find_method (mc.method_name) : null;
+                        int self_v = lower_expr ((Expr) mc.target);
+                        bool eu32 = (em_l.return_type == ValaType.INT) && (em_l.return_type_name == "uint32" || em_l.return_type_name == "uint");
+                        bool efp = (em_l.return_type == ValaType.FLOAT || em_l.return_type == ValaType.DOUBLE);
+                        bool ef32 = (em_l.return_type == ValaType.FLOAT);
+                        int edst = (em_l.return_type == ValaType.VOID) ? -1 : new_vreg (em_l.return_type == ValaType.ARRAY, is_unsigned_name (em_l.return_type_name), eu32, efp, ef32);
+                        var e_ins = new IRInst () { op = IROp.CALL, dst = edst, str_val = em_l.name, bounds_check = false, aux1 = -1 };
+                        e_ins.args.add (self_v);
+                        for (int i = 0; i < mc.args.length; i++)
+                            e_ins.args.add (lower_expr (mc.args[i]));
+                        emit_ir (e_ins);
+                        return (edst >= 0) ? edst : 0;
                     }
                 }
                 if (cls_tname == "") {
