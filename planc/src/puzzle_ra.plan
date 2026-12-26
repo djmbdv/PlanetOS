@@ -400,6 +400,15 @@ namespace Planc {
             return tn;
         }
 
+        private static bool is_ref_array_tname (Program program, string tname) {
+            string b = strip_q (tname);
+            if (!b.has_suffix ("[]")) return false;
+            string elem = strip_q (b.substring (0, b.length - 2));
+            if (elem == "string" || elem == "hstring") return true;
+            unowned var cd = program.find_class (elem);
+            return cd != null && !cd.is_compact;
+        }
+
         private static bool is_supported_type (Program program, ValaType t, string tname) {
             if (t == ValaType.BOOL || t == ValaType.FLOAT || t == ValaType.DOUBLE || t == ValaType.STRING || t == ValaType.ENUM) return true;
             if (t == ValaType.INT) {
@@ -414,7 +423,8 @@ namespace Planc {
                     || tname == "int[]" || tname == "int64[]" || tname == "long[]"
                     || tname == "float" || tname == "float[]" || tname == "double" || tname == "double[]"
                     || ElemLayout.is_packed (tname)
-                    || ElemLayout.is_scalar_unmanaged (tname);
+                    || ElemLayout.is_scalar_unmanaged (tname)
+                    || is_ref_array_tname (program, tname);
             }
             if (t == ValaType.CLASS && tname != "") {
                 unowned var cd = program.find_class (strip_q (tname));
@@ -1507,11 +1517,14 @@ namespace Planc {
                 var ix = (IndexExpr) e;
                 if (ix.target is VarRef) {
                     int vi = lookup_var (((VarRef) ix.target).name);
-                    if (vi >= 0 && (var_types[vi] == ValaType.ARRAY || var_types[vi] == ValaType.STRING))
+                    if (vi >= 0 && var_types[vi] == ValaType.STRING)
+                        return check_expr_supported (ix.index);
+                    if (vi >= 0 && var_types[vi] == ValaType.ARRAY && !is_ref_array_tname (program, var_tnames[vi]))
                         return check_expr_supported (ix.index);
                 }
                 int aov = -1; int aoff = -1; string aet = ""; bool athis = false;
-                if (resolve_arr_field_target (ix.target, out aov, out aoff, out aet, out athis))
+                if (resolve_arr_field_target (ix.target, out aov, out aoff, out aet, out athis)
+                    && !is_ref_array_tname (program, aet))
                     return check_expr_supported (ix.index);
                 return false;
             }
@@ -1912,11 +1925,12 @@ namespace Planc {
                 if (ia.op != "=" && ia.op != "+" && ia.op != "-" && ia.op != "+=" && ia.op != "-=") return false;
                 if (ia.target is VarRef) {
                     int vi = lookup_var (((VarRef) ia.target).name);
-                    if (vi >= 0 && var_types[vi] == ValaType.ARRAY)
+                    if (vi >= 0 && var_types[vi] == ValaType.ARRAY && !is_ref_array_tname (program, var_tnames[vi]))
                         return check_expr_supported (ia.index) && check_expr_supported (ia.value);
                 }
                 int aov = -1; int aoff = -1; string aet = ""; bool athis = false;
-                if (resolve_arr_field_target (ia.target, out aov, out aoff, out aet, out athis))
+                if (resolve_arr_field_target (ia.target, out aov, out aoff, out aet, out athis)
+                    && !is_ref_array_tname (program, aet))
                     return check_expr_supported (ia.index) && check_expr_supported (ia.value);
                 return false;
             }
@@ -9321,7 +9335,7 @@ namespace Planc {
             }
             if (f.owner_class != "") {
                 unowned var ocd = program.find_class (f.owner_class);
-                if (ocd == null || ocd.is_compact) {
+                if ((ocd == null || ocd.is_compact) && program.find_enum (f.owner_class) == null) {
                     miss_reason = 2;
                     return false;
                 }
