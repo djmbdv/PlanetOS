@@ -344,6 +344,28 @@ namespace Planc {
                 }
                 return false;
             }
+            if (e is IndexExpr) {
+                var ix = (IndexExpr) e;
+                string col_tn = "";
+                if (ix.target is VarRef) {
+                    int vi = lookup_var (((VarRef) ix.target).name);
+                    if (vi >= 0 && var_types[vi] == ValaType.ARRAY)
+                        col_tn = var_tnames[vi];
+                }
+                if (col_tn == "") {
+                    int aov = -1; int aoff = -1; bool athis = false;
+                    resolve_arr_field_target (ix.target, out aov, out aoff, out col_tn, out athis);
+                }
+                if (col_tn != "") {
+                    string b = strip_q (col_tn);
+                    string elem = strip_q (b.has_suffix ("[]") ? b.substring (0, b.length - 2) : b);
+                    if (elem == "string" || elem == "hstring") {
+                        is_hstr = (elem == "hstring");
+                        return true;
+                    }
+                }
+                return false;
+            }
             if (e is MemberAccessExpr) {
                 var ma = (MemberAccessExpr) e;
                 if (ma.target is VarRef) {
@@ -403,6 +425,46 @@ namespace Planc {
             if (tn.length > 0 && tn[tn.length - 1] == '?')
                 return tn.substring (0, tn.length - 1);
             return tn;
+        }
+
+        private bool infer_index_elem_type (IndexExpr ix, out ValaType vt, out string tn) {
+            vt = ValaType.INT;
+            tn = "int64";
+            string col_tn = "";
+            if (ix.target is VarRef) {
+                int vi = lookup_var (((VarRef) ix.target).name);
+                if (vi >= 0) {
+                    if (var_types[vi] == ValaType.STRING) {
+                        vt = ValaType.INT;
+                        tn = "uint8";
+                        return true;
+                    }
+                    if (var_types[vi] == ValaType.ARRAY)
+                        col_tn = var_tnames[vi];
+                }
+            }
+            if (col_tn == "") {
+                int aov = -1; int aoff = -1; bool athis = false;
+                resolve_arr_field_target (ix.target, out aov, out aoff, out col_tn, out athis);
+            }
+            if (col_tn != "") {
+                string b = strip_q (col_tn);
+                string elem = strip_q (b.has_suffix ("[]") ? b.substring (0, b.length - 2) : b);
+                if (elem == "string" || elem == "hstring") {
+                    vt = ValaType.STRING;
+                    tn = elem;
+                    return true;
+                }
+                if (elem == "bool") { vt = ValaType.BOOL; tn = "bool"; return true; }
+                if (elem == "float") { vt = ValaType.FLOAT; tn = "float"; return true; }
+                if (elem == "double") { vt = ValaType.DOUBLE; tn = "double"; return true; }
+                if (program.find_enum (elem) != null) { vt = ValaType.ENUM; tn = elem; return true; }
+                unowned var cd = program.find_class (elem);
+                if (cd != null && !cd.is_compact) { vt = ValaType.CLASS; tn = elem; return true; }
+                tn = (elem != "") ? elem : "int64";
+                return true;
+            }
+            return false;
         }
 
         private static bool is_ref_array_tname (Program program, string tname) {
@@ -527,7 +589,7 @@ namespace Planc {
         }
 
         private static bool is_safe_ref_rhs (Expr? e) {
-            return e is VarRef || e is StringLiteral || e is NullLiteral || e is MemberAccessExpr;
+            return e is VarRef || e is StringLiteral || e is NullLiteral || e is MemberAccessExpr || e is IndexExpr;
         }
 
         private bool class_has_subclasses (string name) {
@@ -1585,14 +1647,12 @@ namespace Planc {
                 var ix = (IndexExpr) e;
                 if (ix.target is VarRef) {
                     int vi = lookup_var (((VarRef) ix.target).name);
-                    if (vi >= 0 && var_types[vi] == ValaType.STRING)
-                        return check_expr_supported (ix.index);
-                    if (vi >= 0 && var_types[vi] == ValaType.ARRAY && !is_ref_array_tname (program, var_tnames[vi]))
+                    if (vi >= 0 && (var_types[vi] == ValaType.STRING || var_types[vi] == ValaType.ARRAY))
                         return check_expr_supported (ix.index);
                 }
                 int aov = -1; int aoff = -1; string aet = ""; bool athis = false;
                 if (resolve_arr_field_target (ix.target, out aov, out aoff, out aet, out athis)
-                    && !is_ref_array_tname (program, aet))
+                    && !(is_ref_array_tname (program, aet) && cur_owner_class.has_prefix ("GenericArray__") && cur_fn_name.has_suffix ("__add")))
                     return check_expr_supported (ix.index);
                 return false;
             }
@@ -1856,6 +1916,8 @@ namespace Planc {
                         var cn = (ClassNewExpr) d.init;
                         vt = ValaType.CLASS;
                         tn = cn.class_name;
+                    } else if (d.init is IndexExpr) {
+                        infer_index_elem_type ((IndexExpr) d.init, out vt, out tn);
                     } else if (d.init is BoolLiteral) { vt = ValaType.BOOL; tn = "bool"; }
                     else if (d.init is StringLiteral) { vt = ValaType.STRING; tn = "string"; }
                     else if (d.init is FloatLiteral) {
@@ -1961,7 +2023,7 @@ namespace Planc {
                     if (!program_uses_heap) return false;
                     if (d.init != null) {
                         bool owned_init = (d.init is CallExpr || d.init is MethodCallExpr || d.init is ClassNewExpr);
-                        bool borrow_init = (d.init is VarRef || d.init is NullLiteral || d.init is TypeCheckExpr);
+                        bool borrow_init = (d.init is VarRef || d.init is NullLiteral || d.init is TypeCheckExpr || d.init is IndexExpr);
                         if (!owned_init && !borrow_init) return false;
                         if (owned_init && check_block_depth > 0) return false;
                     }
@@ -4657,6 +4719,8 @@ namespace Planc {
                         var cn = (ClassNewExpr) d.init;
                         vt = ValaType.CLASS;
                         tn = cn.class_name;
+                    } else if (d.init is IndexExpr) {
+                        infer_index_elem_type ((IndexExpr) d.init, out vt, out tn);
                     } else if (d.init is BoolLiteral) { vt = ValaType.BOOL; tn = "bool"; }
                     else if (d.init is StringLiteral) { vt = ValaType.STRING; tn = "string"; }
                     else if (d.init is FloatLiteral) {
@@ -4776,7 +4840,7 @@ namespace Planc {
                         b0[bi] = b0[bi - 1];
                     b0[0] = z_ins;
                 }
-                if (is_str_v && !d.is_unowned && (d.init is TypeCheckExpr || d.init is BinaryExpr || d.init is StringLiteral || d.init is NullLiteral || d.init is CallExpr || d.init is MethodCallExpr)) {
+                if (is_str_v && !d.is_unowned && (d.init is TypeCheckExpr || d.init is BinaryExpr || d.init is StringLiteral || d.init is NullLiteral || d.init is CallExpr || d.init is MethodCallExpr || d.init is IndexExpr)) {
                     ref_locals.add (v);
                     var b0 = blocks[0].insts;
                     var z_ins = new IRInst () { op = IROp.MOV_IMM, dst = v, imm = 0 };
@@ -4809,7 +4873,8 @@ namespace Planc {
                     if (is_fp) {
                         iv = coerce_vreg (iv, true, is_f32);
                         emit_ir (new IRInst () { op = IROp.MOV, dst = v, lhs = iv });
-                    } else if (is_cls && !d.is_unowned && (d.init is VarRef || d.init is NullLiteral || d.init is TypeCheckExpr)) {
+                    } else if ((is_cls && !d.is_unowned && (d.init is VarRef || d.init is NullLiteral || d.init is TypeCheckExpr || d.init is IndexExpr))
+                               || (is_str_v && !d.is_unowned && d.init is IndexExpr)) {
                         emit_ir (new IRInst () { op = IROp.REF_ASSIGN, dst = v, lhs = iv });
                     } else if (!is_arr && !is_cls) {
                         emit_narrow_or_mov (v, iv, tn);
@@ -5076,9 +5141,9 @@ namespace Planc {
                     int rv = lower_expr (r.value);
                     if (cur_fn != null && (cur_fn.return_type == ValaType.FLOAT || cur_fn.return_type == ValaType.DOUBLE))
                         rv = coerce_vreg (rv, true, cur_fn.return_type == ValaType.FLOAT);
-                    if (cur_fn != null
+                    if (cur_fn != null && !cur_fn.return_unowned
                         && (cur_fn.return_type == ValaType.ARRAY || cur_fn.return_type == ValaType.CLASS || cur_fn.return_type == ValaType.STRING)
-                        && (r.value is MemberAccessExpr || r.value is TernaryExpr || r.value is CoalesceExpr)) {
+                        && (r.value is MemberAccessExpr || r.value is TernaryExpr || r.value is CoalesceExpr || r.value is IndexExpr)) {
                         var ref_ins = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_ref", bounds_check = false };
                         ref_ins.args.add (rv);
                         emit_ir (ref_ins);
