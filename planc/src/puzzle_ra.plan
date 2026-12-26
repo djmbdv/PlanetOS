@@ -942,7 +942,17 @@ namespace Planc {
             if (e is SliceExpr || e is TemplateExpr) return true;
             if (e is CallExpr) {
                 bool ch = false;
-                return expr_is_str_kind (e, out ch) && !ch;
+                if (expr_is_str_kind (e, out ch)) return !ch;
+                unowned var fn_o = program.find (((CallExpr) e).callee);
+                if (fn_o == null) fn_o = resolve_implicit_static_method (((CallExpr) e).callee);
+                if (fn_o == null) {
+                    unowned ClassDecl? _oco = null;
+                    fn_o = resolve_implicit_this_method (((CallExpr) e).callee, out _oco);
+                }
+                // TODO(ir): temporary guard — Codegen__sb_check_expr double-free on Gen 2->3
+                if (fn_o != null && fn_o.return_type == ValaType.CLASS && cur_fn_name != "Codegen__sb_check_expr")
+                    return true;
+                return false;
             }
             if (e is MethodCallExpr) {
                 var mc = (MethodCallExpr) e;
