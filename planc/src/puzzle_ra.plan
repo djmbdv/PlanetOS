@@ -4938,12 +4938,13 @@ namespace Planc {
                 allowed_mask[i] = (1u << NUM_PHYS) - 1u;
                 hint_phys[i] = -1;
             }
-            for (int i = 0; i < nparams && i < 6; i++) {
+            for (int i = 0; i < nparams; i++) {
                 def_cnt[i] = 1;
                 if (!vreg_is_fp[i]) {
                     int gidx = 0;
                     for (int k = 0; k < i; k++) if (!vreg_is_fp[k]) gidx++;
-                    hint_phys[i] = abi_arg_phys (gidx);
+                    if (gidx < 6)
+                        hint_phys[i] = abi_arg_phys (gidx);
                 }
             }
 
@@ -6054,11 +6055,15 @@ namespace Planc {
             if (has_heap_cleanup ()) has_calls = true;
             bool need_pad = has_calls && ((callee_list.length % 2) == 1);
             int total_sub = total_frame_bytes + (need_pad ? 8 : 0);
+            int g_param_cnt = 0;
+            for (int i = 0; i < f.params.length; i++)
+                if (!vreg_is_fp[i]) g_param_cnt++;
+            bool has_stack_params = (g_param_cnt > 6);
             bool omit_frame = (total_sub == 0 && callee_list.length == 0
-                               && !has_heap_cleanup () && !has_calls);
+                               && !has_heap_cleanup () && !has_calls && !has_stack_params);
 
             // Shrink-wrapping fast path for early-return guard at function entry
-            if (!omit_frame && f.body.length > 0
+            if (!omit_frame && !has_stack_params && f.body.length > 0
                 && (f.return_type == ValaType.INT || f.return_type == ValaType.VOID)
                 && !has_heap_cleanup ()
                 && f.body[0] is IfStatement) {
@@ -6167,22 +6172,29 @@ namespace Planc {
             if (np > 0) {
                 var p_abi_gpr = new int[np];
                 var p_abi_xmm = new int[np];
+                var p_stack_off = new int[np];
                 int gidx = 0;
                 int xidx = 0;
                 for (int i = 0; i < np; i++) {
+                    p_stack_off[i] = 0;
                     if (vreg_is_fp[i]) {
                         p_abi_gpr[i] = -1;
                         p_abi_xmm[i] = xidx++;
-                    } else {
+                    } else if (gidx < 6) {
                         p_abi_gpr[i] = abi_arg_phys (gidx++);
                         p_abi_xmm[i] = -1;
+                    } else {
+                        p_abi_gpr[i] = -1;
+                        p_abi_xmm[i] = -1;
+                        p_stack_off[i] = 16 + (gidx - 6) * 8;
+                        gidx++;
                     }
                 }
                 var p_done = new bool[np];
                 for (int i = 0; i < np; i++) {
-                    if (vreg_is_fp[i]) {
+                    if (vreg_is_fp[i] || p_stack_off[i] > 0) {
                         p_done[i] = true;
-                        if (vreg_phys[i] < 0)
+                        if (vreg_is_fp[i] && vreg_phys[i] < 0)
                             emit_movsd_rbp_x (spill_disp (vreg_spill[i]), p_abi_xmm[i]);
                     } else if (vreg_phys[i] < 0) {
                         emit_store_rbp (spill_disp (vreg_spill[i]), phys_to_reg (p_abi_gpr[i]));
@@ -6226,6 +6238,16 @@ namespace Planc {
                             p_done[cur] = true;
                             cur = nxt;
                         }
+                    }
+                }
+                // Load 7th+ incoming GPR params from caller stack slots [rbp + 16 + (gidx-6)*8]
+                for (int i = 0; i < np; i++) {
+                    if (p_stack_off[i] <= 0) continue;
+                    if (vreg_phys[i] < 0) {
+                        emit_load_rbp (Reg.R10, p_stack_off[i]);
+                        emit_store_rbp (spill_disp (vreg_spill[i]), Reg.R10);
+                    } else {
+                        emit_load_rbp (phys_to_reg (vreg_phys[i]), p_stack_off[i]);
                     }
                 }
                 // Now move incoming FP params from XMM0..XMM5 into assigned XMM4..XMM15
@@ -8496,7 +8518,18 @@ namespace Planc {
                     return false;
                 }
             }
-            if (f.params.length > 6 || f.body == null) {
+            if (f.params.length > 12 || f.body == null) {
+                miss_reason = 3;
+                return false;
+            }
+            int p_gc = 0;
+            int p_xc = 0;
+            for (int i = 0; i < f.params.length; i++) {
+                var pt = f.params[i].param_type;
+                if (pt == ValaType.DOUBLE || pt == ValaType.FLOAT) p_xc++;
+                else p_gc++;
+            }
+            if (p_gc > 12 || p_xc > 6) {
                 miss_reason = 3;
                 return false;
             }
