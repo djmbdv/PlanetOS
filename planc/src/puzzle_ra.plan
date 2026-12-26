@@ -2226,6 +2226,18 @@ namespace Planc {
                 return ok;
             }
             if (s is BreakStatement || s is ContinueStatement) return true;
+            if (s is ThrowStatement) {
+                var ts = (ThrowStatement) s;
+                if (ts.is_light_code || cur_fn == null || !cur_fn.can_throw || cur_fn.is_bang_err)
+                    return false;
+                unowned var ed = program.find_error_domain (ts.domain_name);
+                unowned var em = (ed != null) ? ed.find_code (ts.code_name) : null;
+                if (ed == null || em == null) return false;
+                bool mh = false;
+                if (!(ts.message is StringLiteral || ts.message is VarRef || ts.message is MemberAccessExpr))
+                    return false;
+                return expr_is_str_kind (ts.message, out mh) && !mh && check_expr_supported (ts.message);
+            }
             return false;
         }
 
@@ -5435,6 +5447,37 @@ namespace Planc {
                 cur_bb = new_bb ();
                 return;
             }
+            if (s is ThrowStatement) {
+                var ts = (ThrowStatement) s;
+                unowned var ed = program.find_error_domain (ts.domain_name);
+                unowned var em = ed.find_code (ts.code_name);
+                int msg_v = lower_expr (ts.message);
+                var ref_ins = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_ref", bounds_check = false };
+                ref_ins.args.add (msg_v);
+                emit_ir (ref_ins);
+                int sz_v = new_vreg ();
+                emit_ir (new IRInst () { op = IROp.MOV_IMM, dst = sz_v, imm = 24 });
+                int al_v = new_vreg ();
+                emit_ir (new IRInst () { op = IROp.MOV_IMM, dst = al_v, imm = 1 });
+                int err_v = new_vreg ();
+                var alloc_ins = new IRInst () { op = IROp.CALL, dst = err_v, str_val = "__planc_alloc", bounds_check = false };
+                alloc_ins.args.add (sz_v);
+                alloc_ins.args.add (al_v);
+                emit_ir (alloc_ins);
+                int tag_v = new_vreg ();
+                emit_ir (new IRInst () { op = IROp.MOV_IMM, dst = tag_v, imm = 1 });
+                emit_ir (new IRInst () { op = IROp.FLD_STORE, dst = err_v, lhs = tag_v, imm = 8, sop = "=", bounds_check = false });
+                emit_ir (new IRInst () { op = IROp.FLD_STORE, dst = err_v, lhs = msg_v, imm = 16, sop = "=", bounds_check = false });
+                int dom_v = new_vreg ();
+                emit_ir (new IRInst () { op = IROp.MOV_IMM, dst = dom_v, imm = ed.domain_id });
+                emit_ir (new IRInst () { op = IROp.FLD_STORE, dst = err_v, lhs = dom_v, imm = 24, sop = "=", bounds_check = false });
+                int cod_v = new_vreg ();
+                emit_ir (new IRInst () { op = IROp.MOV_IMM, dst = cod_v, imm = em.value });
+                emit_ir (new IRInst () { op = IROp.FLD_STORE, dst = err_v, lhs = cod_v, imm = 32, sop = "=", bounds_check = false });
+                emit_ir (new IRInst () { op = IROp.THROW_ERR, lhs = err_v });
+                cur_bb = new_bb ();
+                return;
+            }
             if (s is ContinueStatement && continue_bbs.length > 0) {
                 int t = continue_bbs[continue_bbs.length - 1];
                 emit_ir (new IRInst () { op = IROp.JMP, target_bb = t });
@@ -5448,7 +5491,7 @@ namespace Planc {
             var insts = blocks[bb].insts;
             if (insts.length == 0) return false;
             var op = insts[insts.length - 1].op;
-            return op == IROp.JMP || op == IROp.RET || op == IROp.RET_VOID
+            return op == IROp.JMP || op == IROp.RET || op == IROp.RET_VOID || op == IROp.THROW_ERR
                 || op == IROp.TRE_JUMP || op == IROp.TAIL_CALL;
         }
 
@@ -5597,7 +5640,7 @@ namespace Planc {
                         var ins = insts[ii];
                         if (ins.op == IROp.CALL || ins.op == IROp.CALL_VTABLE
                             || ins.op == IROp.TAIL_CALL || ins.op == IROp.RET
-                            || ins.op == IROp.RET_VOID || ins.op == IROp.TRE_JUMP
+                            || ins.op == IROp.RET_VOID || ins.op == IROp.THROW_ERR || ins.op == IROp.TRE_JUMP
                             || ins.op == IROp.ARR_NEW || ins.op == IROp.CLS_NEW || ins.op == IROp.ARR_STACK
                             || ins.op == IROp.PRINT_STR || ins.op == IROp.PRINT_STR_VAR || ins.op == IROp.PRINT_INT
                             || ins.op == IROp.STR_EQ || ins.op == IROp.STR_CONV || ins.op == IROp.STR_CONCAT || ins.op == IROp.IS_INSTANCE
@@ -7371,6 +7414,14 @@ namespace Planc {
                         case IROp.BOUNDS_PANIC: {
                             used_bounds_panic = true;
                             emitter.branch (BranchKind.JMP, bounds_panic_label);
+                            break;
+                        }
+                        case IROp.THROW_ERR: {
+                            Reg ev = read_vreg (ins.lhs, Reg.RDX);
+                            if (ev != Reg.RDX) emit_mov_rr (Reg.RDX, ev);
+                            if (err_epilogue_label == null)
+                                err_epilogue_label = emitter.new_label ();
+                            emitter.branch (BranchKind.JMP, (Label) err_epilogue_label);
                             break;
                         }
                         case IROp.CALL: {

@@ -16,6 +16,7 @@ namespace Planc {
         JMP,
         RET,
         RET_VOID,
+        THROW_ERR,
         CALL,
         TRE_JUMP,
         TAIL_CALL,
