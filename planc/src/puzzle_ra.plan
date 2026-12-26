@@ -1580,8 +1580,10 @@ namespace Planc {
                 unowned var cd = program.find_class (cls_tname);
                 if (cd == null || cd.is_compact) return false;
                 unowned var m = find_class_method (cd, mc.method_name);
-                if (m == null || m.is_static || m.is_async || m.can_throw || m.is_varargs
-                    || m.is_ctor || m.is_dtor)
+                if (m == null || m.is_static || m.is_async || m.is_varargs || m.is_ctor || m.is_dtor)
+                    return false;
+                bool m_thr = m.can_throw && (cur_fn != null && cur_fn.can_throw && !cur_fn.is_bang_err && !m.is_bang_err);
+                if (m.can_throw && !m_thr)
                     return false;
                 if (m.params.length != 1 + mc.args.length) return false;
                 if (m.return_type != ValaType.VOID && !is_supported_type (program, m.return_type, m.return_type_name))
@@ -1602,7 +1604,10 @@ namespace Planc {
                     if (c.args.length > 11) return false;
                     unowned ClassDecl? ocd = null;
                     unowned var m = resolve_implicit_this_method (c.callee, out ocd);
-                    if (m == null || m.is_async || m.can_throw || m.is_varargs || m.is_ctor || m.is_dtor)
+                    if (m == null || m.is_async || m.is_varargs || m.is_ctor || m.is_dtor)
+                        return false;
+                    bool m_thr = m.can_throw && (cur_fn != null && cur_fn.can_throw && !cur_fn.is_bang_err && !m.is_bang_err);
+                    if (m.can_throw && !m_thr)
                         return false;
                     if (m.params.length != 1 + c.args.length) return false;
                     if (m.return_type != ValaType.VOID && !is_supported_type (program, m.return_type, m.return_type_name))
@@ -1615,7 +1620,8 @@ namespace Planc {
                     }
                     return true;
                 }
-                if (fn.is_async || fn.can_throw || fn.is_varargs) return false;
+                bool fn_thr = fn.can_throw && (cur_fn != null && cur_fn.can_throw && !cur_fn.is_bang_err && !fn.is_bang_err);
+                if (fn.is_async || (fn.can_throw && !fn_thr) || fn.is_varargs) return false;
                 if (fn.params.length != c.args.length) return false;
                 if (fn.return_type != ValaType.VOID && !is_supported_type (program, fn.return_type, fn.return_type_name))
                     return false;
@@ -3036,7 +3042,7 @@ namespace Planc {
                     vreg_arr_fp[d] = arr_fp_of_name (m.return_type_name);
                 }
 
-                if (devirt && can_inline_callee (m)) {
+                if (devirt && !m.can_throw && can_inline_callee (m)) {
                     var avs = new GenericArray<int> ();
                     avs.add (tv);
                     for (int i = 0; i < mc.args.length; i++)
@@ -3070,7 +3076,7 @@ namespace Planc {
                         avs.add (tv);
                         for (int i = 0; i < mc.args.length; i++)
                             avs.add (lower_expr (mc.args[i]));
-                        if (can_inline_callee (cha_m)) {
+                        if (!cha_m.can_throw && can_inline_callee (cha_m)) {
                             if (tname != "this")
                                 emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = tv });
                             inline_depth++;
@@ -3080,6 +3086,7 @@ namespace Planc {
                         }
                         var c_ins = new IRInst () {
                             op = IROp.CALL, dst = d, str_val = cha_m.name,
+                            aux1 = cha_m.can_throw ? -2 : -1,
                             bounds_check = (tname != "this")
                         };
                         for (int i = 0; i < avs.length; i++)
@@ -3119,7 +3126,7 @@ namespace Planc {
                             cur_bb = bb_slow;
                             var slow_ins = new IRInst () {
                                 op = IROp.CALL_VTABLE, dst = d, str_val = m.name,
-                                imm = m.vtable_slot, bounds_check = false
+                                imm = m.vtable_slot, aux1 = m.can_throw ? -2 : -1, bounds_check = false
                             };
                             for (int i = 0; i < avs.length; i++)
                                 slow_ins.args.add (avs[i]);
@@ -3136,7 +3143,8 @@ namespace Planc {
                 var ins = new IRInst () {
                     op = devirt ? IROp.CALL : IROp.CALL_VTABLE,
                     dst = d, str_val = m.name,
-                    imm = m.vtable_slot, bounds_check = (tname != "this")
+                    imm = m.vtable_slot, aux1 = m.can_throw ? -2 : -1,
+                    bounds_check = (tname != "this")
                 };
                 ins.args.add (tv);
                 for (int i = 0; i < mc.args.length; i++)
@@ -3169,6 +3177,7 @@ namespace Planc {
                             dst = md,
                             str_val = m.name,
                             imm = devirt ? -1 : m.vtable_slot,
+                            aux1 = m.can_throw ? -2 : -1,
                             bounds_check = false
                         };
                         m_ins.args.add (this_v);
@@ -3178,7 +3187,7 @@ namespace Planc {
                         return md;
                     }
                 }
-                if (callee_f != null && can_inline_callee (callee_f)) {
+                if (callee_f != null && !callee_f.can_throw && can_inline_callee (callee_f)) {
                     var avs = new GenericArray<int> ();
                     for (int i = 0; i < c.args.length; i++)
                         avs.add (lower_expr (c.args[i]));
@@ -3197,7 +3206,10 @@ namespace Planc {
                     inline_depth--;
                     return d;
                 }
-                var ins = new IRInst () { op = IROp.CALL, str_val = c.callee, bounds_check = false };
+                var ins = new IRInst () {
+                    op = IROp.CALL, str_val = c.callee, bounds_check = false,
+                    aux1 = (callee_f != null && callee_f.can_throw) ? -2 : -1
+                };
                 for (int i = 0; i < c.args.length; i++)
                     ins.args.add (lower_expr (c.args[i]));
                 bool cfp = (callee_f != null && (callee_f.return_type == ValaType.FLOAT || callee_f.return_type == ValaType.DOUBLE));
@@ -6750,6 +6762,7 @@ namespace Planc {
             Label? epilogue_label = (!(ret_is_ref && has_heap_cleanup ()) && ret_count > 1 && (callee_list.length >= 2 || total_sub > 0
                                                        || has_heap_cleanup ()))
                                     ? emitter.new_label () : null;
+            Label? err_epilogue_label = null;
 
             var is_loop_header = new bool[blocks.length];
             for (int b = 0; b < blocks.length; b++) {
@@ -7117,6 +7130,12 @@ namespace Planc {
                             int stk_c = emit_parallel_arg_moves (ins.args);
                             emitter.call_rel32 (ins.str_val);
                             if (stk_c > 0) emitter.add_rsp (stk_c);
+                            if (ins.aux1 == -2) {
+                                if (err_epilogue_label == null)
+                                    err_epilogue_label = emitter.new_label ();
+                                emit_test_rr (Reg.RDX, Reg.RDX);
+                                emitter.branch (BranchKind.JNE, (Label) err_epilogue_label);
+                            }
                             if (ins.dst >= 0) {
                                 if (vreg_is_fp[ins.dst])
                                     write_fp_vreg_from (ins.dst, 0);
@@ -7137,6 +7156,12 @@ namespace Planc {
                             emit_load_disp (Reg.RAX, Reg.RAX, (int32) (24 + 8 * ins.imm));
                             code.u8 (0xFF); code.u8 (0xD0); // call rax
                             if (stk_v > 0) emitter.add_rsp (stk_v);
+                            if (ins.aux1 == -2) {
+                                if (err_epilogue_label == null)
+                                    err_epilogue_label = emitter.new_label ();
+                                emit_test_rr (Reg.RDX, Reg.RDX);
+                                emitter.branch (BranchKind.JNE, (Label) err_epilogue_label);
+                            }
                             if (ins.dst >= 0) {
                                 if (vreg_is_fp[ins.dst])
                                     write_fp_vreg_from (ins.dst, 0);
@@ -8854,6 +8879,26 @@ namespace Planc {
                         emit_movq_xmm_gpr (0, Reg.RAX);
                 }
                 emitter.xor_edx ();
+                for (int i = callee_list.length - 1; i >= 0; i--)
+                    emitter.pop_reg (callee_list[i]);
+                for (int i = 0; i < callee_xmm_list.length; i++)
+                    emit_movups_x_rbp (callee_xmm_list[i], -(frame_bytes + 16 * (i + 1)));
+                if (total_sub > 0)
+                    emitter.add_rsp (total_sub);
+                if (!omit_frame)
+                    emitter.pop_rbp ();
+                emitter.ret ();
+            }
+            if (err_epilogue_label != null) {
+                emitter.bind ((Label) err_epilogue_label);
+                if (has_heap_cleanup ()) {
+                    emitter.push_reg (Reg.RDX);
+                    emitter.sub_rsp (8);
+                    emit_heap_cleanup_unrefs ();
+                    emitter.add_rsp (8);
+                    emitter.pop_reg (Reg.RDX);
+                }
+                emitter.xor_eax ();
                 for (int i = callee_list.length - 1; i >= 0; i--)
                     emitter.pop_reg (callee_list[i]);
                 for (int i = 0; i < callee_xmm_list.length; i++)
