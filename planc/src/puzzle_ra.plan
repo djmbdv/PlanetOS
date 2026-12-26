@@ -456,7 +456,7 @@ namespace Planc {
         }
 
         private bool is_scalar_field (ClassField fld) {
-            return !fld.is_static && fld.fixed_len == 0
+            return !fld.is_static && fld.fixed_len <= 0
                 && (fld.field_type == ValaType.INT || fld.field_type == ValaType.BOOL
                     || fld.field_type == ValaType.FLOAT || fld.field_type == ValaType.DOUBLE)
                 && is_supported_type (program, fld.field_type, fld.type_name);
@@ -464,7 +464,7 @@ namespace Planc {
 
         private bool is_ref_str_field (ClassField fld) {
             return program_uses_heap && !fld.is_static && !fld.is_weak && !fld.is_unowned
-                && fld.fixed_len == 0 && fld.field_type == ValaType.STRING;
+                && fld.fixed_len <= 0 && fld.field_type == ValaType.STRING;
         }
 
         private static bool is_safe_ref_rhs (Expr? e) {
@@ -1152,6 +1152,101 @@ namespace Planc {
         private const int MAX_EXPR_DEPTH = 600;
         private int check_depth = 0;
 
+        private bool resolve_cls_field_target (Expr? tgt, out int owner_v, out int fld_off,
+                                               out string cls_name, out bool owner_is_this) {
+            owner_v = -1;
+            fld_off = -1;
+            cls_name = "";
+            owner_is_this = false;
+            if (tgt is VarRef) {
+                string vn = ((VarRef) tgt).name;
+                if (lookup_var (vn) >= 0) return false;
+                if (cur_owner_class == "") return false;
+                int this_vi = lookup_var ("this");
+                if (this_vi < 0) return false;
+                unowned var ocd = program.find_class (cur_owner_class);
+                if (ocd == null || ocd.is_compact) return false;
+                ClassField? fld = null;
+                int off = class_field_offset_bytes (ocd, vn, out fld);
+                if (off < 0 || fld == null || fld.fixed_len > 0 || fld.field_type != ValaType.CLASS) return false;
+                unowned var fcd = program.find_class (fld.type_name);
+                if (fcd == null || fcd.is_compact) return false;
+                owner_v = var_vregs[this_vi];
+                fld_off = off;
+                cls_name = fld.type_name;
+                owner_is_this = true;
+                return true;
+            }
+            if (tgt is MemberAccessExpr) {
+                var ma = (MemberAccessExpr) tgt;
+                if (!(ma.target is VarRef)) return false;
+                string oname = ((VarRef) ma.target).name;
+                int ovi = lookup_var (oname);
+                if (ovi < 0 || var_types[ovi] != ValaType.CLASS) return false;
+                unowned var ocd = program.find_class (var_tnames[ovi]);
+                if (ocd == null || ocd.is_compact) return false;
+                ClassField? fld = null;
+                int off = class_field_offset_bytes (ocd, ma.member, out fld);
+                if (off < 0 || fld == null || fld.fixed_len > 0 || fld.field_type != ValaType.CLASS) return false;
+                unowned var fcd = program.find_class (fld.type_name);
+                if (fcd == null || fcd.is_compact) return false;
+                owner_v = var_vregs[ovi];
+                fld_off = off;
+                cls_name = fld.type_name;
+                owner_is_this = (oname == "this");
+                return true;
+            }
+            return false;
+        }
+
+        private bool resolve_len_field_target (Expr? tgt, out int owner_v, out int fld_off,
+                                               out bool is_str_f, out bool is_hstr_f, out bool owner_is_this) {
+            owner_v = -1;
+            fld_off = -1;
+            is_str_f = false;
+            is_hstr_f = false;
+            owner_is_this = false;
+            if (tgt is VarRef) {
+                string vn = ((VarRef) tgt).name;
+                if (lookup_var (vn) >= 0) return false;
+                if (cur_owner_class == "") return false;
+                int this_vi = lookup_var ("this");
+                if (this_vi < 0) return false;
+                unowned var ocd = program.find_class (cur_owner_class);
+                if (ocd == null || ocd.is_compact) return false;
+                ClassField? fld = null;
+                int off = class_field_offset_bytes (ocd, vn, out fld);
+                if (off < 0 || fld == null || fld.fixed_len > 0) return false;
+                if (fld.field_type != ValaType.ARRAY && fld.field_type != ValaType.STRING) return false;
+                owner_v = var_vregs[this_vi];
+                fld_off = off;
+                is_str_f = (fld.field_type == ValaType.STRING);
+                is_hstr_f = is_str_f && is_hstr_tn (fld.type_name);
+                owner_is_this = true;
+                return true;
+            }
+            if (tgt is MemberAccessExpr) {
+                var ma = (MemberAccessExpr) tgt;
+                if (!(ma.target is VarRef)) return false;
+                string oname = ((VarRef) ma.target).name;
+                int ovi = lookup_var (oname);
+                if (ovi < 0 || var_types[ovi] != ValaType.CLASS) return false;
+                unowned var ocd = program.find_class (var_tnames[ovi]);
+                if (ocd == null || ocd.is_compact) return false;
+                ClassField? fld = null;
+                int off = class_field_offset_bytes (ocd, ma.member, out fld);
+                if (off < 0 || fld == null || fld.fixed_len > 0) return false;
+                if (fld.field_type != ValaType.ARRAY && fld.field_type != ValaType.STRING) return false;
+                owner_v = var_vregs[ovi];
+                fld_off = off;
+                is_str_f = (fld.field_type == ValaType.STRING);
+                is_hstr_f = is_str_f && is_hstr_tn (fld.type_name);
+                owner_is_this = (oname == "this");
+                return true;
+            }
+            return false;
+        }
+
         private bool check_expr_supported (Expr? e) {
             if (check_depth >= MAX_EXPR_DEPTH)
                 return false;
@@ -1270,9 +1365,14 @@ namespace Planc {
             }
             if (e is MemberAccessExpr) {
                 var ma = (MemberAccessExpr) e;
-                if (ma.member == "length" && ma.target is VarRef) {
-                    int vi = lookup_var (((VarRef) ma.target).name);
-                    if (vi >= 0 && (var_types[vi] == ValaType.ARRAY || var_types[vi] == ValaType.STRING)) return true;
+                if (ma.member == "length") {
+                    if (ma.target is VarRef) {
+                        int vi = lookup_var (((VarRef) ma.target).name);
+                        if (vi >= 0 && (var_types[vi] == ValaType.ARRAY || var_types[vi] == ValaType.STRING)) return true;
+                    }
+                    int lov = -1; int loff = -1; bool lstr = false; bool lhstr = false; bool lthis = false;
+                    if (resolve_len_field_target (ma.target, out lov, out loff, out lstr, out lhstr, out lthis))
+                        return true;
                 }
                 if (ma.target is VarRef) {
                     int vi = lookup_var (((VarRef) ma.target).name);
@@ -1290,10 +1390,19 @@ namespace Planc {
             }
             if (e is MethodCallExpr) {
                 var mc = (MethodCallExpr) e;
-                if (mc.is_base_call || mc.args.length > 5 || !(mc.target is VarRef)) return false;
-                int vi = lookup_var (((VarRef) mc.target).name);
-                if (vi < 0 || var_types[vi] != ValaType.CLASS) return false;
-                unowned var cd = program.find_class (var_tnames[vi]);
+                if (mc.is_base_call || mc.args.length > 5) return false;
+                string cls_tname = "";
+                if (mc.target is VarRef) {
+                    int vi = lookup_var (((VarRef) mc.target).name);
+                    if (vi >= 0 && var_types[vi] == ValaType.CLASS)
+                        cls_tname = var_tnames[vi];
+                }
+                if (cls_tname == "") {
+                    int fov = -1; int foff = -1; bool fthis = false;
+                    if (!resolve_cls_field_target (mc.target, out fov, out foff, out cls_tname, out fthis))
+                        return false;
+                }
+                unowned var cd = program.find_class (cls_tname);
                 if (cd == null || cd.is_compact) return false;
                 unowned var m = find_class_method (cd, mc.method_name);
                 if (m == null || m.is_static || m.is_async || m.can_throw || m.is_varargs
@@ -1432,9 +1541,17 @@ namespace Planc {
                         }
                     } else if (d.init is MethodCallExpr) {
                         var mc = (MethodCallExpr) d.init;
-                        int mvi = lookup_var (((VarRef) mc.target).name);
-                        unowned var mcd = program.find_class (var_tnames[mvi]);
-                        unowned var mf = find_class_method (mcd, mc.method_name);
+                        string mcls = "";
+                        if (mc.target is VarRef) {
+                            int mvi = lookup_var (((VarRef) mc.target).name);
+                            if (mvi >= 0) mcls = var_tnames[mvi];
+                        }
+                        if (mcls == "") {
+                            int fov = -1; int foff = -1; bool fthis = false;
+                            resolve_cls_field_target (mc.target, out fov, out foff, out mcls, out fthis);
+                        }
+                        unowned var mcd = program.find_class (mcls);
+                        unowned var mf = (mcd != null) ? find_class_method (mcd, mc.method_name) : null;
                         if (mf != null && mf.return_type == ValaType.CLASS) {
                             vt = ValaType.CLASS; tn = mf.return_type_name;
                         } else if (mf != null && mf.return_type == ValaType.ARRAY) {
@@ -2375,6 +2492,20 @@ namespace Planc {
             }
             if (e is MemberAccessExpr) {
                 var ma = (MemberAccessExpr) e;
+                if (ma.member == "length") {
+                    int lov = -1; int loff = -1; bool lstr = false; bool lhstr = false; bool lthis = false;
+                    if (resolve_len_field_target (ma.target, out lov, out loff, out lstr, out lhstr, out lthis)) {
+                        touch_vreg (lov);
+                        int lv = new_vreg ();
+                        emit_ir (new IRInst () {
+                            op = IROp.FLD_LOAD, dst = lv, lhs = lov, imm = loff, bounds_check = !lthis
+                        });
+                        emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = lv });
+                        int d = new_vreg ();
+                        emit_ir (new IRInst () { op = IROp.ARR_LEN, dst = d, lhs = lv, is_32bit = lhstr, is_unsigned = lhstr });
+                        return d;
+                    }
+                }
                 string tname = ((VarRef) ma.target).name;
                 int vi = lookup_var (tname);
                 int tv = var_vregs[vi];
@@ -2403,11 +2534,30 @@ namespace Planc {
             }
             if (e is MethodCallExpr) {
                 var mc = (MethodCallExpr) e;
-                string tname = ((VarRef) mc.target).name;
-                int vi = lookup_var (tname);
-                int tv = var_vregs[vi];
-                touch_vreg (tv);
-                unowned var cd = program.find_class (var_tnames[vi]);
+                string tname = "";
+                int tv = -1;
+                string cls_tname = "";
+                if (mc.target is VarRef) {
+                    string cand = ((VarRef) mc.target).name;
+                    int vi = lookup_var (cand);
+                    if (vi >= 0 && var_types[vi] == ValaType.CLASS) {
+                        tname = cand;
+                        tv = var_vregs[vi];
+                        cls_tname = var_tnames[vi];
+                        touch_vreg (tv);
+                    }
+                }
+                if (cls_tname == "") {
+                    int fov = -1; int foff = -1; bool fthis = false;
+                    resolve_cls_field_target (mc.target, out fov, out foff, out cls_tname, out fthis);
+                    touch_vreg (fov);
+                    tv = new_vreg ();
+                    tname = "#fld";
+                    emit_ir (new IRInst () {
+                        op = IROp.FLD_LOAD, dst = tv, lhs = fov, imm = foff, bounds_check = !fthis
+                    });
+                }
+                unowned var cd = program.find_class (cls_tname);
                 unowned var m = find_class_method (cd, mc.method_name);
                 bool devirt = can_devirtualize_method (m, cd);
                 bool ru32 = (m.return_type == ValaType.INT)
@@ -3773,9 +3923,17 @@ namespace Planc {
                         } else { vt = ValaType.INT; tn = "int64"; }
                     } else if (d.init is MethodCallExpr) {
                         var mc = (MethodCallExpr) d.init;
-                        int mvi = lookup_var (((VarRef) mc.target).name);
-                        unowned var mcd = program.find_class (var_tnames[mvi]);
-                        unowned var mf = find_class_method (mcd, mc.method_name);
+                        string mcls = "";
+                        if (mc.target is VarRef) {
+                            int mvi = lookup_var (((VarRef) mc.target).name);
+                            if (mvi >= 0) mcls = var_tnames[mvi];
+                        }
+                        if (mcls == "") {
+                            int fov = -1; int foff = -1; bool fthis = false;
+                            resolve_cls_field_target (mc.target, out fov, out foff, out mcls, out fthis);
+                        }
+                        unowned var mcd = program.find_class (mcls);
+                        unowned var mf = (mcd != null) ? find_class_method (mcd, mc.method_name) : null;
                         if (mf != null && mf.return_type == ValaType.CLASS) {
                             vt = ValaType.CLASS; tn = mf.return_type_name;
                         } else if (mf != null && mf.return_type == ValaType.ARRAY) {
