@@ -1400,6 +1400,14 @@ namespace Planc {
                         }
                     }
                 }
+                int fov_m = -1; int foff_m = -1; string fcls_m = ""; bool fthis_m = false;
+                if (resolve_cls_field_target (ma.target, out fov_m, out foff_m, out fcls_m, out fthis_m)) {
+                    unowned var fcd_m = program.find_class (fcls_m);
+                    ClassField? fld_m = null;
+                    if (fcd_m != null && class_field_offset_bytes (fcd_m, ma.member, out fld_m) >= 0
+                        && fld_m != null && is_scalar_field (fld_m))
+                        return true;
+                }
                 return false;
             }
             if (e is MethodCallExpr) {
@@ -2566,6 +2574,27 @@ namespace Planc {
                         emit_ir (new IRInst () { op = IROp.ARR_LEN, dst = d, lhs = lv, is_32bit = lhstr, is_unsigned = lhstr });
                         return d;
                     }
+                }
+                int fov_m = -1; int foff_m = -1; string fcls_m = ""; bool fthis_m = false;
+                if (resolve_cls_field_target (ma.target, out fov_m, out foff_m, out fcls_m, out fthis_m)) {
+                    touch_vreg (fov_m);
+                    int fv = new_vreg ();
+                    emit_ir (new IRInst () {
+                        op = IROp.FLD_LOAD, dst = fv, lhs = fov_m, imm = foff_m, bounds_check = !fthis_m
+                    });
+                    unowned var fcd_m = program.find_class (fcls_m);
+                    ClassField? fld_m = null;
+                    int off_m = class_field_offset_bytes (fcd_m, ma.member, out fld_m);
+                    bool ffp_m = (fld_m.field_type == ValaType.FLOAT || fld_m.field_type == ValaType.DOUBLE);
+                    bool ff32_m = (fld_m.field_type == ValaType.FLOAT);
+                    bool fu32_m = (fld_m.type_name == "uint32" || fld_m.type_name == "uint");
+                    int d = new_vreg (false, is_unsigned_name (fld_m.type_name), fu32_m, ffp_m, ff32_m);
+                    emit_ir (new IRInst () {
+                        op = IROp.FLD_LOAD, dst = d, lhs = fv, imm = off_m,
+                        is_unsigned = is_unsigned_name (fld_m.type_name),
+                        is_32bit = fu32_m || ff32_m, bounds_check = true
+                    });
+                    return d;
                 }
                 string tname = ((VarRef) ma.target).name;
                 int vi = lookup_var (tname);
