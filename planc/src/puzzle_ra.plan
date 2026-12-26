@@ -481,6 +481,13 @@ namespace Planc {
                 && fld.fixed_len <= 0 && fld.field_type == ValaType.STRING;
         }
 
+        private bool is_ref_cls_field (ClassField fld) {
+            if (!program_uses_heap || fld.is_static || fld.is_weak || fld.fixed_len > 0 || fld.field_type != ValaType.CLASS)
+                return false;
+            unowned var fcd = program.find_class (strip_q (fld.type_name));
+            return fcd != null && !fcd.is_compact;
+        }
+
         private static bool is_safe_ref_rhs (Expr? e) {
             return e is VarRef || e is StringLiteral || e is NullLiteral || e is MemberAccessExpr;
         }
@@ -1353,7 +1360,7 @@ namespace Planc {
                     if (ocd != null) {
                         ClassField? fld = null;
                         if (class_field_offset_bytes (ocd, vr.name, out fld) >= 0
-                            && fld != null && (is_scalar_field (fld) || is_ref_str_field (fld)))
+                            && fld != null && (is_scalar_field (fld) || is_ref_str_field (fld) || is_ref_cls_field (fld)))
                             return true;
                     }
                 }
@@ -1409,7 +1416,7 @@ namespace Planc {
                         if (cd != null && !cd.is_compact) {
                             ClassField? fld = null;
                             if (class_field_offset_bytes (cd, ma.member, out fld) >= 0
-                                && fld != null && (is_scalar_field (fld) || is_ref_str_field (fld)))
+                                && fld != null && (is_scalar_field (fld) || is_ref_str_field (fld) || is_ref_cls_field (fld)))
                                 return true;
                         }
                     }
