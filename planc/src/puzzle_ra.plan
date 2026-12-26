@@ -2032,13 +2032,20 @@ namespace Planc {
                 if (ia.op != "=" && ia.op != "+" && ia.op != "-" && ia.op != "+=" && ia.op != "-=") return false;
                 if (ia.target is VarRef) {
                     int vi = lookup_var (((VarRef) ia.target).name);
-                    if (vi >= 0 && var_types[vi] == ValaType.ARRAY && !is_ref_array_tname (program, var_tnames[vi]))
+                    if (vi >= 0 && var_types[vi] == ValaType.ARRAY) {
+                        if (is_ref_array_tname (program, var_tnames[vi]))
+                            return ia.op == "=" && is_safe_ref_rhs (ia.value)
+                                && check_expr_supported (ia.index) && check_expr_supported (ia.value);
                         return check_expr_supported (ia.index) && check_expr_supported (ia.value);
+                    }
                 }
                 int aov = -1; int aoff = -1; string aet = ""; bool athis = false;
-                if (resolve_arr_field_target (ia.target, out aov, out aoff, out aet, out athis)
-                    && !is_ref_array_tname (program, aet))
+                if (resolve_arr_field_target (ia.target, out aov, out aoff, out aet, out athis)) {
+                    if (is_ref_array_tname (program, aet))
+                        return ia.op == "=" && is_safe_ref_rhs (ia.value)
+                            && check_expr_supported (ia.index) && check_expr_supported (ia.value);
                     return check_expr_supported (ia.index) && check_expr_supported (ia.value);
+                }
                 return false;
             }
             if (s is ReturnStatement) {
@@ -4993,7 +5000,8 @@ namespace Planc {
                     int vv_f = lower_expr (ia.value);
                     if (vreg_arr_fp[av_f] > 0)
                         vv_f = coerce_vreg (vv_f, true, vreg_arr_fp[av_f] == 1);
-                    string iop_f = (ia.op == "+") ? "+=" : ((ia.op == "-") ? "-=" : ia.op);
+                    string iop_f = is_ref_array_tname (program, aet) ? "=ref"
+                        : ((ia.op == "+") ? "+=" : ((ia.op == "-") ? "-=" : ia.op));
                     emit_ir (new IRInst () {
                         op = IROp.ARR_STORE, dst = av_f, lhs = iv_f, rhs = vv_f,
                         sop = iop_f, bounds_check = bounds_check
@@ -5007,7 +5015,8 @@ namespace Planc {
                 if (vreg_arr_fp[av] > 0)
                     vv = coerce_vreg (vv, true, vreg_arr_fp[av] == 1);
                 bool bc = !bce_is_safe (av, ia.index);
-                string iop = (ia.op == "+") ? "+=" : ((ia.op == "-") ? "-=" : ia.op);
+                string iop = is_ref_array_tname (program, var_tnames[vi]) ? "=ref"
+                    : ((ia.op == "+") ? "+=" : ((ia.op == "-") ? "-=" : ia.op));
                 emit_ir (new IRInst () {
                     op = IROp.ARR_STORE, dst = av, lhs = iv, rhs = vv,
                     sop = iop, bounds_check = bc
@@ -5678,10 +5687,14 @@ namespace Planc {
                             || ins.op == IROp.PRINT_STR || ins.op == IROp.PRINT_STR_VAR || ins.op == IROp.PRINT_INT
                             || ins.op == IROp.STR_EQ || ins.op == IROp.STR_CONV || ins.op == IROp.STR_CONCAT || ins.op == IROp.IS_INSTANCE
                             || ins.op == IROp.REF_ASSIGN || (ins.op == IROp.FLD_STORE && ins.sop == "=ref")
+                            || (ins.op == IROp.ARR_STORE && ins.sop == "=ref")
                             || ins.op == IROp.BOUNDS_PANIC) {
                             safe = false; break;
                         }
                         if (ins.op == IROp.FLD_STORE && ins.sop == "=ref") {
+                            safe = false; break;
+                        }
+                        if (ins.op == IROp.ARR_STORE && ins.sop == "=ref") {
                             safe = false; break;
                         }
                         if (ins.op == IROp.FLD_LOAD || ins.op == IROp.FLD_STORE
@@ -6069,7 +6082,7 @@ namespace Planc {
                                     || ins.op == IROp.PRINT_STR || ins.op == IROp.PRINT_STR_VAR || ins.op == IROp.PRINT_INT
                                     || ins.op == IROp.STR_EQ || ins.op == IROp.STR_CONV || ins.op == IROp.STR_CONCAT || ins.op == IROp.IS_INSTANCE
                                     || ins.op == IROp.REF_ASSIGN || (ins.op == IROp.FLD_STORE && ins.sop == "=ref")
-                                    || (ins.op == IROp.FLD_STORE && ins.sop == "=ref"));
+                                    || (ins.op == IROp.ARR_STORE && ins.sop == "=ref"));
                     if (is_call) has_calls = true;
 
                     int def = (ins.dst >= 0 && ins.op != IROp.ARR_STORE
@@ -8847,6 +8860,25 @@ namespace Planc {
                                     emit_store_sib_dword (av, iv, 16, vv);
                                 else
                                     emit_store_sib8 (av, iv, 16, vv);
+                            } else if (ins.sop == "=ref") {
+                                emitter.push_reg (av);
+                                emitter.push_reg (iv);
+                                Reg vv = read_vreg (ins.rhs, Reg.RAX);
+                                if (vv != Reg.RAX) emit_mov_rr (Reg.RAX, vv);
+                                emitter.pop_reg (Reg.RCX); // iv
+                                emitter.pop_reg (Reg.R10); // av
+                                emit_lea_disp (Reg.R10, Reg.R10, 16);
+                                emit_shift_ri (4, Reg.RCX, 3); // rcx = iv * 8
+                                code.u8 (0x49); code.u8 (0x01); code.u8 (0xCA); // add r10, rcx
+                                emitter.push_reg (Reg.R10);
+                                emitter.push_reg (Reg.RAX);
+                                emit_mov_rr (Reg.RDI, Reg.RAX);
+                                emitter.call_rel32 ("__planc_ref");
+                                emitter.pop_reg (Reg.R11);
+                                emitter.pop_reg (Reg.R10);
+                                emit_load_disp (Reg.RDI, Reg.R10, 0);
+                                emit_store_disp (Reg.R10, 0, Reg.R11);
+                                emitter.call_rel32 ("__planc_unref");
                             } else {
                                 // +=, -=, *= : load current into RAX, op, store back!
                                 // Note: if rhs was in RAX, move to R10? No, R10 is av!
