@@ -6699,6 +6699,9 @@ namespace Planc {
                             emitter.branch (BranchKind.JE, l_done);
                             // Overlap guard (memmove semantics): if dst_ptr > src_ptr && (dst_ptr - src_ptr) < total_bytes, copy backward
                             var l_bwd = emitter.new_label ();
+                            var l_bwd8 = emitter.new_label ();
+                            var l_bwd1 = emitter.new_label ();
+                            var l_vec4 = emitter.new_label ();
                             var l_vec = emitter.new_label ();
                             var l_tail16 = emitter.new_label ();
                             var l_tail8 = emitter.new_label ();
@@ -6707,6 +6710,27 @@ namespace Planc {
                             code.u8 (0x4C); code.u8 (0x29); code.u8 (0xD8); // sub rax, r11
                             code.u8 (0x48); code.u8 (0x39); code.u8 (0xC8); // cmp rax, rcx
                             emitter.branch (BranchKind.JB, l_bwd);
+                            // 4x unrolled forward loop: 128 B/iter with prefetcht0
+                            emit_alu_ri (7, Reg.RCX, 128);
+                            emitter.branch (BranchKind.JB, l_vec);
+                            emitter.bind (l_vec4);
+                            // prefetcht0 [r11 + 512]
+                            code.u8 (0x41); code.u8 (0x0F); code.u8 (0x18); code.u8 (0x8B); code.u32le (512);
+                            // vmovdqu ymm0..ymm3, [r11 + 0..96] (load all before store for overlap safety)
+                            code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7E); code.u8 (0x6F); code.u8 (0x03);
+                            code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7E); code.u8 (0x6F); code.u8 (0x4B); code.u8 (0x20);
+                            code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7E); code.u8 (0x6F); code.u8 (0x53); code.u8 (0x40);
+                            code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7E); code.u8 (0x6F); code.u8 (0x5B); code.u8 (0x60);
+                            // vmovdqu [r10 + 0..96], ymm0..ymm3
+                            code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7E); code.u8 (0x7F); code.u8 (0x02);
+                            code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7E); code.u8 (0x7F); code.u8 (0x4A); code.u8 (0x20);
+                            code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7E); code.u8 (0x7F); code.u8 (0x52); code.u8 (0x40);
+                            code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7E); code.u8 (0x7F); code.u8 (0x5A); code.u8 (0x60);
+                            emit_alu_ri (0, Reg.R11, 128);
+                            emit_alu_ri (0, Reg.R10, 128);
+                            emit_alu_ri (5, Reg.RCX, 128);
+                            emit_alu_ri (7, Reg.RCX, 128);
+                            emitter.branch (BranchKind.JAE, l_vec4);
                             emitter.bind (l_vec);
                             emit_alu_ri (7, Reg.RCX, 32);
                             emitter.branch (BranchKind.JB, l_tail16);
@@ -6746,14 +6770,28 @@ namespace Planc {
                             emit_alu_ri (0, Reg.R10, 1);
                             emit_alu_ri (5, Reg.RCX, 1);
                             emitter.branch (BranchKind.JMP, l_tail);
-                            // Backward byte copy for overlapping dst > src
+                            // Backward chunked copy (32B / 8B / 1B) for overlapping dst > src
                             emitter.bind (l_bwd);
+                            emit_alu_ri (7, Reg.RCX, 32);
+                            emitter.branch (BranchKind.JB, l_bwd8);
+                            emit_alu_ri (5, Reg.RCX, 32);
+                            code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7E); code.u8 (0x6F); code.u8 (0x04); code.u8 (0x0B); // vmovdqu ymm0, [r11 + rcx]
+                            code.u8 (0xC4); code.u8 (0xC1); code.u8 (0x7E); code.u8 (0x7F); code.u8 (0x04); code.u8 (0x0A); // vmovdqu [r10 + rcx], ymm0
+                            emitter.branch (BranchKind.JMP, l_bwd);
+                            emitter.bind (l_bwd8);
+                            emit_alu_ri (7, Reg.RCX, 8);
+                            emitter.branch (BranchKind.JB, l_bwd1);
+                            emit_alu_ri (5, Reg.RCX, 8);
+                            code.u8 (0x49); code.u8 (0x8B); code.u8 (0x04); code.u8 (0x0B); // mov rax, [r11 + rcx]
+                            code.u8 (0x49); code.u8 (0x89); code.u8 (0x04); code.u8 (0x0A); // mov [r10 + rcx], rax
+                            emitter.branch (BranchKind.JMP, l_bwd8);
+                            emitter.bind (l_bwd1);
                             emit_alu_ri (7, Reg.RCX, 0);
                             emitter.branch (BranchKind.JLE, l_done);
                             emit_alu_ri (5, Reg.RCX, 1);
                             code.u8 (0x41); code.u8 (0x8A); code.u8 (0x04); code.u8 (0x0B); // mov al, [r11 + rcx]
                             code.u8 (0x41); code.u8 (0x88); code.u8 (0x04); code.u8 (0x0A); // mov [r10 + rcx], al
-                            emitter.branch (BranchKind.JMP, l_bwd);
+                            emitter.branch (BranchKind.JMP, l_bwd1);
                             emitter.bind (l_done);
                             code.u8 (0xC5); code.u8 (0xF8); code.u8 (0x77); // vzeroupper
                             break;
