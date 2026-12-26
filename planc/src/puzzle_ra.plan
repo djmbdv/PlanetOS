@@ -396,7 +396,8 @@ namespace Planc {
                 return tname == "" || tname == "int" || tname == "int64" || tname == "long"
                     || tname == "int[]" || tname == "int64[]" || tname == "long[]"
                     || tname == "float" || tname == "float[]" || tname == "double" || tname == "double[]"
-                    || ElemLayout.is_packed (tname);
+                    || ElemLayout.is_packed (tname)
+                    || ElemLayout.is_scalar_unmanaged (tname);
             }
             if (t == ValaType.CLASS && tname != "") {
                 unowned var cd = program.find_class (strip_q (tname));
@@ -1605,7 +1606,9 @@ namespace Planc {
             }
             if (e is ArrayNewExpr) {
                 var an = (ArrayNewExpr) e;
-                return (an.elem_type == ValaType.INT || an.elem_type == ValaType.FLOAT || an.elem_type == ValaType.DOUBLE)
+                return (an.elem_type == ValaType.INT || an.elem_type == ValaType.BOOL
+                        || an.elem_type == ValaType.ENUM || an.elem_type == ValaType.FLOAT
+                        || an.elem_type == ValaType.DOUBLE)
                     && check_expr_supported (an.length_expr);
             }
             if (e is IncDecExpr) {
