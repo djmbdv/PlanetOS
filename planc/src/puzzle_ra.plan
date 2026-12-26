@@ -1543,8 +1543,6 @@ namespace Planc {
 
         private unowned Function? resolve_implicit_static_method (string cname) {
             if (cur_owner_class == "") return null;
-            // Temporary guard while auditing Codegen.is_* string-arg ownership in 3rd-gen self-host.
-            if (cur_owner_class == "Codegen" && cname.has_prefix ("is_")) return null;
             unowned var ocd = program.find_class (cur_owner_class);
             if (ocd == null || ocd.is_compact) return null;
             unowned var m = find_class_method (ocd, cname);
