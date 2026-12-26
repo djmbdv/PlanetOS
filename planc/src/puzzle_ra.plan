@@ -6489,7 +6489,7 @@ namespace Planc {
                                && !has_heap_cleanup () && !has_calls && !has_stack_params);
 
             // Shrink-wrapping fast path for early-return guard at function entry
-            if (!omit_frame && !has_stack_params && f.body.length > 0
+            if (!omit_frame && !has_stack_params && !f.can_throw && f.body.length > 0
                 && (f.return_type == ValaType.INT || f.return_type == ValaType.VOID)
                 && !has_heap_cleanup ()
                 && f.body[0] is IfStatement) {
@@ -9113,7 +9113,7 @@ namespace Planc {
                 return false;
             }
             if (f.is_dtor || f.is_compact_free) { miss_reason = 9; return false; }
-            if (f.can_throw) { miss_reason = 10; return false; }
+            if (f.can_throw && f.is_bang_err) { miss_reason = 10; return false; }
             if (f.from_lambda != null) { miss_reason = 11; return false; }
             if (check_overflow || f.is_async || f.is_asm_body || f.is_varargs) {
                 miss_reason = 1;
