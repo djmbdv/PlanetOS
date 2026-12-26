@@ -46,6 +46,7 @@ namespace Planc {
         FP_CAST,
         FP_CMP_JMP_FALSE,
         FP_CMP_SET,
+        STR_LIT,
         PRINT_STR,
         PRINT_INT
     }
@@ -363,7 +364,7 @@ namespace Planc {
         }
 
         private static bool is_supported_type (Program program, ValaType t, string tname) {
-            if (t == ValaType.BOOL || t == ValaType.FLOAT || t == ValaType.DOUBLE) return true;
+            if (t == ValaType.BOOL || t == ValaType.FLOAT || t == ValaType.DOUBLE || t == ValaType.STRING) return true;
             if (t == ValaType.INT) {
                 return tname == "" || tname == "int" || tname == "int64"
                     || tname == "long" || tname == "uint" || tname == "uint64"
@@ -1203,7 +1204,7 @@ namespace Planc {
 
         private bool check_expr_supported_node (Expr? e) {
             if (e == null) return true;
-            if (e is IntLiteral || e is FloatLiteral || e is BoolLiteral || e is NullLiteral) return true;
+            if (e is IntLiteral || e is FloatLiteral || e is BoolLiteral || e is NullLiteral || e is StringLiteral) return true;
             if (e is VarRef) {
                 var vr = (VarRef) e;
                 if (vr.target_del_type != "") return false;
@@ -1241,7 +1242,7 @@ namespace Planc {
                 var ma = (MemberAccessExpr) e;
                 if (ma.member == "length" && ma.target is VarRef) {
                     int vi = lookup_var (((VarRef) ma.target).name);
-                    if (vi >= 0 && var_types[vi] == ValaType.ARRAY) return true;
+                    if (vi >= 0 && (var_types[vi] == ValaType.ARRAY || var_types[vi] == ValaType.STRING)) return true;
                 }
                 if (ma.target is VarRef) {
                     int vi = lookup_var (((VarRef) ma.target).name);
@@ -1370,6 +1371,7 @@ namespace Planc {
                         vt = ValaType.CLASS;
                         tn = cn.class_name;
                     } else if (d.init is BoolLiteral) { vt = ValaType.BOOL; tn = "bool"; }
+                    else if (d.init is StringLiteral) { vt = ValaType.STRING; tn = "string"; }
                     else if (d.init is FloatLiteral) {
                         bool f32 = ((FloatLiteral) d.init).is_float32;
                         vt = f32 ? ValaType.FLOAT : ValaType.DOUBLE;
@@ -1795,6 +1797,11 @@ namespace Planc {
             if (e is BoolLiteral) {
                 int d = new_vreg ();
                 emit_ir (new IRInst () { op = IROp.MOV_IMM, dst = d, imm = ((BoolLiteral) e).value ? 1 : 0 });
+                return d;
+            }
+            if (e is StringLiteral) {
+                int d = new_vreg ();
+                emit_ir (new IRInst () { op = IROp.STR_LIT, dst = d, str_val = ((StringLiteral) e).value });
                 return d;
             }
             if (e is NullLiteral) {
@@ -2225,8 +2232,10 @@ namespace Planc {
                 int vi = lookup_var (tname);
                 int tv = var_vregs[vi];
                 touch_vreg (tv);
-                if (ma.member == "length" && var_types[vi] == ValaType.ARRAY) {
+                if (ma.member == "length" && (var_types[vi] == ValaType.ARRAY || var_types[vi] == ValaType.STRING)) {
                     int d = new_vreg ();
+                    if (var_types[vi] == ValaType.STRING)
+                        emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = tv });
                     emit_ir (new IRInst () { op = IROp.ARR_LEN, dst = d, lhs = tv });
                     return d;
                 }
@@ -3562,6 +3571,7 @@ namespace Planc {
                         vt = ValaType.CLASS;
                         tn = cn.class_name;
                     } else if (d.init is BoolLiteral) { vt = ValaType.BOOL; tn = "bool"; }
+                    else if (d.init is StringLiteral) { vt = ValaType.STRING; tn = "string"; }
                     else if (d.init is FloatLiteral) {
                         bool f32 = ((FloatLiteral) d.init).is_float32;
                         vt = f32 ? ValaType.FLOAT : ValaType.DOUBLE;
@@ -6206,7 +6216,7 @@ namespace Planc {
                     }
                 }
             }
-            bool ret_is_ref = (f.return_type == ValaType.ARRAY || f.return_type == ValaType.CLASS);
+            bool ret_is_ref = (f.return_type == ValaType.ARRAY || f.return_type == ValaType.CLASS || f.return_type == ValaType.STRING);
             Label? epilogue_label = (!(ret_is_ref && has_heap_cleanup ()) && ret_count > 1 && (callee_list.length >= 2 || total_sub > 0
                                                        || has_heap_cleanup ()))
                                     ? emitter.new_label () : null;
@@ -7952,6 +7962,16 @@ namespace Planc {
                             }
                             break;
                         }
+                        case IROp.STR_LIT: {
+                            int off = emitter.add_string (ins.str_val);
+                            Reg d = dst_reg_for (ins.dst, Reg.R10);
+                            code.u8 ((uint8) ((int) d >= 8 ? 0x4C : 0x48));
+                            code.u8 (0x8D);
+                            code.u8 ((uint8) (0x05 | (((int) d & 7) << 3)));
+                            emitter.record_rip (off, PatchSpace.RODATA);
+                            if (vreg_phys[ins.dst] < 0) emit_store_rbp (spill_disp (vreg_spill[ins.dst]), d);
+                            break;
+                        }
                         case IROp.PRINT_STR: {
                             int off = emitter.add_string (ins.str_val);
                             emitter.lea_rax_rip (off);
@@ -8189,7 +8209,7 @@ namespace Planc {
             if (s == null) return true;
             if (s is ReturnStatement) {
                 var r = (ReturnStatement) s;
-                return r.value == null || r.value is NullLiteral || r.value is VarRef;
+                return r.value == null || r.value is NullLiteral || r.value is VarRef || r.value is StringLiteral;
             }
             if (s is BlockStatement)
                 return check_ret_ref_safe_stmts (((BlockStatement) s).statements);
@@ -8240,9 +8260,9 @@ namespace Planc {
                 miss_reason = 3;
                 return false;
             }
-            // Allow returning ARRAY / CLASS when every return is a safe simple ref
-            // (local, param, or null).
-            if (f.return_type == ValaType.ARRAY || f.return_type == ValaType.CLASS) {
+            // Allow returning ARRAY / CLASS / STRING when every return is a safe simple ref
+            // (local, param, string literal, or null).
+            if (f.return_type == ValaType.ARRAY || f.return_type == ValaType.CLASS || f.return_type == ValaType.STRING) {
                 if (!check_ret_ref_safe_stmts (f.body)) {
                     miss_reason = 4;
                     return false;
