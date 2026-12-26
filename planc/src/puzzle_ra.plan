@@ -47,6 +47,7 @@ namespace Planc {
         private bool abi_stable_classes;
         private GenericArray<string> weak_used_classes;
         private Label null_panic_label;
+        private Label cast_panic_label;
         private GenericArray<string> global_names;
         private GenericArray<ValaType> global_types;
         private GenericArray<string> global_type_names;
@@ -66,6 +67,7 @@ namespace Planc {
         public bool used_str_has_prefix = false;
         public bool used_str_has_suffix = false;
         public bool used_is_instance = false;
+        public bool used_cast_panic = false;
         // Set when a function indexes an array whose element layout could not
         // be established: the caller then keeps that function on the AST
         // backend instead of guessing a stride.
@@ -183,6 +185,7 @@ namespace Planc {
                           bool program_uses_heap, Label bounds_panic_label,
                           bool abi_stable_classes, GenericArray<string> weak_used_classes,
                           Label null_panic_label,
+                          Label cast_panic_label,
                           GenericArray<string> global_names, GenericArray<ValaType> global_types,
                           GenericArray<string> global_type_names, GenericArray<int> global_offsets,
                           GenericArray<PatchSpace> global_spaces) {
@@ -194,6 +197,7 @@ namespace Planc {
             this.abi_stable_classes = abi_stable_classes;
             this.weak_used_classes = weak_used_classes;
             this.null_panic_label = null_panic_label;
+            this.cast_panic_label = cast_panic_label;
             this.global_names = global_names;
             this.global_types = global_types;
             this.global_type_names = global_type_names;
@@ -1506,7 +1510,8 @@ namespace Planc {
             }
             if (e is TypeCheckExpr) {
                 var tc = (TypeCheckExpr) e;
-                if (tc.op == "is" && tc.bind_name == "" && tc.target_type == ValaType.CLASS && tc.target_type_name != "") {
+                if ((tc.op == "is" || tc.op == "as" || tc.op == "cast")
+                    && tc.bind_name == "" && tc.target_type == ValaType.CLASS && tc.target_type_name != "") {
                     unowned var tcd = program.find_class (strip_q (tc.target_type_name));
                     if (tcd != null && !tcd.is_compact && tcd.vtable_rodata_offset >= 0
                         && !expr_has_owned_alloc (tc.operand) && check_expr_supported (tc.operand))
@@ -2160,15 +2165,67 @@ namespace Planc {
             }
             if (e is TypeCheckExpr) {
                 var tc = (TypeCheckExpr) e;
-                if (tc.op == "is" && tc.target_type == ValaType.CLASS) {
+                if ((tc.op == "is" || tc.op == "as" || tc.op == "cast") && tc.target_type == ValaType.CLASS) {
                     unowned var tcd = (!) program.find_class (strip_q (tc.target_type_name));
                     int obj_v = lower_expr (tc.operand);
-                    int d_is = new_vreg ();
+                    if (tc.op == "is") {
+                        int d_is = new_vreg ();
+                        emit_ir (new IRInst () {
+                            op = IROp.IS_INSTANCE, dst = d_is, lhs = obj_v,
+                            imm = (int64) tcd.vtable_rodata_offset
+                        });
+                        return d_is;
+                    }
+                    if (tc.op == "as") {
+                        int d_as = new_vreg ();
+                        int is_v = new_vreg ();
+                        emit_ir (new IRInst () {
+                            op = IROp.IS_INSTANCE, dst = is_v, lhs = obj_v,
+                            imm = (int64) tcd.vtable_rodata_offset
+                        });
+                        int bb_ok = new_bb ();
+                        int bb_null = new_bb ();
+                        int bb_done = new_bb ();
+                        emit_ir (new IRInst () { op = IROp.TEST_JMP_FALSE, lhs = is_v, target_bb = bb_null });
+                        emit_ir (new IRInst () { op = IROp.JMP, target_bb = bb_ok });
+                        blocks[cur_bb].succs.add (bb_ok);
+                        blocks[cur_bb].succs.add (bb_null);
+                        cur_bb = bb_ok;
+                        emit_ir (new IRInst () { op = IROp.MOV, dst = d_as, lhs = obj_v });
+                        emit_ir (new IRInst () { op = IROp.JMP, target_bb = bb_done });
+                        blocks[cur_bb].succs.add (bb_done);
+                        cur_bb = bb_null;
+                        emit_ir (new IRInst () { op = IROp.MOV_IMM, dst = d_as, imm = 0 });
+                        emit_ir (new IRInst () { op = IROp.JMP, target_bb = bb_done });
+                        blocks[cur_bb].succs.add (bb_done);
+                        cur_bb = bb_done;
+                        return d_as;
+                    }
+                    // tc.op == "cast" to CLASS: skip check if nullable and obj == null; otherwise verify instance
+                    bool is_null_t = tc.target_type_name.has_suffix ("?");
+                    int bb_ok_c = new_bb ();
+                    if (is_null_t) {
+                        int bb_chk = new_bb ();
+                        emit_ir (new IRInst () { op = IROp.TEST_JMP_FALSE, lhs = obj_v, target_bb = bb_ok_c });
+                        emit_ir (new IRInst () { op = IROp.JMP, target_bb = bb_chk });
+                        blocks[cur_bb].succs.add (bb_ok_c);
+                        blocks[cur_bb].succs.add (bb_chk);
+                        cur_bb = bb_chk;
+                    }
+                    int is_c = new_vreg ();
                     emit_ir (new IRInst () {
-                        op = IROp.IS_INSTANCE, dst = d_is, lhs = obj_v,
+                        op = IROp.IS_INSTANCE, dst = is_c, lhs = obj_v,
                         imm = (int64) tcd.vtable_rodata_offset
                     });
-                    return d_is;
+                    int bb_fail_c = new_bb ();
+                    emit_ir (new IRInst () { op = IROp.TEST_JMP_FALSE, lhs = is_c, target_bb = bb_fail_c });
+                    emit_ir (new IRInst () { op = IROp.JMP, target_bb = bb_ok_c });
+                    blocks[cur_bb].succs.add (bb_ok_c);
+                    blocks[cur_bb].succs.add (bb_fail_c);
+                    cur_bb = bb_fail_c;
+                    emit_ir (new IRInst () { op = IROp.CAST_PANIC });
+                    cur_bb = bb_ok_c;
+                    return obj_v;
                 }
                 int64 cval = 0;
                 if (tc.op == "cast" && tc.target_type == ValaType.INT && eval_const_int (tc, out cval)) {
@@ -8176,6 +8233,11 @@ namespace Planc {
                             if (vreg_phys[ins.dst] < 0) emit_store_rbp (spill_disp (vreg_spill[ins.dst]), d);
                             break;
                         }
+                        case IROp.CAST_PANIC: {
+                            used_cast_panic = true;
+                            emitter.branch (BranchKind.JMP, cast_panic_label);
+                            break;
+                        }
                         case IROp.IS_INSTANCE: {
                             Reg obj_r = read_vreg (ins.lhs, Reg.RDI);
                             emit_mov_rr (Reg.RDI, obj_r);
@@ -8573,6 +8635,7 @@ namespace Planc {
                                                  bool abi_stable_classes,
                                                  GenericArray<string> weak_used_classes,
                                                  Label null_panic_label,
+                          Label cast_panic_label,
                                                  bool warn_unused,
                                                  GenericArray<string> global_names,
                                                  GenericArray<ValaType> global_types,
@@ -8587,6 +8650,7 @@ namespace Planc {
                                                  out bool used_str_concat, out bool used_hstr_concat,
                                                  out bool used_str_has_prefix, out bool used_str_has_suffix,
                                                  out bool used_is_instance,
+                                                 out bool used_cast_panic,
                                                  out int miss_reason) {
             used_write_str = false;
             used_write_int = false;
@@ -8602,6 +8666,7 @@ namespace Planc {
             used_str_has_prefix = false;
             used_str_has_suffix = false;
             used_is_instance = false;
+            used_cast_panic = false;
             miss_reason = 0; // 0=hit, 1=flags(other), 2=owner, 3=params, 4=ret_ref, 5=ret_type, 6=body, 7=layout, 8=ctor, 9=dtor, 10=throws, 11=lambda
             if (f.is_ctor && (f.has_this_call || f.has_base_call || f.base_args.length > 0)) {
                 miss_reason = 8;
@@ -8657,7 +8722,7 @@ namespace Planc {
             }
 
             var ra = new PuzzleRA (emitter, program, bounds_check, program_uses_heap, bounds_panic_label,
-                                   abi_stable_classes, weak_used_classes, null_panic_label,
+                                   abi_stable_classes, weak_used_classes, null_panic_label, cast_panic_label,
                                    global_names, global_types, global_type_names,
                                    global_offsets, global_spaces);
             ra.cur_fn_name = f.name;
@@ -8775,6 +8840,7 @@ namespace Planc {
             used_str_has_prefix = ra.used_str_has_prefix;
             used_str_has_suffix = ra.used_str_has_suffix;
             used_is_instance = ra.used_is_instance;
+            used_cast_panic = ra.used_cast_panic;
             return true;
         }
     }

@@ -10007,19 +10007,20 @@ namespace Planc {
                 bool p_hp = false;
                 bool p_hs = false;
                 bool p_ii = false;
+                bool p_cp = false;
                 int p_reason = 0;
                 bool hit = PuzzleRA.try_compile_function (emitter, program, f, symbols,
                                                           bounds_check, check_overflow,
                                                           program_uses_heap, bounds_panic_label,
                                                           abi_stable_classes, weak_used_classes,
-                                                          null_panic_label,
+                                                          null_panic_label, cast_panic_label,
                                                           warn_unused,
                                                           global_names, global_types,
                                                           global_type_names, global_offsets,
                                                           global_spaces,
                                                           out p_ws, out p_wi, out p_bp, out p_np,
                                                           out p_se, out p_he, out p_hes, out p_s2h, out p_h2s,
-                                                          out p_sc, out p_hc, out p_hp, out p_hs, out p_ii,
+                                                          out p_sc, out p_hc, out p_hp, out p_hs, out p_ii, out p_cp,
                                                           out p_reason);
                 last_ir_reason = p_reason;
                 if (p_reason == 0) ir_stat_hit++;
@@ -10049,6 +10050,7 @@ namespace Planc {
                     if (p_hp) need_str_has_prefix = true;
                     if (p_hs) need_str_has_suffix = true;
                     if (p_ii) need_is_instance = true;
+                    if (p_cp) need_cast_panic = true;
                     return;
                 }
             }

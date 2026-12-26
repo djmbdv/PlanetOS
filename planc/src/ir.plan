@@ -51,6 +51,7 @@ namespace Planc {
         STR_CONV,
         STR_CONCAT,
         IS_INSTANCE,
+        CAST_PANIC,
         REF_ASSIGN,
         PRINT_STR,
         PRINT_STR_VAR,
