@@ -1247,6 +1247,20 @@ namespace Planc {
             return false;
         }
 
+        private unowned Function? resolve_implicit_this_method (string cname, out unowned ClassDecl? owner_cd) {
+            owner_cd = null;
+            if (cur_owner_class == "" || lookup_var ("this") < 0)
+                return null;
+            unowned var ocd = program.find_class (cur_owner_class);
+            if (ocd == null || ocd.is_compact)
+                return null;
+            unowned var m = find_class_method (ocd, cname);
+            if (m == null || m.is_static)
+                return null;
+            owner_cd = ocd;
+            return m;
+        }
+
         private bool check_expr_supported (Expr? e) {
             if (check_depth >= MAX_EXPR_DEPTH)
                 return false;
@@ -1423,7 +1437,24 @@ namespace Planc {
                 var c = (CallExpr) e;
                 if (c.args.length > 6) return false;
                 unowned var fn = program.find (c.callee);
-                if (fn == null || fn.is_async || fn.can_throw || fn.is_varargs) return false;
+                if (fn == null) {
+                    if (c.args.length > 5) return false;
+                    unowned ClassDecl? ocd = null;
+                    unowned var m = resolve_implicit_this_method (c.callee, out ocd);
+                    if (m == null || m.is_async || m.can_throw || m.is_varargs || m.is_ctor || m.is_dtor)
+                        return false;
+                    if (m.params.length != 1 + c.args.length) return false;
+                    if (m.return_type != ValaType.VOID && !is_supported_type (program, m.return_type, m.return_type_name))
+                        return false;
+                    for (int i = 0; i < c.args.length; i++) {
+                        var p = m.params[1 + i];
+                        if (p.is_ref || p.is_out || !is_supported_type (program, p.param_type, p.type_name))
+                            return false;
+                        if (!check_expr_supported (c.args[i])) return false;
+                    }
+                    return true;
+                }
+                if (fn.is_async || fn.can_throw || fn.is_varargs) return false;
                 if (fn.params.length != c.args.length) return false;
                 if (fn.return_type != ValaType.VOID && !is_supported_type (program, fn.return_type, fn.return_type_name))
                     return false;
@@ -2682,6 +2713,37 @@ namespace Planc {
             if (e is CallExpr) {
                 var c = (CallExpr) e;
                 unowned var callee_f = program.find (c.callee);
+                if (callee_f == null) {
+                    unowned ClassDecl? ocd = null;
+                    unowned var m = resolve_implicit_this_method (c.callee, out ocd);
+                    if (m != null && ocd != null) {
+                        int this_v = var_vregs[lookup_var ("this")];
+                        touch_vreg (this_v);
+                        bool devirt = can_devirtualize_method (m, ocd);
+                        bool mu32 = (m.return_type == ValaType.INT)
+                            && (m.return_type_name == "uint32" || m.return_type_name == "uint");
+                        bool mfp = (m.return_type == ValaType.FLOAT || m.return_type == ValaType.DOUBLE);
+                        bool mf32 = (m.return_type == ValaType.FLOAT);
+                        int md = new_vreg (m.return_type == ValaType.ARRAY,
+                                           is_unsigned_name (m.return_type_name), mu32, mfp, mf32);
+                        if (m.return_type == ValaType.ARRAY) {
+                            set_elem_kind (md, ElemLayout.kind (m.return_type_name));
+                            vreg_arr_fp[md] = arr_fp_of_name (m.return_type_name);
+                        }
+                        var m_ins = new IRInst () {
+                            op = devirt ? IROp.CALL : IROp.CALL_VTABLE,
+                            dst = md,
+                            str_val = m.name,
+                            imm = devirt ? -1 : m.vtable_slot,
+                            bounds_check = false
+                        };
+                        m_ins.args.add (this_v);
+                        for (int i = 0; i < c.args.length; i++)
+                            m_ins.args.add (lower_expr (c.args[i]));
+                        emit_ir (m_ins);
+                        return md;
+                    }
+                }
                 if (callee_f != null && can_inline_callee (callee_f)) {
                     var avs = new GenericArray<int> ();
                     for (int i = 0; i < c.args.length; i++)
