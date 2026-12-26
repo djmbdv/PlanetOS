@@ -8826,6 +8826,109 @@ namespace Planc {
             return true;
         }
 
+        private static bool is_dtor_ref_type (Program program, ValaType t, string tname) {
+            if (t == ValaType.STRING || t == ValaType.ARRAY || t == ValaType.INTERFACE
+                || t == ValaType.ERROR || t == ValaType.POINTER)
+                return true;
+            if (t == ValaType.CLASS) {
+                unowned var ccd = program.find_class (strip_q (tname));
+                return ccd == null || !ccd.is_compact;
+            }
+            return false;
+        }
+
+        private static bool try_compile_dtor (Emitter emitter, Program program, Function f,
+                                              GenericArray<Symbol> symbols,
+                                              bool bounds_check, bool program_uses_heap,
+                                              Label bounds_panic_label,
+                                              bool abi_stable_classes,
+                                              GenericArray<string> weak_used_classes,
+                                              Label null_panic_label,
+                                              Label cast_panic_label,
+                                              bool warn_unused,
+                                              GenericArray<string> global_names,
+                                              GenericArray<ValaType> global_types,
+                                              GenericArray<string> global_type_names,
+                                              GenericArray<int> global_offsets,
+                                              GenericArray<PatchSpace> global_spaces) {
+            if (!program_uses_heap || f.params.length != 1) return false;
+            unowned var cd = program.find_class (f.owner_class);
+            if (cd == null || cd.is_compact) return false;
+            var ra = new PuzzleRA (emitter, program, bounds_check, program_uses_heap, bounds_panic_label,
+                                   abi_stable_classes, weak_used_classes, null_panic_label, cast_panic_label,
+                                   global_names, global_types, global_type_names,
+                                   global_offsets, global_spaces);
+            // Validate every field offset and bail on struct-with-ref fields
+            for (int i = 0; i < cd.fields.length; i++) {
+                var fld = cd.fields[i];
+                if (fld.is_static) continue;
+                if (fld.field_type == ValaType.STRUCT) return false;
+                if (fld.fixed_len <= 0 && is_dtor_ref_type (program, fld.field_type, fld.type_name)) {
+                    ClassField? dummy = null;
+                    if (ra.class_field_offset_bytes (cd, fld.name, out dummy) < 0)
+                        return false;
+                }
+            }
+            ra.cur_fn_name = f.name;
+            ra.cur_fn_file = f.file;
+            ra.cur_fn = f;
+            ra.cur_warn_unused = warn_unused;
+            ra.cur_owner_class = f.owner_class;
+            ra.cur_nparams = 1;
+            int this_v = ra.new_vreg ();
+            ra.var_names.add ("this");
+            ra.var_vregs.add (this_v);
+            ra.var_types.add (ValaType.CLASS);
+            ra.var_tnames.add (cd.name);
+            ra.cur_bb = ra.new_bb ();
+            if (cd.dtor != null) {
+                var c_dt = new IRInst () { op = IROp.CALL, dst = -1, str_val = cd.dtor.name, bounds_check = false };
+                c_dt.args.add (this_v);
+                ra.emit_ir (c_dt);
+            }
+            for (int i = cd.fields.length - 1; i >= 0; i--) {
+                var fld = cd.fields[i];
+                if (fld.is_static || fld.fixed_len > 0) continue;
+                if (!is_dtor_ref_type (program, fld.field_type, fld.type_name)) continue;
+                ClassField? dummy = null;
+                int byte_off = ra.class_field_offset_bytes (cd, fld.name, out dummy);
+                int fv = ra.new_vreg ();
+                ra.emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = fv, lhs = this_v, imm = byte_off, bounds_check = false });
+                var u_ins = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_unref", bounds_check = false };
+                u_ins.args.add (fv);
+                ra.emit_ir (u_ins);
+            }
+            for (int i = cd.signals.length - 1; i >= 0; i--) {
+                var sd = cd.signals[i];
+                int sv = ra.new_vreg ();
+                ra.emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = sv, lhs = this_v, imm = 16 + 8 * sd.slot_index, bounds_check = false });
+                var s_ins = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_sig_free_list", bounds_check = false };
+                s_ins.args.add (sv);
+                ra.emit_ir (s_ins);
+            }
+            if (cd.base_name != "") {
+                unowned var base_cd = program.find_class (cd.base_name);
+                if (base_cd != null && base_cd.needs_finalizer) {
+                    var b_ins = new IRInst () { op = IROp.CALL, dst = -1, str_val = @"__planc_dtor_$(base_cd.name)", bounds_check = false };
+                    b_ins.args.add (this_v);
+                    ra.emit_ir (b_ins);
+                } else if (ra.has_weak_slot (cd)) {
+                    var w_ins = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_weak_clear", bounds_check = false };
+                    w_ins.args.add (this_v);
+                    ra.emit_ir (w_ins);
+                }
+            } else if (ra.has_weak_slot (cd)) {
+                var w_ins = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_weak_clear", bounds_check = false };
+                w_ins.args.add (this_v);
+                ra.emit_ir (w_ins);
+            }
+            ra.emit_ir (new IRInst () { op = IROp.RET_VOID });
+            IROpt.optimize_blocks (ra.blocks, ra.next_vreg);
+            ra.solve_puzzles (1);
+            ra.emit_machine_code (f, symbols);
+            return true;
+        }
+
         public static bool try_compile_function (Emitter emitter, Program program, Function f,
                                                  GenericArray<Symbol> symbols,
                                                  bool bounds_check, bool check_overflow,
@@ -8868,6 +8971,18 @@ namespace Planc {
             miss_reason = 0; // 0=hit, 1=flags(other), 2=owner, 3=params, 4=ret_ref, 5=ret_type, 6=body, 7=layout, 8=ctor, 9=dtor, 10=throws, 11=lambda
             if (f.is_ctor && (f.has_this_call || f.has_base_call || f.base_args.length > 0)) {
                 miss_reason = 8;
+                return false;
+            }
+            if (f.is_dtor && f.name.has_prefix ("__planc_dtor_") && f.owner_class != "") {
+                if (try_compile_dtor (emitter, program, f, symbols, bounds_check, program_uses_heap,
+                                      bounds_panic_label, abi_stable_classes, weak_used_classes,
+                                      null_panic_label, cast_panic_label, warn_unused,
+                                      global_names, global_types, global_type_names,
+                                      global_offsets, global_spaces)) {
+                    miss_reason = 0;
+                    return true;
+                }
+                miss_reason = 9;
                 return false;
             }
             if (f.is_dtor || f.is_compact_free) { miss_reason = 9; return false; }
