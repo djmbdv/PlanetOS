@@ -1374,7 +1374,7 @@ namespace Planc {
                 var ix = (IndexExpr) e;
                 if (!(ix.target is VarRef)) return false;
                 int vi = lookup_var (((VarRef) ix.target).name);
-                if (vi < 0 || var_types[vi] != ValaType.ARRAY) return false;
+                if (vi < 0 || (var_types[vi] != ValaType.ARRAY && var_types[vi] != ValaType.STRING)) return false;
                 return check_expr_supported (ix.index);
             }
             if (e is MemberAccessExpr) {
@@ -2510,7 +2510,37 @@ namespace Planc {
             }
             if (e is IndexExpr) {
                 var ix = (IndexExpr) e;
-                int av = var_vregs[lookup_var (((VarRef) ix.target).name)];
+                int vi = lookup_var (((VarRef) ix.target).name);
+                int av = var_vregs[vi];
+                if (var_types[vi] == ValaType.STRING) {
+                    touch_vreg (av);
+                    int iv = lower_expr (ix.index);
+                    bool is_h = is_hstr_tn (var_tnames[vi]);
+                    set_elem_kind (av, ElemLayout.U8);
+                    emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = av });
+                    if (is_h && bounds_check) {
+                        int len_v = new_vreg ();
+                        emit_ir (new IRInst () { op = IROp.ARR_LEN, dst = len_v, lhs = av, is_32bit = true, is_unsigned = true });
+                        int bb_fail = new_bb ();
+                        int bb_ok = new_bb ();
+                        emit_ir (new IRInst () {
+                            op = IROp.CMP_JMP_FALSE, sop = "<", lhs = iv, rhs = len_v,
+                            target_bb = bb_fail, is_unsigned = true
+                        });
+                        emit_ir (new IRInst () { op = IROp.JMP, target_bb = bb_ok });
+                        blocks[cur_bb].succs.add (bb_ok);
+                        blocks[cur_bb].succs.add (bb_fail);
+                        cur_bb = bb_fail;
+                        emit_ir (new IRInst () { op = IROp.BOUNDS_PANIC });
+                        cur_bb = bb_ok;
+                    }
+                    int d = new_vreg (false, true, false);
+                    emit_ir (new IRInst () {
+                        op = IROp.ARR_LOAD, dst = d, lhs = av, rhs = iv,
+                        bounds_check = (!is_h && bounds_check)
+                    });
+                    return d;
+                }
                 if (!vreg_elem_known[av]) { unsupported_layout = true; return 0; }
                 int iv = lower_expr (ix.index);
                 int afp = vreg_arr_fp[av];
