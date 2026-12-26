@@ -482,6 +482,7 @@ namespace Planc {
             }
             if (e is CallExpr) {
                 unowned var fn = program.find (((CallExpr) e).callee);
+                if (fn == null) fn = resolve_implicit_static_method (((CallExpr) e).callee);
                 if (fn != null && fn.return_type == ValaType.STRING) {
                     is_hstr = is_hstr_tn (fn.return_type_name);
                     return true;
@@ -1868,9 +1869,7 @@ namespace Planc {
             unowned var ocd = program.find_class (cur_owner_class);
             if (ocd == null || ocd.is_compact) return null;
             unowned var m = find_class_method (ocd, cname);
-            if (m != null && m.is_static
-                && m.return_type != ValaType.STRING && m.return_type != ValaType.ARRAY
-                && m.return_type != ValaType.CLASS)
+            if (m != null && m.is_static)
                 return m;
             return null;
         }
@@ -2608,6 +2607,7 @@ namespace Planc {
                         else { vt = ValaType.INT; tn = "int64"; }
                     } else if (d.init is CallExpr) {
                         unowned var cf = program.find (((CallExpr) d.init).callee);
+                        if (cf == null) cf = resolve_implicit_static_method (((CallExpr) d.init).callee);
                         if (cf != null && cf.return_type == ValaType.CLASS) {
                             vt = ValaType.CLASS; tn = cf.return_type_name;
                         } else if (cf != null && cf.return_type == ValaType.STRUCT) {
@@ -5984,6 +5984,7 @@ namespace Planc {
                         else { vt = ValaType.INT; tn = "int64"; }
                     } else if (d.init is CallExpr) {
                         unowned var cf = program.find (((CallExpr) d.init).callee);
+                        if (cf == null) cf = resolve_implicit_static_method (((CallExpr) d.init).callee);
                         if (cf != null && cf.return_type == ValaType.CLASS) {
                             vt = ValaType.CLASS; tn = cf.return_type_name;
                         } else if (cf != null && cf.return_type == ValaType.STRUCT) {
