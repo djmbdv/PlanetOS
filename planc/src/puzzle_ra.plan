@@ -2657,11 +2657,16 @@ namespace Planc {
                     touch_vreg (v);
                     if (is_byref_param (vi)) {
                         string ptn = var_tnames[vi];
-                        bool pu32 = (ptn == "uint32" || ptn == "uint");
-                        int d_br = new_vreg (false, is_unsigned_name (ptn), pu32, false, false);
+                        bool p_arr = (var_types[vi] == ValaType.ARRAY);
+                        bool pu32 = !p_arr && (ptn == "uint32" || ptn == "uint");
+                        int d_br = new_vreg (p_arr, !p_arr && is_unsigned_name (ptn), pu32, false, false);
+                        if (p_arr) {
+                            set_elem_kind (d_br, ElemLayout.kind (ptn));
+                            vreg_arr_fp[d_br] = arr_fp_of_name (ptn);
+                        }
                         emit_ir (new IRInst () {
                             op = IROp.FLD_LOAD, dst = d_br, lhs = v, imm = 0,
-                            is_unsigned = is_unsigned_name (ptn), is_32bit = pu32, bounds_check = false
+                            is_unsigned = !p_arr && is_unsigned_name (ptn), is_32bit = pu32, bounds_check = false
                         });
                         return d_br;
                     }
@@ -3262,6 +3267,15 @@ namespace Planc {
                     return d_f;
                 }
                 int av = var_vregs[vi];
+                if (is_byref_param (vi)) {
+                    int av_d = new_vreg (var_types[vi] == ValaType.ARRAY, false);
+                    if (var_types[vi] == ValaType.ARRAY) {
+                        set_elem_kind (av_d, ElemLayout.kind (var_tnames[vi]));
+                        vreg_arr_fp[av_d] = arr_fp_of_name (var_tnames[vi]);
+                    }
+                    emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = av_d, lhs = av, imm = 0, bounds_check = false });
+                    av = av_d;
+                }
                 if (var_types[vi] == ValaType.STRING) {
                     touch_vreg (av);
                     int iv = lower_expr (ix.index);
@@ -3348,6 +3362,11 @@ namespace Planc {
                 int vi = lookup_var (tname);
                 int tv = var_vregs[vi];
                 touch_vreg (tv);
+                if (is_byref_param (vi)) {
+                    int tv_d = new_vreg (var_types[vi] == ValaType.ARRAY, false);
+                    emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = tv_d, lhs = tv, imm = 0, bounds_check = false });
+                    tv = tv_d;
+                }
                 if (ma.member == "length" && (var_types[vi] == ValaType.ARRAY || var_types[vi] == ValaType.STRING)) {
                     int d = new_vreg ();
                     bool is_h = (var_types[vi] == ValaType.STRING && is_hstr_tn (var_tnames[vi]));
@@ -5389,6 +5408,13 @@ namespace Planc {
                     return;
                 }
                 int av = var_vregs[vi];
+                if (is_byref_param (vi)) {
+                    int av_d = new_vreg (true, false);
+                    set_elem_kind (av_d, ElemLayout.kind (var_tnames[vi]));
+                    vreg_arr_fp[av_d] = arr_fp_of_name (var_tnames[vi]);
+                    emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = av_d, lhs = av, imm = 0, bounds_check = false });
+                    av = av_d;
+                }
                 if (!vreg_elem_known[av]) { unsupported_layout = true; return; }
                 int iv = lower_expr (ia.index);
                 int vv = lower_expr (ia.value);
