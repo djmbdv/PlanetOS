@@ -259,3 +259,53 @@ build.
 3. The freestanding kernel is the one build where the self-hosted compiler loses
    to the GLib one, and the loss grows with `-O`. A profile of that 0.54 s build
    would say whether it is the allocator or the frontend.
+
+## Follow-up: eliminating global counter contention & scaling to 8 threads
+
+Profiling the native self-compile with the new `--timings` flag (19 `.plan`
+files, ~2.4 MB, 1,720 functions, `debian:bookworm-slim` in Docker, 12 CPUs)
+exposed three compounding bottlenecks in `codegen`:
+
+1. **Global `.bss` `alloc_count`/`free_count` bouncing:** even with `tls_alloc`
+   enabled and `--check-leaks` off, `__planc_alloc` and `__planc_unref` executed
+   `lock incq` on adjacent offsets (`bss_base + 0` / `bss_base + 8`) on every
+   allocation and free. Gating both counters on `--check-leaks` removed the
+   shared cache-line contention completely.
+2. **Linear `O(N)` `Codegen.lookup` and `ClassDecl` / `global` lookups:** large
+   methods such as `PuzzleRA.emit_machine_code` (1,852 slots) and
+   `Codegen.gen_statement_inner` (628 slots) spent most of `prepare_function` and
+   body emission scanning `locals`. Adding a lazy `O(1)` `local_idx` +
+   `local_prev` shadow stack (allocated once `locals.length >= 16`), incremental
+   `StrIndexMap` indexes on `ClassDecl` (`>= 8` entries) and `global_idx`, plus
+   immortalizing read-only `Program` metadata before spawning workers cut
+   single-threaded `emit_machine_code` from 6.58 s to ~1.4 s.
+3. **LPT scheduling:** sorting worker queues by recursive statement count
+   descending (`lpt_count_stmt`) launches the largest functions at `t = 0` on
+   separate cores instead of leaving them at the tail.
+
+### Native self-compile (`-O2`, Docker 12 CPUs)
+
+| Mode | Before | After | Speedup |
+|---|---:|---:|---:|
+| `-O0 --threads=1` | 8,775 ms | **7,458 ms** | 1.18× |
+| `-O2 --threads=1` | 10,335 ms | **10,018 ms** | 1.03× |
+| `-O2 --threads=2` | 9,791 ms | **4,466 ms** | 2.19× |
+| `-O2 --threads=4` | 9,847 ms | **3,372 ms** | 2.92× |
+| `-O2 --threads=8` | 10,458 ms | **2,732 ms** | **3.83×** |
+
+### Stage 0 (`valac`/GLib, Windows) vs native `planc` (Docker, Linux) at `-O2`
+
+| Phase | Stage 0 `1T` | Stage 0 `4T` | Native `1T` | Native `4T` | Native `8T` |
+|---|---:|---:|---:|---:|---:|
+| `preproc` | **28 ms** | **18 ms** | 189 ms | 56 ms | 65 ms |
+| `parse + mono` | 10,708 ms | 10,052 ms | **882 ms** | **534 ms** | **520 ms** |
+| `opt (-O2)` | 259 ms | 131 ms | 318 ms | 125 ms | 112 ms |
+| `codegen` | 11,539 ms | 7,862 ms | 8,533 ms | **2,476 ms** | **1,930 ms** |
+| `elf + write` | **52 ms** | **68 ms** | 96 ms | 181 ms | 105 ms |
+| **TOTAL** | **22,586 ms** | **18,131 ms** | **10,018 ms** | **3,372 ms** | **2,732 ms** |
+
+At `-O2`, native `planc` compiles itself **5.38× faster** than Stage 0 on 4
+threads (3.37 s vs 18.13 s) and **6.64× faster** on 8 threads (2.73 s vs
+18.13 s), with `parse + mono` ~19× faster than GLib/Vala. At 8 threads,
+`cg.workers` takes 1,859 ms — 1,851 ms of which is `PuzzleRA.emit_machine_code`
+alone.

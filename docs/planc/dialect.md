@@ -256,7 +256,7 @@ planc <sources.{plan,vala}>… -o <output> [flags]
 | `--image-base=ADDR` | ELF load base (on `--target=planetos` the executable must fit in `[0x800000, 0x1800000)`; `planc` rejects it otherwise) |
 | `--freestanding`, `--nostdlib` | no libc/host: kernel and `planetrt` |
 | `--no-bounds-check`, `--no-null-check` | disable runtime checks (for compiler benchmarks/tests only) |
-| `--check-leaks`, `--check-overflow` | leak and arithmetic overflow instrumentation |
+| `--check-leaks`, `--check-overflow` | leak and arithmetic overflow instrumentation (the global `.bss` `alloc_count`/`free_count` atomic counters are only emitted when `--check-leaks` is enabled) |
 | `--debug-memory` | UAF: no recycling, `0xDD` fill, `__planc_check_ref` |
 | `--trace-alloc[=N]` | writes `planc: alloc 0x<16 hex>` to stderr for every allocation of N bytes or more (default 1): locates leaks and size *churn* |
 | `--strict-ownership` / `--no-strict-ownership` | enable/disable the borrow rules in section 6 (**enabled by default**) |
@@ -265,6 +265,7 @@ planc <sources.{plan,vala}>… -o <output> [flags]
 | `--strict-visibility`, `--enforce-visibility` / `--no-enforce-visibility` | enforce `private`/`internal`/`protected` (`--enforce-visibility` **enabled by default**; `--strict-visibility` emits warnings) |
 | `--allow-asm-anywhere`, `--no-asm` | asm exception / reject all asm |
 | `--dump-text` | dump generated text |
+| `--timings` | print per-phase compilation timings (`preproc`, `parse+mono`, `opt`, `codegen` subphases, `elf+write`, `TOTAL`) to `stderr` using `CLOCK_MONOTONIC` on Linux (or `GLib.get_monotonic_time ()` in Stage 0) |
 | `--error-limit=N`, `--no-error-recovery` | control error recovery |
 | `--threads=N` | worker count for preprocessing, optimizer, and codegen; default **4** (capped by core count). Parallelism needs a per-thread allocator, so `--target=windows`, `.dlib`, `--freestanding`, and PlanetOS always run single-threaded, as do programs with generic functions or tuples. `--threads=1` is cheapest in CPU and the deterministic path (see [slice 57](slice-57-threading.md)) |
 
@@ -278,7 +279,8 @@ method on it). `-O2` adds the register allocator
 classes and objects (scalar fields, methods, constructors, null checks, and
 virtual dispatch), CHA and speculative devirtualization (`VPTR_CMP_JMP_FALSE`),
 IR inlining, *loop unswitching*, loop-invariant scalar field promotion
-(`optimize_loop_fields`), scalar `++`/`--`, short-circuit `||`/`&&`/`!`,
+(`optimize_loop_fields`), straight-line `int64` CSE, backward local scalar DCE,
+scalar `++`/`--`, short-circuit `||`/`&&`/`!`,
 `!(a < b)` fusion, `while`/`loop` rotation, native `uint32` arithmetic with
 `imm32` immediates, narrow scalars (`uint8`/`int8`/`uint16`/`int16`),
 `unowned`/`in`, `+=`/`-=` on packed arrays, `switch`, `foreach`/`inverse_foreach`
