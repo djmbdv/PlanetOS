@@ -950,7 +950,7 @@ namespace Planc {
                     fn_o = resolve_implicit_this_method (((CallExpr) e).callee, out _oco);
                 }
                 // TODO(ir): temporary guard — Codegen__sb_check_expr double-free on Gen 2->3
-                if (fn_o != null && fn_o.return_type == ValaType.CLASS && cur_fn_name != "Codegen__sb_check_expr")
+                if (fn_o != null && (fn_o.return_type == ValaType.CLASS || fn_o.return_type == ValaType.ARRAY) && cur_fn_name != "Codegen__sb_check_expr")
                     return true;
                 return false;
             }
@@ -964,7 +964,7 @@ namespace Planc {
                     unowned var mcd_o = program.find_class (mcls_o);
                     if (mcd_o != null) m_o = find_class_method (mcd_o, mc.method_name);
                 }
-                if (m_o != null && m_o.return_type == ValaType.CLASS)
+                if (m_o != null && (m_o.return_type == ValaType.CLASS || m_o.return_type == ValaType.ARRAY))
                     return true;
             }
             return false;
@@ -3006,7 +3006,11 @@ namespace Planc {
                     } else if (d.init is TypeCheckExpr) {
                         var tc = (TypeCheckExpr) d.init;
                         if (tc.op == "cast" || tc.op == "as") { vt = tc.target_type; tn = tc.target_type_name; }
-                        else { vt = ValaType.INT; tn = "int64"; }
+                        else if (tc.op == "nonnull" && tc.operand is VarRef) {
+                            int svi_n = lookup_var (((VarRef) tc.operand).name);
+                            if (svi_n >= 0) { vt = var_types[svi_n]; tn = var_tnames[svi_n]; }
+                            else { vt = ValaType.INT; tn = "int64"; }
+                        } else { vt = ValaType.INT; tn = "int64"; }
                     } else if (d.init is TemplateExpr || d.init is SliceExpr) {
                         vt = ValaType.STRING; tn = "string";
                     } else if (d.init is BinaryExpr) {
@@ -6573,7 +6577,11 @@ namespace Planc {
                     } else if (d.init is TypeCheckExpr) {
                         var tc = (TypeCheckExpr) d.init;
                         if (tc.op == "cast" || tc.op == "as") { vt = tc.target_type; tn = tc.target_type_name; }
-                        else { vt = ValaType.INT; tn = "int64"; }
+                        else if (tc.op == "nonnull" && tc.operand is VarRef) {
+                            int svi_n = lookup_var (((VarRef) tc.operand).name);
+                            if (svi_n >= 0) { vt = var_types[svi_n]; tn = var_tnames[svi_n]; }
+                            else { vt = ValaType.INT; tn = "int64"; }
+                        } else { vt = ValaType.INT; tn = "int64"; }
                     } else if (d.init is TemplateExpr || d.init is SliceExpr) {
                         vt = ValaType.STRING; tn = "string";
                     } else if (d.init is BinaryExpr) {
