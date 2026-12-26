@@ -940,6 +940,10 @@ namespace Planc {
                 return expr_is_str_kind (e, out h) && !h;
             }
             if (e is SliceExpr || e is TemplateExpr) return true;
+            if (e is CallExpr) {
+                bool ch = false;
+                return expr_is_str_kind (e, out ch) && !ch;
+            }
             if (e is MethodCallExpr) {
                 var mc = (MethodCallExpr) e;
                 if (mc.method_name == "substring" && (mc.args.length == 1 || mc.args.length == 2) && mc.target != null) {
