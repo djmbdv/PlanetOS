@@ -5503,7 +5503,7 @@ namespace Planc {
                         b0[bi] = b0[bi - 1];
                     b0[0] = z_ins;
                 }
-                if (is_str_v && !d.is_unowned && (d.init == null || d.init is TypeCheckExpr || d.init is BinaryExpr || d.init is StringLiteral || d.init is NullLiteral || d.init is CallExpr || d.init is MethodCallExpr || d.init is IndexExpr)) {
+                if (is_str_v && !d.is_unowned && (d.init == null || d.init is VarRef || d.init is TypeCheckExpr || d.init is BinaryExpr || d.init is StringLiteral || d.init is NullLiteral || d.init is CallExpr || d.init is MethodCallExpr || d.init is IndexExpr)) {
                     ref_locals.add (v);
                     var b0 = blocks[0].insts;
                     var z_ins = new IRInst () { op = IROp.MOV_IMM, dst = v, imm = 0 };
@@ -5537,7 +5537,7 @@ namespace Planc {
                         iv = coerce_vreg (iv, true, is_f32);
                         emit_ir (new IRInst () { op = IROp.MOV, dst = v, lhs = iv });
                     } else if ((is_cls && !d.is_unowned && (d.init is VarRef || d.init is NullLiteral || d.init is TypeCheckExpr || d.init is IndexExpr))
-                               || (is_str_v && !d.is_unowned && d.init is IndexExpr)) {
+                               || (is_str_v && !d.is_unowned && (d.init is IndexExpr || d.init is VarRef))) {
                         emit_ir (new IRInst () { op = IROp.REF_ASSIGN, dst = v, lhs = iv });
                     } else if (!is_arr && !is_cls) {
                         emit_narrow_or_mov (v, iv, tn);
