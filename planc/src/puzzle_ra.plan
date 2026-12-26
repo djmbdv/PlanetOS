@@ -75,6 +75,7 @@ namespace Planc {
         public const int EXTRA_STR_LAST_INDEX_OF_CHAR = 4;
         public const int EXTRA_STR_ASCII_CASECMP = 8;
         public const int EXTRA_STR_TO_INT = 16;
+        public const int EXTRA_STR_SLICE = 32;
         public int used_extra = 0;
         // Set when a function indexes an array whose element layout could not
         // be established: the caller then keeps that function on the AST
@@ -394,6 +395,16 @@ namespace Planc {
                     }
                 }
                 return false;
+            }
+            if (e is MethodCallExpr) {
+                var mc_s = (MethodCallExpr) e;
+                if (mc_s.method_name == "substring" && (mc_s.args.length == 1 || mc_s.args.length == 2) && mc_s.target != null) {
+                    bool _th = false;
+                    if (expr_is_str_kind (mc_s.target, out _th) && !_th) {
+                        is_hstr = false;
+                        return true;
+                    }
+                }
             }
             if (e is CallExpr) {
                 unowned var fn = program.find (((CallExpr) e).callee);
@@ -1616,6 +1627,7 @@ namespace Planc {
         private static bool expr_has_owned_alloc (Expr? e) {
             if (e == null) return false;
             if (e is ArrayNewExpr || e is ClassNewExpr) return true;
+            if (e is MethodCallExpr && ((MethodCallExpr) e).method_name == "substring") return true;
             if (e is UnaryExpr) return expr_has_owned_alloc (((UnaryExpr) e).operand);
             if (e is BinaryExpr) {
                 var b = (BinaryExpr) e;
@@ -1773,6 +1785,15 @@ namespace Planc {
                         && !expr_has_owned_alloc (mc.args[0]) && check_expr_supported (mc.args[0]))
                         return true;
                     return false;
+                }
+                if (mc.method_name == "substring" && (mc.args.length == 1 || mc.args.length == 2) && mc.target != null) {
+                    bool th = false;
+                    if (expr_is_str_kind (mc.target, out th) && !th
+                        && !expr_has_owned_alloc (mc.target)
+                        && check_expr_supported (mc.target)
+                        && check_expr_supported (mc.args[0])
+                        && (mc.args.length < 2 || check_expr_supported (mc.args[1])))
+                        return true;
                 }
                 if ((mc.method_name == "has_prefix" || mc.method_name == "has_suffix" || mc.method_name == "ascii_casecmp") && mc.args.length == 1 && mc.target != null) {
                     bool th = false;
@@ -2038,9 +2059,14 @@ namespace Planc {
                             if (expr_is_str_kind (mc.target, out _th) && !_th) {
                                 vt = ValaType.BOOL; tn = "bool";
                             }
+                        } else if (mc.method_name == "substring" && (mc.args.length == 1 || mc.args.length == 2) && mc.target != null) {
+                            bool _th2 = false;
+                            if (expr_is_str_kind (mc.target, out _th2) && !_th2) {
+                                vt = ValaType.STRING; tn = "string";
+                            }
                         }
                         string mcls = "";
-                        if (vt != ValaType.BOOL) {
+                        if (vt != ValaType.BOOL && vt != ValaType.STRING) {
                             if (mc.target is VarRef) {
                                 int mvi = lookup_var (((VarRef) mc.target).name);
                                 if (mvi >= 0) mcls = var_tnames[mvi];
@@ -3395,6 +3421,45 @@ namespace Planc {
                     p_ins.args.add (av_p);
                     emit_ir (p_ins);
                     return d_p;
+                }
+                if (mc.method_name == "substring" && (mc.args.length == 1 || mc.args.length == 2) && mc.target != null) {
+                    bool th = false;
+                    if (expr_is_str_kind (mc.target, out th) && !th) {
+                        int sv = lower_expr ((!) mc.target);
+                        int st_v = lower_expr (mc.args[0]);
+                        int end_v = new_vreg ();
+                        if (mc.args.length == 1) {
+                            emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = sv });
+                            emit_ir (new IRInst () { op = IROp.ARR_LEN, dst = end_v, lhs = sv });
+                        } else {
+                            int len_v = lower_expr (mc.args[1]);
+                            int bb_pos = new_bb ();
+                            int bb_neg = new_bb ();
+                            int bb_done = new_bb ();
+                            emit_ir (new IRInst () { op = IROp.CMP_IMM_JMP_FALSE, sop = ">=", lhs = len_v, imm = 0, target_bb = bb_neg });
+                            emit_ir (new IRInst () { op = IROp.JMP, target_bb = bb_pos });
+                            blocks[cur_bb].succs.add (bb_pos);
+                            blocks[cur_bb].succs.add (bb_neg);
+                            cur_bb = bb_pos;
+                            emit_ir (new IRInst () { op = IROp.BIN, sop = "+", dst = end_v, lhs = st_v, rhs = len_v });
+                            emit_ir (new IRInst () { op = IROp.JMP, target_bb = bb_done });
+                            blocks[cur_bb].succs.add (bb_done);
+                            cur_bb = bb_neg;
+                            emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = sv });
+                            emit_ir (new IRInst () { op = IROp.ARR_LEN, dst = end_v, lhs = sv });
+                            emit_ir (new IRInst () { op = IROp.JMP, target_bb = bb_done });
+                            blocks[cur_bb].succs.add (bb_done);
+                            cur_bb = bb_done;
+                        }
+                        int d_sl = new_vreg ();
+                        used_extra |= EXTRA_STR_SLICE;
+                        var sl_ins = new IRInst () { op = IROp.CALL, dst = d_sl, str_val = "__planc_str_slice", bounds_check = false };
+                        sl_ins.args.add (sv);
+                        sl_ins.args.add (st_v);
+                        sl_ins.args.add (end_v);
+                        emit_ir (sl_ins);
+                        return d_sl;
+                    }
                 }
                 if ((mc.method_name == "has_prefix" || mc.method_name == "has_suffix" || mc.method_name == "ascii_casecmp") && mc.args.length == 1 && mc.target != null) {
                     bool th = false;
@@ -4922,9 +4987,14 @@ namespace Planc {
                             if (expr_is_str_kind (mc.target, out _th) && !_th) {
                                 vt = ValaType.BOOL; tn = "bool";
                             }
+                        } else if (mc.method_name == "substring" && (mc.args.length == 1 || mc.args.length == 2) && mc.target != null) {
+                            bool _th2 = false;
+                            if (expr_is_str_kind (mc.target, out _th2) && !_th2) {
+                                vt = ValaType.STRING; tn = "string";
+                            }
                         }
                         string mcls = "";
-                        if (vt != ValaType.BOOL) {
+                        if (vt != ValaType.BOOL && vt != ValaType.STRING) {
                             if (mc.target is VarRef) {
                                 int mvi = lookup_var (((VarRef) mc.target).name);
                                 if (mvi >= 0) mcls = var_tnames[mvi];
@@ -5349,10 +5419,16 @@ namespace Planc {
                     int rv = lower_expr (r.value);
                     if (cur_fn != null && (cur_fn.return_type == ValaType.FLOAT || cur_fn.return_type == ValaType.DOUBLE))
                         rv = coerce_vreg (rv, true, cur_fn.return_type == ValaType.FLOAT);
+                    bool is_param_ret = false;
+                    if (inline_depth == 0 && r.value is VarRef) {
+                        int pvi = lookup_var (((VarRef) r.value).name);
+                        if (pvi >= 0 && pvi < cur_nparams)
+                            is_param_ret = true;
+                    }
                     if (cur_fn != null && !cur_fn.return_unowned
                         && (cur_fn.return_type == ValaType.ARRAY || cur_fn.return_type == ValaType.CLASS || cur_fn.return_type == ValaType.STRING)
                         && (r.value is MemberAccessExpr || r.value is TernaryExpr || r.value is CoalesceExpr || r.value is IndexExpr
-                            || is_borrowed_local (rv))) {
+                            || is_borrowed_local (rv) || is_param_ret)) {
                         var ref_ins = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_ref", bounds_check = false };
                         ref_ins.args.add (rv);
                         emit_ir (ref_ins);
@@ -9505,10 +9581,6 @@ namespace Planc {
                                     }
                                     emitter.push_rax ();
                                     emitter.sub_rsp (8);
-                                    if (ret_is_ref && !is_owned_heap_local (ins.lhs) && ins.lhs >= 0 && ins.lhs < cur_nparams) {
-                                        emit_mov_rr (Reg.RDI, Reg.RAX);
-                                        emitter.call_rel32 ("__planc_ref");
-                                    }
                                 }
                                 if (ins.op == IROp.RET && ret_is_ref && is_owned_heap_local (ins.lhs))
                                     emit_heap_cleanup_unrefs_skip (ins.lhs);

@@ -10062,6 +10062,7 @@ namespace Planc {
                     if ((p_extra & PuzzleRA.EXTRA_STR_LAST_INDEX_OF_CHAR) != 0) need_str_last_index_of_char = true;
                     if ((p_extra & PuzzleRA.EXTRA_STR_ASCII_CASECMP) != 0) need_str_ascii_casecmp = true;
                     if ((p_extra & PuzzleRA.EXTRA_STR_TO_INT) != 0) need_str_to_int = true;
+                    if ((p_extra & PuzzleRA.EXTRA_STR_SLICE) != 0) need_str_slice = true;
                     return;
                 }
             }
