@@ -299,6 +299,11 @@ namespace Planc {
             blocks[cur_bb].insts.add (ins);
         }
 
+        private bool is_byref_param (int vi) {
+            return inline_depth == 0 && cur_fn != null && vi >= 0 && vi < cur_nparams
+                && vi < cur_fn.params.length && (cur_fn.params[vi].is_ref || cur_fn.params[vi].is_out);
+        }
+
         private int lookup_var (string name) {
             for (int i = var_names.length - 1; i >= 0; i--) {
                 if (var_names[i] == name)
@@ -1398,6 +1403,8 @@ namespace Planc {
 
         private unowned Function? resolve_implicit_static_method (string cname) {
             if (cur_owner_class == "") return null;
+            // Temporary guard while auditing Codegen.is_* string-arg ownership in 3rd-gen self-host.
+            if (cur_owner_class == "Codegen" && cname.has_prefix ("is_")) return null;
             unowned var ocd = program.find_class (cur_owner_class);
             if (ocd == null || ocd.is_compact) return null;
             unowned var m = find_class_method (ocd, cname);
@@ -1772,7 +1779,7 @@ namespace Planc {
                 var inc = (IncDecExpr) e;
                 if (inc.target is VarRef) {
                     int vi = lookup_var (((VarRef) inc.target).name);
-                    if (vi >= 0 && var_types[vi] == ValaType.INT) return true;
+                    if (vi >= 0 && var_types[vi] == ValaType.INT && !is_byref_param (vi)) return true;
                 }
                 int fov = -1; int foff = -1; string ftn = ""; bool fthis = false;
                 return resolve_int_field_target (inc.target, out fov, out foff, out ftn, out fthis);
@@ -2402,6 +2409,16 @@ namespace Planc {
                     int v = var_vregs[vi];
                     mark_var_used (vi);
                     touch_vreg (v);
+                    if (is_byref_param (vi)) {
+                        string ptn = var_tnames[vi];
+                        bool pu32 = (ptn == "uint32" || ptn == "uint");
+                        int d_br = new_vreg (false, is_unsigned_name (ptn), pu32, false, false);
+                        emit_ir (new IRInst () {
+                            op = IROp.FLD_LOAD, dst = d_br, lhs = v, imm = 0,
+                            is_unsigned = is_unsigned_name (ptn), is_32bit = pu32, bounds_check = false
+                        });
+                        return d_br;
+                    }
                     return v;
                 }
                 int gi = lookup_scalar_global (vname);
@@ -3969,14 +3986,14 @@ namespace Planc {
             off = 0;
             if (e is VarRef) {
                 int idx = lookup_var (((VarRef) e).name);
-                if (idx >= 0) { vv = var_vregs[idx]; return true; }
+                if (idx >= 0 && !is_byref_param (idx)) { vv = var_vregs[idx]; return true; }
                 return false;
             }
             if (e is BinaryExpr) {
                 var b = (BinaryExpr) e;
                 if ((b.op == "+" || b.op == "-") && b.left is VarRef && b.right is IntLiteral) {
                     int idx = lookup_var (((VarRef) b.left).name);
-                    if (idx >= 0) {
+                    if (idx >= 0 && !is_byref_param (idx)) {
                         vv = var_vregs[idx];
                         off = (b.op == "+") ? ((IntLiteral) b.right).value : -((IntLiteral) b.right).value;
                         return true;
@@ -4845,6 +4862,18 @@ namespace Planc {
                 }
                 int v = var_vregs[vi];
                 int rv = lower_expr (a.value);
+                if (is_byref_param (vi)) {
+                    string ptn = var_tnames[vi];
+                    if (narrow_sop_for (ptn) != "") {
+                        int nv = new_vreg (false, is_unsigned_name (ptn), (ptn == "uint32" || ptn == "uint"));
+                        emit_narrow_or_mov (nv, rv, ptn);
+                        rv = nv;
+                    }
+                    emit_ir (new IRInst () {
+                        op = IROp.FLD_STORE, dst = v, lhs = rv, imm = 0, sop = "=", bounds_check = false
+                    });
+                    return;
+                }
                 if (var_types[vi] == ValaType.STRING || var_types[vi] == ValaType.CLASS) {
                     if (is_owned_heap_local (v)) {
                         emit_ir (new IRInst () { op = IROp.REF_ASSIGN, dst = v, lhs = rv });
@@ -9516,7 +9545,13 @@ namespace Planc {
             }
             for (int i = 0; i < f.params.length; i++) {
                 var p = f.params[i];
-                if (p.is_ref || p.is_out || !is_supported_type (program, p.param_type, p.type_name)) {
+                if (p.is_ref || p.is_out) {
+                    if (p.param_type != ValaType.INT && p.param_type != ValaType.BOOL && p.param_type != ValaType.ENUM) {
+                        miss_reason = 3;
+                        return false;
+                    }
+                }
+                if (!is_supported_type (program, p.param_type, p.type_name)) {
                     miss_reason = 3;
                     return false;
                 }
@@ -9559,13 +9594,14 @@ namespace Planc {
             ra.var_tnames.length = f.params.length;
             for (int i = 0; i < f.params.length; i++) {
                 var p = f.params[i];
-                bool p_u32 = (p.param_type == ValaType.INT) && (p.type_name == "uint32" || p.type_name == "uint");
-                bool p_fp = (p.param_type == ValaType.FLOAT || p.param_type == ValaType.DOUBLE);
-                bool p_f32 = (p.param_type == ValaType.FLOAT);
-                int v = ra.new_vreg (p.param_type == ValaType.ARRAY, is_unsigned_name (p.type_name), p_u32, p_fp, p_f32);
+                bool p_br = p.is_ref || p.is_out;
+                bool p_u32 = !p_br && (p.param_type == ValaType.INT) && (p.type_name == "uint32" || p.type_name == "uint");
+                bool p_fp = !p_br && (p.param_type == ValaType.FLOAT || p.param_type == ValaType.DOUBLE);
+                bool p_f32 = !p_br && (p.param_type == ValaType.FLOAT);
+                int v = ra.new_vreg (!p_br && p.param_type == ValaType.ARRAY, !p_br && is_unsigned_name (p.type_name), p_u32, p_fp, p_f32);
                 ra.var_vregs[i] = v;
                 ra.push_var_meta (f.line, f.column, true);
-                if (p.param_type == ValaType.ARRAY) {
+                if (!p_br && p.param_type == ValaType.ARRAY) {
                     ra.set_elem_kind (v, ElemLayout.kind (p.type_name));
                     ra.vreg_arr_fp[v] = arr_fp_of_name (p.type_name);
                 }
