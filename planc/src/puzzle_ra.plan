@@ -1526,7 +1526,7 @@ namespace Planc {
             }
             if (e is MethodCallExpr) {
                 var mc = (MethodCallExpr) e;
-                if (mc.is_base_call || mc.args.length > 5) return false;
+                if (mc.is_base_call || mc.args.length > 11) return false;
                 if ((mc.method_name == "has_prefix" || mc.method_name == "has_suffix") && mc.args.length == 1 && mc.target != null) {
                     bool th = false;
                     bool ah = false;
@@ -1566,10 +1566,10 @@ namespace Planc {
             }
             if (e is CallExpr) {
                 var c = (CallExpr) e;
-                if (c.args.length > 6) return false;
+                if (c.args.length > 12) return false;
                 unowned var fn = program.find (c.callee);
                 if (fn == null) {
-                    if (c.args.length > 5) return false;
+                    if (c.args.length > 11) return false;
                     unowned ClassDecl? ocd = null;
                     unowned var m = resolve_implicit_this_method (c.callee, out ocd);
                     if (m == null || m.is_async || m.can_throw || m.is_varargs || m.is_ctor || m.is_dtor)
@@ -6221,9 +6221,9 @@ namespace Planc {
             }
         }
 
-        private void emit_parallel_arg_moves (GenericArray<int> args) {
+        private int emit_parallel_arg_moves (GenericArray<int> args) {
             int n = args.length;
-            if (n == 0) return;
+            if (n == 0) return 0;
             var gpr_args = new GenericArray<int> ();
             var fp_args = new GenericArray<int> ();
             for (int i = 0; i < n; i++) {
@@ -6231,6 +6231,18 @@ namespace Planc {
                 else gpr_args.add (args[i]);
             }
             int ng = gpr_args.length;
+            int stack_bytes = 0;
+            if (ng > 6) {
+                int n_stack = ng - 6;
+                int pad = ((n_stack & 1) == 1) ? 8 : 0;
+                if (pad > 0) emitter.sub_rsp (8);
+                for (int k = ng - 1; k >= 6; k--) {
+                    Reg rk = read_vreg (gpr_args[k], Reg.R10);
+                    emitter.push_reg (rk);
+                }
+                stack_bytes = n_stack * 8 + pad;
+                ng = 6;
+            }
             if (ng > 0) {
                 var done = new bool[ng];
                 for (int i = 0; i < ng; i++) {
@@ -6337,6 +6349,7 @@ namespace Planc {
                     }
                 }
             }
+            return stack_bytes;
         }
 
         private void emit_machine_code (Function f, GenericArray<Symbol> symbols) {
@@ -6996,8 +7009,9 @@ namespace Planc {
                                 used_null_panic = true;
                                 emitter.branch (BranchKind.JE, null_panic_label);
                             }
-                            emit_parallel_arg_moves (ins.args);
+                            int stk_c = emit_parallel_arg_moves (ins.args);
                             emitter.call_rel32 (ins.str_val);
+                            if (stk_c > 0) emitter.add_rsp (stk_c);
                             if (ins.dst >= 0) {
                                 if (vreg_is_fp[ins.dst])
                                     write_fp_vreg_from (ins.dst, 0);
@@ -7013,10 +7027,11 @@ namespace Planc {
                                 used_null_panic = true;
                                 emitter.branch (BranchKind.JE, null_panic_label);
                             }
-                            emit_parallel_arg_moves (ins.args);
+                            int stk_v = emit_parallel_arg_moves (ins.args);
                             emit_load_disp (Reg.RAX, Reg.RDI, 8);
                             emit_load_disp (Reg.RAX, Reg.RAX, (int32) (24 + 8 * ins.imm));
                             code.u8 (0xFF); code.u8 (0xD0); // call rax
+                            if (stk_v > 0) emitter.add_rsp (stk_v);
                             if (ins.dst >= 0) {
                                 if (vreg_is_fp[ins.dst])
                                     write_fp_vreg_from (ins.dst, 0);
