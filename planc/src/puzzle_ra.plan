@@ -355,6 +355,18 @@ namespace Planc {
                 }
                 return false;
             }
+            if (e is BinaryExpr) {
+                var b = (BinaryExpr) e;
+                if (b.op == "+") {
+                    bool lh = false;
+                    bool rh = false;
+                    if (expr_is_str_kind (b.left, out lh) && expr_is_str_kind (b.right, out rh) && lh == rh) {
+                        is_hstr = lh;
+                        return true;
+                    }
+                }
+                return false;
+            }
             return false;
         }
 
@@ -1405,6 +1417,8 @@ namespace Planc {
                             vt = ValaType.CLASS; tn = cf.return_type_name;
                         } else if (cf != null && cf.return_type == ValaType.ARRAY) {
                             vt = ValaType.ARRAY; tn = cf.return_type_name;
+                        } else if (cf != null && cf.return_type == ValaType.STRING) {
+                            vt = ValaType.STRING; tn = cf.return_type_name;
                         } else if (cf != null && cf.return_type == ValaType.BOOL) {
                             vt = ValaType.BOOL; tn = "bool";
                         } else if (cf != null && cf.return_type == ValaType.FLOAT) {
@@ -1425,6 +1439,28 @@ namespace Planc {
                             vt = ValaType.CLASS; tn = mf.return_type_name;
                         } else if (mf != null && mf.return_type == ValaType.ARRAY) {
                             vt = ValaType.ARRAY; tn = mf.return_type_name;
+                        } else if (mf != null && mf.return_type == ValaType.STRING) {
+                            vt = ValaType.STRING; tn = mf.return_type_name;
+                        } else if (mf != null && mf.return_type == ValaType.BOOL) {
+                            vt = ValaType.BOOL; tn = "bool";
+                        } else if (mf != null && mf.return_type == ValaType.FLOAT) {
+                            vt = ValaType.FLOAT; tn = "float";
+                        } else if (mf != null && mf.return_type == ValaType.DOUBLE) {
+                            vt = ValaType.DOUBLE; tn = "double";
+                        } else if (mf != null && mf.return_type == ValaType.INT) {
+                            vt = ValaType.INT; tn = mf.return_type_name;
+                        } else {
+                            vt = ValaType.INT; tn = "int64";
+                        }
+                    } else if (d.init is TypeCheckExpr) {
+                        var tc = (TypeCheckExpr) d.init;
+                        if (tc.op == "cast") { vt = tc.target_type; tn = tc.target_type_name; }
+                        else { vt = ValaType.INT; tn = "int64"; }
+                    } else if (d.init is BinaryExpr) {
+                        bool bh = false;
+                        if (expr_is_str_kind (d.init, out bh)) {
+                            vt = ValaType.STRING;
+                            tn = bh ? "hstring" : "string";
                         } else {
                             vt = ValaType.INT; tn = "int64";
                         }
@@ -3724,6 +3760,8 @@ namespace Planc {
                             vt = ValaType.CLASS; tn = cf.return_type_name;
                         } else if (cf != null && cf.return_type == ValaType.ARRAY) {
                             vt = ValaType.ARRAY; tn = cf.return_type_name;
+                        } else if (cf != null && cf.return_type == ValaType.STRING) {
+                            vt = ValaType.STRING; tn = cf.return_type_name;
                         } else if (cf != null && cf.return_type == ValaType.BOOL) {
                             vt = ValaType.BOOL; tn = "bool";
                         } else if (cf != null && cf.return_type == ValaType.FLOAT) {
@@ -3742,7 +3780,29 @@ namespace Planc {
                             vt = ValaType.CLASS; tn = mf.return_type_name;
                         } else if (mf != null && mf.return_type == ValaType.ARRAY) {
                             vt = ValaType.ARRAY; tn = mf.return_type_name;
+                        } else if (mf != null && mf.return_type == ValaType.STRING) {
+                            vt = ValaType.STRING; tn = mf.return_type_name;
+                        } else if (mf != null && mf.return_type == ValaType.BOOL) {
+                            vt = ValaType.BOOL; tn = "bool";
+                        } else if (mf != null && mf.return_type == ValaType.FLOAT) {
+                            vt = ValaType.FLOAT; tn = "float";
+                        } else if (mf != null && mf.return_type == ValaType.DOUBLE) {
+                            vt = ValaType.DOUBLE; tn = "double";
+                        } else if (mf != null && mf.return_type == ValaType.INT) {
+                            vt = ValaType.INT; tn = mf.return_type_name;
                         } else { vt = ValaType.INT; tn = "int64"; }
+                    } else if (d.init is TypeCheckExpr) {
+                        var tc = (TypeCheckExpr) d.init;
+                        if (tc.op == "cast") { vt = tc.target_type; tn = tc.target_type_name; }
+                        else { vt = ValaType.INT; tn = "int64"; }
+                    } else if (d.init is BinaryExpr) {
+                        bool bh = false;
+                        if (expr_is_str_kind (d.init, out bh)) {
+                            vt = ValaType.STRING;
+                            tn = bh ? "hstring" : "string";
+                        } else {
+                            vt = ValaType.INT; tn = "int64";
+                        }
                     } else { vt = ValaType.INT; tn = "int64"; }
                 }
                 bool is_arr = (vt == ValaType.ARRAY) || (d.init is ArrayNewExpr);
