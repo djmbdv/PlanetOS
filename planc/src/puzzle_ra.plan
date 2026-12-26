@@ -2181,6 +2181,10 @@ namespace Planc {
                             return true;
                         }
                     }
+                    unowned var cd_bc = program.find_const (cur_owner_class, vr.name);
+                    if (cd_bc != null && (cd_bc.const_type == ValaType.INT || cd_bc.const_type == ValaType.BOOL)
+                        && cd_bc.init_expr == null)
+                        return true;
                 }
                 if (lookup_scalar_global (vr.name) >= 0) return true;
                 return false;
@@ -3556,6 +3560,13 @@ namespace Planc {
                             emit_ir (g_ins);
                             return d_gm;
                         }
+                    }
+                    unowned var cd_bcl = program.find_const (cur_owner_class, vname);
+                    if (cd_bcl != null && (cd_bcl.const_type == ValaType.INT || cd_bcl.const_type == ValaType.BOOL)
+                        && cd_bcl.init_expr == null) {
+                        int d_bc = new_vreg ();
+                        emit_ir (new IRInst () { op = IROp.MOV_IMM, dst = d_bc, imm = cd_bcl.int_value });
+                        return d_bc;
                     }
                 }
                 if (gi >= 0) {
