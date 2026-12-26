@@ -2230,6 +2230,14 @@ namespace Planc {
                 if (resolve_enum_const (ma.target, ma.member, out ev))
                     return true;
                 if (ma.member == "length") {
+                    string lcls_g = "";
+                    if (infer_class_type (ma.target, out lcls_g)) {
+                        unowned var lcd_g = program.find_class (lcls_g);
+                        unowned var lgm = (lcd_g != null) ? find_class_method (lcd_g, "get_length") : null;
+                        if (lgm != null && !lgm.is_static && !lgm.can_throw && !lgm.is_async && lgm.params.length == 1
+                            && lgm.return_type == ValaType.INT && check_expr_supported (ma.target))
+                            return true;
+                    }
                     if (ma.target is VarRef) {
                         int vi = lookup_var (((VarRef) ma.target).name);
                         if (vi >= 0 && (var_types[vi] == ValaType.ARRAY || var_types[vi] == ValaType.STRING)) return true;
@@ -2339,6 +2347,22 @@ namespace Planc {
                             && fld_cm != null && (is_scalar_field (fld_cm) || is_ref_str_field (fld_cm) || is_ref_cls_field (fld_cm))
                             && check_expr_supported (ma.target))
                             return true;
+                    }
+                }
+                string gcls_m = "";
+                if (infer_class_type (ma.target, out gcls_m)) {
+                    unowned var gcd_m = program.find_class (gcls_m);
+                    ClassField? gfld_m = null;
+                    if (gcd_m != null && class_field_offset_bytes (gcd_m, ma.member, out gfld_m) < 0) {
+                        unowned var gm_m = find_class_method (gcd_m, "get_" + ma.member);
+                        if (gm_m != null && !gm_m.is_static && !gm_m.can_throw && !gm_m.is_async
+                            && gm_m.params.length == 1 && gm_m.return_type != ValaType.VOID
+                            && is_supported_type (program, gm_m.return_type, gm_m.return_type_name)
+                            && check_expr_supported (ma.target)) {
+                            if (gm_m.return_type == ValaType.CLASS || gm_m.return_type == ValaType.STRING || gm_m.return_type == ValaType.ARRAY)
+                                return program_uses_heap && check_block_depth == 0;
+                            return true;
+                        }
                     }
                 }
                 return false;
@@ -4190,6 +4214,20 @@ namespace Planc {
                     }
                 }
                 if (ma.member == "length") {
+                    string lcls_gl = "";
+                    if (infer_class_type (ma.target, out lcls_gl)) {
+                        unowned var lcd_gl = program.find_class (lcls_gl);
+                        unowned var lgm_l = (lcd_gl != null) ? find_class_method (lcd_gl, "get_length") : null;
+                        if (lgm_l != null && !lgm_l.is_static && !lgm_l.can_throw && !lgm_l.is_async && lgm_l.params.length == 1
+                            && lgm_l.return_type == ValaType.INT) {
+                            int tv_gl = lower_expr (ma.target);
+                            int d_gl = new_vreg ();
+                            var g_ins_l = new IRInst () { op = IROp.CALL, dst = d_gl, str_val = lgm_l.name, bounds_check = true, aux1 = -1 };
+                            g_ins_l.args.add (tv_gl);
+                            emit_ir (g_ins_l);
+                            return d_gl;
+                        }
+                    }
                     int lov = -1; int loff = -1; bool lstr = false; bool lhstr = false; bool lthis = false;
                     if (resolve_len_field_target (ma.target, out lov, out loff, out lstr, out lhstr, out lthis)) {
                         touch_vreg (lov);
@@ -4281,6 +4319,35 @@ namespace Planc {
                         unowned var mcd_l = program.find_class (mcls_l);
                         ClassField? fld_ml = null;
                         int off_ml = class_field_offset_bytes (mcd_l, ma.member, out fld_ml);
+                        if (off_ml < 0 && mcd_l != null) {
+                            unowned var gm_ml = find_class_method (mcd_l, "get_" + ma.member);
+                            if (gm_ml != null && !gm_ml.is_static && !gm_ml.can_throw && !gm_ml.is_async && gm_ml.params.length == 1) {
+                                bool gu32_ml = (gm_ml.return_type == ValaType.INT) && (gm_ml.return_type_name == "uint32" || gm_ml.return_type_name == "uint");
+                                bool gfp_ml = (gm_ml.return_type == ValaType.FLOAT || gm_ml.return_type == ValaType.DOUBLE);
+                                bool gf32_ml = (gm_ml.return_type == ValaType.FLOAT);
+                                bool garr_ml = (gm_ml.return_type == ValaType.ARRAY);
+                                bool gref_ml = (gm_ml.return_type == ValaType.CLASS || gm_ml.return_type == ValaType.STRING || garr_ml);
+                                int d_gml = new_vreg (garr_ml, is_unsigned_name (gm_ml.return_type_name), gu32_ml, gfp_ml, gf32_ml);
+                                if (garr_ml) {
+                                    set_elem_kind (d_gml, ElemLayout.kind (gm_ml.return_type_name));
+                                    vreg_arr_fp[d_gml] = arr_fp_of_name (gm_ml.return_type_name);
+                                }
+                                if (gref_ml && program_uses_heap) {
+                                    if (garr_ml) arr_locals.add (d_gml);
+                                    else ref_locals.add (d_gml);
+                                    var b0_ml = blocks[0].insts;
+                                    var z_ml = new IRInst () { op = IROp.MOV_IMM, dst = d_gml, imm = 0 };
+                                    b0_ml.add (z_ml);
+                                    for (int bi_ml = b0_ml.length - 1; bi_ml > 0; bi_ml--)
+                                        b0_ml[bi_ml] = b0_ml[bi_ml - 1];
+                                    b0_ml[0] = z_ml;
+                                }
+                                var g_ins_ml = new IRInst () { op = IROp.CALL, dst = d_gml, str_val = gm_ml.name, bounds_check = true, aux1 = -1 };
+                                g_ins_ml.args.add (tv_ml);
+                                emit_ir (g_ins_ml);
+                                return d_gml;
+                            }
+                        }
                         bool ffp_ml = (fld_ml.field_type == ValaType.FLOAT || fld_ml.field_type == ValaType.DOUBLE);
                         bool ff32_ml = (fld_ml.field_type == ValaType.FLOAT);
                         bool fu32_ml = (fld_ml.type_name == "uint32" || fld_ml.type_name == "uint");
@@ -4354,6 +4421,35 @@ namespace Planc {
                 unowned var cd = program.find_class (var_tnames[vi]);
                 ClassField? fld = null;
                 int off = class_field_offset_bytes (cd, ma.member, out fld);
+                if (off < 0 && cd != null) {
+                    unowned var gm_o = find_class_method (cd, "get_" + ma.member);
+                    if (gm_o != null && !gm_o.is_static && !gm_o.can_throw && !gm_o.is_async && gm_o.params.length == 1) {
+                        bool gu32_o = (gm_o.return_type == ValaType.INT) && (gm_o.return_type_name == "uint32" || gm_o.return_type_name == "uint");
+                        bool gfp_o = (gm_o.return_type == ValaType.FLOAT || gm_o.return_type == ValaType.DOUBLE);
+                        bool gf32_o = (gm_o.return_type == ValaType.FLOAT);
+                        bool garr_o = (gm_o.return_type == ValaType.ARRAY);
+                        bool gref_o = (gm_o.return_type == ValaType.CLASS || gm_o.return_type == ValaType.STRING || garr_o);
+                        int d_go = new_vreg (garr_o, is_unsigned_name (gm_o.return_type_name), gu32_o, gfp_o, gf32_o);
+                        if (garr_o) {
+                            set_elem_kind (d_go, ElemLayout.kind (gm_o.return_type_name));
+                            vreg_arr_fp[d_go] = arr_fp_of_name (gm_o.return_type_name);
+                        }
+                        if (gref_o && program_uses_heap) {
+                            if (garr_o) arr_locals.add (d_go);
+                            else ref_locals.add (d_go);
+                            var b0_o = blocks[0].insts;
+                            var z_o = new IRInst () { op = IROp.MOV_IMM, dst = d_go, imm = 0 };
+                            b0_o.add (z_o);
+                            for (int bi_o = b0_o.length - 1; bi_o > 0; bi_o--)
+                                b0_o[bi_o] = b0_o[bi_o - 1];
+                            b0_o[0] = z_o;
+                        }
+                        var g_ins_o = new IRInst () { op = IROp.CALL, dst = d_go, str_val = gm_o.name, bounds_check = (tname != "this"), aux1 = -1 };
+                        g_ins_o.args.add (tv);
+                        emit_ir (g_ins_o);
+                        return d_go;
+                    }
+                }
                 bool ffp = (fld.field_type == ValaType.FLOAT || fld.field_type == ValaType.DOUBLE);
                 bool ff32 = (fld.field_type == ValaType.FLOAT);
                 bool fu32 = (fld.type_name == "uint32" || fld.type_name == "uint");
