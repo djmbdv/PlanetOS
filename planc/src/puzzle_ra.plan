@@ -432,6 +432,33 @@ namespace Planc {
             return tn;
         }
 
+        private bool infer_member_type (MemberAccessExpr ma, out ValaType vt, out string tn) {
+            vt = ValaType.INT;
+            tn = "int64";
+            if (ma.member == "length") return true;
+            int64 ev = 0;
+            if (resolve_enum_const (ma.target, ma.member, out ev)) return true;
+            string cls_tn = "";
+            if (ma.target is VarRef) {
+                int vi = lookup_var (((VarRef) ma.target).name);
+                if (vi >= 0 && var_types[vi] == ValaType.CLASS)
+                    cls_tn = var_tnames[vi];
+            }
+            if (cls_tn == "") {
+                int fov = -1; int foff = -1; bool fthis = false;
+                if (!resolve_cls_field_target (ma.target, out fov, out foff, out cls_tn, out fthis))
+                    return false;
+            }
+            unowned var cd = program.find_class (cls_tn);
+            ClassField? fld = null;
+            if (cd != null && class_field_offset_bytes (cd, ma.member, out fld) >= 0 && fld != null && is_scalar_field (fld)) {
+                vt = fld.field_type;
+                tn = (fld.type_name != "") ? fld.type_name : ((vt == ValaType.BOOL) ? "bool" : ((vt == ValaType.FLOAT) ? "float" : ((vt == ValaType.DOUBLE) ? "double" : "int64")));
+                return true;
+            }
+            return false;
+        }
+
         private bool resolve_ga_target (Expr? tgt, out int owner_v, out int owner_fld_off,
                                         out bool owner_is_this, out int data_off, out int len_off,
                                         out string elem_tn) {
@@ -1739,6 +1766,14 @@ namespace Planc {
             if (e is MethodCallExpr) {
                 var mc = (MethodCallExpr) e;
                 if (mc.is_base_call || mc.args.length > 11) return false;
+                if (mc.method_name == "parse" && mc.args.length == 1 && mc.target is VarRef
+                    && ((VarRef) mc.target).name == "int") {
+                    bool ah = false;
+                    if (expr_is_str_kind (mc.args[0], out ah) && !ah
+                        && !expr_has_owned_alloc (mc.args[0]) && check_expr_supported (mc.args[0]))
+                        return true;
+                    return false;
+                }
                 if ((mc.method_name == "has_prefix" || mc.method_name == "has_suffix" || mc.method_name == "ascii_casecmp") && mc.args.length == 1 && mc.target != null) {
                     bool th = false;
                     bool ah = false;
@@ -1962,6 +1997,8 @@ namespace Planc {
                         tn = cn.class_name;
                     } else if (d.init is IndexExpr) {
                         infer_index_elem_type ((IndexExpr) d.init, out vt, out tn);
+                    } else if (d.init is MemberAccessExpr) {
+                        infer_member_type ((MemberAccessExpr) d.init, out vt, out tn);
                     } else if (d.init is BoolLiteral) { vt = ValaType.BOOL; tn = "bool"; }
                     else if (d.init is StringLiteral) { vt = ValaType.STRING; tn = "string"; }
                     else if (d.init is FloatLiteral) {
@@ -3348,6 +3385,16 @@ namespace Planc {
                         emit_ir (ic_ins);
                         return d_ic;
                     }
+                }
+                if (mc.method_name == "parse" && mc.args.length == 1 && mc.target is VarRef
+                    && ((VarRef) mc.target).name == "int") {
+                    int av_p = lower_expr (mc.args[0]);
+                    int d_p = new_vreg ();
+                    used_extra |= EXTRA_STR_TO_INT;
+                    var p_ins = new IRInst () { op = IROp.CALL, dst = d_p, str_val = "__planc_str_to_int", bounds_check = false };
+                    p_ins.args.add (av_p);
+                    emit_ir (p_ins);
+                    return d_p;
                 }
                 if ((mc.method_name == "has_prefix" || mc.method_name == "has_suffix" || mc.method_name == "ascii_casecmp") && mc.args.length == 1 && mc.target != null) {
                     bool th = false;
@@ -4820,6 +4867,8 @@ namespace Planc {
                         tn = cn.class_name;
                     } else if (d.init is IndexExpr) {
                         infer_index_elem_type ((IndexExpr) d.init, out vt, out tn);
+                    } else if (d.init is MemberAccessExpr) {
+                        infer_member_type ((MemberAccessExpr) d.init, out vt, out tn);
                     } else if (d.init is BoolLiteral) { vt = ValaType.BOOL; tn = "bool"; }
                     else if (d.init is StringLiteral) { vt = ValaType.STRING; tn = "string"; }
                     else if (d.init is FloatLiteral) {
