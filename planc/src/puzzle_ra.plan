@@ -1611,7 +1611,7 @@ namespace Planc {
 
         private bool byref_arg_supported (Param p, Expr arg) {
             bool is_sc = (p.param_type == ValaType.INT || p.param_type == ValaType.BOOL || p.param_type == ValaType.ENUM);
-            bool is_rc = program_uses_heap && (p.param_type == ValaType.STRING || p.param_type == ValaType.CLASS);
+            bool is_rc = program_uses_heap && (p.param_type == ValaType.STRING || p.param_type == ValaType.CLASS || p.param_type == ValaType.ARRAY);
             if (!is_sc && !is_rc) return false;
             if (!(arg is VarRef)) return false;
             int vi = lookup_var (((VarRef) arg).name);
@@ -1632,7 +1632,7 @@ namespace Planc {
                 if (p.is_ref || p.is_out) {
                     int vi = lookup_var (((VarRef) args[i]).name);
                     int lv = var_vregs[vi];
-                    bool is_rc = (p.param_type == ValaType.STRING || p.param_type == ValaType.CLASS);
+                    bool is_rc = (p.param_type == ValaType.STRING || p.param_type == ValaType.CLASS || p.param_type == ValaType.ARRAY);
                     if (is_rc && !is_owned_heap_local (lv)) {
                         unsupported_layout = true;
                         call_args.add (lv);
