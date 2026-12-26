@@ -2739,7 +2739,7 @@ namespace Planc {
             if (s is ReturnStatement) {
                 var r = (ReturnStatement) s;
                 if (r.value == null) return true;
-                if (r.value is TernaryExpr && cur_fn != null && !cur_fn.return_unowned
+                if (r.value is TernaryExpr && cur_fn != null
                     && (cur_fn.return_type == ValaType.STRING || cur_fn.return_type == ValaType.CLASS || cur_fn.return_type == ValaType.ARRAY)) {
                     var te = (TernaryExpr) r.value;
                     return check_expr_supported (te.condition)
@@ -2934,7 +2934,7 @@ namespace Planc {
                 }
                 if (et != ValaType.INT && et != ValaType.BOOL && et != ValaType.ENUM
                     && et != ValaType.STRING
-                    && !(et == ValaType.CLASS && (cur_fn == null || !cur_fn.return_unowned))) return false;
+                    && !(et == ValaType.CLASS)) return false;
                 int mark = var_names.length;
                 check_block_depth++;
                 var_names.add (fe.var_name);
@@ -6441,7 +6441,7 @@ namespace Planc {
                     }
                 }
                 if (r.value != null) {
-                    if (r.value is TernaryExpr && cur_fn != null && !cur_fn.return_unowned
+                    if (r.value is TernaryExpr && cur_fn != null
                         && (cur_fn.return_type == ValaType.STRING || cur_fn.return_type == ValaType.CLASS || cur_fn.return_type == ValaType.ARRAY)) {
                         var te = (TernaryExpr) r.value;
                         int bb_t = new_bb ();
