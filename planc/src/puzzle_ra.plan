@@ -425,7 +425,7 @@ namespace Planc {
                 }
                 if (ma.target is IndexExpr) {
                     ValaType iet = ValaType.NULL; string ietn = "";
-                    if (infer_index_elem_type ((IndexExpr) ma.target, out iet, out ietn) && iet == ValaType.CLASS) {
+                    if (infer_index_elem_type ((IndexExpr) ma.target, out iet, out ietn, true) && iet == ValaType.CLASS) {
                         unowned var icd_s = program.find_class (strip_q (ietn));
                         ClassField? fld_is = null;
                         if (icd_s != null && !icd_s.is_compact && class_field_offset_bytes (icd_s, ma.member, out fld_is) >= 0
@@ -541,7 +541,7 @@ namespace Planc {
             }
             if (cls_tn == "" && ma.target is IndexExpr) {
                 ValaType iet_m = ValaType.NULL; string ietn_m = "";
-                if (infer_index_elem_type ((IndexExpr) ma.target, out iet_m, out ietn_m) && iet_m == ValaType.CLASS)
+                if (infer_index_elem_type ((IndexExpr) ma.target, out iet_m, out ietn_m, true) && iet_m == ValaType.CLASS)
                     cls_tn = strip_q (ietn_m);
             }
             if (cls_tn == "" && ma.target is TypeCheckExpr) {
@@ -601,7 +601,7 @@ namespace Planc {
             return is_supported_type (program, df.field_type, elem_tn);
         }
 
-        private bool infer_index_elem_type (IndexExpr ix, out ValaType vt, out string tn) {
+        private bool infer_index_elem_type (IndexExpr ix, out ValaType vt, out string tn, bool include_ga = false) {
             vt = ValaType.INT;
             tn = "int64";
             string col_tn = "";
@@ -616,6 +616,11 @@ namespace Planc {
                     if (var_types[vi] == ValaType.ARRAY)
                         col_tn = var_tnames[vi];
                 }
+            }
+            if (col_tn == "" && include_ga) {
+                int gov_i = -1; int goff_i = -1; bool gthis_i = false; int gdoff_i = -1; int gloff_i = -1; string getn_i = "";
+                if (resolve_ga_target (ix.target, out gov_i, out goff_i, out gthis_i, out gdoff_i, out gloff_i, out getn_i))
+                    col_tn = getn_i;
             }
             if (col_tn == "") {
                 int aov = -1; int aoff = -1; bool athis = false;
@@ -2116,7 +2121,7 @@ namespace Planc {
                 }
                 if (ma.target is IndexExpr) {
                     ValaType iet_c = ValaType.NULL; string ietn_c = "";
-                    if (infer_index_elem_type ((IndexExpr) ma.target, out iet_c, out ietn_c) && iet_c == ValaType.CLASS) {
+                    if (infer_index_elem_type ((IndexExpr) ma.target, out iet_c, out ietn_c, true) && iet_c == ValaType.CLASS) {
                         unowned var icd_c = program.find_class (strip_q (ietn_c));
                         ClassField? fld_ic = null;
                         if (icd_c != null && !icd_c.is_compact && class_field_offset_bytes (icd_c, ma.member, out fld_ic) >= 0
@@ -4022,7 +4027,7 @@ namespace Planc {
                 }
                 if (ma.target is IndexExpr) {
                     ValaType iet_l = ValaType.NULL; string ietn_l = "";
-                    infer_index_elem_type ((IndexExpr) ma.target, out iet_l, out ietn_l);
+                    infer_index_elem_type ((IndexExpr) ma.target, out iet_l, out ietn_l, true);
                     int tv_ix = lower_expr (ma.target);
                     unowned var icd_l = program.find_class (strip_q (ietn_l));
                     ClassField? fld_ix = null;
@@ -6154,8 +6159,10 @@ namespace Planc {
                 if (is_byref_param (vi)) {
                     var bt = var_types[vi];
                     if (bt == ValaType.STRING || bt == ValaType.ARRAY || bt == ValaType.CLASS) {
+                        bool p_unm = (cur_fn != null && vi < cur_fn.params.length && cur_fn.params[vi].unmanaged);
                         emit_ir (new IRInst () {
-                            op = IROp.FLD_STORE, dst = v, lhs = rv, imm = 0, sop = ref_store_op (a.value), bounds_check = false
+                            op = IROp.FLD_STORE, dst = v, lhs = rv, imm = 0,
+                            sop = p_unm ? "=" : ref_store_op (a.value), bounds_check = false
                         });
                         return;
                     }
@@ -6474,7 +6481,7 @@ namespace Planc {
                         if (pvi >= 0 && pvi < cur_nparams)
                             is_param_ret = true;
                     }
-                    if (cur_fn != null && !cur_fn.return_unowned
+                    if (cur_fn != null
                         && (cur_fn.return_type == ValaType.ARRAY || cur_fn.return_type == ValaType.CLASS || cur_fn.return_type == ValaType.STRING)
                         && (r.value is MemberAccessExpr || r.value is TernaryExpr || r.value is CoalesceExpr || r.value is IndexExpr
                             || is_borrowed_local (rv) || is_param_ret)) {
