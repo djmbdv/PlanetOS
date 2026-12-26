@@ -1346,6 +1346,53 @@ namespace Planc {
             return false;
         }
 
+        private bool resolve_enum_const (Expr? tgt, string member, out int64 val) {
+            val = 0;
+            if (tgt == null || !(tgt is VarRef)) return false;
+            string tname = ((VarRef) tgt).name;
+            if (lookup_var (tname) >= 0) return false;
+            unowned var ed = program.find_enum (tname);
+            if (ed == null) return false;
+            for (int i = 0; i < ed.members.length; i++) {
+                if (ed.members[i].name == member) {
+                    val = ed.members[i].value;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private unowned Function? resolve_static_method (Expr? tgt, string mname) {
+            if (tgt == null || !(tgt is VarRef)) return null;
+            string tname = ((VarRef) tgt).name;
+            if (lookup_var (tname) >= 0) return null;
+            unowned var ed = program.find_enum (tname);
+            if (ed != null) {
+                for (int i = 0; i < ed.methods.length; i++) {
+                    var em = ed.methods[i];
+                    if ((em.name == mname || em.name.has_suffix ("__" + mname)) && em.is_static)
+                        return em;
+                }
+                return null;
+            }
+            unowned var cd = program.find_class (tname);
+            if (cd != null && !cd.is_compact) {
+                unowned var cm = find_class_method (cd, mname);
+                if (cm != null && cm.is_static)
+                    return cm;
+            }
+            return null;
+        }
+
+        private unowned Function? resolve_implicit_static_method (string cname) {
+            if (cur_owner_class == "") return null;
+            unowned var ocd = program.find_class (cur_owner_class);
+            if (ocd == null || ocd.is_compact) return null;
+            unowned var m = find_class_method (ocd, cname);
+            if (m != null && m.is_static) return m;
+            return null;
+        }
+
         private unowned Function? resolve_implicit_this_method (string cname, out unowned ClassDecl? owner_cd) {
             owner_cd = null;
             if (cur_owner_class == "" || lookup_var ("this") < 0)
@@ -1530,6 +1577,9 @@ namespace Planc {
             }
             if (e is MemberAccessExpr) {
                 var ma = (MemberAccessExpr) e;
+                int64 ev = 0;
+                if (resolve_enum_const (ma.target, ma.member, out ev))
+                    return true;
                 if (ma.member == "length") {
                     if (ma.target is VarRef) {
                         int vi = lookup_var (((VarRef) ma.target).name);
@@ -1595,6 +1645,24 @@ namespace Planc {
                         && (mc.args.length < 2 || check_expr_supported (mc.args[1])))
                         return true;
                 }
+                unowned var sm = resolve_static_method (mc.target, mc.method_name);
+                if (sm != null && !sm.is_async && !sm.is_varargs && !sm.is_ctor && !sm.is_dtor) {
+                    bool sm_thr = sm.can_throw && (cur_fn != null && cur_fn.can_throw && !cur_fn.is_bang_err && !sm.is_bang_err);
+                    if ((!sm.can_throw || sm_thr) && sm.params.length == mc.args.length
+                        && (sm.return_type == ValaType.VOID || is_supported_type (program, sm.return_type, sm.return_type_name))) {
+                        bool ok_sa = true;
+                        for (int i = 0; i < mc.args.length; i++) {
+                            var p = sm.params[i];
+                            if (p.is_ref || p.is_out || !is_supported_type (program, p.param_type, p.type_name)
+                                || !check_expr_supported (mc.args[i])) {
+                                ok_sa = false;
+                                break;
+                            }
+                        }
+                        if (ok_sa) return true;
+                    }
+                    return false;
+                }
                 string cls_tname = "";
                 if (mc.target is VarRef) {
                     int vi = lookup_var (((VarRef) mc.target).name);
@@ -1630,6 +1698,22 @@ namespace Planc {
                 if (c.args.length > 12) return false;
                 unowned var fn = program.find (c.callee);
                 if (fn == null) {
+                    unowned var ism = resolve_implicit_static_method (c.callee);
+                    if (ism != null) {
+                        if (ism.is_async || ism.is_varargs || ism.is_ctor || ism.is_dtor) return false;
+                        bool ism_thr = ism.can_throw && (cur_fn != null && cur_fn.can_throw && !cur_fn.is_bang_err && !ism.is_bang_err);
+                        if (ism.can_throw && !ism_thr) return false;
+                        if (ism.params.length != c.args.length) return false;
+                        if (ism.return_type != ValaType.VOID && !is_supported_type (program, ism.return_type, ism.return_type_name))
+                            return false;
+                        for (int i = 0; i < c.args.length; i++) {
+                            var p = ism.params[i];
+                            if (p.is_ref || p.is_out || !is_supported_type (program, p.param_type, p.type_name))
+                                return false;
+                            if (!check_expr_supported (c.args[i])) return false;
+                        }
+                        return true;
+                    }
                     if (c.args.length > 11) return false;
                     unowned ClassDecl? ocd = null;
                     unowned var m = resolve_implicit_this_method (c.callee, out ocd);
@@ -2901,6 +2985,12 @@ namespace Planc {
             }
             if (e is MemberAccessExpr) {
                 var ma = (MemberAccessExpr) e;
+                int64 ev = 0;
+                if (resolve_enum_const (ma.target, ma.member, out ev)) {
+                    int ed_v = new_vreg ();
+                    emit_ir (new IRInst () { op = IROp.MOV_IMM, dst = ed_v, imm = ev });
+                    return ed_v;
+                }
                 if (ma.member == "length") {
                     int lov = -1; int loff = -1; bool lstr = false; bool lhstr = false; bool lthis = false;
                     if (resolve_len_field_target (ma.target, out lov, out loff, out lstr, out lhstr, out lthis)) {
@@ -3063,6 +3153,27 @@ namespace Planc {
                         return d_s;
                     }
                 }
+                unowned var sm = resolve_static_method (mc.target, mc.method_name);
+                if (sm != null) {
+                    bool su32 = (sm.return_type == ValaType.INT)
+                        && (sm.return_type_name == "uint32" || sm.return_type_name == "uint");
+                    bool sfp = (sm.return_type == ValaType.FLOAT || sm.return_type == ValaType.DOUBLE);
+                    bool sf32 = (sm.return_type == ValaType.FLOAT);
+                    int sd = new_vreg (sm.return_type == ValaType.ARRAY,
+                                       is_unsigned_name (sm.return_type_name), su32, sfp, sf32);
+                    if (sm.return_type == ValaType.ARRAY) {
+                        set_elem_kind (sd, ElemLayout.kind (sm.return_type_name));
+                        vreg_arr_fp[sd] = arr_fp_of_name (sm.return_type_name);
+                    }
+                    var s_ins = new IRInst () {
+                        op = IROp.CALL, dst = sd, str_val = sm.name, bounds_check = false,
+                        aux1 = sm.can_throw ? -2 : -1
+                    };
+                    for (int i = 0; i < mc.args.length; i++)
+                        s_ins.args.add (lower_expr (mc.args[i]));
+                    emit_ir (s_ins);
+                    return sd;
+                }
                 string tname = "";
                 int tv = -1;
                 string cls_tname = "";
@@ -3214,6 +3325,27 @@ namespace Planc {
                 var c = (CallExpr) e;
                 unowned var callee_f = program.find (c.callee);
                 if (callee_f == null) {
+                    unowned var ism = resolve_implicit_static_method (c.callee);
+                    if (ism != null) {
+                        bool iu32 = (ism.return_type == ValaType.INT)
+                            && (ism.return_type_name == "uint32" || ism.return_type_name == "uint");
+                        bool ifp = (ism.return_type == ValaType.FLOAT || ism.return_type == ValaType.DOUBLE);
+                        bool if32 = (ism.return_type == ValaType.FLOAT);
+                        int id = new_vreg (ism.return_type == ValaType.ARRAY,
+                                           is_unsigned_name (ism.return_type_name), iu32, ifp, if32);
+                        if (ism.return_type == ValaType.ARRAY) {
+                            set_elem_kind (id, ElemLayout.kind (ism.return_type_name));
+                            vreg_arr_fp[id] = arr_fp_of_name (ism.return_type_name);
+                        }
+                        var i_ins = new IRInst () {
+                            op = IROp.CALL, dst = id, str_val = ism.name, bounds_check = false,
+                            aux1 = ism.can_throw ? -2 : -1
+                        };
+                        for (int i = 0; i < c.args.length; i++)
+                            i_ins.args.add (lower_expr (c.args[i]));
+                        emit_ir (i_ins);
+                        return id;
+                    }
                     unowned ClassDecl? ocd = null;
                     unowned var m = resolve_implicit_this_method (c.callee, out ocd);
                     if (m != null && ocd != null) {
