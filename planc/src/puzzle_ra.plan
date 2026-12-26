@@ -12102,7 +12102,7 @@ namespace Planc {
                     return false;
                 }
             }
-            if (f.params.length > 12 || f.body == null) {
+            if (f.params.length > 64 || f.body == null) {
                 miss_reason = 3;
                 return false;
             }
@@ -12113,7 +12113,7 @@ namespace Planc {
                 if (pt == ValaType.DOUBLE || pt == ValaType.FLOAT) p_xc++;
                 else p_gc++;
             }
-            if (p_gc > 12 || p_xc > 6) {
+            if (p_gc > 64 || p_xc > 6) {
                 miss_reason = 3;
                 return false;
             }
