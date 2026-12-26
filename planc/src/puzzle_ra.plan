@@ -2468,7 +2468,21 @@ namespace Planc {
                 unowned var em = (ed != null) ? ed.find_code (ts.code_name) : null;
                 if (ed == null || em == null) return false;
                 bool mh = false;
-                if (!(ts.message is StringLiteral || ts.message is VarRef || ts.message is MemberAccessExpr))
+                if (ts.message is TemplateExpr) {
+                    var te = (TemplateExpr) ts.message;
+                    if (te.parts.length == 0) return false;
+                    for (int pi = 0; pi < te.parts.length; pi++) {
+                        var pt = te.parts[pi];
+                        bool ph = false;
+                        if (!(pt is StringLiteral || pt is VarRef || pt is MemberAccessExpr))
+                            return false;
+                        if (!expr_is_str_kind (pt, out ph) || ph || !check_expr_supported (pt))
+                            return false;
+                    }
+                    return true;
+                }
+                if (!(ts.message is StringLiteral || ts.message is VarRef || ts.message is MemberAccessExpr
+                      || (ts.message is BinaryExpr && ((BinaryExpr) ts.message).op == "+")))
                     return false;
                 return expr_is_str_kind (ts.message, out mh) && !mh && check_expr_supported (ts.message);
             }
@@ -5933,10 +5947,34 @@ namespace Planc {
                 var ts = (ThrowStatement) s;
                 unowned var ed = program.find_error_domain (ts.domain_name);
                 unowned var em = ed.find_code (ts.code_name);
-                int msg_v = lower_expr (ts.message);
-                var ref_ins = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_ref", bounds_check = false };
-                ref_ins.args.add (msg_v);
-                emit_ir (ref_ins);
+                int msg_v = -1;
+                bool msg_is_owned = false;
+                if (ts.message is TemplateExpr) {
+                    var te = (TemplateExpr) ts.message;
+                    msg_v = lower_expr (te.parts[0]);
+                    for (int pi = 1; pi < te.parts.length; pi++) {
+                        int rhs_v = lower_expr (te.parts[pi]);
+                        int next_v = new_vreg ();
+                        emit_ir (new IRInst () {
+                            op = IROp.STR_CONCAT, dst = next_v, lhs = msg_v, rhs = rhs_v, is_32bit = false
+                        });
+                        if (msg_is_owned) {
+                            var u_ins = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_unref", bounds_check = false };
+                            u_ins.args.add (msg_v);
+                            emit_ir (u_ins);
+                        }
+                        msg_v = next_v;
+                        msg_is_owned = true;
+                    }
+                } else {
+                    msg_v = lower_expr (ts.message);
+                    msg_is_owned = (ts.message is BinaryExpr);
+                }
+                if (!msg_is_owned) {
+                    var ref_ins = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_ref", bounds_check = false };
+                    ref_ins.args.add (msg_v);
+                    emit_ir (ref_ins);
+                }
                 int sz_v = new_vreg ();
                 emit_ir (new IRInst () { op = IROp.MOV_IMM, dst = sz_v, imm = 24 });
                 int al_v = new_vreg ();
