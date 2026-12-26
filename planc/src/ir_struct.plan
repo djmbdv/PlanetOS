@@ -11,7 +11,8 @@ namespace Planc {
         }
 
         public static bool is_supported_field_type (Program program, ValaType t, string tname) {
-            if (t == ValaType.BOOL || t == ValaType.FLOAT || t == ValaType.DOUBLE || t == ValaType.ENUM)
+            if (t == ValaType.BOOL || t == ValaType.FLOAT || t == ValaType.DOUBLE
+                || t == ValaType.ENUM || t == ValaType.STRING)
                 return true;
             if (t == ValaType.INT) {
                 return tname == "" || tname == "int" || tname == "int64"
@@ -25,7 +26,23 @@ namespace Planc {
             return false;
         }
 
-        // Stage A: non-packed, non-delegate POD structs (no ref fields).
+        // Non-packed, non-delegate structs with scalar, POD nested struct, or string fields.
+        public static bool is_supported (Program program, string tname) {
+            string bn = strip_q (tname);
+            if (bn == "") return false;
+            if (program.find_delegate (bn) != null) return false;
+            unowned var sd = program.find_struct (bn);
+            if (sd == null || sd.is_packed) return false;
+            for (int i = 0; i < sd.fields.length; i++) {
+                var sf = sd.fields[i];
+                if (sf.fixed_len > 0) return false;
+                if (!is_supported_field_type (program, sf.field_type, sf.type_name))
+                    return false;
+            }
+            return nslots (program, sd.name) > 0;
+        }
+
+        // Stage A helper: non-packed, non-delegate POD structs (no ref fields).
         public static bool is_supported_pod (Program program, string tname) {
             string bn = strip_q (tname);
             if (bn == "") return false;
@@ -41,6 +58,22 @@ namespace Planc {
                     return false;
             }
             return nslots (program, sd.name) > 0;
+        }
+
+        public static bool has_refs (Program program, string tname) {
+            unowned var sd = program.find_struct (strip_q (tname));
+            if (sd == null) return false;
+            return program.type_layout (ValaType.STRUCT, sd.name).has_refs;
+        }
+
+        public static void ref_field_offsets (Program program, string tname, GenericArray<int> out_offs) {
+            unowned var sd = program.find_struct (strip_q (tname));
+            if (sd == null) return;
+            var tl = program.type_layout (ValaType.STRUCT, sd.name);
+            for (int i = 0; i < sd.fields.length; i++) {
+                if (sd.fields[i].field_type == ValaType.STRING)
+                    out_offs.add (tl.field_byte_offsets[i]);
+            }
         }
 
         public static int nslots (Program program, string tname) {

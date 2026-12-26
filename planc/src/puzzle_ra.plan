@@ -115,7 +115,11 @@ namespace Planc {
         private GenericArray<int> arr_locals = new GenericArray<int> ();
         private GenericArray<int> ref_locals = new GenericArray<int> ();
         private GenericArray<int> borrowed_locals = new GenericArray<int> ();
+        private GenericArray<int> struct_ref_stack_offs = new GenericArray<int> ();
+        private GenericArray<int> struct_ref_field_offs = new GenericArray<int> ();
         private int stack_arr_bytes = 0;
+        private int cur_frame_bytes = 0;
+        private int cur_xmm_save_bytes = 0;
         private int struct_ret_bss_offset = -1;
         private string cur_fn_name = "";
         private string cur_fn_file = "";
@@ -387,6 +391,16 @@ namespace Planc {
                 var ma = (MemberAccessExpr) e;
                 if (ma.target is VarRef) {
                     int vi = lookup_var (((VarRef) ma.target).name);
+                    if (vi >= 0 && var_types[vi] == ValaType.STRUCT) {
+                        unowned var sd_sk = program.find_struct (strip_q (var_tnames[vi]));
+                        unowned StructField? sf_sk = null;
+                        if (sd_sk != null && IRStruct.field_byte_offset (program, sd_sk, ma.member, out sf_sk) >= 0
+                            && sf_sk != null && sf_sk.field_type == ValaType.STRING) {
+                            is_hstr = is_hstr_tn (sf_sk.type_name);
+                            return true;
+                        }
+                        return false;
+                    }
                     if (vi >= 0 && var_types[vi] == ValaType.ERROR && ma.member == "message") {
                         is_hstr = false;
                         return true;
@@ -497,6 +511,11 @@ namespace Planc {
                         if (IRStruct.is_scalar_field (sf)) {
                             vt = sf.field_type;
                             tn = (sf.type_name != "") ? sf.type_name : ((vt == ValaType.BOOL) ? "bool" : ((vt == ValaType.FLOAT) ? "float" : ((vt == ValaType.DOUBLE) ? "double" : "int64")));
+                            return true;
+                        }
+                        if (sf.field_type == ValaType.STRING) {
+                            vt = ValaType.STRING;
+                            tn = (sf.type_name != "") ? sf.type_name : "string";
                             return true;
                         }
                         if (sf.field_type == ValaType.STRUCT) {
@@ -642,7 +661,7 @@ namespace Planc {
                 return cd != null && !cd.is_compact;
             }
             if (t == ValaType.STRUCT && tname != "")
-                return IRStruct.is_supported_pod (program, tname);
+                return IRStruct.is_supported (program, tname);
             return false;
         }
 
@@ -824,7 +843,7 @@ namespace Planc {
         }
 
         private bool has_heap_cleanup () {
-            return program_uses_heap && (arr_locals.length > 0 || ref_locals.length > 0);
+            return program_uses_heap && (arr_locals.length > 0 || ref_locals.length > 0 || struct_ref_stack_offs.length > 0);
         }
 
         private bool expr_safe_for_inline (Expr? e, string callee_name) {
@@ -1937,7 +1956,7 @@ namespace Planc {
             if (e is IntLiteral || e is FloatLiteral || e is BoolLiteral || e is NullLiteral || e is StringLiteral) return true;
             if (e is StructLiteral) {
                 var sl = (StructLiteral) e;
-                if (!IRStruct.is_supported_pod (program, sl.struct_name)) return false;
+                if (!IRStruct.is_supported (program, sl.struct_name)) return false;
                 unowned var sd = program.find_struct (strip_q (sl.struct_name));
                 if (sd == null) return false;
                 for (int si = 0; si < sl.field_names.length; si++) {
@@ -2050,7 +2069,7 @@ namespace Planc {
                         unowned var sd_s = program.find_struct (strip_q (var_tnames[vi]));
                         unowned StructField? sf_s = null;
                         if (sd_s != null && IRStruct.field_byte_offset (program, sd_s, ma.member, out sf_s) >= 0 && sf_s != null) {
-                            if (IRStruct.is_scalar_field (sf_s))
+                            if (IRStruct.is_scalar_field (sf_s) || sf_s.field_type == ValaType.STRING)
                                 return true;
                             if (sf_s.field_type == ValaType.STRUCT && IRStruct.is_supported_pod (program, sf_s.type_name))
                                 return true;
@@ -2625,9 +2644,12 @@ namespace Planc {
                         if (fa.op != "=" && fa.op != "+=" && fa.op != "-=") return false;
                         unowned var sd_f = program.find_struct (strip_q (var_tnames[vi]));
                         unowned StructField? sf_f = null;
-                        if (sd_f != null && IRStruct.field_byte_offset (program, sd_f, fa.field_name, out sf_f) >= 0
-                            && sf_f != null && IRStruct.is_scalar_field (sf_f))
-                            return check_expr_supported (fa.value);
+                        if (sd_f != null && IRStruct.field_byte_offset (program, sd_f, fa.field_name, out sf_f) >= 0 && sf_f != null) {
+                            if (sf_f.field_type == ValaType.STRING)
+                                return fa.op == "=" && is_assignable_ref_rhs (fa.value) && check_expr_supported (fa.value);
+                            if (IRStruct.is_scalar_field (sf_f))
+                                return check_expr_supported (fa.value);
+                        }
                         return false;
                     }
                     if (vi >= 0 && var_types[vi] == ValaType.CLASS)
@@ -3856,6 +3878,12 @@ namespace Planc {
                         int sub_dst = new_vreg ();
                         emit_ir (new IRInst () { op = IROp.BIN_IMM, sop = "+", dst = sub_dst, lhs = sv, imm = foff });
                         emit_ir (new IRInst () { op = IROp.STRUCT_COPY, dst = sub_dst, lhs = fv, imm = IRStruct.nslots (program, sf_l.type_name), aux1 = 0 });
+                    } else if (sf_l != null && sf_l.field_type == ValaType.STRING) {
+                        emit_ir (new IRInst () { op = IROp.FLD_STORE, dst = sv, lhs = fv, imm = foff, sop = ref_store_op (sl.field_values[si]), bounds_check = false });
+                        if (program_uses_heap) {
+                            struct_ref_stack_offs.add (s_off);
+                            struct_ref_field_offs.add (foff);
+                        }
                     } else {
                         if (sf_l != null && (sf_l.field_type == ValaType.FLOAT || sf_l.field_type == ValaType.DOUBLE))
                             fv = coerce_vreg (fv, true, sf_l.field_type == ValaType.FLOAT);
@@ -5932,8 +5960,30 @@ namespace Planc {
                     if (d.init != null) {
                         int iv_d = lower_expr (d.init);
                         emit_ir (new IRInst () { op = IROp.STRUCT_COPY, dst = sv_d, lhs = iv_d, imm = nsl_d, aux1 = 0 });
+                        if (program_uses_heap && IRStruct.has_refs (program, tn)) {
+                            var roffs_d = new GenericArray<int> ();
+                            IRStruct.ref_field_offsets (program, tn, roffs_d);
+                            for (int ri_d = 0; ri_d < roffs_d.length; ri_d++) {
+                                int foff_d = roffs_d[ri_d];
+                                int fv_d = new_vreg ();
+                                emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = fv_d, lhs = sv_d, imm = foff_d, bounds_check = false });
+                                var r_ins_d = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_ref", bounds_check = false };
+                                r_ins_d.args.add (fv_d);
+                                emit_ir (r_ins_d);
+                                struct_ref_stack_offs.add (s_off_d);
+                                struct_ref_field_offs.add (foff_d);
+                            }
+                        }
                     } else {
                         emit_ir (new IRInst () { op = IROp.STRUCT_COPY, dst = sv_d, lhs = -1, imm = nsl_d, aux1 = 0 });
+                        if (program_uses_heap && IRStruct.has_refs (program, tn)) {
+                            var roffs_d0 = new GenericArray<int> ();
+                            IRStruct.ref_field_offsets (program, tn, roffs_d0);
+                            for (int ri_d0 = 0; ri_d0 < roffs_d0.length; ri_d0++) {
+                                struct_ref_stack_offs.add (s_off_d);
+                                struct_ref_field_offs.add (roffs_d0[ri_d0]);
+                            }
+                        }
                     }
                     var_names.add (d.name);
                     var_vregs.add (sv_d);
@@ -6127,9 +6177,10 @@ namespace Planc {
                         int vv_fa = lower_expr (fa.value);
                         if (sf_fa != null && (sf_fa.field_type == ValaType.FLOAT || sf_fa.field_type == ValaType.DOUBLE))
                             vv_fa = coerce_vreg (vv_fa, true, sf_fa.field_type == ValaType.FLOAT);
+                        string fa_sop = (sf_fa != null && sf_fa.field_type == ValaType.STRING) ? ref_store_op (fa.value) : fa.op;
                         emit_ir (new IRInst () {
                             op = IROp.FLD_STORE, dst = var_vregs[vi], lhs = vv_fa, imm = off_fa,
-                            sop = fa.op, bounds_check = false
+                            sop = fa_sop, bounds_check = false
                         });
                         return;
                     }
@@ -6322,6 +6373,17 @@ namespace Planc {
                         int nsl_r = IRStruct.nslots (program, cur_fn.return_type_name);
                         int ret_sp = new_vreg ();
                         emit_ir (new IRInst () { op = IROp.STRUCT_COPY, dst = ret_sp, lhs = rv, imm = nsl_r, aux1 = 1 });
+                        if (program_uses_heap && IRStruct.has_refs (program, cur_fn.return_type_name)) {
+                            var roffs_r = new GenericArray<int> ();
+                            IRStruct.ref_field_offsets (program, cur_fn.return_type_name, roffs_r);
+                            for (int ri_r = 0; ri_r < roffs_r.length; ri_r++) {
+                                int fv_r = new_vreg ();
+                                emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = fv_r, lhs = ret_sp, imm = roffs_r[ri_r], bounds_check = false });
+                                var r_ins_r = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_ref", bounds_check = false };
+                                r_ins_r.args.add (fv_r);
+                                emit_ir (r_ins_r);
+                            }
+                        }
                         emit_pending_fin_bodies ();
                         emit_ir (new IRInst () { op = IROp.RET, lhs = ret_sp });
                         return;
@@ -7918,8 +7980,6 @@ namespace Planc {
                 if (arr_locals[ai] != skip_vreg) total++;
             for (int ri = 0; ri < ref_locals.length; ri++)
                 if (ref_locals[ri] != skip_vreg) total++;
-            if (total == 0)
-                return;
             if (total == 1) {
                 int lv = -1;
                 for (int ai = 0; ai < arr_locals.length && lv < 0; ai++)
@@ -7929,30 +7989,35 @@ namespace Planc {
                 Reg av = read_vreg (lv, Reg.RDI);
                 emit_mov_rr (Reg.RDI, av);
                 emitter.call_rel32 ("__planc_unref");
-                return;
+            } else if (total > 1) {
+                // Snapshot all handles onto the stack before calling __planc_unref so
+                // caller-saved registers holding later locals are never clobbered.
+                for (int ai = 0; ai < arr_locals.length; ai++) {
+                    if (arr_locals[ai] == skip_vreg) continue;
+                    Reg av = read_vreg (arr_locals[ai], Reg.RDI);
+                    emitter.push_reg (av);
+                }
+                for (int ri = 0; ri < ref_locals.length; ri++) {
+                    if (ref_locals[ri] == skip_vreg) continue;
+                    Reg rv = read_vreg (ref_locals[ri], Reg.RDI);
+                    emitter.push_reg (rv);
+                }
+                int pad = ((total & 1) == 1) ? 8 : 0;
+                if (pad != 0)
+                    emit_alu_ri (5, Reg.RSP, 8);
+                for (int k = 0; k < total; k++) {
+                    int disp = pad + k * 8;
+                    code.u8 (0x48); code.u8 (0x8B); code.u8 (0xBC); code.u8 (0x24); // mov rdi, [rsp + disp32]
+                    code.u32le ((uint32) disp);
+                    emitter.call_rel32 ("__planc_unref");
+                }
+                emit_alu_ri (0, Reg.RSP, total * 8 + pad);
             }
-            // Snapshot all handles onto the stack before calling __planc_unref so
-            // caller-saved registers holding later locals are never clobbered.
-            for (int ai = 0; ai < arr_locals.length; ai++) {
-                if (arr_locals[ai] == skip_vreg) continue;
-                Reg av = read_vreg (arr_locals[ai], Reg.RDI);
-                emitter.push_reg (av);
-            }
-            for (int ri = 0; ri < ref_locals.length; ri++) {
-                if (ref_locals[ri] == skip_vreg) continue;
-                Reg rv = read_vreg (ref_locals[ri], Reg.RDI);
-                emitter.push_reg (rv);
-            }
-            int pad = ((total & 1) == 1) ? 8 : 0;
-            if (pad != 0)
-                emit_alu_ri (5, Reg.RSP, 8);
-            for (int k = 0; k < total; k++) {
-                int disp = pad + k * 8;
-                code.u8 (0x48); code.u8 (0x8B); code.u8 (0xBC); code.u8 (0x24); // mov rdi, [rsp + disp32]
-                code.u32le ((uint32) disp);
+            for (int si = 0; si < struct_ref_stack_offs.length; si++) {
+                int sdisp = -(cur_frame_bytes + cur_xmm_save_bytes + struct_ref_stack_offs[si]) + struct_ref_field_offs[si];
+                emit_load_rbp (Reg.RDI, sdisp);
                 emitter.call_rel32 ("__planc_unref");
             }
-            emit_alu_ri (0, Reg.RSP, total * 8 + pad);
         }
 
         private void emit_test_rr (Reg a, Reg b) { IRX64.emit_test_rr (code, a, b); }
@@ -8246,6 +8311,8 @@ namespace Planc {
             int frame_bytes = (num_spills > 0) ? ((8 * num_spills + 15) & ~15) : 0;
             int xmm_save_bytes = 16 * callee_xmm_list.length;
             int total_frame_bytes = frame_bytes + xmm_save_bytes + stack_arr_bytes;
+            cur_frame_bytes = frame_bytes;
+            cur_xmm_save_bytes = xmm_save_bytes;
             // Ensure 16-byte stack alignment before CALLs:
             // push rbp (8) + callee_list (8 * k) + total_frame_bytes (mult of 16).
             // Since CALL pushed 8 bytes return addr, rbp is 16-aligned!
@@ -11285,6 +11352,20 @@ namespace Planc {
                     int loc_p = ra.new_vreg ();
                     ra.emit_ir (new IRInst () { op = IROp.ADDR_LOCAL, dst = loc_p, target_bb = s_off_p });
                     ra.emit_ir (new IRInst () { op = IROp.STRUCT_COPY, dst = loc_p, lhs = i, imm = nsl_p, aux1 = 0 });
+                    if (program_uses_heap && IRStruct.has_refs (program, p.type_name)) {
+                        var roffs_p = new GenericArray<int> ();
+                        IRStruct.ref_field_offsets (program, p.type_name, roffs_p);
+                        for (int ri_p = 0; ri_p < roffs_p.length; ri_p++) {
+                            int foff_p = roffs_p[ri_p];
+                            int fv_p = ra.new_vreg ();
+                            ra.emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = fv_p, lhs = loc_p, imm = foff_p, bounds_check = false });
+                            var r_ins_p = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_ref", bounds_check = false };
+                            r_ins_p.args.add (fv_p);
+                            ra.emit_ir (r_ins_p);
+                            ra.struct_ref_stack_offs.add (s_off_p);
+                            ra.struct_ref_field_offs.add (foff_p);
+                        }
+                    }
                     ra.var_vregs[i] = loc_p;
                 }
             }
