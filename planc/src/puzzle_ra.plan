@@ -2786,14 +2786,13 @@ namespace Planc {
             }
             if (e is TemplateExpr) {
                 var te = (TemplateExpr) e;
-                // TODO(ir): temporary guard for Codegen__* TemplateExpr until G2->G3 crash is root-caused
-                if (te.parts.length < 2 || cur_fn_name.has_prefix ("Codegen__")) return false;
+                if (te.parts.length < 2) return false;
                 for (int pi = 0; pi < te.parts.length; pi++) {
                     var pt = te.parts[pi];
                     if (pt is StringLiteral) continue;
                     bool ph = false;
                     if (expr_is_str_kind (pt, out ph)) {
-                        if (ph || expr_has_owned_alloc (pt) || !check_expr_supported (pt)) return false;
+                        if (ph || !expr_no_owned_result (pt) || !check_expr_supported (pt)) return false;
                     } else if (is_tpl_int_part (pt) && check_expr_supported (pt)) {
                         continue;
                     } else {
@@ -7490,6 +7489,8 @@ namespace Planc {
             }
             if (s is SwitchStatement) {
                 var sw = (SwitchStatement) s;
+                bool sw_th = false;
+                bool sw_is_str = expr_is_str_kind (sw.target, out sw_th);
                 int tv = lower_expr (sw.target);
                 int bb_end = new_bb ();
                 int bb_default = sw.has_default ? new_bb () : bb_end;
@@ -7501,7 +7502,14 @@ namespace Planc {
                     for (int vi = 0; vi < sc.values.length; vi++) {
                         int cv = lower_expr (sc.values[vi]);
                         int cmp_v = new_vreg ();
-                        emit_ir (new IRInst () { op = IROp.BIN, sop = "!=", dst = cmp_v, lhs = tv, rhs = cv });
+                        if (sw_is_str) {
+                            bool sw_ch = false;
+                            expr_is_str_kind (sc.values[vi], out sw_ch);
+                            string sw_mode = sw_th ? (sw_ch ? "hh" : "hs") : (sw_ch ? "sh" : "ss");
+                            emit_ir (new IRInst () { op = IROp.STR_EQ, dst = cmp_v, lhs = tv, rhs = cv, sop = sw_mode, imm = 1 });
+                        } else {
+                            emit_ir (new IRInst () { op = IROp.BIN, sop = "!=", dst = cmp_v, lhs = tv, rhs = cv });
+                        }
                         int bb_next = new_bb ();
                         emit_ir (new IRInst () { op = IROp.TEST_JMP_FALSE, lhs = cmp_v, target_bb = case_bbs[ci] });
                         if (cur_bb + 1 != bb_next)
