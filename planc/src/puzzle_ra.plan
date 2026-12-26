@@ -2129,7 +2129,8 @@ namespace Planc {
             if (e is MethodCallExpr) {
                 var mc_a = (MethodCallExpr) e;
                 if (mc_a.method_name == "has_prefix" || mc_a.method_name == "has_suffix" || mc_a.method_name == "contains"
-                    || mc_a.method_name == "index_of" || mc_a.method_name == "last_index_of" || mc_a.method_name == "ascii_casecmp") {
+                    || mc_a.method_name == "index_of" || mc_a.method_name == "last_index_of" || mc_a.method_name == "ascii_casecmp"
+                    || mc_a.method_name == "here") {
                     if (expr_has_owned_alloc (mc_a.target)) return true;
                     for (int ai = 0; ai < mc_a.args.length; ai++)
                         if (expr_has_owned_alloc (mc_a.args[ai])) return true;
