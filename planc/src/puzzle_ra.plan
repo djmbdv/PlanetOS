@@ -748,7 +748,7 @@ namespace Planc {
         }
 
         private bool is_owned_ref_rhs (Expr? e) {
-            if (e is ArrayNewExpr) return true;
+            if (e is ArrayNewExpr || e is ArrayLiteralExpr) return true;
             if (e is ClassNewExpr) return true;
             if (e is BinaryExpr && ((BinaryExpr) e).op == "+") {
                 bool h = false;
@@ -1187,7 +1187,7 @@ namespace Planc {
 
         private bool expr_has_arr_new (Expr? e) {
             if (e == null) return false;
-            if (e is ArrayNewExpr) return true;
+            if (e is ArrayNewExpr || e is ArrayLiteralExpr) return true;
             if (e is UnaryExpr) return expr_has_arr_new (((UnaryExpr) e).operand);
             if (e is BinaryExpr) {
                 var b = (BinaryExpr) e;
@@ -1827,7 +1827,7 @@ namespace Planc {
 
         private static bool expr_has_owned_alloc (Expr? e) {
             if (e == null) return false;
-            if (e is ArrayNewExpr || e is ClassNewExpr || e is SliceExpr || e is TemplateExpr) return true;
+            if (e is ArrayNewExpr || e is ClassNewExpr || e is SliceExpr || e is TemplateExpr || e is ArrayLiteralExpr) return true;
             if (e is MethodCallExpr && ((MethodCallExpr) e).method_name == "substring") return true;
             if (e is UnaryExpr) return expr_has_owned_alloc (((UnaryExpr) e).operand);
             if (e is BinaryExpr) {
@@ -2206,6 +2206,21 @@ namespace Planc {
                 }
                 return true;
             }
+            if (e is ArrayLiteralExpr) {
+                var al = (ArrayLiteralExpr) e;
+                if (al.is_varargs_pack) return false;
+                bool elem_ok = (al.elem_type == ValaType.INT || al.elem_type == ValaType.BOOL
+                    || al.elem_type == ValaType.ENUM || al.elem_type == ValaType.FLOAT
+                    || al.elem_type == ValaType.DOUBLE || al.elem_type == ValaType.STRING
+                    || (al.elem_type == ValaType.CLASS && is_supported_type (program, al.elem_type, al.elem_type_name)));
+                if (!elem_ok) return false;
+                bool is_ref = (al.elem_type == ValaType.STRING || al.elem_type == ValaType.CLASS);
+                for (int i = 0; i < al.elements.length; i++) {
+                    if (is_ref && !is_assignable_ref_rhs (al.elements[i])) return false;
+                    if (!check_expr_supported (al.elements[i])) return false;
+                }
+                return true;
+            }
             if (e is ArrayNewExpr) {
                 var an = (ArrayNewExpr) e;
                 bool elem_ok = (an.elem_type == ValaType.INT || an.elem_type == ValaType.BOOL
@@ -2388,6 +2403,10 @@ namespace Planc {
                         var ane = (ArrayNewExpr) d.init;
                         vt = ValaType.ARRAY;
                         tn = ane.elem_type_name;
+                    } else if (d.init is ArrayLiteralExpr) {
+                        var ale = (ArrayLiteralExpr) d.init;
+                        vt = ValaType.ARRAY;
+                        tn = ale.elem_type_name;
                     } else if (d.init is ClassNewExpr) {
                         var cn = (ClassNewExpr) d.init;
                         vt = ValaType.CLASS;
@@ -4357,6 +4376,28 @@ namespace Planc {
                     finish_call_byref_args (wb_vc, wb_ac, wb_tc, wb_mdc);
                 return d;
             }
+            if (e is ArrayLiteralExpr) {
+                var al = (ArrayLiteralExpr) e;
+                int lv = new_vreg ();
+                emit_ir (new IRInst () { op = IROp.MOV_IMM, dst = lv, imm = al.elements.length });
+                int d = new_vreg (true, false);
+                bool is_ref = (al.elem_type == ValaType.STRING || al.elem_type == ValaType.CLASS);
+                set_elem_kind (d, is_ref ? ElemLayout.SLOT : ElemLayout.kind (al.elem_type_name));
+                int afp = (al.elem_type == ValaType.FLOAT) ? 1 : (al.elem_type == ValaType.DOUBLE ? 2 : 0);
+                vreg_arr_fp[d] = afp;
+                emit_ir (new IRInst () { op = IROp.ARR_NEW, dst = d, lhs = lv, aux1 = is_ref ? 1 : 0 });
+                for (int i = 0; i < al.elements.length; i++) {
+                    int iv = new_vreg ();
+                    emit_ir (new IRInst () { op = IROp.MOV_IMM, dst = iv, imm = i });
+                    int vv = lower_expr (al.elements[i]);
+                    if (afp > 0) vv = coerce_vreg (vv, true, afp == 1);
+                    emit_ir (new IRInst () {
+                        op = IROp.ARR_STORE, dst = d, lhs = iv, rhs = vv,
+                        sop = is_ref ? ref_store_op (al.elements[i]) : "=", bounds_check = false
+                    });
+                }
+                return d;
+            }
             if (e is ArrayNewExpr) {
                 var an = (ArrayNewExpr) e;
                 int lv = lower_expr (an.length_expr);
@@ -5629,6 +5670,10 @@ namespace Planc {
                         var ane = (ArrayNewExpr) d.init;
                         vt = ValaType.ARRAY;
                         tn = ane.elem_type_name;
+                    } else if (d.init is ArrayLiteralExpr) {
+                        var ale = (ArrayLiteralExpr) d.init;
+                        vt = ValaType.ARRAY;
+                        tn = ale.elem_type_name;
                     } else if (d.init is ClassNewExpr) {
                         var cn = (ClassNewExpr) d.init;
                         vt = ValaType.CLASS;
@@ -10596,6 +10641,12 @@ namespace Planc {
                 return !expr_has_owned_alloc (te.condition)
                     && check_ret_ref_safe_expr (te.then_expr)
                     && check_ret_ref_safe_expr (te.else_expr);
+            }
+            if (e is ArrayLiteralExpr) {
+                var al = (ArrayLiteralExpr) e;
+                for (int i = 0; i < al.elements.length; i++)
+                    if (expr_has_owned_alloc (al.elements[i])) return false;
+                return true;
             }
             if (e is ArrayNewExpr)
                 return !expr_has_owned_alloc (((ArrayNewExpr) e).length_expr);
