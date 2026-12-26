@@ -2556,11 +2556,270 @@ namespace Planc {
             };
         }
 
+        // ── Straight-line CSE + local scalar DCE helpers ──────────────────
+
+        private bool is_cse_int_operand (Expr e, out string key, out string vname) {
+            key = "";
+            vname = "";
+            if (e is IntLiteral) {
+                var il = (IntLiteral) e;
+                if (il.is_unsigned || il.is_long) return false;
+                key = "#" + il.value.to_string ();
+                return true;
+            }
+            if (e is VarRef) {
+                var vr = (VarRef) e;
+                ValaType vt;
+                string tn;
+                if (!lookup_local_or_param_type (vr.name, out vt, out tn)) return false;
+                if (vt != ValaType.INT || !is_signed_64_int_name (tn)) return false;
+                key = "$" + vr.name;
+                vname = vr.name;
+                return true;
+            }
+            return false;
+        }
+
+        private bool try_cse_binop_key (Expr? e, out string key, out string lv, out string rv) {
+            key = "";
+            lv = "";
+            rv = "";
+            if (!(e is BinaryExpr)) return false;
+            var b = (BinaryExpr) e;
+            // Exclude / and % (may trap on div-by-zero) and short-circuit/cmp ops.
+            if (b.op != "+" && b.op != "-" && b.op != "*"
+                && b.op != "&" && b.op != "|" && b.op != "^"
+                && b.op != "<<" && b.op != ">>")
+                return false;
+            string lk;
+            string rk;
+            if (!is_cse_int_operand (b.left, out lk, out lv)) return false;
+            if (!is_cse_int_operand (b.right, out rk, out rv)) return false;
+            if (lv == "" && rv == "") return false; // pure constant folding handles this
+            key = b.op + "|" + lk + "|" + rk;
+            return true;
+        }
+
+        private static void cse_clear (GenericArray<string> dsts, GenericArray<string> keys,
+                                       GenericArray<string> lhs, GenericArray<string> rhs) {
+            dsts.length = 0;
+            keys.length = 0;
+            lhs.length = 0;
+            rhs.length = 0;
+        }
+
+        private static void cse_invalidate_var (GenericArray<string> dsts, GenericArray<string> keys,
+                                                GenericArray<string> lhs, GenericArray<string> rhs,
+                                                string name) {
+            for (int i = dsts.length - 1; i >= 0; i--) {
+                if (dsts[i] == name || lhs[i] == name || rhs[i] == name) {
+                    dsts.remove_index (i);
+                    keys.remove_index (i);
+                    lhs.remove_index (i);
+                    rhs.remove_index (i);
+                }
+            }
+        }
+
+        private static string? cse_lookup (GenericArray<string> dsts, GenericArray<string> keys, string key) {
+            for (int i = keys.length - 1; i >= 0; i--) {
+                if (keys[i] == key) return dsts[i];
+            }
+            return null;
+        }
+
+        private Expr cse_subst_expr (Expr e, GenericArray<string> dsts, GenericArray<string> keys) {
+            if (keys.length == 0) return e;
+            string key;
+            string lv;
+            string rv;
+            if (try_cse_binop_key (e, out key, out lv, out rv)) {
+                string? hit = cse_lookup (dsts, keys, key);
+                if (hit != null) {
+                    return new VarRef () { name = hit, line = e.line, column = e.column };
+                }
+            }
+            if (e is BinaryExpr) {
+                var b = (BinaryExpr) e;
+                b.left = cse_subst_expr (b.left, dsts, keys);
+                b.right = cse_subst_expr (b.right, dsts, keys);
+            } else if (e is UnaryExpr) {
+                var u = (UnaryExpr) e;
+                u.operand = cse_subst_expr (u.operand, dsts, keys);
+            }
+            return e;
+        }
+
+        private static bool is_dce_pure_expr (Expr? e, int depth = 0) {
+            if (e == null) return true;
+            if (depth > 32) return false;
+            if (e is IntLiteral || e is BoolLiteral || e is FloatLiteral || e is VarRef)
+                return true;
+            if (e is UnaryExpr) {
+                var u = (UnaryExpr) e;
+                if (u.op != "-" && u.op != "!" && u.op != "~" && u.op != "+") return false;
+                return is_dce_pure_expr (u.operand, depth + 1);
+            }
+            if (e is BinaryExpr) {
+                var b = (BinaryExpr) e;
+                if (b.op != "+" && b.op != "-" && b.op != "*"
+                    && b.op != "&" && b.op != "|" && b.op != "^"
+                    && b.op != "<<" && b.op != ">>"
+                    && b.op != "==" && b.op != "!=" && b.op != "<"
+                    && b.op != "<=" && b.op != ">" && b.op != ">="
+                    && b.op != "&&" && b.op != "||")
+                    return false;
+                return is_dce_pure_expr (b.left, depth + 1) && is_dce_pure_expr (b.right, depth + 1);
+            }
+            return false;
+        }
+
+        private static bool var_used_in_expr (Expr? e, string name, int depth = 0) {
+            if (e == null) return false;
+            if (depth > 64) return true;
+            if (e is IntLiteral || e is BoolLiteral || e is FloatLiteral
+                || e is StringLiteral || e is NullLiteral)
+                return false;
+            if (e is VarRef) return ((VarRef) e).name == name;
+            if (e is UnaryExpr) return var_used_in_expr (((UnaryExpr) e).operand, name, depth + 1);
+            if (e is BinaryExpr) {
+                var b = (BinaryExpr) e;
+                return var_used_in_expr (b.left, name, depth + 1) || var_used_in_expr (b.right, name, depth + 1);
+            }
+            if (e is TernaryExpr) {
+                var t = (TernaryExpr) e;
+                return var_used_in_expr (t.condition, name, depth + 1)
+                    || var_used_in_expr (t.then_expr, name, depth + 1)
+                    || var_used_in_expr (t.else_expr, name, depth + 1);
+            }
+            if (e is MemberAccessExpr) return var_used_in_expr (((MemberAccessExpr) e).target, name, depth + 1);
+            if (e is IndexExpr) {
+                var ix = (IndexExpr) e;
+                return var_used_in_expr (ix.target, name, depth + 1) || var_used_in_expr (ix.index, name, depth + 1);
+            }
+            if (e is CallExpr) {
+                var c = (CallExpr) e;
+                if (c.callee == name) return true;
+                for (int i = 0; i < c.args.length; i++)
+                    if (var_used_in_expr (c.args[i], name, depth + 1)) return true;
+                return false;
+            }
+            if (e is MethodCallExpr) {
+                var mc = (MethodCallExpr) e;
+                if (var_used_in_expr (mc.target, name, depth + 1)) return true;
+                for (int i = 0; i < mc.args.length; i++)
+                    if (var_used_in_expr (mc.args[i], name, depth + 1)) return true;
+                return false;
+            }
+            if (e is ArrayNewExpr) {
+                var an = (ArrayNewExpr) e;
+                return var_used_in_expr (an.length_expr, name, depth + 1)
+                    || var_used_in_expr (an.fill_expr, name, depth + 1);
+            }
+            if (e is ArrayLiteralExpr) {
+                var al = (ArrayLiteralExpr) e;
+                for (int i = 0; i < al.elements.length; i++)
+                    if (var_used_in_expr (al.elements[i], name, depth + 1)) return true;
+                return false;
+            }
+            if (e is ClassNewExpr) {
+                var cn = (ClassNewExpr) e;
+                for (int i = 0; i < cn.args.length; i++)
+                    if (var_used_in_expr (cn.args[i], name, depth + 1)) return true;
+                return false;
+            }
+            return true; // conservative for unknown nodes (lambdas, etc.)
+        }
+
+        private static bool var_used_in_stmt (Statement? s, string name, int depth = 0) {
+            if (s == null) return false;
+            if (depth > 32) return true;
+            if (s is ReturnStatement) return var_used_in_expr (((ReturnStatement) s).value, name);
+            if (s is PrintStatement) return var_used_in_expr (((PrintStatement) s).value, name);
+            if (s is ExitStatement) return var_used_in_expr (((ExitStatement) s).value, name);
+            if (s is ExprStatement) return var_used_in_expr (((ExprStatement) s).expr, name);
+            if (s is BreakStatement || s is ContinueStatement) return false;
+            if (s is VarDeclStatement) {
+                var vd = (VarDeclStatement) s;
+                return vd.name == name || var_used_in_expr (vd.init, name);
+            }
+            if (s is AssignStatement) {
+                var a = (AssignStatement) s;
+                return a.name == name || var_used_in_expr (a.value, name);
+            }
+            if (s is FieldAssignStatement) {
+                var fa = (FieldAssignStatement) s;
+                return var_used_in_expr (fa.target, name) || var_used_in_expr (fa.value, name);
+            }
+            if (s is IndexAssignStatement) {
+                var ia = (IndexAssignStatement) s;
+                return var_used_in_expr (ia.target, name)
+                    || var_used_in_expr (ia.index, name)
+                    || var_used_in_expr (ia.value, name);
+            }
+            if (s is BlockStatement) {
+                var blk = (BlockStatement) s;
+                for (int i = 0; i < blk.statements.length; i++)
+                    if (var_used_in_stmt (blk.statements[i], name, depth + 1)) return true;
+                return false;
+            }
+            if (s is IfStatement) {
+                var ifs = (IfStatement) s;
+                return var_used_in_expr (ifs.condition, name)
+                    || var_used_in_stmt (ifs.then_body, name, depth + 1)
+                    || var_used_in_stmt (ifs.else_body, name, depth + 1);
+            }
+            if (s is WhileStatement) {
+                var ws = (WhileStatement) s;
+                return var_used_in_expr (ws.condition, name)
+                    || var_used_in_stmt (ws.body, name, depth + 1);
+            }
+            if (s is DoWhileStatement) {
+                var dw = (DoWhileStatement) s;
+                return var_used_in_expr (dw.condition, name)
+                    || var_used_in_stmt (dw.body, name, depth + 1);
+            }
+            if (s is ForStatement) {
+                var fs = (ForStatement) s;
+                return var_used_in_stmt (fs.init, name, depth + 1)
+                    || var_used_in_expr (fs.condition, name)
+                    || var_used_in_stmt (fs.step, name, depth + 1)
+                    || var_used_in_stmt (fs.body, name, depth + 1);
+            }
+            return true; // conservative for Switch/Try/Foreach/Lock/View/etc.
+        }
+
+        private static bool var_used_in_stmt_list (GenericArray<Statement> stmts, int start_idx, string name) {
+            for (int i = start_idx; i < stmts.length; i++) {
+                if (var_used_in_stmt (stmts[i], name)) return true;
+            }
+            return false;
+        }
+
+        private static void run_local_dce (GenericArray<Statement> out_stmts) {
+            for (int i = out_stmts.length - 1; i >= 0; i--) {
+                var s = out_stmts[i];
+                if (!(s is VarDeclStatement)) continue;
+                var vd = (VarDeclStatement) s;
+                if (vd.name == "" || vd.is_weak || vd.infer_type) continue;
+                if (vd.decl_type != ValaType.INT && vd.decl_type != ValaType.BOOL && vd.decl_type != ValaType.DOUBLE)
+                    continue;
+                if (!is_dce_pure_expr (vd.init)) continue;
+                if (!var_used_in_stmt_list (out_stmts, i + 1, vd.name)) {
+                    out_stmts.remove_index (i);
+                }
+            }
+        }
+
         private void opt_stmt_list (GenericArray<Statement> stmts) {
             var out_stmts = new GenericArray<Statement> ();
             var cnames = new GenericArray<string> ();
             var cvals = new GenericArray<Expr?> ();
             var ctracked = new GenericArray<bool> ();
+            var cse_dsts = new GenericArray<string> ();
+            var cse_keys = new GenericArray<string> ();
+            var cse_lhs = new GenericArray<string> ();
+            var cse_rhs = new GenericArray<string> ();
             var tmp_mod = new GenericArray<string> ();
             bool saw_closure = false;
             int loc_mark = active_locals.length;
@@ -2608,6 +2867,21 @@ namespace Planc {
                     }
                 }
 
+                if (level >= 2 && cse_keys.length > 0 && !saw_closure) {
+                    if (s is VarDeclStatement && ((VarDeclStatement) s).init != null)
+                        ((VarDeclStatement) s).init = cse_subst_expr ((Expr) ((VarDeclStatement) s).init, cse_dsts, cse_keys);
+                    else if (s is AssignStatement)
+                        ((AssignStatement) s).value = cse_subst_expr (((AssignStatement) s).value, cse_dsts, cse_keys);
+                    else if (s is ReturnStatement && ((ReturnStatement) s).value != null)
+                        ((ReturnStatement) s).value = cse_subst_expr ((Expr) ((ReturnStatement) s).value, cse_dsts, cse_keys);
+                    else if (s is IfStatement)
+                        ((IfStatement) s).condition = cse_subst_expr (((IfStatement) s).condition, cse_dsts, cse_keys);
+                    else if (s is FieldAssignStatement)
+                        ((FieldAssignStatement) s).value = cse_subst_expr (((FieldAssignStatement) s).value, cse_dsts, cse_keys);
+                    else if (s is IndexAssignStatement)
+                        ((IndexAssignStatement) s).value = cse_subst_expr (((IndexAssignStatement) s).value, cse_dsts, cse_keys);
+                }
+
                 var opt_s = opt_stmt (s);
 
                 if (level >= 2 && opt_s != null) {
@@ -2617,11 +2891,15 @@ namespace Planc {
                         saw_closure = true;
                         func_has_escape = true;
                         invalidate_all_consts (cvals);
+                        cse_clear (cse_dsts, cse_keys, cse_lhs, cse_rhs);
                     } else if (saw_closure) {
                         invalidate_all_consts (cvals);
+                        cse_clear (cse_dsts, cse_keys, cse_lhs, cse_rhs);
                     } else {
-                        for (int mi = 0; mi < tmp_mod.length; mi++)
+                        for (int mi = 0; mi < tmp_mod.length; mi++) {
                             invalidate_var (cnames, cvals, tmp_mod[mi]);
+                            cse_invalidate_var (cse_dsts, cse_keys, cse_lhs, cse_rhs, tmp_mod[mi]);
+                        }
                     }
                     if (opt_s is VarDeclStatement) {
                         var vd = (VarDeclStatement) opt_s;
@@ -2664,6 +2942,20 @@ namespace Planc {
                         } else if (track_const) {
                             set_const (cnames, cvals, ctracked, vd.name, null);
                         }
+                        if (!saw_closure && effects_ok && !vd.is_weak
+                            && vd.decl_type == ValaType.INT && is_signed_64_int_name (vd.decl_type_name)
+                            && vd.init != null) {
+                            string ckey;
+                            string clv;
+                            string crv;
+                            if (try_cse_binop_key (vd.init, out ckey, out clv, out crv)
+                                && vd.name != clv && vd.name != crv) {
+                                cse_dsts.add (vd.name);
+                                cse_keys.add (ckey);
+                                cse_lhs.add (clv);
+                                cse_rhs.add (crv);
+                            }
+                        }
                     } else if (opt_s is AssignStatement) {
                         var asg = (AssignStatement) opt_s;
                         if (is_tracked_const_var (cnames, asg.name)) {
@@ -2679,6 +2971,7 @@ namespace Planc {
                                || opt_s is TryStatement || opt_s is BlockStatement
                                || opt_s is LockStatement || opt_s is ViewStatement) {
                         invalidate_all_consts (cvals);
+                        cse_clear (cse_dsts, cse_keys, cse_lhs, cse_rhs);
                     }
                     if (opt_s is ExprStatement && is_pure_atom (((ExprStatement) opt_s).expr))
                         opt_s = null;
@@ -2709,6 +3002,9 @@ namespace Planc {
                 active_locals.remove_index (active_locals.length - 1);
                 active_local_types.remove_index (active_local_types.length - 1);
                 active_local_tnames.remove_index (active_local_tnames.length - 1);
+            }
+            if (level >= 2 && !saw_closure && !func_has_escape && out_stmts.length > 0) {
+                run_local_dce (out_stmts);
             }
             stmts.length = 0;
             for (int i = 0; i < out_stmts.length; i++)
