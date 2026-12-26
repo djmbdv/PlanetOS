@@ -2195,22 +2195,34 @@ namespace Planc {
             }
             if (s is ForeachStatement) {
                 var fe = (ForeachStatement) s;
-                if (fe.is_varargs_pack || !(fe.collection is VarRef)) return false;
-                int ai = lookup_var (((VarRef) fe.collection).name);
-                if (ai < 0 || var_types[ai] != ValaType.ARRAY) return false;
+                if (fe.is_varargs_pack) return false;
+                string col_tn = "";
+                if (fe.collection is VarRef) {
+                    int ai = lookup_var (((VarRef) fe.collection).name);
+                    if (ai >= 0 && var_types[ai] == ValaType.ARRAY)
+                        col_tn = var_tnames[ai];
+                }
+                if (col_tn == "") {
+                    int aov = -1; int aoff = -1; bool athis = false;
+                    if (!resolve_arr_field_target (fe.collection, out aov, out aoff, out col_tn, out athis))
+                        return false;
+                }
+                if (is_ref_array_tname (program, col_tn)) return false;
                 if (!fe.infer_type && !is_supported_type (program, fe.elem_type, fe.elem_type_name))
                     return false;
                 if (lookup_var (fe.var_name) >= 0) return false;
                 ValaType et = fe.elem_type;
                 string etn = fe.elem_type_name;
                 if (fe.infer_type) {
-                    et = ValaType.INT;
-                    string atn = var_tnames[ai];
+                    string atn = strip_q (col_tn);
                     if (atn.has_suffix ("[]")) etn = atn.substring (0, atn.length - 2);
                     else if (atn != "") etn = atn;
                     else etn = "int64";
+                    if (etn == "bool") et = ValaType.BOOL;
+                    else if (program.find_enum (etn) != null) et = ValaType.ENUM;
+                    else et = ValaType.INT;
                 }
-                if (et != ValaType.INT && et != ValaType.BOOL) return false;
+                if (et != ValaType.INT && et != ValaType.BOOL && et != ValaType.ENUM) return false;
                 int mark = var_names.length;
                 check_block_depth++;
                 var_names.add (fe.var_name);
@@ -5377,8 +5389,25 @@ namespace Planc {
             }
             if (s is ForeachStatement) {
                 var fe = (ForeachStatement) s;
-                int ai = lookup_var (((VarRef) fe.collection).name);
-                int arr_v = var_vregs[ai];
+                int arr_v = -1;
+                string col_tn = "";
+                if (fe.collection is VarRef) {
+                    int ai = lookup_var (((VarRef) fe.collection).name);
+                    if (ai >= 0 && var_types[ai] == ValaType.ARRAY) {
+                        arr_v = var_vregs[ai];
+                        col_tn = var_tnames[ai];
+                    }
+                }
+                if (arr_v < 0) {
+                    int aov = -1; int aoff = -1; bool athis = false;
+                    resolve_arr_field_target (fe.collection, out aov, out aoff, out col_tn, out athis);
+                    touch_vreg (aov);
+                    arr_v = new_vreg (true, false);
+                    set_elem_kind (arr_v, ElemLayout.kind (col_tn));
+                    vreg_arr_fp[arr_v] = arr_fp_of_name (col_tn);
+                    emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = arr_v, lhs = aov, imm = aoff, bounds_check = !athis });
+                    emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = arr_v });
+                }
                 int len_v = new_vreg ();
                 emit_ir (new IRInst () { op = IROp.ARR_LEN, dst = len_v, lhs = arr_v });
                 int idx_v = new_vreg ();
@@ -5389,11 +5418,13 @@ namespace Planc {
                 ValaType et = fe.elem_type;
                 string etn = fe.elem_type_name;
                 if (fe.infer_type) {
-                    et = ValaType.INT;
-                    string atn = var_tnames[ai];
+                    string atn = strip_q (col_tn);
                     if (atn.has_suffix ("[]")) etn = atn.substring (0, atn.length - 2);
                     else if (atn != "") etn = atn;
                     else etn = "int64";
+                    if (etn == "bool") et = ValaType.BOOL;
+                    else if (program.find_enum (etn) != null) et = ValaType.ENUM;
+                    else et = ValaType.INT;
                 }
                 int bb_cond = new_bb ();
                 int bb_body = new_bb ();
