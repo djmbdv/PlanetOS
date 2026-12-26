@@ -29,6 +29,7 @@ $HERE/src/pe.plan
 $HERE/src/elem_layout.plan
 $HERE/src/effects.plan
 $HERE/src/ir.plan
+$HERE/src/ir_x64.plan
 $HERE/src/puzzle_ra.plan
 $HERE/src/codegen.plan
 $HERE/src/main.plan

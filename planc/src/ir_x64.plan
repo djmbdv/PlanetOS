@@ -1,0 +1,397 @@
+// Pure x86-64 / SSE / FMA machine-code encoding helpers for the IR backend.
+// All methods are stateless and write directly into the target Buffer.
+
+namespace Planc {
+
+    public sealed class IRX64 : Object {
+
+        public static void emit_rex (Buffer code, bool w, Reg r, Reg rm) {
+            uint8 rex = (uint8) ((w ? 0x48 : 0x40)
+                | (Reg.is_extended (r) ? 4 : 0)
+                | (Reg.is_extended (rm) ? 1 : 0));
+            if (rex != 0x40)
+                code.u8 (rex);
+        }
+
+        public static void emit_mov_rr (Buffer code, Reg dst, Reg src) {
+            if (dst == src) return;
+            emit_rex (code, true, src, dst);
+            code.u8 (0x89);
+            code.u8 ((uint8) (0xC0 | (((int) src & 7) << 3) | ((int) dst & 7)));
+        }
+
+        public static void emit_mov_ri (Buffer code, Reg dst, int64 v) {
+            int d7 = (int) dst & 7;
+            if (v == 0) {
+                emit_rex (code, false, dst, dst);
+                code.u8 (0x31);
+                code.u8 ((uint8) (0xC0 | (d7 << 3) | d7));
+                return;
+            }
+            if (v > 0 && v <= int32.MAX) {
+                if (Reg.is_extended (dst)) code.u8 (0x41);
+                code.u8 ((uint8) (0xB8 + d7));
+                code.u32le ((uint32) v);
+                return;
+            }
+            if (v >= int32.MIN && v <= int32.MAX) {
+                emit_rex (code, true, Reg.RAX, dst);
+                code.u8 (0xC7);
+                code.u8 ((uint8) (0xC0 | d7));
+                code.u32le ((uint32) (int32) v);
+                return;
+            }
+            emit_rex (code, true, Reg.RAX, dst);
+            code.u8 ((uint8) (0xB8 + d7));
+            code.u64le ((uint64) v);
+        }
+
+        public static void emit_alu_rr (Buffer code, uint8 opcode, Reg dst, Reg src, bool is_64 = true) {
+            emit_rex (code, is_64, src, dst);
+            code.u8 (opcode);
+            code.u8 ((uint8) (0xC0 | (((int) src & 7) << 3) | ((int) dst & 7)));
+        }
+
+        public static void emit_alu_ri (Buffer code, uint8 subop, Reg dst, int32 imm, bool is_64 = true) {
+            int d7 = (int) dst & 7;
+            emit_rex (code, is_64, Reg.RAX, dst);
+            if (imm >= -128 && imm <= 127) {
+                code.u8 (0x83);
+                code.u8 ((uint8) (0xC0 | (subop << 3) | d7));
+                code.u8 ((uint8) imm);
+            } else {
+                code.u8 (0x81);
+                code.u8 ((uint8) (0xC0 | (subop << 3) | d7));
+                code.u32le ((uint32) imm);
+            }
+        }
+
+        public static void emit_imul_rr (Buffer code, Reg dst, Reg src, bool is_64 = true) {
+            emit_rex (code, is_64, dst, src);
+            code.u8 (0x0F); code.u8 (0xAF);
+            code.u8 ((uint8) (0xC0 | (((int) dst & 7) << 3) | ((int) src & 7)));
+        }
+
+        public static void emit_imul_rri (Buffer code, Reg dst, Reg src, int32 imm, bool is_64 = true) {
+            emit_rex (code, is_64, dst, src);
+            if (imm >= -128 && imm <= 127) {
+                code.u8 (0x6B);
+                code.u8 ((uint8) (0xC0 | (((int) dst & 7) << 3) | ((int) src & 7)));
+                code.u8 ((uint8) imm);
+            } else {
+                code.u8 (0x69);
+                code.u8 ((uint8) (0xC0 | (((int) dst & 7) << 3) | ((int) src & 7)));
+                code.u32le ((uint32) imm);
+            }
+        }
+
+        public static void emit_shift_ri (Buffer code, uint8 subop, Reg dst, uint8 cnt, bool is_64 = true) {
+            if (cnt == 0) return;
+            emit_rex (code, is_64, Reg.RAX, dst);
+            int d7 = (int) dst & 7;
+            if (cnt == 1) {
+                code.u8 (0xD1);
+                code.u8 ((uint8) (0xC0 | (subop << 3) | d7));
+            } else {
+                code.u8 (0xC1);
+                code.u8 ((uint8) (0xC0 | (subop << 3) | d7));
+                code.u8 (cnt & (is_64 ? 63 : 31));
+            }
+        }
+
+        public static void emit_lea_disp (Buffer code, Reg dst, Reg base_r, int32 disp) {
+            emit_rex (code, true, dst, base_r);
+            code.u8 (0x8D);
+            int d7 = (int) dst & 7;
+            int b7 = (int) base_r & 7;
+            if (disp >= -128 && disp <= 127) {
+                code.u8 ((uint8) (0x40 | (d7 << 3) | b7));
+                if (b7 == 4) code.u8 (0x24);
+                code.u8 ((uint8) disp);
+            } else {
+                code.u8 ((uint8) (0x80 | (d7 << 3) | b7));
+                if (b7 == 4) code.u8 (0x24);
+                code.u32le ((uint32) disp);
+            }
+        }
+
+        // lea dst, [base + index*2^scale_log2]   (displacement 0)
+        // Returns false (emitting nothing) when the index has no SIB encoding,
+        // i.e. rsp/r12: the SIB index field 100 means "no index".
+        public static bool emit_lea_index (Buffer code, Reg dst, Reg base_r, Reg index_r, int scale_log2) {
+            if (((int) index_r & 7) == 4)
+                return false;
+            uint8 rex = (uint8) (0x48
+                | (Reg.is_extended (dst) ? 4 : 0)
+                | (Reg.is_extended (index_r) ? 2 : 0)
+                | (Reg.is_extended (base_r) ? 1 : 0));
+            code.u8 (rex);
+            code.u8 (0x8D);
+            int d7 = (int) dst & 7;
+            int b7 = (int) base_r & 7;
+            int i7 = (int) index_r & 7;
+            // [rbp]/[r13] cannot be encoded with mod=00.
+            int mod = (b7 == 5) ? 1 : 0;
+            code.u8 ((uint8) ((mod << 6) | (d7 << 3) | 4));
+            code.u8 ((uint8) ((scale_log2 << 6) | (i7 << 3) | b7));
+            if (mod == 1) code.u8 (0x00);
+            return true;
+        }
+
+        public static void emit_load_rbp (Buffer code, Reg dst, int disp) {
+            emit_rex (code, true, dst, Reg.RBP);
+            code.u8 (0x8B);
+            int d7 = (int) dst & 7;
+            if (disp >= -128 && disp <= 127) {
+                code.u8 ((uint8) (0x45 | (d7 << 3)));
+                code.u8 ((uint8) disp);
+            } else {
+                code.u8 ((uint8) (0x85 | (d7 << 3)));
+                code.u32le ((uint32) disp);
+            }
+        }
+
+        public static void emit_store_rbp (Buffer code, int disp, Reg src) {
+            emit_rex (code, true, src, Reg.RBP);
+            code.u8 (0x89);
+            int s7 = (int) src & 7;
+            if (disp >= -128 && disp <= 127) {
+                code.u8 ((uint8) (0x45 | (s7 << 3)));
+                code.u8 ((uint8) disp);
+            } else {
+                code.u8 ((uint8) (0x85 | (s7 << 3)));
+                code.u32le ((uint32) disp);
+            }
+        }
+
+        public static void emit_load_sib8 (Buffer code, Reg dst, Reg arr_r, Reg idx_r, int8 disp) {
+            uint8 rex = (uint8) (0x48
+                | (Reg.is_extended (dst) ? 4 : 0)
+                | (Reg.is_extended (idx_r) ? 2 : 0)
+                | (Reg.is_extended (arr_r) ? 1 : 0));
+            code.u8 (rex);
+            code.u8 (0x8B);
+            code.u8 ((uint8) (0x44 | (((int) dst & 7) << 3)));
+            code.u8 ((uint8) (0xC0 | (((int) idx_r & 7) << 3) | ((int) arr_r & 7)));
+            code.u8 ((uint8) disp);
+        }
+
+        public static void emit_load_sib_byte (Buffer code, Reg dst, Reg arr_r, Reg idx_r, int8 disp, bool signed_b) {
+            uint8 rex = (uint8) (0x48
+                | (Reg.is_extended (dst) ? 4 : 0)
+                | (Reg.is_extended (idx_r) ? 2 : 0)
+                | (Reg.is_extended (arr_r) ? 1 : 0));
+            code.u8 (rex);
+            code.u8 (0x0F);
+            code.u8 (signed_b ? 0xBE : 0xB6);
+            code.u8 ((uint8) (0x44 | (((int) dst & 7) << 3)));
+            code.u8 ((uint8) (0x00 | (((int) idx_r & 7) << 3) | ((int) arr_r & 7)));
+            code.u8 ((uint8) disp);
+        }
+
+        public static void emit_load_sib_word (Buffer code, Reg dst, Reg arr_r, Reg idx_r, int8 disp, bool signed_b) {
+            uint8 rex = (uint8) (0x48
+                | (Reg.is_extended (dst) ? 4 : 0)
+                | (Reg.is_extended (idx_r) ? 2 : 0)
+                | (Reg.is_extended (arr_r) ? 1 : 0));
+            code.u8 (rex);
+            code.u8 (0x0F);
+            code.u8 (signed_b ? 0xBF : 0xB7);
+            code.u8 ((uint8) (0x44 | (((int) dst & 7) << 3)));
+            code.u8 ((uint8) (0x40 | (((int) idx_r & 7) << 3) | ((int) arr_r & 7)));
+            code.u8 ((uint8) disp);
+        }
+
+        public static void emit_load_sib_dword (Buffer code, Reg dst, Reg arr_r, Reg idx_r, int8 disp, bool signed_d) {
+            uint8 rex = (uint8) ((Reg.is_extended (dst) ? 4 : 0)
+                | (Reg.is_extended (idx_r) ? 2 : 0)
+                | (Reg.is_extended (arr_r) ? 1 : 0));
+            if (signed_d)
+                code.u8 ((uint8) (0x48 | rex));
+            else if (rex != 0)
+                code.u8 ((uint8) (0x40 | rex));
+            code.u8 (signed_d ? 0x63 : 0x8B);
+            code.u8 ((uint8) (0x44 | (((int) dst & 7) << 3)));
+            code.u8 ((uint8) (0x80 | (((int) idx_r & 7) << 3) | ((int) arr_r & 7)));
+            code.u8 ((uint8) disp);
+        }
+
+        public static void emit_store_sib_byte (Buffer code, Reg arr_r, Reg idx_r, int8 disp, Reg src) {
+            uint8 rex = (uint8) ((Reg.is_extended (src) ? 4 : 0)
+                | (Reg.is_extended (idx_r) ? 2 : 0)
+                | (Reg.is_extended (arr_r) ? 1 : 0));
+            if (rex != 0 || ((int) src >= 4 && (int) src < 8)) code.u8 ((uint8) (rex | 0x40));
+            code.u8 (0x88);
+            code.u8 ((uint8) (0x44 | (((int) src & 7) << 3)));
+            code.u8 ((uint8) (0x00 | (((int) idx_r & 7) << 3) | ((int) arr_r & 7)));
+            code.u8 ((uint8) disp);
+        }
+
+        public static void emit_store_sib_word (Buffer code, Reg arr_r, Reg idx_r, int8 disp, Reg src) {
+            code.u8 (0x66);
+            uint8 rex = (uint8) ((Reg.is_extended (src) ? 4 : 0)
+                | (Reg.is_extended (idx_r) ? 2 : 0)
+                | (Reg.is_extended (arr_r) ? 1 : 0));
+            if (rex != 0) code.u8 ((uint8) (rex | 0x40));
+            code.u8 (0x89);
+            code.u8 ((uint8) (0x44 | (((int) src & 7) << 3)));
+            code.u8 ((uint8) (0x40 | (((int) idx_r & 7) << 3) | ((int) arr_r & 7)));
+            code.u8 ((uint8) disp);
+        }
+
+        public static void emit_store_sib_dword (Buffer code, Reg arr_r, Reg idx_r, int8 disp, Reg src) {
+            uint8 rex = (uint8) ((Reg.is_extended (src) ? 4 : 0)
+                | (Reg.is_extended (idx_r) ? 2 : 0)
+                | (Reg.is_extended (arr_r) ? 1 : 0));
+            if (rex != 0) code.u8 ((uint8) (rex | 0x40));
+            code.u8 (0x89);
+            code.u8 ((uint8) (0x44 | (((int) src & 7) << 3)));
+            code.u8 ((uint8) (0x80 | (((int) idx_r & 7) << 3) | ((int) arr_r & 7)));
+            code.u8 ((uint8) disp);
+        }
+
+        public static void emit_store_sib8 (Buffer code, Reg arr_r, Reg idx_r, int8 disp, Reg src) {
+            uint8 rex = (uint8) (0x48
+                | (Reg.is_extended (src) ? 4 : 0)
+                | (Reg.is_extended (idx_r) ? 2 : 0)
+                | (Reg.is_extended (arr_r) ? 1 : 0));
+            code.u8 (rex);
+            code.u8 (0x89);
+            code.u8 ((uint8) (0x44 | (((int) src & 7) << 3)));
+            code.u8 ((uint8) (0xC0 | (((int) idx_r & 7) << 3) | ((int) arr_r & 7)));
+            code.u8 ((uint8) disp);
+        }
+
+        public static void emit_cmp_arr_len (Buffer code, Reg idx_r, Reg arr_r) {
+            emit_rex (code, true, idx_r, arr_r);
+            code.u8 (0x3B);
+            int i7 = (int) idx_r & 7;
+            int a7 = (int) arr_r & 7;
+            code.u8 ((uint8) (0x40 | (i7 << 3) | a7));
+            if (a7 == 4) code.u8 (0x24);
+            code.u8 (8);
+        }
+
+        public static void emit_load_disp8 (Buffer code, Reg dst, Reg base_r, int8 disp) {
+            emit_rex (code, true, dst, base_r);
+            code.u8 (0x8B);
+            int b7 = (int) base_r & 7;
+            code.u8 ((uint8) (0x40 | (((int) dst & 7) << 3) | b7));
+            if (b7 == 4) code.u8 (0x24);
+            code.u8 ((uint8) disp);
+        }
+
+        public static void emit_load_disp (Buffer code, Reg dst, Reg base_r, int32 disp) {
+            if (disp >= -128 && disp <= 127) {
+                emit_load_disp8 (code, dst, base_r, (int8) disp);
+                return;
+            }
+            emit_rex (code, true, dst, base_r);
+            code.u8 (0x8B);
+            int b7 = (int) base_r & 7;
+            code.u8 ((uint8) (0x80 | (((int) dst & 7) << 3) | b7));
+            if (b7 == 4) code.u8 (0x24);
+            code.u32le ((uint32) disp);
+        }
+
+        public static void emit_store_disp (Buffer code, Reg base_r, int32 disp, Reg src) {
+            emit_rex (code, true, src, base_r);
+            code.u8 (0x89);
+            int b7 = (int) base_r & 7;
+            if (disp >= -128 && disp <= 127) {
+                code.u8 ((uint8) (0x40 | (((int) src & 7) << 3) | b7));
+                if (b7 == 4) code.u8 (0x24);
+                code.u8 ((uint8) (int8) disp);
+            } else {
+                code.u8 ((uint8) (0x80 | (((int) src & 7) << 3) | b7));
+                if (b7 == 4) code.u8 (0x24);
+                code.u32le ((uint32) disp);
+            }
+        }
+
+        public static void emit_test_rr (Buffer code, Reg a, Reg b) {
+            emit_rex (code, true, a, b);
+            code.u8 (0x85);
+            code.u8 ((uint8) (0xC0 | (((int) a & 7) << 3) | ((int) b & 7)));
+        }
+
+        public static void emit_setcc (Buffer code, Reg dst, uint8 cc) {
+            int d = (int) dst;
+            if (d >= 8)
+                code.u8 (0x41);
+            else if (d >= 4)
+                code.u8 (0x40);
+            code.u8 (0x0F); code.u8 (cc); code.u8 ((uint8) (0xC0 | (d & 7))); // setcc dst8
+            if (d >= 8)
+                code.u8 (0x45);
+            else if (d >= 4)
+                code.u8 (0x40);
+            code.u8 (0x0F); code.u8 (0xB6); code.u8 ((uint8) (0xC0 | ((d & 7) << 3) | (d & 7))); // movzx dst32, dst8
+        }
+
+        public static void emit_xmm_rex (Buffer code, uint8 prefix, bool w, int reg_x, int rm_x) {
+            if (prefix != 0) code.u8 (prefix);
+            uint8 rex = (uint8) (0x40 | (w ? 8 : 0) | ((reg_x >= 8) ? 4 : 0) | ((rm_x >= 8) ? 1 : 0));
+            if (rex != 0x40) code.u8 (rex);
+        }
+
+        public static void emit_movq_xmm_gpr (Buffer code, int x, Reg gpr) {
+            code.u8 (0x66);
+            uint8 rex = (uint8) (0x48 | ((x >= 8) ? 4 : 0) | (Reg.is_extended (gpr) ? 1 : 0));
+            code.u8 (rex);
+            code.u8 (0x0F); code.u8 (0x6E);
+            code.u8 ((uint8) (0xC0 | ((x & 7) << 3) | ((int) gpr & 7)));
+        }
+
+        public static void emit_movq_gpr_xmm (Buffer code, Reg gpr, int x) {
+            code.u8 (0x66);
+            uint8 rex = (uint8) (0x48 | ((x >= 8) ? 4 : 0) | (Reg.is_extended (gpr) ? 1 : 0));
+            code.u8 (rex);
+            code.u8 (0x0F); code.u8 (0x7E);
+            code.u8 ((uint8) (0xC0 | ((x & 7) << 3) | ((int) gpr & 7)));
+        }
+
+        public static void emit_movapd_xx (Buffer code, int dst_x, int src_x) {
+            if (dst_x == src_x) return;
+            emit_xmm_rex (code, 0x66, false, dst_x, src_x);
+            code.u8 (0x0F); code.u8 (0x28);
+            code.u8 ((uint8) (0xC0 | ((dst_x & 7) << 3) | (src_x & 7)));
+        }
+
+        public static void emit_xmm_rbp_disp (Buffer code, uint8 prefix, uint8 opc, int x, int32 disp) {
+            emit_xmm_rex (code, prefix, false, x, 5);
+            code.u8 (0x0F); code.u8 (opc);
+            if (disp >= -128 && disp <= 127) {
+                code.u8 ((uint8) (0x45 | ((x & 7) << 3)));
+                code.u8 ((uint8) disp);
+            } else {
+                code.u8 ((uint8) (0x85 | ((x & 7) << 3)));
+                code.u32le ((uint32) disp);
+            }
+        }
+
+        public static void emit_fp_bin_xx (Buffer code, string op, bool is_f32, int dst_x, int src_x) {
+            uint8 opc = 0x58;
+            if (op == "-") opc = 0x5C;
+            else if (op == "*") opc = 0x59;
+            else if (op == "/") opc = 0x5E;
+            emit_xmm_rex (code, is_f32 ? (uint8) 0xF3 : (uint8) 0xF2, false, dst_x, src_x);
+            code.u8 (0x0F); code.u8 (opc);
+            code.u8 ((uint8) (0xC0 | ((dst_x & 7) << 3) | (src_x & 7)));
+        }
+
+        public static void emit_vfmadd231_xxx (Buffer code, bool is_f32, int dst_x, int s1_x, int s2_x) {
+            uint8 b1 = (uint8) ((dst_x < 8 ? 0x80 : 0) | 0x40 | (s2_x < 8 ? 0x20 : 0) | 0x02);
+            uint8 b2 = (uint8) ((is_f32 ? 0x00 : 0x80) | ((~s1_x & 0x0F) << 3) | 0x01);
+            code.u8 (0xC4); code.u8 (b1); code.u8 (b2);
+            code.u8 (0xB8);
+            code.u8 ((uint8) (0xC0 | ((dst_x & 7) << 3) | (s2_x & 7)));
+        }
+
+        public static void emit_ucomis_xx (Buffer code, bool is_f32, int x1, int x2) {
+            emit_xmm_rex (code, is_f32 ? (uint8) 0 : (uint8) 0x66, false, x1, x2);
+            code.u8 (0x0F); code.u8 (0x2E);
+            code.u8 ((uint8) (0xC0 | ((x1 & 7) << 3) | (x2 & 7)));
+        }
+    }
+}

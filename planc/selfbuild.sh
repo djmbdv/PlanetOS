@@ -31,6 +31,7 @@ src/pe.plan
 src/elem_layout.plan
 src/effects.plan
 src/ir.plan
+src/ir_x64.plan
 src/puzzle_ra.plan
 src/codegen.plan
 src/main.plan
