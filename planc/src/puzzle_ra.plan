@@ -1712,7 +1712,7 @@ namespace Planc {
                             if (class_field_offset_bytes (ocd, a.name, out fld) >= 0 && fld != null) {
                                 if (is_scalar_field (fld))
                                     return check_expr_supported (a.value);
-                                if (is_ref_str_field (fld) && is_safe_ref_rhs (a.value))
+                                if ((is_ref_str_field (fld) || is_ref_cls_field (fld)) && is_safe_ref_rhs (a.value))
                                     return check_expr_supported (a.value);
                             }
                         }
@@ -1721,9 +1721,9 @@ namespace Planc {
                         return check_expr_supported (a.value);
                     return false;
                 }
-                // Allow reassigning owned string/hstring locals via safe ARC REF_ASSIGN.
-                if (var_types[vi] == ValaType.ARRAY || var_types[vi] == ValaType.CLASS) return false;
-                if (var_types[vi] == ValaType.STRING) {
+                // Allow reassigning owned string/hstring/class locals via safe ARC REF_ASSIGN.
+                if (var_types[vi] == ValaType.ARRAY) return false;
+                if (var_types[vi] == ValaType.STRING || var_types[vi] == ValaType.CLASS) {
                     if (!program_uses_heap || !is_safe_ref_rhs (a.value)) return false;
                     return check_expr_supported (a.value);
                 }
@@ -1740,7 +1740,7 @@ namespace Planc {
                 ClassField? fld = null;
                 if (class_field_offset_bytes (cd, fa.field_name, out fld) < 0 || fld == null)
                     return false;
-                if (is_ref_str_field (fld)) {
+                if (is_ref_str_field (fld) || is_ref_cls_field (fld)) {
                     if (fa.op != "=" || !is_safe_ref_rhs (fa.value)) return false;
                     return check_expr_supported (fa.value);
                 }
@@ -4358,7 +4358,7 @@ namespace Planc {
                                 rv = coerce_vreg (rv, true, fld.field_type == ValaType.FLOAT);
                             emit_ir (new IRInst () {
                                 op = IROp.FLD_STORE, dst = this_v, lhs = rv, imm = off,
-                                sop = (fld != null && is_ref_str_field (fld)) ? "=ref" : "=", bounds_check = false
+                                sop = (fld != null && (is_ref_str_field (fld) || is_ref_cls_field (fld))) ? "=ref" : "=", bounds_check = false
                             });
                             return;
                         }
@@ -4383,7 +4383,7 @@ namespace Planc {
                 }
                 int v = var_vregs[vi];
                 int rv = lower_expr (a.value);
-                if (var_types[vi] == ValaType.STRING) {
+                if (var_types[vi] == ValaType.STRING || var_types[vi] == ValaType.CLASS) {
                     if (is_owned_heap_local (v)) {
                         emit_ir (new IRInst () { op = IROp.REF_ASSIGN, dst = v, lhs = rv });
                     } else {
@@ -4432,7 +4432,7 @@ namespace Planc {
                 int vv = lower_expr (fa.value);
                 if (fld != null && (fld.field_type == ValaType.FLOAT || fld.field_type == ValaType.DOUBLE))
                     vv = coerce_vreg (vv, true, fld.field_type == ValaType.FLOAT);
-                string store_op = (fld != null && is_ref_str_field (fld)) ? "=ref" : fa.op;
+                string store_op = (fld != null && (is_ref_str_field (fld) || is_ref_cls_field (fld))) ? "=ref" : fa.op;
                 emit_ir (new IRInst () {
                     op = IROp.FLD_STORE, dst = tv, lhs = vv, imm = off,
                     sop = store_op, bounds_check = (tname != "this")
