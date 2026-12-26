@@ -1731,7 +1731,9 @@ namespace Planc {
             if (cn.ctor_name != "" || cn.args.length > 5)
                 return false;
             unowned var cd = program.find_class (cn.class_name);
-            if (cd == null || cd.is_compact || cd.is_abstract || cd.vtable_rodata_offset < 0 || cd.needs_finalizer)
+            // TODO(ir): temporary guard for GenericArray__string until root-caused
+            if (cd == null || cd.is_compact || cd.is_abstract || cd.vtable_rodata_offset < 0
+                || (cd.needs_finalizer && cn.class_name == "GenericArray__string"))
                 return false;
             bool slots_ok = false;
             class_total_field_slots (cd, out slots_ok);
@@ -1751,7 +1753,12 @@ namespace Planc {
                 return false;
             }
             for (int i = 0; i < cn.args.length; i++) {
-                if (!check_expr_supported (cn.args[i]))
+                bool is_sc = false;
+                if (cn.args[i] is BinaryExpr && ((BinaryExpr) cn.args[i]).op == "+") {
+                    bool _bh = false;
+                    is_sc = expr_is_str_kind (((BinaryExpr) cn.args[i]).left, out _bh);
+                }
+                if (expr_has_owned_alloc (cn.args[i]) || is_sc || !check_expr_supported (cn.args[i]))
                     return false;
             }
             for (int i = 0; i < cn.init_names.length; i++) {
