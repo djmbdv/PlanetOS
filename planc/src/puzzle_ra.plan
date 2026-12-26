@@ -2370,6 +2370,16 @@ namespace Planc {
                 int gov = -1; int goff = -1; bool gthis = false; int gdoff = -1; int gloff = -1; string getn = "";
                 if (resolve_ga_target (ix.target, out gov, out goff, out gthis, out gdoff, out gloff, out getn))
                     return check_expr_supported (ix.index);
+                int slov = -1; int sloff = -1; bool slstr = false; bool slhstr = false; bool slthis = false;
+                if (resolve_len_field_target (ix.target, out slov, out sloff, out slstr, out slhstr, out slthis) && slstr)
+                    return check_expr_supported (ix.index);
+                if (ix.target is IndexExpr) {
+                    ValaType iet_ix = ValaType.NULL; string ietn_ix = "";
+                    if (infer_index_elem_type ((IndexExpr) ix.target, out iet_ix, out ietn_ix, true)
+                        && ((iet_ix == ValaType.STRING && !is_hstr_tn (ietn_ix)) || iet_ix == ValaType.ARRAY)
+                        && check_expr_supported (ix.target))
+                        return check_expr_supported (ix.index);
+                }
                 return false;
             }
             if (e is MemberAccessExpr) {
@@ -4313,22 +4323,69 @@ namespace Planc {
                 int vi = (ix.target is VarRef) ? lookup_var (((VarRef) ix.target).name) : -1;
                 if (vi < 0) {
                     int aov = -1; int aoff = -1; string aet = ""; bool athis = false;
-                    resolve_arr_field_target (ix.target, out aov, out aoff, out aet, out athis);
-                    touch_vreg (aov);
-                    int av_f = new_vreg (true, false);
-                    set_elem_kind (av_f, ElemLayout.kind (aet));
-                    vreg_arr_fp[av_f] = arr_fp_of_name (aet);
+                    if (resolve_arr_field_target (ix.target, out aov, out aoff, out aet, out athis)) {
+                        touch_vreg (aov);
+                        int av_f = new_vreg (true, false);
+                        set_elem_kind (av_f, ElemLayout.kind (aet));
+                        vreg_arr_fp[av_f] = arr_fp_of_name (aet);
+                        emit_ir (new IRInst () {
+                            op = IROp.FLD_LOAD, dst = av_f, lhs = aov, imm = aoff, bounds_check = !athis
+                        });
+                        emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = av_f });
+                        int iv_f = lower_expr (ix.index);
+                        int afp_f = vreg_arr_fp[av_f];
+                        int d_f = new_vreg (false, false, false, afp_f > 0, afp_f == 1);
+                        emit_ir (new IRInst () {
+                            op = IROp.ARR_LOAD, dst = d_f, lhs = av_f, rhs = iv_f, bounds_check = bounds_check
+                        });
+                        return d_f;
+                    }
+                    int slov = -1; int sloff = -1; bool slstr = false; bool slhstr = false; bool slthis = false;
+                    if (resolve_len_field_target (ix.target, out slov, out sloff, out slstr, out slhstr, out slthis) && slstr) {
+                        touch_vreg (slov);
+                        int sv_f = new_vreg (false, false);
+                        set_elem_kind (sv_f, ElemLayout.U8);
+                        emit_ir (new IRInst () {
+                            op = IROp.FLD_LOAD, dst = sv_f, lhs = slov, imm = sloff, bounds_check = !slthis
+                        });
+                        emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = sv_f });
+                        int iv_sf = lower_expr (ix.index);
+                        if (slhstr && bounds_check) {
+                            int lv_sf = new_vreg ();
+                            emit_ir (new IRInst () { op = IROp.ARR_LEN, dst = lv_sf, lhs = sv_f, is_32bit = true, is_unsigned = true });
+                            int bb_fail_sf = new_bb ();
+                            int bb_ok_sf = new_bb ();
+                            emit_ir (new IRInst () {
+                                op = IROp.CMP_JMP_FALSE, sop = "<", lhs = iv_sf, rhs = lv_sf,
+                                target_bb = bb_fail_sf, is_unsigned = true
+                            });
+                            emit_ir (new IRInst () { op = IROp.JMP, target_bb = bb_ok_sf });
+                            blocks[cur_bb].succs.add (bb_ok_sf);
+                            blocks[cur_bb].succs.add (bb_fail_sf);
+                            cur_bb = bb_fail_sf;
+                            emit_ir (new IRInst () { op = IROp.BOUNDS_PANIC });
+                            cur_bb = bb_ok_sf;
+                        }
+                        int d_sf = new_vreg (false, true, false);
+                        emit_ir (new IRInst () {
+                            op = IROp.ARR_LOAD, dst = d_sf, lhs = sv_f, rhs = iv_sf, bounds_check = (bounds_check && !slhstr)
+                        });
+                        return d_sf;
+                    }
+                    ValaType iet_ix = ValaType.NULL; string ietn_ix = "";
+                    infer_index_elem_type ((IndexExpr) ix.target, out iet_ix, out ietn_ix, true);
+                    int tv_ix = lower_expr (ix.target);
+                    bool is_str_ix = (iet_ix == ValaType.STRING);
+                    set_elem_kind (tv_ix, is_str_ix ? ElemLayout.U8 : ElemLayout.kind (ietn_ix));
+                    vreg_arr_fp[tv_ix] = is_str_ix ? 0 : arr_fp_of_name (ietn_ix);
+                    emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = tv_ix });
+                    int iv_ix = lower_expr (ix.index);
+                    int afp_ix = vreg_arr_fp[tv_ix];
+                    int d_ix = new_vreg (false, is_str_ix, false, afp_ix > 0, afp_ix == 1);
                     emit_ir (new IRInst () {
-                        op = IROp.FLD_LOAD, dst = av_f, lhs = aov, imm = aoff, bounds_check = !athis
+                        op = IROp.ARR_LOAD, dst = d_ix, lhs = tv_ix, rhs = iv_ix, bounds_check = bounds_check
                     });
-                    emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = av_f });
-                    int iv_f = lower_expr (ix.index);
-                    int afp_f = vreg_arr_fp[av_f];
-                    int d_f = new_vreg (false, false, false, afp_f > 0, afp_f == 1);
-                    emit_ir (new IRInst () {
-                        op = IROp.ARR_LOAD, dst = d_f, lhs = av_f, rhs = iv_f, bounds_check = bounds_check
-                    });
-                    return d_f;
+                    return d_ix;
                 }
                 int av = var_vregs[vi];
                 if (is_byref_param (vi)) {
