@@ -1927,6 +1927,31 @@ namespace Planc {
                     int lov = -1; int loff = -1; bool lstr = false; bool lhstr = false; bool lthis = false;
                     if (resolve_len_field_target (ma.target, out lov, out loff, out lstr, out lhstr, out lthis))
                         return true;
+                    if (ma.target is MemberAccessExpr) {
+                        var mt = (MemberAccessExpr) ma.target;
+                        if (mt.target is TypeCheckExpr) {
+                            var tc_l = (TypeCheckExpr) mt.target;
+                            if ((tc_l.op == "cast" || tc_l.op == "as") && tc_l.bind_name == ""
+                                && tc_l.target_type == ValaType.CLASS && tc_l.target_type_name != "") {
+                                unowned var tcd_l = program.find_class (strip_q (tc_l.target_type_name));
+                                ClassField? fld_cl = null;
+                                if (tcd_l != null && !tcd_l.is_compact && class_field_offset_bytes (tcd_l, mt.member, out fld_cl) >= 0
+                                    && fld_cl != null && fld_cl.fixed_len <= 0
+                                    && (fld_cl.field_type == ValaType.ARRAY || fld_cl.field_type == ValaType.STRING)
+                                    && check_expr_supported (mt.target))
+                                    return true;
+                            }
+                        }
+                        int fov_l = -1; int foff_l = -1; string fcls_l = ""; bool fthis_l = false;
+                        if (resolve_cls_field_target (mt.target, out fov_l, out foff_l, out fcls_l, out fthis_l)) {
+                            unowned var fcd_l = program.find_class (fcls_l);
+                            ClassField? fld_l = null;
+                            if (fcd_l != null && !fcd_l.is_compact && class_field_offset_bytes (fcd_l, mt.member, out fld_l) >= 0
+                                && fld_l != null && fld_l.fixed_len <= 0
+                                && (fld_l.field_type == ValaType.ARRAY || fld_l.field_type == ValaType.STRING))
+                                return true;
+                        }
+                    }
                 }
                 if (ma.target is VarRef) {
                     int vi = lookup_var (((VarRef) ma.target).name);
@@ -3516,6 +3541,39 @@ namespace Planc {
                         int d = new_vreg ();
                         emit_ir (new IRInst () { op = IROp.ARR_LEN, dst = d, lhs = lv, is_32bit = lhstr, is_unsigned = lhstr });
                         return d;
+                    }
+                    if (ma.target is MemberAccessExpr) {
+                        var mt = (MemberAccessExpr) ma.target;
+                        if (mt.target is TypeCheckExpr) {
+                            var tc_l = (TypeCheckExpr) mt.target;
+                            int tv_cl = lower_expr (mt.target);
+                            unowned var tcd_l = program.find_class (strip_q (tc_l.target_type_name));
+                            ClassField? fld_cl = null;
+                            int off_cl = class_field_offset_bytes (tcd_l, mt.member, out fld_cl);
+                            int lv_cl = new_vreg ();
+                            emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = lv_cl, lhs = tv_cl, imm = off_cl, bounds_check = true });
+                            emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = lv_cl });
+                            bool lh_cl = (fld_cl != null && fld_cl.field_type == ValaType.STRING && is_hstr_tn (fld_cl.type_name));
+                            int d_cl = new_vreg ();
+                            emit_ir (new IRInst () { op = IROp.ARR_LEN, dst = d_cl, lhs = lv_cl, is_32bit = lh_cl, is_unsigned = lh_cl });
+                            return d_cl;
+                        }
+                        int fov_l = -1; int foff_l = -1; string fcls_l = ""; bool fthis_l = false;
+                        if (resolve_cls_field_target (mt.target, out fov_l, out foff_l, out fcls_l, out fthis_l)) {
+                            touch_vreg (fov_l);
+                            int fv_l = new_vreg ();
+                            emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = fv_l, lhs = fov_l, imm = foff_l, bounds_check = !fthis_l });
+                            unowned var fcd_l = program.find_class (fcls_l);
+                            ClassField? fld_l = null;
+                            int off_l = class_field_offset_bytes (fcd_l, mt.member, out fld_l);
+                            int lv_l = new_vreg ();
+                            emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = lv_l, lhs = fv_l, imm = off_l, bounds_check = true });
+                            emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = lv_l });
+                            bool lh_l = (fld_l != null && fld_l.field_type == ValaType.STRING && is_hstr_tn (fld_l.type_name));
+                            int d_l = new_vreg ();
+                            emit_ir (new IRInst () { op = IROp.ARR_LEN, dst = d_l, lhs = lv_l, is_32bit = lh_l, is_unsigned = lh_l });
+                            return d_l;
+                        }
                     }
                 }
                 int fov_m = -1; int foff_m = -1; string fcls_m = ""; bool fthis_m = false;
