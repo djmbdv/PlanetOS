@@ -352,6 +352,15 @@ namespace Planc {
                         }
                     }
                 }
+                int fov_s = -1; int foff_s = -1; string fcls_s = ""; bool fthis_s = false;
+                if (resolve_cls_field_target (ma.target, out fov_s, out foff_s, out fcls_s, out fthis_s)) {
+                    unowned var fcd_s = program.find_class (fcls_s);
+                    ClassField? fld_s = null;
+                    if (fcd_s != null && class_field_offset_bytes (fcd_s, ma.member, out fld_s) >= 0 && fld_s != null && fld_s.field_type == ValaType.STRING) {
+                        is_hstr = is_hstr_tn (fld_s.type_name);
+                        return true;
+                    }
+                }
                 return false;
             }
             if (e is CallExpr) {
@@ -1534,7 +1543,7 @@ namespace Planc {
                     unowned var fcd_m = program.find_class (fcls_m);
                     ClassField? fld_m = null;
                     if (fcd_m != null && class_field_offset_bytes (fcd_m, ma.member, out fld_m) >= 0
-                        && fld_m != null && is_scalar_field (fld_m))
+                        && fld_m != null && (is_scalar_field (fld_m) || is_ref_str_field (fld_m) || is_ref_cls_field (fld_m)))
                         return true;
                 }
                 return false;
@@ -1874,10 +1883,18 @@ namespace Planc {
             if (s is FieldAssignStatement) {
                 var fa = (FieldAssignStatement) s;
                 if (fa.op != "=" && fa.op != "+=" && fa.op != "-=") return false;
-                if (!(fa.target is VarRef)) return false;
-                int vi = lookup_var (((VarRef) fa.target).name);
-                if (vi < 0 || var_types[vi] != ValaType.CLASS) return false;
-                unowned var cd = program.find_class (var_tnames[vi]);
+                string fcls = "";
+                if (fa.target is VarRef) {
+                    int vi = lookup_var (((VarRef) fa.target).name);
+                    if (vi >= 0 && var_types[vi] == ValaType.CLASS)
+                        fcls = var_tnames[vi];
+                }
+                if (fcls == "") {
+                    int fov = -1; int foff = -1; bool fthis = false;
+                    if (!resolve_cls_field_target (fa.target, out fov, out foff, out fcls, out fthis))
+                        return false;
+                }
+                unowned var cd = program.find_class (fcls);
                 if (cd == null || cd.is_compact) return false;
                 ClassField? fld = null;
                 if (class_field_offset_bytes (cd, fa.field_name, out fld) < 0 || fld == null)
@@ -1913,9 +1930,9 @@ namespace Planc {
             if (s is PrintStatement) {
                 var p = (PrintStatement) s;
                 if (p.value is StringLiteral) return true;
-                if (p.value is VarRef) {
+                if (p.value is VarRef || p.value is MemberAccessExpr) {
                     bool ph = false;
-                    if (expr_is_str_kind (p.value, out ph) && !ph) return true;
+                    if (expr_is_str_kind (p.value, out ph) && !ph && check_expr_supported (p.value)) return true;
                 }
                 if (p.value is TemplateExpr) {
                     var te = (TemplateExpr) p.value;
@@ -4707,10 +4724,29 @@ namespace Planc {
             }
             if (s is FieldAssignStatement) {
                 var fa = (FieldAssignStatement) s;
-                string tname = ((VarRef) fa.target).name;
-                int vi = lookup_var (tname);
-                int tv = var_vregs[vi];
-                unowned var cd = program.find_class (var_tnames[vi]);
+                int tv = -1;
+                string fcls = "";
+                bool is_this = false;
+                if (fa.target is VarRef) {
+                    string tname = ((VarRef) fa.target).name;
+                    int vi = lookup_var (tname);
+                    if (vi >= 0 && var_types[vi] == ValaType.CLASS) {
+                        tv = var_vregs[vi];
+                        fcls = var_tnames[vi];
+                        is_this = (tname == "this");
+                    }
+                }
+                if (tv < 0) {
+                    int fov = -1; int foff = -1; bool fthis = false;
+                    resolve_cls_field_target (fa.target, out fov, out foff, out fcls, out fthis);
+                    touch_vreg (fov);
+                    tv = new_vreg ();
+                    emit_ir (new IRInst () {
+                        op = IROp.FLD_LOAD, dst = tv, lhs = fov, imm = foff, bounds_check = !fthis
+                    });
+                    is_this = false;
+                }
+                unowned var cd = program.find_class (fcls);
                 ClassField? fld = null;
                 int off = class_field_offset_bytes (cd, fa.field_name, out fld);
                 int vv = lower_expr (fa.value);
@@ -4719,7 +4755,7 @@ namespace Planc {
                 string store_op = (fld != null && (is_ref_str_field (fld) || is_ref_cls_field (fld) || is_ref_arr_field (fld))) ? "=ref" : fa.op;
                 emit_ir (new IRInst () {
                     op = IROp.FLD_STORE, dst = tv, lhs = vv, imm = off,
-                    sop = store_op, bounds_check = (tname != "this")
+                    sop = store_op, bounds_check = !is_this
                 });
                 return;
             }
@@ -4845,7 +4881,7 @@ namespace Planc {
                 var p = (PrintStatement) s;
                 if (p.value is StringLiteral) {
                     emit_ir (new IRInst () { op = IROp.PRINT_STR, str_val = ((StringLiteral) p.value).value });
-                } else if (p.value is VarRef) {
+                } else if (p.value is VarRef || p.value is MemberAccessExpr) {
                     int sv = lower_expr (p.value);
                     emit_ir (new IRInst () { op = IROp.PRINT_STR_VAR, lhs = sv });
                 } else if (p.value is TemplateExpr) {
