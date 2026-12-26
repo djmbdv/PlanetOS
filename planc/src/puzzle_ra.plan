@@ -384,6 +384,10 @@ namespace Planc {
                 var ma = (MemberAccessExpr) e;
                 if (ma.target is VarRef) {
                     int vi = lookup_var (((VarRef) ma.target).name);
+                    if (vi >= 0 && var_types[vi] == ValaType.ERROR && ma.member == "message") {
+                        is_hstr = false;
+                        return true;
+                    }
                     if (vi >= 0 && var_types[vi] == ValaType.CLASS) {
                         unowned var cd = program.find_class (var_tnames[vi]);
                         ClassField? fld = null;
@@ -1974,6 +1978,9 @@ namespace Planc {
                 }
                 if (ma.target is VarRef) {
                     int vi = lookup_var (((VarRef) ma.target).name);
+                    if (vi >= 0 && var_types[vi] == ValaType.ERROR
+                        && (ma.member == "message" || ma.member == "domain" || ma.member == "code"))
+                        return true;
                     if (vi >= 0 && var_types[vi] == ValaType.CLASS) {
                         unowned var cd = program.find_class (var_tnames[vi]);
                         if (cd != null && !cd.is_compact) {
@@ -2744,6 +2751,12 @@ namespace Planc {
                     if (cc.var_name != "" && lookup_var (cc.var_name) >= 0) return false;
                     int cmark = var_names.length;
                     check_block_depth++;
+                    if (cc.var_name != "") {
+                        var_names.add (cc.var_name);
+                        var_vregs.add (0);
+                        var_types.add (ValaType.ERROR);
+                        var_tnames.add (cc.domain_name);
+                    }
                     bool cok = true;
                     for (int bi = 0; bi < cc.body.length; bi++) {
                         if (!check_stmt_supported (cc.body[bi])) { cok = false; break; }
@@ -3709,6 +3722,12 @@ namespace Planc {
                         emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = tv });
                     emit_ir (new IRInst () { op = IROp.ARR_LEN, dst = d, lhs = tv, is_32bit = is_h, is_unsigned = is_h });
                     return d;
+                }
+                if (var_types[vi] == ValaType.ERROR) {
+                    int eoff = (ma.member == "message") ? 16 : ((ma.member == "domain") ? 24 : 32);
+                    int d_e = new_vreg ();
+                    emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = d_e, lhs = tv, imm = eoff, bounds_check = false });
+                    return d_e;
                 }
                 unowned var cd = program.find_class (var_tnames[vi]);
                 ClassField? fld = null;
@@ -6446,6 +6465,12 @@ namespace Planc {
                     cur_bb = catch_bbs[ci];
                     var cc = tr.catches[ci];
                     int cmark = var_names.length;
+                    if (cc.var_name != "") {
+                        var_names.add (cc.var_name);
+                        var_vregs.add (err_v);
+                        var_types.add (ValaType.ERROR);
+                        var_tnames.add (cc.domain_name);
+                    }
                     for (int bi = 0; bi < cc.body.length; bi++)
                         lower_stmt (cc.body[bi]);
                     pop_vars_lower (cmark);
