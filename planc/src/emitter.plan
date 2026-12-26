@@ -109,8 +109,8 @@ namespace Planc {
 
         private GenericArray<string> string_literals;
         private GenericArray<int> string_offsets;
-        private StrIndexMap string_index = new StrIndexMap ();
-        private StrIndexMap hstring_index = new StrIndexMap ();
+        private StrIndexMap? string_index = null;
+        private StrIndexMap? hstring_index = null;
         public int rodata_bias { get; set; default = 0; }
         public bool target_windows { get; set; default = false; }
         // When set, the allocator's state block lives in a per-thread page
@@ -374,6 +374,8 @@ namespace Planc {
         //   +16 uint8  UTF-8 bytes..., 0x00
         // Returns its 8-byte aligned offset.
         public int add_string (string s) {
+            if (string_index == null)
+                string_index = new StrIndexMap ();
             int cached = string_index.lookup (s);
             if (cached >= 0)
                 return cached - 1;
@@ -412,6 +414,8 @@ namespace Planc {
         //   +12 uint32 hash     (CRC32C precomputed at compile time)
         //   +16 uint8  UTF-8 bytes..., 0x00
         public int add_hstring (string s) {
+            if (hstring_index == null)
+                hstring_index = new StrIndexMap ();
             int cached = hstring_index.lookup (s);
             if (cached >= 0)
                 return cached - 1;
@@ -2346,7 +2350,7 @@ namespace Planc {
             ret ();
         }
 
-        public void emit_rt_alloc (int bss_base, Label mem_panic_lbl, int free_heap_bss_off = -1, bool target_planetos = false, Label? oom_panic_lbl = null, bool has_kernel_alloc = false) {
+        public void emit_rt_alloc (int bss_base, Label mem_panic_lbl, int free_heap_bss_off = -1, bool target_planetos = false, Label? oom_panic_lbl = null, bool has_kernel_alloc = false, bool count_leaks = true) {
             Label oom_lbl = (oom_panic_lbl != null) ? oom_panic_lbl : mem_panic_lbl;
             var l_class_loop = new_label ();
             var l_found_class = new_label ();
@@ -2387,10 +2391,12 @@ namespace Planc {
             }
 
             // lock inc qword ptr [rip + alloc_count]  F0 48 FF 05 + disp32
-            // The counters stay in .bss so --check-leaks keeps counting every
-            // thread's blocks.
-            code.u8 (0xF0); code.u8 (0x48); code.u8 (0xFF); code.u8 (0x05);
-            record_rip (bss_base, PatchSpace.BSS);
+            // Only maintain the global .bss alloc_count when --check-leaks is enabled;
+            // otherwise every alloc across every thread bounces one shared cache line.
+            if (count_leaks) {
+                code.u8 (0xF0); code.u8 (0x48); code.u8 (0xFF); code.u8 (0x05);
+                record_rip (bss_base, PatchSpace.BSS);
+            }
 
             // Reject negative / >= 2^63 requests before adding the 16-byte header
             // or rounding up to pages, preventing size wraparound to a tiny slab.
@@ -2968,7 +2974,7 @@ namespace Planc {
         }
 
         // void __planc_unref(void* rdi)
-        public void emit_rt_unref (int bss_base, Label mem_panic_lbl, bool debug_memory = false) {
+        public void emit_rt_unref (int bss_base, Label mem_panic_lbl, bool debug_memory = false, bool count_leaks = true) {
             var l_ret = new_label ();
             var l_free_self = new_label ();
             var l_push_large = new_label ();
@@ -3076,9 +3082,11 @@ namespace Planc {
             bind (l_free_self);
             // mov dword ptr [rdi], 0xDEADDEAD C7 07 AD DE AD DE
             code.u8 (0xC7); code.u8 (0x07); code.u32le (0xDEADDEADu);
-            // lock inc qword ptr [rip + free_count]   F0 48 FF 05 + disp32
-            code.u8 (0xF0); code.u8 (0x48); code.u8 (0xFF); code.u8 (0x05);
-            record_rip (bss_base + 8, PatchSpace.BSS);
+            if (count_leaks) {
+                // lock inc qword ptr [rip + free_count]   F0 48 FF 05 + disp32
+                code.u8 (0xF0); code.u8 (0x48); code.u8 (0xFF); code.u8 (0x05);
+                record_rip (bss_base + 8, PatchSpace.BSS);
+            }
             if (tls_alloc) {
                 load_alloc_state_rdx ();
             } else {
@@ -6211,6 +6219,70 @@ namespace Planc {
 
             bind (l_ret);
             add_rsp (136);
+            ret ();
+        }
+
+        // void __planc_immortalize(void* rdi)
+        // Marks an immutable heap object or string as immortal (refcount = 0),
+        // skipping all future atomic ref/unref traffic across worker threads.
+        public void emit_rt_immortalize () {
+            if (target_windows) {
+                ret ();
+                return;
+            }
+            var l_done = new_label ();
+            // test rdi, rdi; je l_done
+            code.u8 (0x48); code.u8 (0x85); code.u8 (0xFF);
+            branch (BranchKind.JE, l_done);
+            // cmp byte ptr [rdi + 4], 3 (compact); je l_done
+            code.u8 (0x80); code.u8 (0x7F); code.u8 (0x04); code.u8 (0x03);
+            branch (BranchKind.JE, l_done);
+            // mov eax, [rdi]; test eax, eax; je l_done
+            code.u8 (0x8B); code.u8 (0x07);
+            code.u8 (0x85); code.u8 (0xC0);
+            branch (BranchKind.JE, l_done);
+            // cmp word ptr [rdi + 6], 0x504C (PL magic); jne l_done
+            code.u8 (0x66); code.u8 (0x81); code.u8 (0x7F); code.u8 (0x06);
+            code.u8 (0x4C); code.u8 (0x50);
+            branch (BranchKind.JNE, l_done);
+            // mov dword ptr [rdi], 0
+            code.u8 (0xC7); code.u8 (0x07); code.u32le (0);
+            bind (l_done);
+            ret ();
+        }
+
+        // int64 __planc_monotonic_ms()
+        public void emit_rt_monotonic_ms (bool target_planetos = false) {
+            if (target_windows || target_planetos) {
+                code.u8 (0x31); code.u8 (0xC0); // xor eax, eax
+                ret ();
+                return;
+            }
+            // sub rsp, 24 (16B timespec + 8B align)
+            sub_rsp (24);
+            // mov eax, 228 (SYS_clock_gettime); mov edi, 1 (CLOCK_MONOTONIC); mov rsi, rsp; syscall
+            mov_eax (228);
+            code.u8 (0xBF); code.u32le (1);
+            code.u8 (0x48); code.u8 (0x89); code.u8 (0xE6); // mov rsi, rsp
+            code.u8 (0x0F); code.u8 (0x05);                 // syscall
+            // if rax < 0: return 0
+            code.u8 (0x48); code.u8 (0x85); code.u8 (0xC0); // test rax, rax
+            var l_ok = new_label ();
+            branch (BranchKind.JNS, l_ok);
+            code.u8 (0x31); code.u8 (0xC0);                 // xor eax, eax
+            add_rsp (24);
+            ret ();
+            bind (l_ok);
+            // r8 = tv_sec * 1000
+            code.u8 (0x4C); code.u8 (0x8B); code.u8 (0x04); code.u8 (0x24); // mov r8, [rsp]
+            code.u8 (0x4D); code.u8 (0x69); code.u8 (0xC0); code.u32le (1000); // imul r8, r8, 1000
+            // rax = tv_nsec / 1000000
+            code.u8 (0x48); code.u8 (0x8B); code.u8 (0x44); code.u8 (0x24); code.u8 (0x08); // mov rax, [rsp+8]
+            code.u8 (0x48); code.u8 (0x99);                                                 // cqo
+            code.u8 (0xB9); code.u32le (1000000);                                           // mov ecx, 1000000
+            code.u8 (0x48); code.u8 (0xF7); code.u8 (0xF9);                                 // idiv rcx
+            code.u8 (0x4C); code.u8 (0x01); code.u8 (0xC0);                                 // add rax, r8
+            add_rsp (24);
             ret ();
         }
 

@@ -112,6 +112,20 @@ namespace Planc {
             return __planc_host_cpu_count ();
         }
 
+        public static int64 monotonic_ms () {
+            return __planc_host_monotonic_ms ();
+        }
+
+        public static void immortalize_str (string? s) {
+            if (s != null)
+                __planc_host_immortalize (s);
+        }
+
+        public static void immortalize_obj (Object? o) {
+            if (o != null)
+                __planc_host_immortalize (o);
+        }
+
         public static int64 thread_spawn (ThreadEntry fn, int arg) {
             return __planc_host_thread_spawn (fn, arg);
         }

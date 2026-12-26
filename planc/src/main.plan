@@ -87,6 +87,7 @@ namespace Planc {
         var warn_unused = true;
         var allow_asm = true;
         var opt_level = 0;
+        var show_timings = false;
         var check_leaks = false;
         var check_overflow = false;
         var trace_alloc = -1; // --trace-alloc[=N]: report allocations of N bytes or more
@@ -215,6 +216,8 @@ namespace Planc {
                 target_planetos = true;
             } else if (a == "--target=windows") {
                 target_windows = true;
+            } else if (a == "--timings") {
+                show_timings = true;
             } else if (a == "--target=spirv") {
                 target_spirv = true;
             } else if (a == "--format=elf") {
@@ -389,6 +392,7 @@ namespace Planc {
             source_paths = all_paths;
         }
 
+        int64 t_start = show_timings ? Host.monotonic_ms () : 0;
         var sources = new GenericArray<string> ();
         int ncpus = Host.cpu_count ();
         // Preprocessing allocates, so it needs the same per-thread allocator
@@ -442,6 +446,7 @@ namespace Planc {
             }
         }
 
+        int64 t_preproc = show_timings ? Host.monotonic_ms () : 0;
         Diagnostics.init (error_recovery, error_limit);
 
         var program = new Program ();
@@ -539,6 +544,11 @@ namespace Planc {
                 }
             }
             program.monomorphize_all ();
+            program.sync_indexes ();
+            if (show_timings) {
+                int64 t_parse = Host.monotonic_ms ();
+                Host.eprintln (@"timings: preproc: $(t_preproc - t_start) ms | parse+mono: $(t_parse - t_preproc) ms");
+            }
             if (program.find ("main") == null && Diagnostics.count () == 0) {
                 if (emit_format == 2) {
                     var stub_p = new Parser.with_program ("int main () { return 0; }", program);
@@ -558,10 +568,14 @@ namespace Planc {
         if (Diagnostics.count () > 0)
             return Diagnostics.report ();
 
+        int64 t_opt0 = show_timings ? Host.monotonic_ms () : 0;
         if (opt_level > 0) {
             Optimizer.optimize (program, opt_level, threads,
                                 !target_planetos && !target_windows && !freestanding);
         }
+        int64 t_opt1 = show_timings ? Host.monotonic_ms () : 0;
+        if (show_timings && opt_level > 0)
+            Host.eprintln (@"timings: opt(-O$(opt_level)): $(t_opt1 - t_opt0) ms");
 
         if (target_spirv) {
             try {
@@ -599,6 +613,7 @@ namespace Planc {
         codegen.target_planetos = target_planetos;
         codegen.target_windows = target_windows;
         codegen.opt_level = opt_level;
+        codegen.show_timings = show_timings;
         codegen.threads = threads;
         if (import_addrs.length > 0)
             codegen.imported_syms = import_map;
@@ -610,6 +625,9 @@ namespace Planc {
                              Diagnostics.pos_column (e.message), "semantic error", e.message);
         }
 
+        int64 t_cg1 = show_timings ? Host.monotonic_ms () : 0;
+        if (show_timings)
+            Host.eprintln (@"timings: codegen: $(t_cg1 - t_opt1) ms");
         if (Diagnostics.count () > 0)
             return Diagnostics.report ();
         var text = codegen.emitter.code.to_array ();
@@ -892,6 +910,10 @@ namespace Planc {
         }
 
         Host.chmod_755 (output_path);
+        if (show_timings) {
+            int64 t_end = Host.monotonic_ms ();
+            Host.eprintln (@"timings: elf+write: $(t_end - t_cg1) ms | TOTAL: $(t_end - t_start) ms");
+        }
 
         if (emit_format == 2) {
             string hlib_out = output_path.has_suffix (".dlib")

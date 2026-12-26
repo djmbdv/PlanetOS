@@ -117,6 +117,16 @@ namespace Planc {
             return 1;
         }
 
+        public static int64 monotonic_ms () {
+            return 0;
+        }
+
+        public static void immortalize_str (string? s) {
+        }
+
+        public static void immortalize_obj (Object? o) {
+        }
+
         public static int64 thread_spawn (ThreadEntry fn, int arg) {
             fn (arg);
             return 0;

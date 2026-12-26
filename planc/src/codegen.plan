@@ -117,6 +117,8 @@ namespace Planc {
         public bool need_read_file = false;
         public bool need_write_file = false;
         public bool need_cpu_count = false;
+        public bool need_monotonic_ms = false;
+        public bool need_immortalize = false;
         public bool need_thread_spawn = false;
         public bool need_thread_join = false;
         public bool need_spin_lock = false;
@@ -127,6 +129,7 @@ namespace Planc {
     private static CgFuncResult[] mt_cg_results;
     private static int mt_cg_n = 0;
     private static int mt_cg_next = 0;
+    private static int[] mt_cg_order;
     private static int mt_cg_rodata_end = 0;
     private static int[] mt_cg_lock;
 
@@ -258,6 +261,8 @@ namespace Planc {
 
         // Per-function local symbol table.
         private GenericArray<string> locals;
+        private StrIndexMap? local_idx;
+        private GenericArray<int>? local_prev;
         private GenericArray<ValaType> local_types;
         private GenericArray<string> local_type_names;
         private GenericArray<int> local_slots;
@@ -318,6 +323,7 @@ namespace Planc {
 
         // Globals.
         private GenericArray<string> global_names;
+        private StrIndexMap global_idx;
         private GenericArray<ValaType> global_types;
         private GenericArray<string> global_type_names;
         private GenericArray<int> global_offsets;
@@ -388,7 +394,10 @@ namespace Planc {
         private bool need_chmod = false;
         private bool need_read_file = false;
         private bool need_write_file = false;
+        public bool show_timings { get; set; default = false; }
         private bool need_cpu_count = false;
+        private bool need_monotonic_ms = false;
+        private bool need_immortalize = false;
         private bool need_thread_spawn = false;
         private bool need_thread_join = false;
         private bool need_spin_lock = false;
@@ -420,6 +429,8 @@ namespace Planc {
             debug_funcs = new GenericArray<DebugFunc> ();
             non_null_vars = new GenericArray<string> ();
             locals = new GenericArray<string> ();
+            local_idx = null;
+            local_prev = null;
             local_types = new GenericArray<ValaType> ();
             local_type_names = new GenericArray<string> ();
             local_slots = new GenericArray<int> ();
@@ -439,6 +450,7 @@ namespace Planc {
             break_scope_marks = new GenericArray<int> ();
             continue_scope_marks = new GenericArray<int> ();
             global_names = new GenericArray<string> ();
+            global_idx = new StrIndexMap ();
             global_types = new GenericArray<ValaType> ();
             global_type_names = new GenericArray<string> ();
             global_offsets = new GenericArray<int> ();
@@ -546,6 +558,7 @@ namespace Planc {
             int n_orig = program.functions.length;
             int ncpus = Host.cpu_count ();
             int max_workers = (threads < ncpus) ? threads : ncpus;
+            int64 cg_t_prep = show_timings ? Host.monotonic_ms () : 0;
             // The workers share one address space; without the per-thread
             // allocator state they serialise on the allocator's lock, and
             // without an immutable Program they corrupt its name indexes.
@@ -556,7 +569,34 @@ namespace Planc {
                 mt_cg_results = new CgFuncResult[n_orig];
                 mt_cg_n = n_orig;
                 mt_cg_next = 0;
+                mt_cg_order = new int[n_orig];
+                var fn_sizes = new int[n_orig];
+                for (int i = 0; i < n_orig; i++) {
+                    mt_cg_order[i] = i;
+                    var b = program.functions[i].body;
+                    int sz = 0;
+                    if (b != null) {
+                        for (int bi = 0; bi < b.length; bi++)
+                            sz += lpt_count_stmt (b[bi]);
+                    }
+                    fn_sizes[i] = sz;
+                }
+                // LPT (Longest Processing Time first): dispatch largest functions first.
+                for (int gap = n_orig / 2; gap > 0; gap /= 2) {
+                    for (int i = gap; i < n_orig; i++) {
+                        int key = mt_cg_order[i];
+                        int ksz = fn_sizes[key];
+                        int j = i;
+                        while (j >= gap && fn_sizes[mt_cg_order[j - gap]] < ksz) {
+                            mt_cg_order[j] = mt_cg_order[j - gap];
+                            j -= gap;
+                        }
+                        mt_cg_order[j] = key;
+                    }
+                }
                 mt_cg_rodata_end = emitter.data.length;
+                if (!check_leaks)
+                    immortalize_program_for_mt (program);
                 mt_cg_lock = new int[1];
                 int64[] handles = new int64[nw];
                 for (int wi = 1; wi < nw; wi++)
@@ -564,6 +604,7 @@ namespace Planc {
                 mt_cg_worker (0);
                 for (int wi = 1; wi < nw; wi++)
                     Host.thread_join (handles[wi]);
+                int64 cg_t_workers = show_timings ? Host.monotonic_ms () : 0;
 
                 if (freestanding) {
                     for (int fi = 0; fi < n_orig; fi++) {
@@ -588,6 +629,7 @@ namespace Planc {
                         merge_func_result (program.functions[fi], res);
                     }
                 }
+                int64 cg_t_merge = show_timings ? Host.monotonic_ms () : 0;
                 // Compile any synthesized lambdas / delegate thunks collected in deterministic order.
                 for (int fi = 0; fi < n_orig; fi++) {
                     var extras = mt_cg_results[fi].extra_funcs;
@@ -608,6 +650,10 @@ namespace Planc {
                         if (Diagnostics.is_full ())
                             return;
                     }
+                }
+                if (show_timings) {
+                    int64 cg_t_extras = Host.monotonic_ms ();
+                    Host.eprintln (@"  cg.workers($(nw)T): $(cg_t_workers - cg_t_prep) ms | cg.merge: $(cg_t_merge - cg_t_workers) ms | cg.extras($(program.functions.length - n_orig)): $(cg_t_extras - cg_t_merge) ms");
                 }
             } else {
                 if (freestanding) {
@@ -633,12 +679,97 @@ namespace Planc {
                             return;
                     }
                 }
+                if (show_timings) {
+                    int64 cg_t_serial = Host.monotonic_ms ();
+                    Host.eprintln (@"  cg.serial($(program.functions.length) fns): $(cg_t_serial - cg_t_prep) ms");
+                }
             }
 
+            int64 cg_t_rt0 = show_timings ? Host.monotonic_ms () : 0;
             emitter.target_windows = target_windows;
             emitter.tls_alloc = alloc_sharded;
             emit_start ();
             emit_runtime ();
+            if (show_timings) {
+                int64 cg_t_rt1 = Host.monotonic_ms ();
+                Host.eprintln (@"  cg.runtime: $(cg_t_rt1 - cg_t_rt0) ms");
+            }
+        }
+
+        private static void immortalize_func (Function? f) {
+            if (f == null) return;
+            Host.immortalize_obj (f);
+            Host.immortalize_str (f.name);
+            Host.immortalize_str (f.method_name);
+            Host.immortalize_str (f.owner_class);
+            Host.immortalize_str (f.return_type_name);
+            Host.immortalize_str (f.file);
+            for (int i = 0; i < f.params.length; i++) {
+                var p = f.params[i];
+                Host.immortalize_obj (p);
+                Host.immortalize_str (p.name);
+                Host.immortalize_str (p.type_name);
+            }
+        }
+
+        private static void immortalize_program_for_mt (Program prog) {
+            Host.immortalize_obj (prog);
+            for (int i = 0; i < prog.functions.length; i++)
+                immortalize_func (prog.functions[i]);
+            for (int i = 0; i < prog.classes.length; i++) {
+                var cd = prog.classes[i];
+                Host.immortalize_obj (cd);
+                Host.immortalize_str (cd.name);
+                Host.immortalize_str (cd.base_name);
+                Host.immortalize_str (cd.file);
+                for (int j = 0; j < cd.fields.length; j++) {
+                    var cf = cd.fields[j];
+                    Host.immortalize_obj (cf);
+                    Host.immortalize_str (cf.name);
+                    Host.immortalize_str (cf.type_name);
+                }
+                for (int j = 0; j < cd.methods.length; j++)
+                    immortalize_func (cd.methods[j]);
+                for (int j = 0; j < cd.named_ctors.length; j++)
+                    immortalize_func (cd.named_ctors[j]);
+                immortalize_func (cd.ctor);
+                immortalize_func (cd.dtor);
+            }
+            for (int i = 0; i < prog.structs.length; i++) {
+                var sd = prog.structs[i];
+                Host.immortalize_obj (sd);
+                Host.immortalize_str (sd.name);
+                Host.immortalize_str (sd.file);
+                for (int j = 0; j < sd.fields.length; j++) {
+                    var sf = sd.fields[j];
+                    Host.immortalize_obj (sf);
+                    Host.immortalize_str (sf.name);
+                    Host.immortalize_str (sf.type_name);
+                }
+                for (int j = 0; j < sd.methods.length; j++)
+                    immortalize_func (sd.methods[j]);
+            }
+            for (int i = 0; i < prog.enums.length; i++) {
+                var ed = prog.enums[i];
+                Host.immortalize_obj (ed);
+                Host.immortalize_str (ed.name);
+                Host.immortalize_str (ed.file);
+                for (int j = 0; j < ed.methods.length; j++)
+                    immortalize_func (ed.methods[j]);
+            }
+            for (int i = 0; i < prog.globals.length; i++) {
+                var g = prog.globals[i];
+                Host.immortalize_obj (g);
+                Host.immortalize_str (g.name);
+                Host.immortalize_str (g.var_type_name);
+            }
+            for (int i = 0; i < prog.consts.length; i++) {
+                var c = prog.consts[i];
+                Host.immortalize_obj (c);
+                Host.immortalize_str (c.name);
+                Host.immortalize_str (c.owner_type);
+                Host.immortalize_str (c.type_name);
+            }
         }
 
         private static void mt_cg_worker (int wid) {
@@ -648,10 +779,11 @@ namespace Planc {
             int n = mt_cg_n;
             while (true) {
                 Host.spin_lock (mt_cg_lock);
-                int fi = mt_cg_next++;
+                int idx = mt_cg_next++;
                 Host.spin_unlock (mt_cg_lock);
-                if (fi >= n)
+                if (idx >= n)
                     break;
+                int fi = mt_cg_order[idx];
                 mt_cg_results[fi] = w.compile_one_mt (fi, master.program.functions[fi]);
             }
         }
@@ -671,6 +803,7 @@ namespace Planc {
             warn_unused = m.warn_unused;
             allow_asm = m.allow_asm;
             opt_level = m.opt_level;
+            show_timings = m.show_timings;
             check_leaks = m.check_leaks;
             check_overflow = m.check_overflow;
             freestanding = m.freestanding;
@@ -688,6 +821,7 @@ namespace Planc {
             null_delegate_bss_offset = m.null_delegate_bss_offset;
             weak_used_classes = m.weak_used_classes;
             global_names = m.global_names;
+            global_idx = m.global_idx;
             global_types = m.global_types;
             global_type_names = m.global_type_names;
             global_offsets = m.global_offsets;
@@ -760,6 +894,8 @@ namespace Planc {
             need_str_to_int = false; need_double_to_str = false; need_str_to_double = false;
             need_bytes_to_str = false; need_eprint = false; need_chmod = false;
             need_read_file = false; need_write_file = false; need_cpu_count = false;
+            need_monotonic_ms = false;
+            need_immortalize = false;
             need_thread_spawn = false; need_thread_join = false; need_spin_lock = false;
             need_spin_unlock = false;
 
@@ -815,6 +951,8 @@ namespace Planc {
             r.need_eprint = need_eprint; r.need_chmod = need_chmod;
             r.need_read_file = need_read_file; r.need_write_file = need_write_file;
             r.need_cpu_count = need_cpu_count; r.need_thread_spawn = need_thread_spawn;
+            r.need_monotonic_ms = need_monotonic_ms;
+            r.need_immortalize = need_immortalize;
             r.need_thread_join = need_thread_join; r.need_spin_lock = need_spin_lock;
             r.need_spin_unlock = need_spin_unlock;
             return r;
@@ -929,6 +1067,8 @@ namespace Planc {
             if (r.need_read_file) need_read_file = true;
             if (r.need_write_file) need_write_file = true;
             if (r.need_cpu_count) need_cpu_count = true;
+            if (r.need_monotonic_ms) need_monotonic_ms = true;
+            if (r.need_immortalize) need_immortalize = true;
             if (r.need_thread_spawn) need_thread_spawn = true;
             if (r.need_thread_join) need_thread_join = true;
             if (r.need_spin_lock) need_spin_lock = true;
@@ -3413,6 +3553,8 @@ namespace Planc {
 
         private void register_globals () {
             foreach (var g in program.globals) {
+                if (global_idx.lookup (g.name) < 0)
+                    global_idx.put (g.name, global_names.length);
                 global_names.add (g.name);
                 global_types.add (g.var_type);
                 global_type_names.add (g.var_type_name);
@@ -3549,7 +3691,7 @@ namespace Planc {
                     }
                 }
                 var start_alloc = emitter.here ();
-                emitter.emit_rt_alloc (alloc_bss_offset, mem_panic_label, freestanding_heap_off, target_planetos, oom_panic_label, has_kernel_alloc);
+                emitter.emit_rt_alloc (alloc_bss_offset, mem_panic_label, freestanding_heap_off, target_planetos, oom_panic_label, has_kernel_alloc, check_leaks);
                 symbols.add (new Symbol ("__planc_alloc", start_alloc, emitter.here () - start_alloc));
 
                 var start_ref = emitter.here ();
@@ -3557,7 +3699,7 @@ namespace Planc {
                 symbols.add (new Symbol ("__planc_ref", start_ref, emitter.here () - start_ref));
 
                 var start_unref = emitter.here ();
-                emitter.emit_rt_unref (alloc_bss_offset, mem_panic_label, debug_memory);
+                emitter.emit_rt_unref (alloc_bss_offset, mem_panic_label, debug_memory, check_leaks);
                 symbols.add (new Symbol ("__planc_unref", start_unref, emitter.here () - start_unref));
 
                 if (debug_memory) {
@@ -3761,6 +3903,16 @@ namespace Planc {
                 emitter.emit_rt_cpu_count ();
                 symbols.add (new Symbol ("__planc_cpu_count", start, emitter.here () - start));
             }
+            if (need_monotonic_ms) {
+                var start = emitter.here ();
+                emitter.emit_rt_monotonic_ms (target_planetos);
+                symbols.add (new Symbol ("__planc_monotonic_ms", start, emitter.here () - start));
+            }
+            if (need_immortalize) {
+                var start = emitter.here ();
+                emitter.emit_rt_immortalize ();
+                symbols.add (new Symbol ("__planc_immortalize", start, emitter.here () - start));
+            }
             if (need_thread_spawn) {
                 var start = emitter.here ();
                 emitter.emit_rt_thread_spawn (target_planetos);
@@ -3924,6 +4076,8 @@ namespace Planc {
 
         private void reset_locals () {
             locals = new GenericArray<string> ();
+            local_idx = null;
+            local_prev = null;
             local_types = new GenericArray<ValaType> ();
             local_type_names = new GenericArray<string> ();
             local_slots = new GenericArray<int> ();
@@ -4784,7 +4938,23 @@ namespace Planc {
 
         private void push_local (string name, ValaType t, string tname, int slot,
                                  bool unmanaged, bool by_ref = false, bool is_weak = false) {
+            int new_idx = locals.length;
             locals.add (name);
+            if (local_idx == null && locals.length >= 16) {
+                local_idx = new StrIndexMap ();
+                local_prev = new GenericArray<int> ();
+                for (int li = 0; li < new_idx; li++) {
+                    string ln = locals[li];
+                    int lp = local_idx.lookup (ln);
+                    local_prev.add (lp);
+                    local_idx.put (ln, li);
+                }
+            }
+            if (local_idx != null) {
+                int prev_idx = local_idx.lookup (name);
+                local_prev.add (prev_idx);
+                local_idx.put (name, new_idx);
+            }
             local_types.add (t);
             local_type_names.add (tname);
             local_slots.add (slot);
@@ -8128,6 +8298,8 @@ namespace Planc {
                 else if (ce.callee == "__planc_host_read_file") need_read_file = true;
                 else if (ce.callee == "__planc_host_write_file") need_write_file = true;
                 else if (ce.callee == "__planc_host_cpu_count") need_cpu_count = true;
+                else if (ce.callee == "__planc_host_monotonic_ms") need_monotonic_ms = true;
+                else if (ce.callee == "__planc_host_immortalize") need_immortalize = true;
                 else if (ce.callee == "__planc_host_thread_spawn") need_thread_spawn = true;
                 else if (ce.callee == "__planc_host_thread_join") need_thread_join = true;
                 else if (ce.callee == "__planc_host_spin_lock") need_spin_lock = true;
@@ -10246,20 +10418,52 @@ namespace Planc {
         // Lookup, types, and ownership predicates.
         // ------------------------------------------------------------------
 
-        private int lookup (string name) {
-            for (int i = locals.length - 1; i >= 0; i--) {
-                if (local_active[i] && locals[i] == name)
-                    return i;
+        private static int lpt_count_stmt (Statement? s, int depth = 0) {
+            if (s == null || depth > 32) return 1;
+            int n = 1;
+            if (s is BlockStatement) {
+                var blk = (BlockStatement) s;
+                for (int i = 0; i < blk.statements.length; i++)
+                    n += lpt_count_stmt (blk.statements[i], depth + 1);
+            } else if (s is IfStatement) {
+                var ifs = (IfStatement) s;
+                n += lpt_count_stmt (ifs.then_body, depth + 1);
+                n += lpt_count_stmt (ifs.else_body, depth + 1);
+            } else if (s is WhileStatement) {
+                n += lpt_count_stmt (((WhileStatement) s).body, depth + 1);
+            } else if (s is DoWhileStatement) {
+                n += lpt_count_stmt (((DoWhileStatement) s).body, depth + 1);
+            } else if (s is ForStatement) {
+                n += lpt_count_stmt (((ForStatement) s).body, depth + 1);
+            } else if (s is ForeachStatement) {
+                n += lpt_count_stmt (((ForeachStatement) s).body, depth + 1);
+            } else if (s is SwitchStatement) {
+                var sw = (SwitchStatement) s;
+                for (int ci = 0; ci < sw.cases.length; ci++) {
+                    var cbody = sw.cases[ci].body;
+                    for (int bi = 0; bi < cbody.length; bi++)
+                        n += lpt_count_stmt (cbody[bi], depth + 1);
+                }
             }
-            return -1;
+            return n;
+        }
+
+        private int lookup (string name) {
+            if (local_idx == null) {
+                for (int i = locals.length - 1; i >= 0; i--) {
+                    if (local_active[i] && locals[i] == name)
+                        return i;
+                }
+                return -1;
+            }
+            int i = local_idx.lookup (name);
+            while (i >= 0 && !local_active[i])
+                i = local_prev[i];
+            return i;
         }
 
         private int lookup_global (string name) {
-            for (int i = 0; i < global_names.length; i++) {
-                if (global_names[i] == name)
-                    return i;
-            }
-            return -1;
+            return global_idx.lookup (name);
         }
 
         private static bool is_nullable_type (ValaType t, string tname) {
@@ -10602,6 +10806,8 @@ namespace Planc {
                 || callee == "__planc_host_read_file"
                 || callee == "__planc_host_write_file"
                 || callee == "__planc_host_cpu_count"
+                || callee == "__planc_host_monotonic_ms"
+                || callee == "__planc_host_immortalize"
                 || callee == "__planc_host_thread_spawn"
                 || callee == "__planc_host_thread_join"
                 || callee == "__planc_host_spin_lock"
@@ -12238,6 +12444,20 @@ namespace Planc {
                     throw new SemanticError.WRONG_ARG_COUNT (
                         @"$(c.callee) expects 0 argument(s), got $(c.args.length) at $(c.line):$(c.column)");
                 return ValaType.INT;
+            }
+            if (c.callee == "__planc_host_monotonic_ms") {
+                if (c.args.length != 0)
+                    throw new SemanticError.WRONG_ARG_COUNT (
+                        @"$(c.callee) expects 0 argument(s), got $(c.args.length) at $(c.line):$(c.column)");
+                return ValaType.INT;
+            }
+            if (c.callee == "__planc_host_immortalize") {
+                if (c.args.length != 1)
+                    throw new SemanticError.WRONG_ARG_COUNT (
+                        @"$(c.callee) expects 1 argument(s), got $(c.args.length) at $(c.line):$(c.column)");
+                string a0n = "";
+                expr_type_full (c.args[0], out a0n);
+                return ValaType.VOID;
             }
             if (c.callee == "__planc_host_thread_spawn") {
                 if (c.args.length != 2)
@@ -22565,6 +22785,18 @@ namespace Planc {
             if (e.callee == "__planc_host_cpu_count") {
                 need_cpu_count = true;
                 call_aligned ("__planc_cpu_count");
+                return;
+            }
+            if (e.callee == "__planc_host_monotonic_ms") {
+                need_monotonic_ms = true;
+                call_aligned ("__planc_monotonic_ms");
+                return;
+            }
+            if (e.callee == "__planc_host_immortalize") {
+                gen_expr (e.args[0]);
+                emitter.mov_rdi_rax ();
+                need_immortalize = true;
+                call_aligned ("__planc_immortalize");
                 return;
             }
             if (e.callee == "__planc_host_thread_spawn") {

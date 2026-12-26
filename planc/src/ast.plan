@@ -768,6 +768,17 @@ namespace Planc {
         public int line { get; set; }
         public int column { get; set; }
 
+        // Incremental O(1) lookup indexes built on the main thread via
+        // Program.sync_indexes () for classes with >= 8 entries.
+        private StrIndexMap? field_idx = null;
+        private int field_idx_len = 0;
+        private StrIndexMap? method_idx = null;
+        private int method_idx_len = 0;
+        private StrIndexMap? signal_idx = null;
+        private int signal_idx_len = 0;
+        private StrIndexMap? named_ctor_idx = null;
+        private int named_ctor_idx_len = 0;
+
         public ClassDecl () {
             type_params = new GenericArray<string> ();
             iface_names = new GenericArray<string> ();
@@ -779,7 +790,65 @@ namespace Planc {
             vtable_impl_symbols = new GenericArray<string> ();
         }
 
+        public void sync_indexes () {
+            if (fields.length >= 8) {
+                if (field_idx == null) {
+                    field_idx = new StrIndexMap ();
+                    field_idx_len = 0;
+                }
+                while (field_idx_len < fields.length) {
+                    var fn = fields[field_idx_len].name;
+                    if (field_idx.lookup (fn) < 0)
+                        field_idx.put (fn, field_idx_len);
+                    field_idx_len++;
+                }
+            }
+            if (methods.length >= 8) {
+                if (method_idx == null) {
+                    method_idx = new StrIndexMap ();
+                    method_idx_len = 0;
+                }
+                while (method_idx_len < methods.length) {
+                    var m = methods[method_idx_len];
+                    if (method_idx.lookup (m.name) < 0)
+                        method_idx.put (m.name, method_idx_len);
+                    if (m.method_name != "" && m.method_name != m.name
+                        && method_idx.lookup (m.method_name) < 0)
+                        method_idx.put (m.method_name, method_idx_len);
+                    method_idx_len++;
+                }
+            }
+            if (signals.length >= 8) {
+                if (signal_idx == null) {
+                    signal_idx = new StrIndexMap ();
+                    signal_idx_len = 0;
+                }
+                while (signal_idx_len < signals.length) {
+                    var sn = signals[signal_idx_len].name;
+                    if (signal_idx.lookup (sn) < 0)
+                        signal_idx.put (sn, signal_idx_len);
+                    signal_idx_len++;
+                }
+            }
+            if (named_ctors.length >= 8) {
+                if (named_ctor_idx == null) {
+                    named_ctor_idx = new StrIndexMap ();
+                    named_ctor_idx_len = 0;
+                }
+                while (named_ctor_idx_len < named_ctors.length) {
+                    var sub = named_ctors[named_ctor_idx_len].ctor_subname;
+                    if (named_ctor_idx.lookup (sub) < 0)
+                        named_ctor_idx.put (sub, named_ctor_idx_len);
+                    named_ctor_idx_len++;
+                }
+            }
+        }
+
         public unowned Function? find_own_named_ctor (string sub) {
+            if (named_ctor_idx != null && named_ctor_idx_len == named_ctors.length) {
+                int i = named_ctor_idx.lookup (sub);
+                return (i >= 0) ? named_ctors[i] : null;
+            }
             foreach (unowned var c in named_ctors) {
                 if (c.ctor_subname == sub)
                     return c;
@@ -788,6 +857,10 @@ namespace Planc {
         }
 
         public unowned ClassField? find_own_field (string fname) {
+            if (field_idx != null && field_idx_len == fields.length) {
+                int i = field_idx.lookup (fname);
+                return (i >= 0) ? fields[i] : null;
+            }
             foreach (unowned var f in fields) {
                 if (f.name == fname)
                     return f;
@@ -796,6 +869,10 @@ namespace Planc {
         }
 
         public unowned SignalDecl? find_own_signal (string sname) {
+            if (signal_idx != null && signal_idx_len == signals.length) {
+                int i = signal_idx.lookup (sname);
+                return (i >= 0) ? signals[i] : null;
+            }
             foreach (unowned var s in signals) {
                 if (s.name == sname)
                     return s;
@@ -804,6 +881,10 @@ namespace Planc {
         }
 
         public unowned Function? find_own_method (string mname) {
+            if (method_idx != null && method_idx_len == methods.length) {
+                int i = method_idx.lookup (mname);
+                return (i >= 0) ? methods[i] : null;
+            }
             foreach (unowned var m in methods) {
                 if (m.name == mname || m.method_name == mname)
                     return m;
@@ -986,16 +1067,15 @@ namespace Planc {
             cap = ncap;
             keys = new string[cap];
             vals = new int[cap];
-            for (int i = 0; i < cap; i++) {
-                keys[i] = "";
+            for (int i = 0; i < cap; i++)
                 vals[i] = -1;
-            }
             count = 0;
         }
 
         private static int hash_str (string s) {
             uint32 h = 216613626u;
-            for (int i = 0; i < s.length; i++) {
+            int n = s.length;
+            for (int i = 0; i < n; i++) {
                 h = h ^ (uint32) s[i];
                 h = h * 16777619u;
             }
@@ -1435,6 +1515,9 @@ namespace Planc {
             while (ns_idx_len < namespaces.length) {
                 ns_idx.put (namespaces[ns_idx_len], ns_idx_len);
                 ns_idx_len++;
+            }
+            for (int ci = 0; ci < classes.length; ci++) {
+                classes[ci].sync_indexes ();
             }
         }
 

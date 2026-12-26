@@ -83,6 +83,16 @@ namespace Planc {
             return n > 0 ? n : 1;
         }
 
+        public static int64 monotonic_ms () {
+            return GLib.get_monotonic_time () / 1000;
+        }
+
+        public static void immortalize_str (string? s) {
+        }
+
+        public static void immortalize_obj (Object? o) {
+        }
+
         public static int64 thread_spawn (ThreadEntry fn, int arg) {
             var thr = new GLib.Thread<void*> ("planc-worker", () => {
                 fn (arg);

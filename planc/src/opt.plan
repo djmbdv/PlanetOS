@@ -6,6 +6,7 @@
 namespace Planc {
 
     private static GenericArray<Function> mt_opt_funcs;
+    private static int[] mt_opt_order;
     private static GenericArray<string> mt_opt_owners;
     private static Program mt_opt_prog;
     private static int mt_opt_level = 0;
@@ -39,10 +40,11 @@ namespace Planc {
             int n = mt_opt_funcs.length;
             while (true) {
                 Host.spin_lock (mt_opt_lock);
-                int i = mt_opt_next++;
+                int idx = mt_opt_next++;
                 Host.spin_unlock (mt_opt_lock);
-                if (i >= n)
+                if (idx >= n)
                     break;
+                int i = mt_opt_order[idx];
                 opt.cur_owner = mt_opt_owners[i];
                 opt.opt_func (mt_opt_funcs[i]);
             }
@@ -1441,6 +1443,36 @@ namespace Planc {
                 // would be written from every worker at once. Fill them here.
                 prog.sync_indexes ();
                 mt_opt_funcs = funcs;
+                int nf = funcs.length;
+                mt_opt_order = new int[nf];
+                var osz = new int[nf];
+                for (int oi = 0; oi < nf; oi++) {
+                    mt_opt_order[oi] = oi;
+                    var b = funcs[oi].body;
+                    int sz = 0;
+                    if (b != null) {
+                        for (int bi = 0; bi < b.length; bi++) {
+                            var s = b[bi];
+                            if (s is BlockStatement) sz += ((BlockStatement) s).statements.length;
+                            else if (s is IfStatement) sz += 3;
+                            else if (s is WhileStatement || s is ForStatement || s is ForeachStatement) sz += 4;
+                            else sz += 1;
+                        }
+                    }
+                    osz[oi] = sz;
+                }
+                for (int gap = nf / 2; gap > 0; gap /= 2) {
+                    for (int oi = gap; oi < nf; oi++) {
+                        int key = mt_opt_order[oi];
+                        int ksz = osz[key];
+                        int j = oi;
+                        while (j >= gap && osz[mt_opt_order[j - gap]] < ksz) {
+                            mt_opt_order[j] = mt_opt_order[j - gap];
+                            j -= gap;
+                        }
+                        mt_opt_order[j] = key;
+                    }
+                }
                 mt_opt_owners = owners;
                 mt_opt_prog = prog;
                 mt_opt_level = opt_level;
@@ -2726,6 +2758,8 @@ namespace Planc {
                 var cn = (ClassNewExpr) e;
                 for (int i = 0; i < cn.args.length; i++)
                     if (var_used_in_expr (cn.args[i], name, depth + 1)) return true;
+                for (int i = 0; i < cn.init_values.length; i++)
+                    if (var_used_in_expr (cn.init_values[i], name, depth + 1)) return true;
                 return false;
             }
             return true; // conservative for unknown nodes (lambdas, etc.)
