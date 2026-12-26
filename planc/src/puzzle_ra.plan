@@ -2833,7 +2833,7 @@ namespace Planc {
                     } else { vt = ValaType.INT; tn = "int64"; }
                 }
                 if (d.is_unowned && (vt == ValaType.ARRAY || vt == ValaType.CLASS)) {
-                    if (d.init != null && !(d.init is VarRef))
+                    if (d.init != null && !(d.init is VarRef || d.init is MemberAccessExpr || d.init is IndexExpr || d.init is NullLiteral))
                         return false;
                 }
                 // An owned array local owns one reference released in the epilogue,
@@ -2850,9 +2850,8 @@ namespace Planc {
                     if (!program_uses_heap) return false;
                     if (d.init != null) {
                         bool owned_init = (d.init is CallExpr || d.init is MethodCallExpr || d.init is ClassNewExpr);
-                        bool borrow_init = (d.init is VarRef || d.init is NullLiteral || d.init is TypeCheckExpr || d.init is IndexExpr);
+                        bool borrow_init = (d.init is VarRef || d.init is NullLiteral || d.init is TypeCheckExpr || d.init is IndexExpr || d.init is MemberAccessExpr);
                         if (!owned_init && !borrow_init) return false;
-                        if (owned_init && check_block_depth > 0) return false;
                     }
                 }
                 var_names.add (d.name);
@@ -6362,7 +6361,7 @@ namespace Planc {
                         b0[bi] = b0[bi - 1];
                     b0[0] = z_ins;
                 }
-                if (is_str_v && !d.is_unowned && (d.init == null || d.init is VarRef || d.init is TypeCheckExpr || d.init is BinaryExpr || d.init is StringLiteral || d.init is NullLiteral || d.init is CallExpr || d.init is MethodCallExpr || d.init is IndexExpr)) {
+                if (is_str_v && !d.is_unowned && (d.init == null || d.init is VarRef || d.init is TypeCheckExpr || d.init is BinaryExpr || d.init is StringLiteral || d.init is NullLiteral || d.init is CallExpr || d.init is MethodCallExpr || d.init is IndexExpr || d.init is MemberAccessExpr)) {
                     ref_locals.add (v);
                     var b0 = blocks[0].insts;
                     var z_ins = new IRInst () { op = IROp.MOV_IMM, dst = v, imm = 0 };
@@ -6436,9 +6435,12 @@ namespace Planc {
                     if (is_fp) {
                         iv = coerce_vreg (iv, true, is_f32);
                         emit_ir (new IRInst () { op = IROp.MOV, dst = v, lhs = iv });
-                    } else if ((is_cls && !d.is_unowned && (d.init is VarRef || d.init is NullLiteral || d.init is TypeCheckExpr || d.init is IndexExpr))
-                               || (is_str_v && !d.is_unowned && (d.init is IndexExpr || d.init is VarRef))) {
+                    } else if ((is_cls && !d.is_unowned && (d.init is VarRef || d.init is NullLiteral || d.init is TypeCheckExpr || d.init is IndexExpr || d.init is MemberAccessExpr))
+                               || (is_str_v && !d.is_unowned && (d.init is IndexExpr || d.init is VarRef || d.init is MemberAccessExpr))) {
                         emit_ir (new IRInst () { op = IROp.REF_ASSIGN, dst = v, lhs = iv });
+                    } else if ((is_cls && !d.is_unowned)
+                               && (d.init is CallExpr || d.init is MethodCallExpr || d.init is ClassNewExpr)) {
+                        emit_ir (new IRInst () { op = IROp.REF_ASSIGN, dst = v, lhs = iv, sop = "=move" });
                     } else if (!is_arr && !is_cls) {
                         emit_narrow_or_mov (v, iv, tn);
                     } else {
