@@ -1652,7 +1652,7 @@ namespace Planc {
                 }
                 int aov = -1; int aoff = -1; string aet = ""; bool athis = false;
                 if (resolve_arr_field_target (ix.target, out aov, out aoff, out aet, out athis)
-                    && !(is_ref_array_tname (program, aet) && cur_owner_class.has_prefix ("GenericArray__") && cur_fn_name.has_suffix ("__add")))
+                    && !(is_ref_array_tname (program, aet) && cur_owner_class == "GenericArray__string" && cur_fn_name.has_suffix ("__add")))
                     return check_expr_supported (ix.index);
                 return false;
             }
