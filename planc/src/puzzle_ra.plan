@@ -1220,6 +1220,50 @@ namespace Planc {
             return false;
         }
 
+        private bool resolve_arr_field_target (Expr? tgt, out int owner_v, out int fld_off,
+                                               out string elem_tn, out bool owner_is_this) {
+            owner_v = -1;
+            fld_off = -1;
+            elem_tn = "";
+            owner_is_this = false;
+            if (tgt is VarRef) {
+                string vn = ((VarRef) tgt).name;
+                if (lookup_var (vn) >= 0 || cur_owner_class == "") return false;
+                int this_vi = lookup_var ("this");
+                if (this_vi < 0) return false;
+                unowned var ocd = program.find_class (cur_owner_class);
+                if (ocd == null || ocd.is_compact) return false;
+                ClassField? fld = null;
+                int off = class_field_offset_bytes (ocd, vn, out fld);
+                if (off < 0 || fld == null || fld.fixed_len > 0 || fld.field_type != ValaType.ARRAY) return false;
+                if (!is_supported_type (program, fld.field_type, fld.type_name)) return false;
+                owner_v = var_vregs[this_vi];
+                fld_off = off;
+                elem_tn = fld.type_name;
+                owner_is_this = true;
+                return true;
+            }
+            if (tgt is MemberAccessExpr) {
+                var ma = (MemberAccessExpr) tgt;
+                if (!(ma.target is VarRef)) return false;
+                string oname = ((VarRef) ma.target).name;
+                int ovi = lookup_var (oname);
+                if (ovi < 0 || var_types[ovi] != ValaType.CLASS) return false;
+                unowned var ocd = program.find_class (strip_q (var_tnames[ovi]));
+                if (ocd == null || ocd.is_compact) return false;
+                ClassField? fld = null;
+                int off = class_field_offset_bytes (ocd, ma.member, out fld);
+                if (off < 0 || fld == null || fld.fixed_len > 0 || fld.field_type != ValaType.ARRAY) return false;
+                if (!is_supported_type (program, fld.field_type, fld.type_name)) return false;
+                owner_v = var_vregs[ovi];
+                fld_off = off;
+                elem_tn = fld.type_name;
+                owner_is_this = (oname == "this");
+                return true;
+            }
+            return false;
+        }
+
         private bool resolve_len_field_target (Expr? tgt, out int owner_v, out int fld_off,
                                                out bool is_str_f, out bool is_hstr_f, out bool owner_is_this) {
             owner_v = -1;
@@ -1393,10 +1437,15 @@ namespace Planc {
             }
             if (e is IndexExpr) {
                 var ix = (IndexExpr) e;
-                if (!(ix.target is VarRef)) return false;
-                int vi = lookup_var (((VarRef) ix.target).name);
-                if (vi < 0 || (var_types[vi] != ValaType.ARRAY && var_types[vi] != ValaType.STRING)) return false;
-                return check_expr_supported (ix.index);
+                if (ix.target is VarRef) {
+                    int vi = lookup_var (((VarRef) ix.target).name);
+                    if (vi >= 0 && (var_types[vi] == ValaType.ARRAY || var_types[vi] == ValaType.STRING))
+                        return check_expr_supported (ix.index);
+                }
+                int aov = -1; int aoff = -1; string aet = ""; bool athis = false;
+                if (resolve_arr_field_target (ix.target, out aov, out aoff, out aet, out athis))
+                    return check_expr_supported (ix.index);
+                return false;
             }
             if (e is MemberAccessExpr) {
                 var ma = (MemberAccessExpr) e;
@@ -1751,10 +1800,15 @@ namespace Planc {
             if (s is IndexAssignStatement) {
                 var ia = (IndexAssignStatement) s;
                 if (ia.op != "=" && ia.op != "+" && ia.op != "-" && ia.op != "+=" && ia.op != "-=") return false;
-                if (!(ia.target is VarRef)) return false;
-                int vi = lookup_var (((VarRef) ia.target).name);
-                if (vi < 0 || var_types[vi] != ValaType.ARRAY) return false;
-                return check_expr_supported (ia.index) && check_expr_supported (ia.value);
+                if (ia.target is VarRef) {
+                    int vi = lookup_var (((VarRef) ia.target).name);
+                    if (vi >= 0 && var_types[vi] == ValaType.ARRAY)
+                        return check_expr_supported (ia.index) && check_expr_supported (ia.value);
+                }
+                int aov = -1; int aoff = -1; string aet = ""; bool athis = false;
+                if (resolve_arr_field_target (ia.target, out aov, out aoff, out aet, out athis))
+                    return check_expr_supported (ia.index) && check_expr_supported (ia.value);
+                return false;
             }
             if (s is ReturnStatement) {
                 var r = (ReturnStatement) s;
@@ -2634,7 +2688,26 @@ namespace Planc {
             }
             if (e is IndexExpr) {
                 var ix = (IndexExpr) e;
-                int vi = lookup_var (((VarRef) ix.target).name);
+                int vi = (ix.target is VarRef) ? lookup_var (((VarRef) ix.target).name) : -1;
+                if (vi < 0) {
+                    int aov = -1; int aoff = -1; string aet = ""; bool athis = false;
+                    resolve_arr_field_target (ix.target, out aov, out aoff, out aet, out athis);
+                    touch_vreg (aov);
+                    int av_f = new_vreg (true, false);
+                    set_elem_kind (av_f, ElemLayout.kind (aet));
+                    vreg_arr_fp[av_f] = arr_fp_of_name (aet);
+                    emit_ir (new IRInst () {
+                        op = IROp.FLD_LOAD, dst = av_f, lhs = aov, imm = aoff, bounds_check = !athis
+                    });
+                    emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = av_f });
+                    int iv_f = lower_expr (ix.index);
+                    int afp_f = vreg_arr_fp[av_f];
+                    int d_f = new_vreg (false, false, false, afp_f > 0, afp_f == 1);
+                    emit_ir (new IRInst () {
+                        op = IROp.ARR_LOAD, dst = d_f, lhs = av_f, rhs = iv_f, bounds_check = bounds_check
+                    });
+                    return d_f;
+                }
                 int av = var_vregs[vi];
                 if (var_types[vi] == ValaType.STRING) {
                     touch_vreg (av);
@@ -4441,7 +4514,30 @@ namespace Planc {
             }
             if (s is IndexAssignStatement) {
                 var ia = (IndexAssignStatement) s;
-                int av = var_vregs[lookup_var (((VarRef) ia.target).name)];
+                int vi = (ia.target is VarRef) ? lookup_var (((VarRef) ia.target).name) : -1;
+                if (vi < 0) {
+                    int aov = -1; int aoff = -1; string aet = ""; bool athis = false;
+                    resolve_arr_field_target (ia.target, out aov, out aoff, out aet, out athis);
+                    touch_vreg (aov);
+                    int av_f = new_vreg (true, false);
+                    set_elem_kind (av_f, ElemLayout.kind (aet));
+                    vreg_arr_fp[av_f] = arr_fp_of_name (aet);
+                    emit_ir (new IRInst () {
+                        op = IROp.FLD_LOAD, dst = av_f, lhs = aov, imm = aoff, bounds_check = !athis
+                    });
+                    emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = av_f });
+                    int iv_f = lower_expr (ia.index);
+                    int vv_f = lower_expr (ia.value);
+                    if (vreg_arr_fp[av_f] > 0)
+                        vv_f = coerce_vreg (vv_f, true, vreg_arr_fp[av_f] == 1);
+                    string iop_f = (ia.op == "+") ? "+=" : ((ia.op == "-") ? "-=" : ia.op);
+                    emit_ir (new IRInst () {
+                        op = IROp.ARR_STORE, dst = av_f, lhs = iv_f, rhs = vv_f,
+                        sop = iop_f, bounds_check = bounds_check
+                    });
+                    return;
+                }
+                int av = var_vregs[vi];
                 if (!vreg_elem_known[av]) { unsupported_layout = true; return; }
                 int iv = lower_expr (ia.index);
                 int vv = lower_expr (ia.value);
