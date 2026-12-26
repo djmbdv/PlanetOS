@@ -2142,6 +2142,12 @@ namespace Planc {
             return false;
         }
 
+        private static bool expr_is_owned_str_temp (Expr? e) {
+            if (e is CallExpr || e is MethodCallExpr || e is SliceExpr || e is TemplateExpr)
+                return true;
+            return false;
+        }
+
         private bool is_scalar_ret_type (ValaType t) {
             return t == ValaType.INT || t == ValaType.BOOL || t == ValaType.ENUM
                 || t == ValaType.FLOAT || t == ValaType.DOUBLE;
@@ -2316,7 +2322,12 @@ namespace Planc {
                         if ((!lhs_str || !rhs_str)
                             && !(b.left is NullLiteral || b.right is NullLiteral))
                             return false;
-                        if (expr_has_owned_alloc (b.left) || expr_has_owned_alloc (b.right)) return false;
+                        bool lo = expr_has_owned_alloc (b.left);
+                        bool ro = expr_has_owned_alloc (b.right);
+                        if (lo && !(!lh_ck && program_uses_heap && expr_is_owned_str_temp (b.left) && !(b.right is NullLiteral)))
+                            return false;
+                        if (ro && !(!rh_ck && program_uses_heap && expr_is_owned_str_temp (b.right) && !(b.left is NullLiteral)))
+                            return false;
                     } else if (b.op == "+") {
                         if (!lhs_str || !rhs_str || lh_ck != rh_ck) return false;
                     } else {
@@ -3998,6 +4009,16 @@ namespace Planc {
                             op = IROp.STR_EQ, dst = d_eq, lhs = lv_s, rhs = rv_s,
                             sop = mode, imm = (b.op == "!=") ? 1 : 0
                         });
+                        if (program_uses_heap && !lh && expr_has_owned_alloc (b.left) && expr_is_owned_str_temp (b.left)) {
+                            var u_l = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_unref", bounds_check = false };
+                            u_l.args.add (lv_s);
+                            emit_ir (u_l);
+                        }
+                        if (program_uses_heap && !rh && expr_has_owned_alloc (b.right) && expr_is_owned_str_temp (b.right)) {
+                            var u_r = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_unref", bounds_check = false };
+                            u_r.args.add (rv_s);
+                            emit_ir (u_r);
+                        }
                         return d_eq;
                     }
                 }
