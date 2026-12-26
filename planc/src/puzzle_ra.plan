@@ -2632,6 +2632,8 @@ namespace Planc {
                     if (!program_uses_heap || !is_assignable_ref_rhs (a.value)) return false;
                     return check_expr_supported (a.value);
                 }
+                if (var_types[vi] == ValaType.STRUCT)
+                    return check_expr_supported (a.value);
                 return check_expr_supported (a.value);
             }
             if (s is FieldAssignStatement) {
@@ -6120,6 +6122,36 @@ namespace Planc {
                     emit_ir (new IRInst () {
                         op = IROp.FLD_STORE, dst = v, lhs = rv, imm = 0, sop = "=", bounds_check = false
                     });
+                    return;
+                }
+                if (var_types[vi] == ValaType.STRUCT) {
+                    string stn_a = var_tnames[vi];
+                    int nsl_a = IRStruct.nslots (program, stn_a);
+                    if (program_uses_heap && IRStruct.has_refs (program, stn_a)) {
+                        var roffs_a = new GenericArray<int> ();
+                        IRStruct.ref_field_offsets (program, stn_a, roffs_a);
+                        var old_fvs = new GenericArray<int> ();
+                        for (int ri_a = 0; ri_a < roffs_a.length; ri_a++) {
+                            int ofv = new_vreg ();
+                            emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = ofv, lhs = v, imm = roffs_a[ri_a], bounds_check = false });
+                            old_fvs.add (ofv);
+                        }
+                        for (int ri_a = 0; ri_a < roffs_a.length; ri_a++) {
+                            int nfv = new_vreg ();
+                            emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = nfv, lhs = rv, imm = roffs_a[ri_a], bounds_check = false });
+                            var r_ins_a = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_ref", bounds_check = false };
+                            r_ins_a.args.add (nfv);
+                            emit_ir (r_ins_a);
+                        }
+                        emit_ir (new IRInst () { op = IROp.STRUCT_COPY, dst = v, lhs = rv, imm = nsl_a, aux1 = 0 });
+                        for (int ri_a = 0; ri_a < old_fvs.length; ri_a++) {
+                            var u_ins_a = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_unref", bounds_check = false };
+                            u_ins_a.args.add (old_fvs[ri_a]);
+                            emit_ir (u_ins_a);
+                        }
+                    } else {
+                        emit_ir (new IRInst () { op = IROp.STRUCT_COPY, dst = v, lhs = rv, imm = nsl_a, aux1 = 0 });
+                    }
                     return;
                 }
                 if (var_types[vi] == ValaType.STRING || var_types[vi] == ValaType.CLASS || var_types[vi] == ValaType.ARRAY) {
