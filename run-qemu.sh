@@ -177,6 +177,7 @@ run_job planc_cached "$PLANC" $OPT --target=planetos $LIB_FLAGS \
     "$ROOT/planc/src/pe.plan" \
     "$ROOT/planc/src/elem_layout.plan" \
     "$ROOT/planc/src/effects.plan" \
+    "$ROOT/planc/src/ir.plan" \
     "$ROOT/planc/src/puzzle_ra.plan" \
     "$ROOT/planc/src/codegen.plan" \
     "$ROOT/planc/src/main.plan" \

@@ -1,0 +1,185 @@
+// Shared 3-address IR definitions and basic-block IR optimization pass
+// for planc's register-allocating backend (and future unified IR codegen).
+
+namespace Planc {
+
+    public enum IROp {
+        MOV_IMM,
+        MOV,
+        UNARY,
+        BIN,
+        BIN_IMM,
+        MULHI,
+        CMP_JMP_FALSE,
+        CMP_IMM_JMP_FALSE,
+        TEST_JMP_FALSE,
+        JMP,
+        RET,
+        RET_VOID,
+        CALL,
+        TRE_JUMP,
+        TAIL_CALL,
+        CALL_VTABLE,
+        VPTR_CMP_JMP_FALSE,
+        NULL_CHECK,
+        FLD_LOAD,
+        FLD_STORE,
+        GLB_LOAD,
+        GLB_STORE,
+        CLS_NEW,
+        ARR_NEW,
+        ARR_STACK,
+        ARR_LOAD,
+        ARR_STORE,
+        ARR_LEN,
+        BOUNDS_PANIC,
+        SIMD_ARR_REDUCE,
+        SIMD_ARR_COPY,
+        SIMD_ARR_FILL,
+        SIMD_ARR_AXPY,
+        SIMD_ARR_BINOP,
+        FP_IMM,
+        FP_UNARY,
+        FP_BIN,
+        FP_FMA,
+        FP_CAST,
+        FP_CMP_JMP_FALSE,
+        FP_CMP_SET,
+        STR_LIT,
+        HSTR_LIT,
+        STR_EQ,
+        STR_CONV,
+        STR_CONCAT,
+        PRINT_STR,
+        PRINT_INT
+    }
+
+    public class IRInst : Object {
+        public IROp op;
+        public int dst = -1;
+        public int lhs = -1;
+        public int rhs = -1;
+        public int aux1 = -1;
+        public int aux2 = -1;
+        public int aux3 = -1;
+        public int aux4 = -1;
+        public int64 imm = 0;
+        public string sop = "";
+        public string str_val = "";
+        public int target_bb = -1;
+        public bool is_unsigned = false;
+        public bool is_32bit = false;
+        public bool bounds_check = true;
+        public GenericArray<int> args = new GenericArray<int> ();
+    }
+
+    public class IRBlock : Object {
+        public int id;
+        public GenericArray<IRInst> insts = new GenericArray<IRInst> ();
+        public GenericArray<int> succs = new GenericArray<int> ();
+        public GenericArray<int> preds = new GenericArray<int> ();
+        public Label? label = null;
+
+        public IRBlock (int id) {
+            this.id = id;
+        }
+    }
+
+    // Basic-block local IR optimizations: constant folding, strength
+    // reduction (identity BIN_IMM ops), and redundant self-move elimination.
+    public sealed class IROpt : Object {
+
+        public static void optimize_blocks (GenericArray<IRBlock> blocks, int nv) {
+            if (nv <= 0) return;
+            var cknown = new bool[nv];
+            var cval = new int64[nv];
+            for (int bi = 0; bi < blocks.length; bi++) {
+                var blk = blocks[bi];
+                if (blk.insts.length == 0) continue;
+                for (int vi = 0; vi < nv; vi++)
+                    cknown[vi] = false;
+                var out_insts = new GenericArray<IRInst> ();
+                for (int ii = 0; ii < blk.insts.length; ii++) {
+                    var ins = blk.insts[ii];
+                    // Self-move elimination: MOV x, x
+                    if (ins.op == IROp.MOV && ins.dst == ins.lhs) {
+                        continue;
+                    }
+                    // Identity BIN_IMM simplification
+                    if (ins.op == IROp.BIN_IMM && !ins.is_32bit && !ins.is_unsigned
+                        && ((ins.imm == 0 && (ins.sop == "+" || ins.sop == "-" || ins.sop == "|" || ins.sop == "^" || ins.sop == "<<" || ins.sop == ">>"))
+                            || (ins.imm == 1 && ins.sop == "*"))) {
+                        if (ins.dst == ins.lhs)
+                            continue;
+                        ins.op = IROp.MOV;
+                        ins.sop = "";
+                    }
+                    // Constant folding on pure 64-bit BIN_IMM
+                    if (ins.op == IROp.BIN_IMM && !ins.is_32bit && !ins.is_unsigned
+                        && ins.lhs >= 0 && ins.lhs < nv && cknown[ins.lhs] && ins.dst >= 0 && ins.dst < nv) {
+                        int64 lv = cval[ins.lhs];
+                        int64 rv = ins.imm;
+                        bool folded = true;
+                        int64 res = 0;
+                        if (ins.sop == "+") res = lv + rv;
+                        else if (ins.sop == "-") res = lv - rv;
+                        else if (ins.sop == "*") res = lv * rv;
+                        else if (ins.sop == "&") res = lv & rv;
+                        else if (ins.sop == "|") res = lv | rv;
+                        else if (ins.sop == "^") res = lv ^ rv;
+                        else if (ins.sop == "<<" && rv >= 0 && rv < 64) res = lv << (int) rv;
+                        else if (ins.sop == ">>" && rv >= 0 && rv < 64) res = lv >> (int) rv;
+                        else folded = false;
+                        if (folded) {
+                            ins.op = IROp.MOV_IMM;
+                            ins.lhs = -1;
+                            ins.rhs = -1;
+                            ins.imm = res;
+                            ins.sop = "";
+                        }
+                    }
+                    // Constant folding on pure 64-bit BIN
+                    if (ins.op == IROp.BIN && !ins.is_32bit && !ins.is_unsigned
+                        && ins.lhs >= 0 && ins.lhs < nv && cknown[ins.lhs]
+                        && ins.rhs >= 0 && ins.rhs < nv && cknown[ins.rhs]
+                        && ins.dst >= 0 && ins.dst < nv) {
+                        int64 lv = cval[ins.lhs];
+                        int64 rv = cval[ins.rhs];
+                        bool folded = true;
+                        int64 res = 0;
+                        if (ins.sop == "+") res = lv + rv;
+                        else if (ins.sop == "-") res = lv - rv;
+                        else if (ins.sop == "*") res = lv * rv;
+                        else if (ins.sop == "&") res = lv & rv;
+                        else if (ins.sop == "|") res = lv | rv;
+                        else if (ins.sop == "^") res = lv ^ rv;
+                        else if (ins.sop == "<<" && rv >= 0 && rv < 64) res = lv << (int) rv;
+                        else if (ins.sop == ">>" && rv >= 0 && rv < 64) res = lv >> (int) rv;
+                        else folded = false;
+                        if (folded) {
+                            ins.op = IROp.MOV_IMM;
+                            ins.lhs = -1;
+                            ins.rhs = -1;
+                            ins.imm = res;
+                            ins.sop = "";
+                        }
+                    }
+                    // Update constant table for dst
+                    if (ins.dst >= 0 && ins.dst < nv) {
+                        if (ins.op == IROp.MOV_IMM && !ins.is_32bit && !ins.is_unsigned) {
+                            cknown[ins.dst] = true;
+                            cval[ins.dst] = ins.imm;
+                        } else if (ins.op == IROp.MOV && ins.lhs >= 0 && ins.lhs < nv && cknown[ins.lhs]) {
+                            cknown[ins.dst] = true;
+                            cval[ins.dst] = cval[ins.lhs];
+                        } else {
+                            cknown[ins.dst] = false;
+                        }
+                    }
+                    out_insts.add (ins);
+                }
+                blk.insts = out_insts;
+            }
+        }
+    }
+}

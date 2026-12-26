@@ -1,89 +1,8 @@
-// Pereira & Palsberg (PLDI 2008) Puzzle-Solving Register Allocator + 3-address IR
-// for planc (-O2). Lowers eligible scalar/array functions to register-to-register
-// x86-64 code, falling back to the standard AST codegen for unsupported constructs.
+// Pereira & Palsberg (PLDI 2008) Puzzle-Solving Register Allocator for planc (-O2).
+// Lowers eligible scalar/array/string functions to the shared 3-address IR
+// (ir.plan) and emits register-to-register x86-64 code.
 
 namespace Planc {
-
-    public enum IROp {
-        MOV_IMM,
-        MOV,
-        UNARY,
-        BIN,
-        BIN_IMM,
-        MULHI,
-        CMP_JMP_FALSE,
-        CMP_IMM_JMP_FALSE,
-        TEST_JMP_FALSE,
-        JMP,
-        RET,
-        RET_VOID,
-        CALL,
-        TRE_JUMP,
-        TAIL_CALL,
-        CALL_VTABLE,
-        VPTR_CMP_JMP_FALSE,
-        NULL_CHECK,
-        FLD_LOAD,
-        FLD_STORE,
-        GLB_LOAD,
-        GLB_STORE,
-        CLS_NEW,
-        ARR_NEW,
-        ARR_STACK,
-        ARR_LOAD,
-        ARR_STORE,
-        ARR_LEN,
-        BOUNDS_PANIC,
-        SIMD_ARR_REDUCE,
-        SIMD_ARR_COPY,
-        SIMD_ARR_FILL,
-        SIMD_ARR_AXPY,
-        SIMD_ARR_BINOP,
-        FP_IMM,
-        FP_UNARY,
-        FP_BIN,
-        FP_FMA,
-        FP_CAST,
-        FP_CMP_JMP_FALSE,
-        FP_CMP_SET,
-        STR_LIT,
-        HSTR_LIT,
-        STR_EQ,
-        STR_CONV,
-        PRINT_STR,
-        PRINT_INT
-    }
-
-    public class IRInst : Object {
-        public IROp op;
-        public int dst = -1;
-        public int lhs = -1;
-        public int rhs = -1;
-        public int aux1 = -1;
-        public int aux2 = -1;
-        public int aux3 = -1;
-        public int aux4 = -1;
-        public int64 imm = 0;
-        public string sop = "";
-        public string str_val = "";
-        public int target_bb = -1;
-        public bool is_unsigned = false;
-        public bool is_32bit = false;
-        public bool bounds_check = true;
-        public GenericArray<int> args = new GenericArray<int> ();
-    }
-
-    public class IRBlock : Object {
-        public int id;
-        public GenericArray<IRInst> insts = new GenericArray<IRInst> ();
-        public GenericArray<int> succs = new GenericArray<int> ();
-        public GenericArray<int> preds = new GenericArray<int> ();
-        public Label? label = null;
-
-        public IRBlock (int id) {
-            this.id = id;
-        }
-    }
 
     public sealed class PuzzleRA : Object {
         // 12 allocatable GPRs (R10, R11 are scratch; RSP, RBP are stack/frame).
@@ -142,6 +61,8 @@ namespace Planc {
         public bool used_hstr_eq_str = false;
         public bool used_hstr_from_str = false;
         public bool used_str_from_hstr = false;
+        public bool used_str_concat = false;
+        public bool used_hstr_concat = false;
         // Set when a function indexes an array whose element layout could not
         // be established: the caller then keeps that function on the AST
         // backend instead of guessing a stride.
@@ -2084,6 +2005,22 @@ namespace Planc {
                     cur_bb = bb_join;
                     return d;
                 }
+                if (b.op == "+") {
+                    bool lh_c = false;
+                    bool rh_c = false;
+                    bool ls_c = expr_is_str_kind (b.left, out lh_c);
+                    bool rs_c = expr_is_str_kind (b.right, out rh_c);
+                    if (ls_c && rs_c && lh_c == rh_c) {
+                        int lv_c = lower_expr (b.left);
+                        int rv_c = lower_expr (b.right);
+                        int d_c = new_vreg ();
+                        emit_ir (new IRInst () {
+                            op = IROp.STR_CONCAT, dst = d_c, lhs = lv_c, rhs = rv_c,
+                            sop = lh_c ? "hh" : "ss"
+                        });
+                        return d_c;
+                    }
+                }
                 // String / hstring equality & inequality (including mixed hstring <-> string)
                 if (b.op == "==" || b.op == "!=") {
                     bool lh = false;
@@ -3799,7 +3736,7 @@ namespace Planc {
                         b0[bi] = b0[bi - 1];
                     b0[0] = z_ins;
                 }
-                if (is_str_v && !d.is_unowned && d.init is TypeCheckExpr) {
+                if (is_str_v && !d.is_unowned && (d.init is TypeCheckExpr || d.init is BinaryExpr)) {
                     ref_locals.add (v);
                     var b0 = blocks[0].insts;
                     var z_ins = new IRInst () { op = IROp.MOV_IMM, dst = v, imm = 0 };
@@ -4581,7 +4518,7 @@ namespace Planc {
                             || ins.op == IROp.RET_VOID || ins.op == IROp.TRE_JUMP
                             || ins.op == IROp.ARR_NEW || ins.op == IROp.CLS_NEW || ins.op == IROp.ARR_STACK
                             || ins.op == IROp.PRINT_STR || ins.op == IROp.PRINT_INT
-                            || ins.op == IROp.STR_EQ || ins.op == IROp.STR_CONV
+                            || ins.op == IROp.STR_EQ || ins.op == IROp.STR_CONV || ins.op == IROp.STR_CONCAT
                             || ins.op == IROp.BOUNDS_PANIC) {
                             safe = false; break;
                         }
@@ -4860,102 +4797,6 @@ namespace Planc {
             }
         }
 
-        // Basic-block local IR constant folding, strength reduction, and
-        // redundant self-move elimination. Runs right before solve_puzzles ().
-        private void optimize_ir_blocks () {
-            int nv = next_vreg;
-            if (nv <= 0) return;
-            var cknown = new bool[nv];
-            var cval = new int64[nv];
-            for (int bi = 0; bi < blocks.length; bi++) {
-                var blk = blocks[bi];
-                if (blk.insts.length == 0) continue;
-                for (int vi = 0; vi < nv; vi++)
-                    cknown[vi] = false;
-                var out_insts = new GenericArray<IRInst> ();
-                for (int ii = 0; ii < blk.insts.length; ii++) {
-                    var ins = blk.insts[ii];
-                    // Self-move elimination: MOV x, x
-                    if (ins.op == IROp.MOV && ins.dst == ins.lhs) {
-                        continue;
-                    }
-                    // Identity BIN_IMM simplification:
-                    if (ins.op == IROp.BIN_IMM && !ins.is_32bit && !ins.is_unsigned
-                        && ((ins.imm == 0 && (ins.sop == "+" || ins.sop == "-" || ins.sop == "|" || ins.sop == "^" || ins.sop == "<<" || ins.sop == ">>"))
-                            || (ins.imm == 1 && ins.sop == "*"))) {
-                        if (ins.dst == ins.lhs)
-                            continue;
-                        ins.op = IROp.MOV;
-                        ins.sop = "";
-                    }
-                    // Constant folding on pure 64-bit BIN_IMM
-                    if (ins.op == IROp.BIN_IMM && !ins.is_32bit && !ins.is_unsigned
-                        && ins.lhs >= 0 && ins.lhs < nv && cknown[ins.lhs] && ins.dst >= 0 && ins.dst < nv) {
-                        int64 lv = cval[ins.lhs];
-                        int64 rv = ins.imm;
-                        bool folded = true;
-                        int64 res = 0;
-                        if (ins.sop == "+") res = lv + rv;
-                        else if (ins.sop == "-") res = lv - rv;
-                        else if (ins.sop == "*") res = lv * rv;
-                        else if (ins.sop == "&") res = lv & rv;
-                        else if (ins.sop == "|") res = lv | rv;
-                        else if (ins.sop == "^") res = lv ^ rv;
-                        else if (ins.sop == "<<" && rv >= 0 && rv < 64) res = lv << (int) rv;
-                        else if (ins.sop == ">>" && rv >= 0 && rv < 64) res = lv >> (int) rv;
-                        else folded = false;
-                        if (folded) {
-                            ins.op = IROp.MOV_IMM;
-                            ins.lhs = -1;
-                            ins.rhs = -1;
-                            ins.imm = res;
-                            ins.sop = "";
-                        }
-                    }
-                    // Constant folding on pure 64-bit BIN
-                    if (ins.op == IROp.BIN && !ins.is_32bit && !ins.is_unsigned
-                        && ins.lhs >= 0 && ins.lhs < nv && cknown[ins.lhs]
-                        && ins.rhs >= 0 && ins.rhs < nv && cknown[ins.rhs]
-                        && ins.dst >= 0 && ins.dst < nv) {
-                        int64 lv = cval[ins.lhs];
-                        int64 rv = cval[ins.rhs];
-                        bool folded = true;
-                        int64 res = 0;
-                        if (ins.sop == "+") res = lv + rv;
-                        else if (ins.sop == "-") res = lv - rv;
-                        else if (ins.sop == "*") res = lv * rv;
-                        else if (ins.sop == "&") res = lv & rv;
-                        else if (ins.sop == "|") res = lv | rv;
-                        else if (ins.sop == "^") res = lv ^ rv;
-                        else if (ins.sop == "<<" && rv >= 0 && rv < 64) res = lv << (int) rv;
-                        else if (ins.sop == ">>" && rv >= 0 && rv < 64) res = lv >> (int) rv;
-                        else folded = false;
-                        if (folded) {
-                            ins.op = IROp.MOV_IMM;
-                            ins.lhs = -1;
-                            ins.rhs = -1;
-                            ins.imm = res;
-                            ins.sop = "";
-                        }
-                    }
-                    // Update constant table for dst
-                    if (ins.dst >= 0 && ins.dst < nv) {
-                        if (ins.op == IROp.MOV_IMM && !ins.is_32bit && !ins.is_unsigned) {
-                            cknown[ins.dst] = true;
-                            cval[ins.dst] = ins.imm;
-                        } else if (ins.op == IROp.MOV && ins.lhs >= 0 && ins.lhs < nv && cknown[ins.lhs]) {
-                            cknown[ins.dst] = true;
-                            cval[ins.dst] = cval[ins.lhs];
-                        } else {
-                            cknown[ins.dst] = false;
-                        }
-                    }
-                    out_insts.add (ins);
-                }
-                blk.insts = out_insts;
-            }
-        }
-
         private void solve_puzzles (int nparams) {
             int nv = next_vreg;
             vreg_phys = new int[nv];
@@ -5063,7 +4904,7 @@ namespace Planc {
                     bool is_call = (ins.op == IROp.CALL || ins.op == IROp.CALL_VTABLE
                                     || ins.op == IROp.ARR_NEW || ins.op == IROp.CLS_NEW
                                     || ins.op == IROp.PRINT_STR || ins.op == IROp.PRINT_INT
-                                    || ins.op == IROp.STR_EQ || ins.op == IROp.STR_CONV);
+                                    || ins.op == IROp.STR_EQ || ins.op == IROp.STR_CONV || ins.op == IROp.STR_CONCAT);
                     if (is_call) has_calls = true;
 
                     int def = (ins.dst >= 0 && ins.op != IROp.ARR_STORE
@@ -8218,6 +8059,30 @@ namespace Planc {
                             if (vreg_phys[ins.dst] < 0) emit_store_rbp (spill_disp (vreg_spill[ins.dst]), d);
                             break;
                         }
+                        case IROp.STR_CONCAT: {
+                            Reg l = read_vreg (ins.lhs, Reg.R10);
+                            Reg r = read_vreg (ins.rhs, Reg.R11);
+                            if (l == Reg.RSI && r == Reg.RDI) {
+                                code.u8 (0x48); code.u8 (0x87); code.u8 (0xFE); // xchg rsi, rdi
+                            } else if (r == Reg.RDI) {
+                                emit_mov_rr (Reg.RSI, r);
+                                emit_mov_rr (Reg.RDI, l);
+                            } else {
+                                emit_mov_rr (Reg.RDI, l);
+                                emit_mov_rr (Reg.RSI, r);
+                            }
+                            if (ins.sop == "hh") {
+                                used_hstr_concat = true;
+                                emitter.call_rel32 ("__planc_hstr_concat");
+                            } else {
+                                used_str_concat = true;
+                                emitter.call_rel32 ("__planc_str_concat");
+                            }
+                            Reg d = dst_reg_for (ins.dst, Reg.RAX);
+                            emit_mov_rr (d, Reg.RAX);
+                            if (vreg_phys[ins.dst] < 0) emit_store_rbp (spill_disp (vreg_spill[ins.dst]), d);
+                            break;
+                        }
                         case IROp.STR_CONV: {
                             Reg s = read_vreg (ins.lhs, Reg.RDI);
                             emit_mov_rr (Reg.RDI, s);
@@ -8502,6 +8367,7 @@ namespace Planc {
                                                  out bool used_str_eq, out bool used_hstr_eq,
                                                  out bool used_hstr_eq_str, out bool used_hstr_from_str,
                                                  out bool used_str_from_hstr,
+                                                 out bool used_str_concat, out bool used_hstr_concat,
                                                  out int miss_reason) {
             used_write_str = false;
             used_write_int = false;
@@ -8512,6 +8378,8 @@ namespace Planc {
             used_hstr_eq_str = false;
             used_hstr_from_str = false;
             used_str_from_hstr = false;
+            used_str_concat = false;
+            used_hstr_concat = false;
             miss_reason = 0; // 0=hit, 1=flags, 2=owner, 3=params, 4=ret_ref, 5=ret_type, 6=body, 7=layout
             if (check_overflow || f.is_async || f.is_asm_body || f.is_ctor || f.is_dtor
                 || f.is_compact_free || f.from_lambda != null || f.can_throw || f.is_varargs) {
@@ -8651,7 +8519,7 @@ namespace Planc {
             }
             ra.promote_stack_arrays (f.params.length);
             ra.optimize_loop_fields ();
-            ra.optimize_ir_blocks ();
+            IROpt.optimize_blocks (ra.blocks, ra.next_vreg);
             ra.solve_puzzles (f.params.length);
             ra.emit_machine_code (f, symbols);
             used_write_str = ra.used_write_str;
@@ -8663,6 +8531,8 @@ namespace Planc {
             used_hstr_eq_str = ra.used_hstr_eq_str;
             used_hstr_from_str = ra.used_hstr_from_str;
             used_str_from_hstr = ra.used_str_from_hstr;
+            used_str_concat = ra.used_str_concat;
+            used_hstr_concat = ra.used_hstr_concat;
             return true;
         }
     }

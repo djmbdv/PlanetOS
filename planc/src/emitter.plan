@@ -315,7 +315,7 @@ namespace Planc {
             record_rip (offset, space);
         }
 
-        private void record_rip (int offset, PatchSpace space) {
+        public void record_rip (int offset, PatchSpace space) {
             var patch = new RipPatch ();
             patch.displacement = code.length;
             patch.target = offset;
