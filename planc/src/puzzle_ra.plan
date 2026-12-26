@@ -2159,11 +2159,21 @@ namespace Planc {
             if (ctor_fn != null) {
                 if (ctor_fn.is_async || ctor_fn.can_throw || ctor_fn.is_varargs)
                     return false;
-                if (ctor_fn.params.length != 1 + cn.args.length)
+                if (ctor_fn.params.length < 1 + cn.args.length || ctor_fn.params.length - 1 > 5)
                     return false;
                 for (int i = 0; i < cn.args.length; i++) {
                     var p = ctor_fn.params[1 + i];
                     if (p.is_ref || p.is_out || !is_supported_type (program, p.param_type, p.type_name))
+                        return false;
+                }
+                for (int i = cn.args.length; i < ctor_fn.params.length - 1; i++) {
+                    // TODO(ir): temporary guard — Lexer__scan_verbatim_body / scan_string_body double-free on Gen 2->3
+                    if (cn.class_name == "StringBuilder" && (cur_fn_name == "Lexer__scan_verbatim_body" || cur_fn_name == "Lexer__scan_string_body")) return false;
+                    var pd = ctor_fn.params[1 + i];
+                    if (pd.is_ref || pd.is_out || pd.default_value == null
+                        || !is_supported_type (program, pd.param_type, pd.type_name)
+                        || expr_has_owned_alloc (pd.default_value)
+                        || !check_expr_supported (pd.default_value))
                         return false;
                 }
             } else if (cn.args.length > 0) {
@@ -5249,6 +5259,8 @@ namespace Planc {
                     c_ins.args.add (d);
                     for (int i = 0; i < cn.args.length; i++)
                         c_ins.args.add (lower_expr (cn.args[i]));
+                    for (int i = cn.args.length; i < cd.ctor.params.length - 1; i++)
+                        c_ins.args.add (lower_expr ((Expr) cd.ctor.params[1 + i].default_value));
                     emit_ir (c_ins);
                 }
                 for (int i = 0; i < cn.init_names.length; i++) {
