@@ -2449,8 +2449,10 @@ namespace Planc {
                 }
                 if (cls_tname == "") {
                     int fov = -1; int foff = -1; bool fthis = false;
-                    if (!resolve_cls_field_target (mc.target, out fov, out foff, out cls_tname, out fthis))
-                        return false;
+                    if (!resolve_cls_field_target (mc.target, out fov, out foff, out cls_tname, out fthis)) {
+                        if (!infer_class_type (mc.target, out cls_tname) || !check_expr_supported (mc.target))
+                            return false;
+                    }
                 }
                 unowned var cd = program.find_class (cls_tname);
                 if (cd == null || cd.is_compact) return false;
@@ -2798,7 +2800,8 @@ namespace Planc {
                             }
                             if (mcls == "") {
                                 int fov = -1; int foff = -1; bool fthis = false;
-                                resolve_cls_field_target (mc.target, out fov, out foff, out mcls, out fthis);
+                                if (!resolve_cls_field_target (mc.target, out fov, out foff, out mcls, out fthis))
+                                    infer_class_type (mc.target, out mcls);
                             }
                         }
                         unowned var mcd = (mcls != "") ? program.find_class (mcls) : null;
@@ -4668,13 +4671,17 @@ namespace Planc {
                 }
                 if (cls_tname == "") {
                     int fov = -1; int foff = -1; bool fthis = false;
-                    resolve_cls_field_target (mc.target, out fov, out foff, out cls_tname, out fthis);
-                    touch_vreg (fov);
-                    tv = new_vreg ();
-                    tname = "#fld";
-                    emit_ir (new IRInst () {
-                        op = IROp.FLD_LOAD, dst = tv, lhs = fov, imm = foff, bounds_check = !fthis
-                    });
+                    if (resolve_cls_field_target (mc.target, out fov, out foff, out cls_tname, out fthis)) {
+                        touch_vreg (fov);
+                        tv = new_vreg ();
+                        tname = "#fld";
+                        emit_ir (new IRInst () {
+                            op = IROp.FLD_LOAD, dst = tv, lhs = fov, imm = foff, bounds_check = !fthis
+                        });
+                    } else if (mc.target != null && infer_class_type (mc.target, out cls_tname)) {
+                        tv = lower_expr ((Expr) mc.target);
+                        tname = "#expr";
+                    }
                 }
                 unowned var cd = program.find_class (cls_tname);
                 unowned var m = find_class_method (cd, mc.method_name);
@@ -6302,7 +6309,8 @@ namespace Planc {
                             }
                             if (mcls == "") {
                                 int fov = -1; int foff = -1; bool fthis = false;
-                                resolve_cls_field_target (mc.target, out fov, out foff, out mcls, out fthis);
+                                if (!resolve_cls_field_target (mc.target, out fov, out foff, out mcls, out fthis))
+                                    infer_class_type (mc.target, out mcls);
                             }
                         }
                         unowned var mcd = (mcls != "") ? program.find_class (mcls) : null;
