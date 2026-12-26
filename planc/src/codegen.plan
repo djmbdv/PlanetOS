@@ -10004,6 +10004,8 @@ namespace Planc {
                 bool p_h2s = false;
                 bool p_sc = false;
                 bool p_hc = false;
+                bool p_hp = false;
+                bool p_hs = false;
                 int p_reason = 0;
                 bool hit = PuzzleRA.try_compile_function (emitter, program, f, symbols,
                                                           bounds_check, check_overflow,
@@ -10016,7 +10018,7 @@ namespace Planc {
                                                           global_spaces,
                                                           out p_ws, out p_wi, out p_bp, out p_np,
                                                           out p_se, out p_he, out p_hes, out p_s2h, out p_h2s,
-                                                          out p_sc, out p_hc,
+                                                          out p_sc, out p_hc, out p_hp, out p_hs,
                                                           out p_reason);
                 last_ir_reason = p_reason;
                 if (p_reason == 0) ir_stat_hit++;
@@ -10043,6 +10045,8 @@ namespace Planc {
                     if (p_h2s) need_str_from_hstr = true;
                     if (p_sc) need_str_concat = true;
                     if (p_hc) need_hstr_concat = true;
+                    if (p_hp) need_str_has_prefix = true;
+                    if (p_hs) need_str_has_suffix = true;
                     return;
                 }
             }

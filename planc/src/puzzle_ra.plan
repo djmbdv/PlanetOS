@@ -63,6 +63,8 @@ namespace Planc {
         public bool used_str_from_hstr = false;
         public bool used_str_concat = false;
         public bool used_hstr_concat = false;
+        public bool used_str_has_prefix = false;
+        public bool used_str_has_suffix = false;
         // Set when a function indexes an array whose element layout could not
         // be established: the caller then keeps that function on the AST
         // backend instead of guessing a stride.
@@ -1413,6 +1415,15 @@ namespace Planc {
             if (e is MethodCallExpr) {
                 var mc = (MethodCallExpr) e;
                 if (mc.is_base_call || mc.args.length > 5) return false;
+                if ((mc.method_name == "has_prefix" || mc.method_name == "has_suffix") && mc.args.length == 1 && mc.target != null) {
+                    bool th = false;
+                    bool ah = false;
+                    if (expr_is_str_kind (mc.target, out th) && !th
+                        && expr_is_str_kind (mc.args[0], out ah) && !ah
+                        && !expr_has_owned_alloc (mc.target) && !expr_has_owned_alloc (mc.args[0])
+                        && check_expr_supported (mc.target) && check_expr_supported (mc.args[0]))
+                        return true;
+                }
                 string cls_tname = "";
                 if (mc.target is VarRef) {
                     int vi = lookup_var (((VarRef) mc.target).name);
@@ -1580,18 +1591,27 @@ namespace Planc {
                         }
                     } else if (d.init is MethodCallExpr) {
                         var mc = (MethodCallExpr) d.init;
+                        if ((mc.method_name == "has_prefix" || mc.method_name == "has_suffix") && mc.args.length == 1 && mc.target != null) {
+                            bool _th = false;
+                            if (expr_is_str_kind (mc.target, out _th) && !_th) {
+                                vt = ValaType.BOOL; tn = "bool";
+                            }
+                        }
                         string mcls = "";
-                        if (mc.target is VarRef) {
-                            int mvi = lookup_var (((VarRef) mc.target).name);
-                            if (mvi >= 0) mcls = var_tnames[mvi];
+                        if (vt != ValaType.BOOL) {
+                            if (mc.target is VarRef) {
+                                int mvi = lookup_var (((VarRef) mc.target).name);
+                                if (mvi >= 0) mcls = var_tnames[mvi];
+                            }
+                            if (mcls == "") {
+                                int fov = -1; int foff = -1; bool fthis = false;
+                                resolve_cls_field_target (mc.target, out fov, out foff, out mcls, out fthis);
+                            }
                         }
-                        if (mcls == "") {
-                            int fov = -1; int foff = -1; bool fthis = false;
-                            resolve_cls_field_target (mc.target, out fov, out foff, out mcls, out fthis);
-                        }
-                        unowned var mcd = program.find_class (mcls);
+                        unowned var mcd = (mcls != "") ? program.find_class (mcls) : null;
                         unowned var mf = (mcd != null) ? find_class_method (mcd, mc.method_name) : null;
-                        if (mf != null && mf.return_type == ValaType.CLASS) {
+                        if (vt == ValaType.BOOL) {
+                        } else if (mf != null && mf.return_type == ValaType.CLASS) {
                             vt = ValaType.CLASS; tn = mf.return_type_name;
                         } else if (mf != null && mf.return_type == ValaType.ARRAY) {
                             vt = ValaType.ARRAY; tn = mf.return_type_name;
@@ -2624,6 +2644,28 @@ namespace Planc {
             }
             if (e is MethodCallExpr) {
                 var mc = (MethodCallExpr) e;
+                if ((mc.method_name == "has_prefix" || mc.method_name == "has_suffix") && mc.args.length == 1 && mc.target != null) {
+                    bool th = false;
+                    bool ah = false;
+                    if (expr_is_str_kind (mc.target, out th) && !th
+                        && expr_is_str_kind (mc.args[0], out ah) && !ah) {
+                        int tv_s = lower_expr ((!) mc.target);
+                        int av_s = lower_expr (mc.args[0]);
+                        int d_s = new_vreg ();
+                        bool is_pre = (mc.method_name == "has_prefix");
+                        if (is_pre) used_str_has_prefix = true;
+                        else used_str_has_suffix = true;
+                        var p_ins = new IRInst () {
+                            op = IROp.CALL, dst = d_s,
+                            str_val = is_pre ? "__planc_str_has_prefix" : "__planc_str_has_suffix",
+                            bounds_check = false
+                        };
+                        p_ins.args.add (tv_s);
+                        p_ins.args.add (av_s);
+                        emit_ir (p_ins);
+                        return d_s;
+                    }
+                }
                 string tname = "";
                 int tv = -1;
                 string cls_tname = "";
@@ -4044,18 +4086,27 @@ namespace Planc {
                         } else { vt = ValaType.INT; tn = "int64"; }
                     } else if (d.init is MethodCallExpr) {
                         var mc = (MethodCallExpr) d.init;
+                        if ((mc.method_name == "has_prefix" || mc.method_name == "has_suffix") && mc.args.length == 1 && mc.target != null) {
+                            bool _th = false;
+                            if (expr_is_str_kind (mc.target, out _th) && !_th) {
+                                vt = ValaType.BOOL; tn = "bool";
+                            }
+                        }
                         string mcls = "";
-                        if (mc.target is VarRef) {
-                            int mvi = lookup_var (((VarRef) mc.target).name);
-                            if (mvi >= 0) mcls = var_tnames[mvi];
+                        if (vt != ValaType.BOOL) {
+                            if (mc.target is VarRef) {
+                                int mvi = lookup_var (((VarRef) mc.target).name);
+                                if (mvi >= 0) mcls = var_tnames[mvi];
+                            }
+                            if (mcls == "") {
+                                int fov = -1; int foff = -1; bool fthis = false;
+                                resolve_cls_field_target (mc.target, out fov, out foff, out mcls, out fthis);
+                            }
                         }
-                        if (mcls == "") {
-                            int fov = -1; int foff = -1; bool fthis = false;
-                            resolve_cls_field_target (mc.target, out fov, out foff, out mcls, out fthis);
-                        }
-                        unowned var mcd = program.find_class (mcls);
+                        unowned var mcd = (mcls != "") ? program.find_class (mcls) : null;
                         unowned var mf = (mcd != null) ? find_class_method (mcd, mc.method_name) : null;
-                        if (mf != null && mf.return_type == ValaType.CLASS) {
+                        if (vt == ValaType.BOOL) {
+                        } else if (mf != null && mf.return_type == ValaType.CLASS) {
                             vt = ValaType.CLASS; tn = mf.return_type_name;
                         } else if (mf != null && mf.return_type == ValaType.ARRAY) {
                             vt = ValaType.ARRAY; tn = mf.return_type_name;
@@ -8472,6 +8523,7 @@ namespace Planc {
                                                  out bool used_hstr_eq_str, out bool used_hstr_from_str,
                                                  out bool used_str_from_hstr,
                                                  out bool used_str_concat, out bool used_hstr_concat,
+                                                 out bool used_str_has_prefix, out bool used_str_has_suffix,
                                                  out int miss_reason) {
             used_write_str = false;
             used_write_int = false;
@@ -8484,6 +8536,8 @@ namespace Planc {
             used_str_from_hstr = false;
             used_str_concat = false;
             used_hstr_concat = false;
+            used_str_has_prefix = false;
+            used_str_has_suffix = false;
             miss_reason = 0; // 0=hit, 1=flags(other), 2=owner, 3=params, 4=ret_ref, 5=ret_type, 6=body, 7=layout, 8=ctor, 9=dtor, 10=throws, 11=lambda
             if (f.is_ctor && (f.has_this_call || f.has_base_call || f.base_args.length > 0)) {
                 miss_reason = 8;
@@ -8654,6 +8708,8 @@ namespace Planc {
             used_str_from_hstr = ra.used_str_from_hstr;
             used_str_concat = ra.used_str_concat;
             used_hstr_concat = ra.used_hstr_concat;
+            used_str_has_prefix = ra.used_str_has_prefix;
+            used_str_has_suffix = ra.used_str_has_suffix;
             return true;
         }
     }
