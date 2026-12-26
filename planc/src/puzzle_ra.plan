@@ -407,8 +407,7 @@ namespace Planc {
 
         private static bool is_ref_array_tname (Program program, string tname) {
             string b = strip_q (tname);
-            if (!b.has_suffix ("[]")) return false;
-            string elem = strip_q (b.substring (0, b.length - 2));
+            string elem = strip_q (b.has_suffix ("[]") ? b.substring (0, b.length - 2) : b);
             if (elem == "string" || elem == "hstring") return true;
             unowned var cd = program.find_class (elem);
             return cd != null && !cd.is_compact;
@@ -1770,10 +1769,12 @@ namespace Planc {
             }
             if (e is ArrayNewExpr) {
                 var an = (ArrayNewExpr) e;
-                return (an.elem_type == ValaType.INT || an.elem_type == ValaType.BOOL
+                bool elem_ok = (an.elem_type == ValaType.INT || an.elem_type == ValaType.BOOL
                         || an.elem_type == ValaType.ENUM || an.elem_type == ValaType.FLOAT
-                        || an.elem_type == ValaType.DOUBLE)
-                    && check_expr_supported (an.length_expr);
+                        || an.elem_type == ValaType.DOUBLE
+                        || an.elem_type == ValaType.STRING
+                        || (an.elem_type == ValaType.CLASS && is_supported_type (program, an.elem_type, an.elem_type_name)));
+                return elem_ok && check_expr_supported (an.length_expr);
             }
             if (e is IncDecExpr) {
                 var inc = (IncDecExpr) e;
@@ -3475,9 +3476,10 @@ namespace Planc {
                 var an = (ArrayNewExpr) e;
                 int lv = lower_expr (an.length_expr);
                 int d = new_vreg (true, false);
-                set_elem_kind (d, ElemLayout.kind (an.elem_type_name));
+                bool is_ref_elem = (an.elem_type == ValaType.STRING || an.elem_type == ValaType.CLASS);
+                set_elem_kind (d, is_ref_elem ? ElemLayout.SLOT : ElemLayout.kind (an.elem_type_name));
                 vreg_arr_fp[d] = (an.elem_type == ValaType.FLOAT) ? 1 : (an.elem_type == ValaType.DOUBLE ? 2 : 0);
-                emit_ir (new IRInst () { op = IROp.ARR_NEW, dst = d, lhs = lv });
+                emit_ir (new IRInst () { op = IROp.ARR_NEW, dst = d, lhs = lv, aux1 = is_ref_elem ? 1 : 0 });
                 return d;
             }
             if (e is TernaryExpr) {
@@ -5869,7 +5871,7 @@ namespace Planc {
                 var insts = blocks[b].insts;
                 for (int ii = 0; ii < insts.length; ii++) {
                     var ins = insts[ii];
-                    if (ins.op != IROp.ARR_NEW) continue;
+                    if (ins.op != IROp.ARR_NEW || ins.aux1 != 0) continue;
                     int d = ins.dst;
                     int lv = ins.lhs;
                     if (d < nparams || lv < nparams || def_count[d] != 1 || def_count[lv] != 1) continue;
@@ -7654,7 +7656,11 @@ namespace Planc {
                                 emit_shift_ri (4, Reg.RDI, 2);
                             else if (new_stride == 8)
                                 emit_shift_ri (4, Reg.RDI, 3);
-                            code.u8 (0x31); code.u8 (0xF6); // xor esi, esi
+                            if (ins.aux1 != 0) {
+                                code.u8 (0xBE); code.u32le (1); // mov esi, 1 (ref array)
+                            } else {
+                                code.u8 (0x31); code.u8 (0xF6); // xor esi, esi
+                            }
                             emitter.call_rel32 ("__planc_alloc");
                             emitter.add_rsp (8);
                             emitter.pop_reg (Reg.R10);
