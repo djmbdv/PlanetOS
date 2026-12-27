@@ -471,6 +471,18 @@ namespace Planc {
                         }
                     }
                 }
+                string gcls_s = "";
+                if (infer_class_type (ma.target, out gcls_s)) {
+                    unowned var gcd_s = program.find_class (gcls_s);
+                    ClassField? gfld_s = null;
+                    if (gcd_s != null && class_field_offset_bytes (gcd_s, ma.member, out gfld_s) < 0) {
+                        unowned var gm_s = find_class_method (gcd_s, "get_" + ma.member);
+                        if (gm_s != null && !gm_s.is_static && gm_s.params.length == 1 && gm_s.return_type == ValaType.STRING) {
+                            is_hstr = is_hstr_tn (gm_s.return_type_name);
+                            return true;
+                        }
+                    }
+                }
                 return false;
             }
             if (e is TemplateExpr) {
@@ -509,10 +521,27 @@ namespace Planc {
                         }
                     }
                 }
+                unowned Function? sm_s = resolve_static_method (mc_s.target, mc_s.method_name);
+                if (sm_s == null && mc_s.target != null) {
+                    string mcls_s = "";
+                    if (infer_class_type (mc_s.target, out mcls_s)) {
+                        unowned var mcd_sk = program.find_class (mcls_s);
+                        if (mcd_sk != null) sm_s = find_class_method (mcd_sk, mc_s.method_name);
+                    }
+                }
+                if (sm_s != null && sm_s.return_type == ValaType.STRING) {
+                    is_hstr = is_hstr_tn (sm_s.return_type_name);
+                    return true;
+                }
+                return false;
             }
             if (e is CallExpr) {
                 unowned var fn = program.find (((CallExpr) e).callee);
                 if (fn == null) fn = resolve_implicit_static_method (((CallExpr) e).callee);
+                if (fn == null) {
+                    unowned ClassDecl? _oc_s = null;
+                    fn = resolve_implicit_this_method (((CallExpr) e).callee, out _oc_s);
+                }
                 if (fn != null && fn.return_type == ValaType.STRING) {
                     is_hstr = is_hstr_tn (fn.return_type_name);
                     return true;
@@ -522,7 +551,7 @@ namespace Planc {
             if (e is TypeCheckExpr) {
                 var tc = (TypeCheckExpr) e;
                 if (tc.op == "nonnull") return expr_is_str_kind (tc.operand, out is_hstr);
-                if (tc.op == "cast" && tc.target_type == ValaType.STRING) {
+                if ((tc.op == "cast" || tc.op == "as") && tc.target_type == ValaType.STRING) {
                     is_hstr = is_hstr_tn (tc.target_type_name);
                     return true;
                 }
