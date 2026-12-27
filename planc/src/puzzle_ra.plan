@@ -2571,14 +2571,14 @@ namespace Planc {
                     && (((VarRef) mc.target).name == "int" || ((VarRef) mc.target).name == "int64")) {
                     bool ah = false;
                     if (expr_is_str_kind (mc.args[0], out ah) && !ah
-                        && !expr_has_owned_alloc (mc.args[0]) && check_expr_supported (mc.args[0]))
+                        && expr_no_owned_result (mc.args[0]) && check_expr_supported (mc.args[0]))
                         return true;
                     return false;
                 }
                 if (mc.method_name == "substring" && (mc.args.length == 1 || mc.args.length == 2) && mc.target != null) {
                     bool th = false;
                     if (expr_is_str_kind (mc.target, out th) && !th
-                        && !expr_has_owned_alloc (mc.target)
+                        && expr_no_owned_result (mc.target)
                         && check_expr_supported (mc.target)
                         && check_expr_supported (mc.args[0])
                         && (mc.args.length < 2 || check_expr_supported (mc.args[1])))
@@ -2589,7 +2589,7 @@ namespace Planc {
                     bool ah = false;
                     if (expr_is_str_kind (mc.target, out th) && !th
                         && expr_is_str_kind (mc.args[0], out ah) && !ah
-                        && !expr_has_owned_alloc (mc.target) && !expr_has_owned_alloc (mc.args[0])
+                        && expr_no_owned_result (mc.target) && expr_no_owned_result (mc.args[0])
                         && check_expr_supported (mc.target) && check_expr_supported (mc.args[0]))
                         return true;
                 }
@@ -2600,7 +2600,7 @@ namespace Planc {
                     bool ah = false;
                     if (expr_is_str_kind (mc.target, out th) && !th
                         && expr_is_str_kind (mc.args[0], out ah) && !ah
-                        && !expr_has_owned_alloc (mc.target) && !expr_has_owned_alloc (mc.args[0])
+                        && expr_no_owned_result (mc.target) && expr_no_owned_result (mc.args[0])
                         && check_expr_supported (mc.target) && check_expr_supported (mc.args[0])
                         && (mc.args.length < 2 || check_expr_supported (mc.args[1])))
                         return true;
@@ -2609,7 +2609,7 @@ namespace Planc {
                     && (mc.args.length == 1 || mc.args.length == 2) && mc.target != null) {
                     bool th = false;
                     if (expr_is_str_kind (mc.target, out th) && !th
-                        && !expr_has_owned_alloc (mc.target)
+                        && expr_no_owned_result (mc.target)
                         && check_expr_supported (mc.target)
                         && check_expr_supported (mc.args[0])
                         && (mc.args.length < 2 || check_expr_supported (mc.args[1])))
@@ -2791,12 +2791,12 @@ namespace Planc {
             if (e is TypeCheckExpr) {
                 var tc = (TypeCheckExpr) e;
                 if (tc.op == "nonnull" && tc.bind_name == "")
-                    return !expr_has_owned_alloc (tc.operand) && check_expr_supported (tc.operand);
+                    return expr_no_owned_result (tc.operand) && check_expr_supported (tc.operand);
                 if ((tc.op == "is" || tc.op == "as" || tc.op == "cast")
                     && tc.bind_name == "" && tc.target_type == ValaType.CLASS && tc.target_type_name != "") {
                     unowned var tcd = program.find_class (strip_q (tc.target_type_name));
                     if (tcd != null && !tcd.is_compact && tcd.vtable_rodata_offset >= 0
-                        && !expr_has_owned_alloc (tc.operand) && check_expr_supported (tc.operand))
+                        && expr_no_owned_result (tc.operand) && check_expr_supported (tc.operand))
                         return true;
                 }
                 return tc.op == "cast"
@@ -2827,7 +2827,7 @@ namespace Planc {
                 var sl = (SliceExpr) e;
                 bool th = false;
                 return expr_is_str_kind (sl.target, out th) && !th
-                    && !expr_has_owned_alloc (sl.target)
+                    && expr_no_owned_result (sl.target)
                     && check_expr_supported (sl.target)
                     && (sl.start == null || check_expr_supported (sl.start))
                     && (sl.end == null || check_expr_supported (sl.end));
@@ -11761,6 +11761,11 @@ namespace Planc {
         private static bool check_ret_ref_safe_expr (Expr? e) {
             if (is_borrowed_ret_ref_expr (e))
                 return true;
+            if (e is TypeCheckExpr) {
+                var tc = (TypeCheckExpr) e;
+                return (tc.op == "cast" || tc.op == "as" || tc.op == "nonnull")
+                    && is_borrowed_ret_ref_expr (tc.operand);
+            }
             if (e is BinaryExpr && ((BinaryExpr) e).op == "+")
                 return true;
             if (e is TemplateExpr) {
