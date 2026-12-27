@@ -358,6 +358,11 @@ namespace Planc {
                         is_hstr = is_hstr_tn (fld.type_name);
                         return true;
                     }
+                    unowned var gm_sk = (ocd != null) ? find_class_method (ocd, "get_" + vn) : null;
+                    if (gm_sk != null && !gm_sk.is_static && gm_sk.params.length == 1 && gm_sk.return_type == ValaType.STRING) {
+                        is_hstr = is_hstr_tn (gm_sk.return_type_name);
+                        return true;
+                    }
                 }
                 return false;
             }
@@ -553,6 +558,24 @@ namespace Planc {
                 if (tc.op == "nonnull") return expr_is_str_kind (tc.operand, out is_hstr);
                 if ((tc.op == "cast" || tc.op == "as") && tc.target_type == ValaType.STRING) {
                     is_hstr = is_hstr_tn (tc.target_type_name);
+                    return true;
+                }
+                return false;
+            }
+            if (e is TernaryExpr) {
+                var te = (TernaryExpr) e;
+                bool th = false; bool eh = false;
+                if (expr_is_str_kind (te.then_expr, out th) && expr_is_str_kind (te.else_expr, out eh) && th == eh) {
+                    is_hstr = th;
+                    return true;
+                }
+                return false;
+            }
+            if (e is CoalesceExpr) {
+                var ce = (CoalesceExpr) e;
+                bool lh = false; bool rh = false;
+                if (expr_is_str_kind (ce.left, out lh) && expr_is_str_kind (ce.right, out rh) && lh == rh) {
+                    is_hstr = lh;
                     return true;
                 }
                 return false;
