@@ -2834,11 +2834,18 @@ namespace Planc {
             }
             if (e is TernaryExpr) {
                 var te = (TernaryExpr) e;
-                return check_expr_supported (te.condition)
+                if (check_expr_supported (te.condition)
                     && check_expr_supported (te.then_expr)
-                    && check_expr_supported (te.else_expr)
-                    && expr_no_owned_result (te.then_expr)
-                    && expr_no_owned_result (te.else_expr);
+                    && check_expr_supported (te.else_expr)) {
+                    if (expr_no_owned_result (te.then_expr) && expr_no_owned_result (te.else_expr))
+                        return true;
+                    bool th_t = false; bool eh_t = false;
+                    if (program_uses_heap && check_block_depth == 0
+                        && expr_is_str_kind (te.then_expr, out th_t) && !th_t
+                        && expr_is_str_kind (te.else_expr, out eh_t) && !eh_t)
+                        return true;
+                }
+                return false;
             }
             if (e is CoalesceExpr) {
                 var ce = (CoalesceExpr) e;
@@ -5394,7 +5401,22 @@ namespace Planc {
             if (e is TernaryExpr) {
                 var te = (TernaryExpr) e;
                 bool dfp = expr_has_fp_cmp (te.then_expr) || expr_has_fp_cmp (te.else_expr);
+                bool th_t = false; bool eh_t = false;
+                bool t_own = !expr_no_owned_result (te.then_expr);
+                bool e_own = !expr_no_owned_result (te.else_expr);
+                bool te_own_str = program_uses_heap && (t_own || e_own)
+                    && expr_is_str_kind (te.then_expr, out th_t) && !th_t
+                    && expr_is_str_kind (te.else_expr, out eh_t) && !eh_t;
                 int d = new_vreg (false, false, false, dfp, false);
+                if (te_own_str) {
+                    ref_locals.add (d);
+                    var b0_t = blocks[0].insts;
+                    var z_t = new IRInst () { op = IROp.MOV_IMM, dst = d, imm = 0 };
+                    b0_t.add (z_t);
+                    for (int bi_t = b0_t.length - 1; bi_t > 0; bi_t--)
+                        b0_t[bi_t] = b0_t[bi_t - 1];
+                    b0_t[0] = z_t;
+                }
                 int bb_then = new_bb ();
                 int bb_else = new_bb ();
                 int bb_join = new_bb ();
@@ -5402,12 +5424,22 @@ namespace Planc {
                 cur_bb = bb_then;
                 int tv = lower_expr (te.then_expr);
                 if (dfp) tv = coerce_vreg (tv, true, false);
+                if (te_own_str && !t_own) {
+                    var rt_ins = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_ref", bounds_check = false };
+                    rt_ins.args.add (tv);
+                    emit_ir (rt_ins);
+                }
                 emit_ir (new IRInst () { op = IROp.MOV, dst = d, lhs = tv });
                 emit_ir (new IRInst () { op = IROp.JMP, target_bb = bb_join });
                 blocks[cur_bb].succs.add (bb_join);
                 cur_bb = bb_else;
                 int ev = lower_expr (te.else_expr);
                 if (dfp) ev = coerce_vreg (ev, true, false);
+                if (te_own_str && !e_own) {
+                    var re_ins = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_ref", bounds_check = false };
+                    re_ins.args.add (ev);
+                    emit_ir (re_ins);
+                }
                 emit_ir (new IRInst () { op = IROp.MOV, dst = d, lhs = ev });
                 emit_ir (new IRInst () { op = IROp.JMP, target_bb = bb_join });
                 blocks[cur_bb].succs.add (bb_join);
