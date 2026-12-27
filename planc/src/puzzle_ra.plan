@@ -2165,6 +2165,8 @@ namespace Planc {
         private static bool expr_is_owned_str_temp (Expr? e) {
             if (e is CallExpr || e is MethodCallExpr || e is SliceExpr || e is TemplateExpr)
                 return true;
+            if (e is BinaryExpr && ((BinaryExpr) e).op == "+")
+                return true;
             return false;
         }
 
@@ -12233,7 +12235,8 @@ namespace Planc {
             for (int i = 0; i < f.params.length; i++) {
                 var p = f.params[i];
                 if (p.is_ref || p.is_out) {
-                    if (p.param_type != ValaType.INT && p.param_type != ValaType.BOOL
+                    bool ok_br_s = (p.is_ref && p.param_type == ValaType.STRUCT && IRStruct.is_supported_pod (program, p.type_name));
+                    if (!ok_br_s && p.param_type != ValaType.INT && p.param_type != ValaType.BOOL
                         && p.param_type != ValaType.ENUM && p.param_type != ValaType.STRING
                         && p.param_type != ValaType.ARRAY && p.param_type != ValaType.CLASS) {
                         miss_reason = 3;
