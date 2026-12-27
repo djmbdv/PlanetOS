@@ -2352,7 +2352,7 @@ namespace Planc {
                             && is_supported_type (program, gm_vr.return_type, gm_vr.return_type_name)
                             && lookup_var ("this") >= 0) {
                             if (gm_vr.return_type == ValaType.CLASS || gm_vr.return_type == ValaType.STRING || gm_vr.return_type == ValaType.ARRAY)
-                                return program_uses_heap && check_block_depth == 0;
+                                return program_uses_heap;
                             return true;
                         }
                     }
@@ -2557,7 +2557,7 @@ namespace Planc {
                             && is_supported_type (program, gm_m.return_type, gm_m.return_type_name)
                             && check_expr_supported (ma.target)) {
                             if (gm_m.return_type == ValaType.CLASS || gm_m.return_type == ValaType.STRING || gm_m.return_type == ValaType.ARRAY)
-                                return program_uses_heap && check_block_depth == 0;
+                                return program_uses_heap;
                             return true;
                         }
                     }
@@ -3805,6 +3805,12 @@ namespace Planc {
                                 for (int bi_g = b0_g.length - 1; bi_g > 0; bi_g--)
                                     b0_g[bi_g] = b0_g[bi_g - 1];
                                 b0_g[0] = z_g;
+                                int t_gm = new_vreg (garr_g, is_unsigned_name (gm_v.return_type_name), gu32_g, gfp_g, gf32_g);
+                                var g_ins = new IRInst () { op = IROp.CALL, dst = t_gm, str_val = gm_v.name, bounds_check = false, aux1 = -1 };
+                                g_ins.args.add (this_vg);
+                                emit_ir (g_ins);
+                                emit_ir (new IRInst () { op = IROp.REF_ASSIGN, dst = d_gm, lhs = t_gm, sop = "=move" });
+                                return d_gm;
                             }
                             var g_ins = new IRInst () { op = IROp.CALL, dst = d_gm, str_val = gm_v.name, bounds_check = false, aux1 = -1 };
                             g_ins.args.add (this_vg);
@@ -4681,6 +4687,12 @@ namespace Planc {
                                     for (int bi_ml = b0_ml.length - 1; bi_ml > 0; bi_ml--)
                                         b0_ml[bi_ml] = b0_ml[bi_ml - 1];
                                     b0_ml[0] = z_ml;
+                                    int t_gml = new_vreg (garr_ml, is_unsigned_name (gm_ml.return_type_name), gu32_ml, gfp_ml, gf32_ml);
+                                    var g_ins_ml = new IRInst () { op = IROp.CALL, dst = t_gml, str_val = gm_ml.name, bounds_check = true, aux1 = -1 };
+                                    g_ins_ml.args.add (tv_ml);
+                                    emit_ir (g_ins_ml);
+                                    emit_ir (new IRInst () { op = IROp.REF_ASSIGN, dst = d_gml, lhs = t_gml, sop = "=move" });
+                                    return d_gml;
                                 }
                                 var g_ins_ml = new IRInst () { op = IROp.CALL, dst = d_gml, str_val = gm_ml.name, bounds_check = true, aux1 = -1 };
                                 g_ins_ml.args.add (tv_ml);
@@ -4783,6 +4795,12 @@ namespace Planc {
                             for (int bi_o = b0_o.length - 1; bi_o > 0; bi_o--)
                                 b0_o[bi_o] = b0_o[bi_o - 1];
                             b0_o[0] = z_o;
+                            int t_go = new_vreg (garr_o, is_unsigned_name (gm_o.return_type_name), gu32_o, gfp_o, gf32_o);
+                            var g_ins_o = new IRInst () { op = IROp.CALL, dst = t_go, str_val = gm_o.name, bounds_check = (tname != "this"), aux1 = -1 };
+                            g_ins_o.args.add (tv);
+                            emit_ir (g_ins_o);
+                            emit_ir (new IRInst () { op = IROp.REF_ASSIGN, dst = d_go, lhs = t_go, sop = "=move" });
+                            return d_go;
                         }
                         var g_ins_o = new IRInst () { op = IROp.CALL, dst = d_go, str_val = gm_o.name, bounds_check = (tname != "this"), aux1 = -1 };
                         g_ins_o.args.add (tv);
