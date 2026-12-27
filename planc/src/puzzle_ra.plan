@@ -929,7 +929,21 @@ namespace Planc {
         }
 
         private static bool is_safe_ref_rhs (Expr? e) {
-            return e is VarRef || e is StringLiteral || e is NullLiteral || e is MemberAccessExpr || e is IndexExpr;
+            if (e is VarRef || e is StringLiteral || e is NullLiteral || e is MemberAccessExpr || e is IndexExpr)
+                return true;
+            if (e is TypeCheckExpr) {
+                var tc = (TypeCheckExpr) e;
+                return (tc.op == "cast" || tc.op == "as" || tc.op == "nonnull") && is_safe_ref_rhs (tc.operand);
+            }
+            if (e is TernaryExpr) {
+                var te = (TernaryExpr) e;
+                return is_safe_ref_rhs (te.then_expr) && is_safe_ref_rhs (te.else_expr);
+            }
+            if (e is CoalesceExpr) {
+                var ce = (CoalesceExpr) e;
+                return is_safe_ref_rhs (ce.left) && is_safe_ref_rhs (ce.right);
+            }
+            return false;
         }
 
         private bool is_owned_ref_rhs (Expr? e) {
