@@ -1089,6 +1089,17 @@ namespace Planc {
                     }
                     if (var_types[vi] == ValaType.ARRAY)
                         col_tn = var_tnames[vi];
+                } else {
+                    int rgi_ie = lookup_ref_global (((VarRef) ix.target).name);
+                    if (rgi_ie >= 0) {
+                        if (global_types[rgi_ie] == ValaType.STRING) {
+                            vt = ValaType.INT;
+                            tn = "uint8";
+                            return true;
+                        }
+                        if (global_types[rgi_ie] == ValaType.ARRAY)
+                            col_tn = global_type_names[rgi_ie];
+                    }
                 }
             }
             if (col_tn == "" && include_ga) {
@@ -2865,6 +2876,11 @@ namespace Planc {
                     int vi = lookup_var (((VarRef) ix.target).name);
                     if (vi >= 0 && (var_types[vi] == ValaType.STRING || var_types[vi] == ValaType.ARRAY))
                         return check_expr_supported (ix.index);
+                    if (vi < 0) {
+                        int rgi_ix = lookup_ref_global (((VarRef) ix.target).name);
+                        if (rgi_ix >= 0 && (global_types[rgi_ix] == ValaType.STRING || global_types[rgi_ix] == ValaType.ARRAY))
+                            return check_expr_supported (ix.index);
+                    }
                 }
                 int aov = -1; int aoff = -1; string aet = ""; bool athis = false;
                 if (resolve_arr_field_target (ix.target, out aov, out aoff, out aet, out athis)
@@ -3770,6 +3786,15 @@ namespace Planc {
                             return ia.op == "=" && is_assignable_ref_rhs (ia.value)
                                 && check_expr_supported (ia.index) && check_expr_supported (ia.value);
                         return check_expr_supported (ia.index) && check_expr_supported (ia.value);
+                    }
+                    if (vi < 0) {
+                        int rgi_ia = lookup_ref_global (((VarRef) ia.target).name);
+                        if (rgi_ia >= 0 && global_types[rgi_ia] == ValaType.ARRAY) {
+                            if (is_ref_array_tname (program, global_type_names[rgi_ia]))
+                                return ia.op == "=" && is_assignable_ref_rhs (ia.value)
+                                    && check_expr_supported (ia.index) && check_expr_supported (ia.value);
+                            return check_expr_supported (ia.index) && check_expr_supported (ia.value);
+                        }
                     }
                 }
                 if (is_bit_op) return false;
@@ -5019,6 +5044,29 @@ namespace Planc {
                 }
                 int vi = (ix.target is VarRef) ? lookup_var (((VarRef) ix.target).name) : -1;
                 if (vi < 0) {
+                    int rgi_ix = (ix.target is VarRef) ? lookup_ref_global (((VarRef) ix.target).name) : -1;
+                    if (rgi_ix >= 0 && (global_types[rgi_ix] == ValaType.STRING || global_types[rgi_ix] == ValaType.ARRAY)) {
+                        string gtn_ix = global_type_names[rgi_ix];
+                        bool g_str = (global_types[rgi_ix] == ValaType.STRING);
+                        bool g_hstr = g_str && is_hstr_tn (gtn_ix);
+                        int av_g = new_vreg (!g_str, false);
+                        if (!g_str) {
+                            set_elem_kind (av_g, ElemLayout.kind (gtn_ix));
+                            vreg_arr_fp[av_g] = arr_fp_of_name (gtn_ix);
+                        } else {
+                            set_elem_kind (av_g, ElemLayout.U8);
+                        }
+                        emit_ir (new IRInst () { op = IROp.GLB_LOAD, dst = av_g, imm = rgi_ix });
+                        emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = av_g });
+                        int iv_g2 = lower_expr (ix.index);
+                        int afp_g2 = g_str ? 0 : vreg_arr_fp[av_g];
+                        int d_g2 = new_vreg (false, g_str, false, afp_g2 > 0, afp_g2 == 1);
+                        emit_ir (new IRInst () {
+                            op = IROp.ARR_LOAD, dst = d_g2, lhs = av_g, rhs = iv_g2,
+                            bounds_check = (bounds_check && !g_hstr)
+                        });
+                        return d_g2;
+                    }
                     int aov = -1; int aoff = -1; string aet = ""; bool athis = false;
                     if (resolve_arr_field_target (ix.target, out aov, out aoff, out aet, out athis)) {
                         touch_vreg (aov);
@@ -8115,6 +8163,26 @@ namespace Planc {
                 }
                 int vi = (ia.target is VarRef) ? lookup_var (((VarRef) ia.target).name) : -1;
                 if (vi < 0) {
+                    int rgi_ia = (ia.target is VarRef) ? lookup_ref_global (((VarRef) ia.target).name) : -1;
+                    if (rgi_ia >= 0 && global_types[rgi_ia] == ValaType.ARRAY) {
+                        string gtn_ia = global_type_names[rgi_ia];
+                        int av_ga = new_vreg (true, false);
+                        set_elem_kind (av_ga, ElemLayout.kind (gtn_ia));
+                        vreg_arr_fp[av_ga] = arr_fp_of_name (gtn_ia);
+                        emit_ir (new IRInst () { op = IROp.GLB_LOAD, dst = av_ga, imm = rgi_ia });
+                        emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = av_ga });
+                        int iv_ga = lower_expr (ia.index);
+                        int vv_ga = lower_expr (ia.value);
+                        if (vreg_arr_fp[av_ga] > 0)
+                            vv_ga = coerce_vreg (vv_ga, true, vreg_arr_fp[av_ga] == 1);
+                        string iop_ga = is_ref_array_tname (program, gtn_ia) ? ref_store_op (ia.value)
+                            : ((ia.op == "+") ? "+=" : ((ia.op == "-") ? "-=" : ia.op));
+                        emit_ir (new IRInst () {
+                            op = IROp.ARR_STORE, dst = av_ga, lhs = iv_ga, rhs = vv_ga,
+                            sop = iop_ga, bounds_check = bounds_check
+                        });
+                        return;
+                    }
                     int aov = -1; int aoff = -1; string aet = ""; bool athis = false;
                     resolve_arr_field_target (ia.target, out aov, out aoff, out aet, out athis);
                     touch_vreg (aov);
