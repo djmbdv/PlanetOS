@@ -3109,8 +3109,8 @@ namespace Planc {
                 if (mc.method_name == "parse" && mc.args.length == 1 && mc.target is VarRef
                     && (((VarRef) mc.target).name == "int" || ((VarRef) mc.target).name == "int64")) {
                     bool ah = false;
-                    if (expr_is_str_kind (mc.args[0], out ah) && !ah
-                        && expr_no_owned_result (mc.args[0]) && check_expr_supported (mc.args[0]))
+                    if (expr_is_str_kind (mc.args[0], out ah) && !ah && check_expr_supported (mc.args[0])
+                        && (expr_no_owned_result (mc.args[0]) || (program_uses_heap && expr_is_owned_str_temp (mc.args[0]))))
                         return true;
                     return false;
                 }
@@ -5775,6 +5775,11 @@ namespace Planc {
                     var p_ins = new IRInst () { op = IROp.CALL, dst = d_p, str_val = "__planc_str_to_int", bounds_check = false };
                     p_ins.args.add (av_p);
                     emit_ir (p_ins);
+                    if (program_uses_heap && expr_has_owned_alloc (mc.args[0]) && expr_is_owned_str_temp (mc.args[0])) {
+                        var u_p = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_unref", bounds_check = false, aux1 = -1 };
+                        u_p.args.add (av_p);
+                        emit_ir (u_p);
+                    }
                     return d_p;
                 }
                 if (mc.method_name == "substring" && (mc.args.length == 1 || mc.args.length == 2) && mc.target != null) {
