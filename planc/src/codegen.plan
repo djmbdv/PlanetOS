@@ -10073,6 +10073,7 @@ namespace Planc {
                     if ((p_extra & PuzzleRA.EXTRA_HOST_THREAD_JOIN) != 0) need_thread_join = true;
                     if ((p_extra & PuzzleRA.EXTRA_HOST_SPIN_LOCK) != 0) need_spin_lock = true;
                     if ((p_extra & PuzzleRA.EXTRA_HOST_SPIN_UNLOCK) != 0) need_spin_unlock = true;
+                    if ((p_extra & PuzzleRA.EXTRA_HOST_BYTES_TO_STR) != 0) need_bytes_to_str = true;
                     return;
                 }
             }

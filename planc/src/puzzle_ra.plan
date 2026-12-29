@@ -85,6 +85,7 @@ namespace Planc {
         public const int EXTRA_HOST_THREAD_JOIN = 4096;
         public const int EXTRA_HOST_SPIN_LOCK = 8192;
         public const int EXTRA_HOST_SPIN_UNLOCK = 16384;
+        public const int EXTRA_HOST_BYTES_TO_STR = 32768;
         public int used_extra = 0;
         // Set when a function indexes an array whose element layout could not
         // be established: the caller then keeps that function on the AST
@@ -2727,7 +2728,8 @@ namespace Planc {
                 || name == "__planc_host_immortalize"
                 || name == "__planc_host_thread_join"
                 || name == "__planc_host_spin_lock"
-                || name == "__planc_host_spin_unlock";
+                || name == "__planc_host_spin_unlock"
+                || name == "__planc_host_bytes_to_str";
         }
 
         private bool check_expr_supported_node (Expr? e) {
@@ -3262,6 +3264,10 @@ namespace Planc {
                 if (inc.target is VarRef) {
                     int vi = lookup_var (((VarRef) inc.target).name);
                     if (vi >= 0 && var_types[vi] == ValaType.INT && !is_byref_param (vi)) return true;
+                    if (vi < 0) {
+                        int gi_inc = lookup_scalar_global (((VarRef) inc.target).name);
+                        if (gi_inc >= 0 && global_types[gi_inc] == ValaType.INT) return true;
+                    }
                 }
                 int fov = -1; int foff = -1; string ftn = ""; bool fthis = false;
                 return resolve_int_field_target (inc.target, out fov, out foff, out ftn, out fthis);
@@ -4097,6 +4103,31 @@ namespace Planc {
         private int lower_inc_dec (IncDecExpr inc, bool need_result) {
             int vi = (inc.target is VarRef) ? lookup_var (((VarRef) inc.target).name) : -1;
             if (vi < 0) {
+                int gi_inc = (inc.target is VarRef) ? lookup_scalar_global (((VarRef) inc.target).name) : -1;
+                if (gi_inc >= 0) {
+                    string gtn = global_type_names[gi_inc];
+                    bool gu = is_unsigned_name (gtn);
+                    bool gu32 = (gtn == "uint32" || gtn == "uint");
+                    int old_g = new_vreg (false, gu, gu32);
+                    emit_ir (new IRInst () {
+                        op = IROp.GLB_LOAD, dst = old_g, imm = gi_inc,
+                        is_unsigned = gu, is_32bit = gu32
+                    });
+                    int new_g = new_vreg (false, gu, gu32);
+                    emit_ir (new IRInst () {
+                        op = IROp.BIN_IMM, dst = new_g, sop = (inc.op == "++") ? "+" : "-",
+                        lhs = old_g, imm = 1, is_unsigned = gu, is_32bit = gu32
+                    });
+                    if (narrow_sop_for (gtn) != "") {
+                        int n_g = new_vreg (false, gu, gu32);
+                        emit_narrow_or_mov (n_g, new_g, gtn);
+                        new_g = n_g;
+                    }
+                    emit_ir (new IRInst () {
+                        op = IROp.GLB_STORE, imm = gi_inc, lhs = new_g, sop = "="
+                    });
+                    return (need_result && !inc.is_prefix) ? old_g : new_g;
+                }
                 int fov = -1; int foff = -1; string ftn = ""; bool fthis = false;
                 resolve_int_field_target (inc.target, out fov, out foff, out ftn, out fthis);
                 touch_vreg (fov);
@@ -5874,6 +5905,7 @@ namespace Planc {
                     else if (c.callee == "__planc_host_thread_join") { used_extra |= EXTRA_HOST_THREAD_JOIN; rt_sym = "__planc_thread_join"; }
                     else if (c.callee == "__planc_host_spin_lock") { used_extra |= EXTRA_HOST_SPIN_LOCK; rt_sym = "__planc_spin_lock"; }
                     else if (c.callee == "__planc_host_spin_unlock") { used_extra |= EXTRA_HOST_SPIN_UNLOCK; rt_sym = "__planc_spin_unlock"; }
+                    else if (c.callee == "__planc_host_bytes_to_str") { used_extra |= EXTRA_HOST_BYTES_TO_STR; rt_sym = "__planc_bytes_to_str"; }
                     int hd = new_vreg ();
                     var h_ins = new IRInst () { op = IROp.CALL, dst = hd, str_val = rt_sym, bounds_check = false, aux1 = -1 };
                     for (int i = 0; i < c.args.length; i++)
