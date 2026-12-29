@@ -225,8 +225,9 @@ namespace Planc {
         }
 
         private int lookup_scalar_global (string name) {
+            string qname = (cur_owner_class != "") ? (cur_owner_class + "." + name) : "";
             for (int i = 0; i < global_names.length; i++) {
-                if (global_names[i] == name) {
+                if (global_names[i] == name || (qname != "" && global_names[i] == qname)) {
                     var gt = global_types[i];
                     if ((gt == ValaType.INT || gt == ValaType.BOOL || gt == ValaType.FLOAT || gt == ValaType.DOUBLE)
                         && is_supported_type (program, gt, global_type_names[i]))
@@ -239,7 +240,7 @@ namespace Planc {
 
         private int lookup_ref_global (string name) {
             if (!program_uses_heap) return -1;
-            string qname = (cur_owner_class != "") ? (cur_owner_class + "__" + name) : "";
+            string qname = (cur_owner_class != "") ? (cur_owner_class + "." + name) : "";
             for (int i = 0; i < global_names.length; i++) {
                 if (global_names[i] == name || (qname != "" && global_names[i] == qname)) {
                     var gt = global_types[i];
