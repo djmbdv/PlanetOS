@@ -859,7 +859,7 @@ namespace Planc {
                 return cd != null && !cd.is_compact;
             }
             if (t == ValaType.STRUCT && tname != "")
-                return IRStruct.is_supported (program, tname);
+                return IRStruct.is_supported (program, tname) || program.find_delegate (strip_q (tname)) != null;
             return false;
         }
 
