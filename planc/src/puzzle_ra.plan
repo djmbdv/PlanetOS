@@ -381,7 +381,8 @@ namespace Planc {
                 if (col_tn == "") {
                     int gov = -1; int goff = -1; bool gthis = false; int gdoff = -1; int gloff = -1;
                     if (!resolve_ga_target (ix.target, out gov, out goff, out gthis, out gdoff, out gloff, out col_tn))
-                        check_ga_chain (ix.target, out gdoff, out gloff, out col_tn);
+                        if (!check_ga_chain (ix.target, out gdoff, out gloff, out col_tn))
+                            check_ga_expr (ix.target, out gdoff, out gloff, out col_tn);
                 }
                 if (col_tn != "") {
                     string b = strip_q (col_tn);
@@ -982,7 +983,8 @@ namespace Planc {
             if (col_tn == "" && include_ga) {
                 int gov_i = -1; int goff_i = -1; bool gthis_i = false; int gdoff_i = -1; int gloff_i = -1; string getn_i = "";
                 if (resolve_ga_target (ix.target, out gov_i, out goff_i, out gthis_i, out gdoff_i, out gloff_i, out getn_i)
-                    || check_ga_chain (ix.target, out gdoff_i, out gloff_i, out getn_i))
+                    || check_ga_chain (ix.target, out gdoff_i, out gloff_i, out getn_i)
+                    || check_ga_expr (ix.target, out gdoff_i, out gloff_i, out getn_i))
                     col_tn = getn_i;
             }
             if (col_tn == "") {
@@ -2667,7 +2669,8 @@ namespace Planc {
                     return check_expr_supported (ix.index);
                 int gov = -1; int goff = -1; bool gthis = false; int gdoff = -1; int gloff = -1; string getn = "";
                 if (resolve_ga_target (ix.target, out gov, out goff, out gthis, out gdoff, out gloff, out getn)
-                    || check_ga_chain (ix.target, out gdoff, out gloff, out getn))
+                    || check_ga_chain (ix.target, out gdoff, out gloff, out getn)
+                    || check_ga_expr (ix.target, out gdoff, out gloff, out getn))
                     return check_expr_supported (ix.index);
                 int slov = -1; int sloff = -1; bool slstr = false; bool slhstr = false; bool slthis = false;
                 if (resolve_len_field_target (ix.target, out slov, out sloff, out slstr, out slhstr, out slthis) && slstr)
@@ -3505,7 +3508,8 @@ namespace Planc {
                 }
                 int gov = -1; int goff = -1; bool gthis = false; int gdoff = -1; int gloff = -1; string getn = "";
                 if (resolve_ga_target (ia.target, out gov, out goff, out gthis, out gdoff, out gloff, out getn)
-                    || check_ga_chain (ia.target, out gdoff, out gloff, out getn)) {
+                    || check_ga_chain (ia.target, out gdoff, out gloff, out getn)
+                    || check_ga_expr (ia.target, out gdoff, out gloff, out getn)) {
                     if (is_ref_array_tname (program, getn))
                         return ia.op == "=" && is_assignable_ref_rhs (ia.value)
                             && check_expr_supported (ia.index) && check_expr_supported (ia.value);
@@ -4639,7 +4643,8 @@ namespace Planc {
                 var ix = (IndexExpr) e;
                 int gov = -1; int goff = -1; bool gthis = false; int gdoff = -1; int gloff = -1; string getn = "";
                 bool ga_dir = resolve_ga_target (ix.target, out gov, out goff, out gthis, out gdoff, out gloff, out getn);
-                if (ga_dir || check_ga_chain (ix.target, out gdoff, out gloff, out getn)) {
+                bool ga_ch = !ga_dir && check_ga_chain (ix.target, out gdoff, out gloff, out getn);
+                if (ga_dir || ga_ch || check_ga_expr (ix.target, out gdoff, out gloff, out getn)) {
                     int ga_v = -1;
                     if (ga_dir) {
                         ga_v = gov;
@@ -4650,8 +4655,10 @@ namespace Planc {
                                 op = IROp.FLD_LOAD, dst = ga_v, lhs = gov, imm = goff, bounds_check = !gthis
                             });
                         }
-                    } else {
+                    } else if (ga_ch) {
                         ga_v = emit_ga_chain (ix.target, out gdoff, out gloff, out getn);
+                    } else {
+                        ga_v = lower_expr (ix.target);
                     }
                     emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = ga_v });
                     int iv_g = lower_expr (ix.index);
@@ -7537,7 +7544,8 @@ namespace Planc {
                 var ia = (IndexAssignStatement) s;
                 int gov = -1; int goff = -1; bool gthis = false; int gdoff = -1; int gloff = -1; string getn = "";
                 bool ga_dir = resolve_ga_target (ia.target, out gov, out goff, out gthis, out gdoff, out gloff, out getn);
-                if (ga_dir || check_ga_chain (ia.target, out gdoff, out gloff, out getn)) {
+                bool ga_ch = !ga_dir && check_ga_chain (ia.target, out gdoff, out gloff, out getn);
+                if (ga_dir || ga_ch || check_ga_expr (ia.target, out gdoff, out gloff, out getn)) {
                     int ga_v = -1;
                     if (ga_dir) {
                         ga_v = gov;
@@ -7548,8 +7556,10 @@ namespace Planc {
                                 op = IROp.FLD_LOAD, dst = ga_v, lhs = gov, imm = goff, bounds_check = !gthis
                             });
                         }
-                    } else {
+                    } else if (ga_ch) {
                         ga_v = emit_ga_chain (ia.target, out gdoff, out gloff, out getn);
+                    } else {
+                        ga_v = lower_expr (ia.target);
                     }
                     emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = ga_v });
                     int iv_g = lower_expr (ia.index);
