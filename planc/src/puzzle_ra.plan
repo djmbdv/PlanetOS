@@ -1223,6 +1223,16 @@ namespace Planc {
                     unowned var mcd_o = program.find_class (mcls_o);
                     if (mcd_o != null) m_o = find_class_method (mcd_o, mc.method_name);
                 }
+                if (m_o == null && mc.target is VarRef) {
+                    string tname_o = ((VarRef) mc.target).name;
+                    if (lookup_var (tname_o) < 0) {
+                        unowned var scd_o = program.find_class (tname_o);
+                        if (scd_o != null && !scd_o.is_compact) {
+                            unowned var scm_o = find_class_method (scd_o, mc.method_name);
+                            if (scm_o != null && scm_o.is_static) m_o = scm_o;
+                        }
+                    }
+                }
                 if (m_o != null && (m_o.return_type == ValaType.CLASS || m_o.return_type == ValaType.ARRAY))
                     return true;
             }
@@ -2388,6 +2398,26 @@ namespace Planc {
             if (pt is IndexExpr) {
                 ValaType ivt = ValaType.NULL; string itn = "";
                 return infer_index_elem_type ((IndexExpr) pt, out ivt, out itn, true) && ivt == ValaType.INT;
+            }
+            if (pt is TernaryExpr) {
+                var te = (TernaryExpr) pt;
+                return is_tpl_int_part (te.then_expr) && is_tpl_int_part (te.else_expr);
+            }
+            if (pt is CoalesceExpr) {
+                var ce = (CoalesceExpr) pt;
+                return is_tpl_int_part (ce.left) && is_tpl_int_part (ce.right);
+            }
+            if (pt is MethodCallExpr) {
+                var mc = (MethodCallExpr) pt;
+                unowned Function? m_t = resolve_static_method (mc.target, mc.method_name);
+                if (m_t == null) {
+                    string mc_cls = "";
+                    if (infer_class_type (mc.target, out mc_cls)) {
+                        unowned var mcd_t = program.find_class (mc_cls);
+                        if (mcd_t != null) m_t = find_class_method (mcd_t, mc.method_name);
+                    }
+                }
+                return m_t != null && m_t.return_type == ValaType.INT;
             }
             return false;
         }
