@@ -2654,7 +2654,7 @@ namespace Planc {
                     unowned ClassDecl? _oc = null;
                     fn = resolve_implicit_this_method (c.callee, out _oc);
                 }
-                if (fn == null || !is_scalar_ret_type (fn.return_type)) return false;
+                if (fn == null || (!is_scalar_ret_type (fn.return_type) && !fn.return_unowned)) return false;
                 for (int i = 0; i < c.args.length; i++)
                     if (!expr_no_owned_result (c.args[i])) return false;
                 return true;
@@ -5355,16 +5355,18 @@ namespace Planc {
                     unowned var fcd_m = program.find_class (fcls_m);
                     ClassField? fld_m = null;
                     int off_m = class_field_offset_bytes (fcd_m, ma.member, out fld_m);
-                    bool ffp_m = (fld_m.field_type == ValaType.FLOAT || fld_m.field_type == ValaType.DOUBLE);
-                    bool ff32_m = (fld_m.field_type == ValaType.FLOAT);
-                    bool fu32_m = (fld_m.type_name == "uint32" || fld_m.type_name == "uint");
-                    int d = new_vreg (false, is_unsigned_name (fld_m.type_name), fu32_m, ffp_m, ff32_m);
-                    emit_ir (new IRInst () {
-                        op = IROp.FLD_LOAD, dst = d, lhs = fv, imm = off_m,
-                        is_unsigned = is_unsigned_name (fld_m.type_name),
-                        is_32bit = fu32_m || ff32_m, bounds_check = true
-                    });
-                    return d;
+                    if (off_m >= 0 && fld_m != null) {
+                        bool ffp_m = (fld_m.field_type == ValaType.FLOAT || fld_m.field_type == ValaType.DOUBLE);
+                        bool ff32_m = (fld_m.field_type == ValaType.FLOAT);
+                        bool fu32_m = (fld_m.type_name == "uint32" || fld_m.type_name == "uint");
+                        int d = new_vreg (false, is_unsigned_name (fld_m.type_name), fu32_m, ffp_m, ff32_m);
+                        emit_ir (new IRInst () {
+                            op = IROp.FLD_LOAD, dst = d, lhs = fv, imm = off_m,
+                            is_unsigned = is_unsigned_name (fld_m.type_name),
+                            is_32bit = fu32_m || ff32_m, bounds_check = true
+                        });
+                        return d;
+                    }
                 }
                 if (ma.target is MemberAccessExpr) {
                     string mcls_l = "";
