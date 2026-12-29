@@ -2846,6 +2846,11 @@ namespace Planc {
                     if (ma.target is VarRef) {
                         int vi = lookup_var (((VarRef) ma.target).name);
                         if (vi >= 0 && (var_types[vi] == ValaType.ARRAY || var_types[vi] == ValaType.STRING)) return true;
+                        if (vi < 0) {
+                            int rgi_l = lookup_ref_global (((VarRef) ma.target).name);
+                            if (rgi_l >= 0 && (global_types[rgi_l] == ValaType.ARRAY || global_types[rgi_l] == ValaType.STRING))
+                                return true;
+                        }
                     }
                     int lov = -1; int loff = -1; bool lstr = false; bool lhstr = false; bool lthis = false;
                     if (resolve_len_field_target (ma.target, out lov, out loff, out lstr, out lhstr, out lthis))
@@ -2970,6 +2975,16 @@ namespace Planc {
                         if (tcd_m != null && !tcd_m.is_compact && class_field_offset_bytes (tcd_m, ma.member, out fld_cm) >= 0
                             && fld_cm != null && (is_scalar_field (fld_cm) || is_ref_str_field (fld_cm) || is_ref_cls_field (fld_cm))
                             && check_expr_supported (ma.target))
+                            return true;
+                    }
+                }
+                if (ma.target is CallExpr || ma.target is MethodCallExpr) {
+                    string ccls_m = "";
+                    if (infer_class_type (ma.target, out ccls_m) && check_expr_supported (ma.target)) {
+                        unowned var ccd_m = program.find_class (ccls_m);
+                        ClassField? fld_cm2 = null;
+                        if (ccd_m != null && !ccd_m.is_compact && class_field_offset_bytes (ccd_m, ma.member, out fld_cm2) >= 0
+                            && fld_cm2 != null && is_scalar_field (fld_cm2))
                             return true;
                     }
                 }
@@ -3497,7 +3512,7 @@ namespace Planc {
                         }
                         unowned var mcd = (mcls != "") ? program.find_class (mcls) : null;
                         unowned var mf = (mcd != null) ? find_class_method (mcd, mc.method_name) : null;
-                        if (vt == ValaType.BOOL) {
+                        if (vt == ValaType.BOOL || vt == ValaType.STRING) {
                         } else if (mf != null && mf.return_type == ValaType.CLASS) {
                             vt = ValaType.CLASS; tn = mf.return_type_name;
                         } else if (mf != null && mf.return_type == ValaType.ARRAY) {
@@ -5099,6 +5114,18 @@ namespace Planc {
                         emit_ir (new IRInst () { op = IROp.ARR_LEN, dst = d, lhs = lv, is_32bit = lhstr, is_unsigned = lhstr });
                         return d;
                     }
+                    if (ma.target is VarRef && lookup_var (((VarRef) ma.target).name) < 0) {
+                        int rgi_ll = lookup_ref_global (((VarRef) ma.target).name);
+                        if (rgi_ll >= 0 && (global_types[rgi_ll] == ValaType.ARRAY || global_types[rgi_ll] == ValaType.STRING)) {
+                            bool lh_gl = (global_types[rgi_ll] == ValaType.STRING && is_hstr_tn (global_type_names[rgi_ll]));
+                            int lv_gl = new_vreg (global_types[rgi_ll] == ValaType.ARRAY, false);
+                            emit_ir (new IRInst () { op = IROp.GLB_LOAD, dst = lv_gl, imm = rgi_ll });
+                            emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = lv_gl });
+                            int d_gl2 = new_vreg ();
+                            emit_ir (new IRInst () { op = IROp.ARR_LEN, dst = d_gl2, lhs = lv_gl, is_32bit = lh_gl, is_unsigned = lh_gl });
+                            return d_gl2;
+                        }
+                    }
                     if (ma.target is IndexExpr) {
                         ValaType iet_l = ValaType.NULL; string ietn_l = "";
                         if (infer_index_elem_type ((IndexExpr) ma.target, out iet_l, out ietn_l, true)
@@ -5296,6 +5323,50 @@ namespace Planc {
                         is_32bit = fu32_cm || ff32_cm, bounds_check = true
                     });
                     return d_cm;
+                }
+                if (ma.target is CallExpr || ma.target is MethodCallExpr) {
+                    string ccls_l = "";
+                    if (infer_class_type (ma.target, out ccls_l)) {
+                        unowned var ccd_l = program.find_class (ccls_l);
+                        ClassField? fld_cl2 = null;
+                        int off_cl2 = class_field_offset_bytes (ccd_l, ma.member, out fld_cl2);
+                        if (off_cl2 >= 0 && fld_cl2 != null && is_scalar_field (fld_cl2)) {
+                            unowned Function? fn_t = null;
+                            if (ma.target is CallExpr) {
+                                var ce_t = (CallExpr) ma.target;
+                                fn_t = program.find (ce_t.callee);
+                                if (fn_t == null) fn_t = resolve_implicit_static_method (ce_t.callee);
+                                if (fn_t == null) {
+                                    unowned ClassDecl? _oct = null;
+                                    fn_t = resolve_implicit_this_method (ce_t.callee, out _oct);
+                                }
+                            } else {
+                                var mc_t = (MethodCallExpr) ma.target;
+                                fn_t = resolve_static_method (mc_t.target, mc_t.method_name);
+                                string mcls_t = "";
+                                if (fn_t == null && infer_class_type (mc_t.target, out mcls_t)) {
+                                    unowned var mcd_t = program.find_class (mcls_t);
+                                    if (mcd_t != null) fn_t = find_class_method (mcd_t, mc_t.method_name);
+                                }
+                            }
+                            int tv_cl2 = lower_expr (ma.target);
+                            bool ffp_cl2 = (fld_cl2.field_type == ValaType.FLOAT || fld_cl2.field_type == ValaType.DOUBLE);
+                            bool ff32_cl2 = (fld_cl2.field_type == ValaType.FLOAT);
+                            bool fu32_cl2 = (fld_cl2.type_name == "uint32" || fld_cl2.type_name == "uint");
+                            int d_cl2 = new_vreg (false, is_unsigned_name (fld_cl2.type_name), fu32_cl2, ffp_cl2, ff32_cl2);
+                            emit_ir (new IRInst () {
+                                op = IROp.FLD_LOAD, dst = d_cl2, lhs = tv_cl2, imm = off_cl2,
+                                is_unsigned = is_unsigned_name (fld_cl2.type_name),
+                                is_32bit = fu32_cl2 || ff32_cl2, bounds_check = true
+                            });
+                            if (program_uses_heap && fn_t != null && !fn_t.return_unowned) {
+                                var u_cl2 = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_unref", bounds_check = false, aux1 = -1 };
+                                u_cl2.args.add (tv_cl2);
+                                emit_ir (u_cl2);
+                            }
+                            return d_cl2;
+                        }
+                    }
                 }
                 string tname = ((VarRef) ma.target).name;
                 int vi = lookup_var (tname);
@@ -7375,7 +7446,7 @@ namespace Planc {
                         }
                         unowned var mcd = (mcls != "") ? program.find_class (mcls) : null;
                         unowned var mf = (mcd != null) ? find_class_method (mcd, mc.method_name) : null;
-                        if (vt == ValaType.BOOL) {
+                        if (vt == ValaType.BOOL || vt == ValaType.STRING) {
                         } else if (mf != null && mf.return_type == ValaType.CLASS) {
                             vt = ValaType.CLASS; tn = mf.return_type_name;
                         } else if (mf != null && mf.return_type == ValaType.ARRAY) {
