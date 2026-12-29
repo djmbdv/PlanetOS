@@ -2273,7 +2273,8 @@ namespace Planc {
             if (!is_sc && !is_rc) return false;
             if (!(arg is VarRef)) return false;
             int vi = lookup_var (((VarRef) arg).name);
-            if (vi < 0 || is_byref_param (vi) || var_types[vi] != p.param_type) return false;
+            if (vi < 0 || var_types[vi] != p.param_type) return false;
+            if (is_byref_param (vi)) return true;
             if (is_rc && vi < cur_nparams) return false;
             return true;
         }
@@ -2290,6 +2291,11 @@ namespace Planc {
                 if (p.is_ref || p.is_out) {
                     int vi = lookup_var (((VarRef) args[i]).name);
                     int lv = var_vregs[vi];
+                    if (is_byref_param (vi)) {
+                        touch_vreg (lv);
+                        call_args.add (lv);
+                        continue;
+                    }
                     bool is_rc = (p.param_type == ValaType.STRING || p.param_type == ValaType.CLASS || p.param_type == ValaType.ARRAY);
                     bool owned_rc = is_rc && is_owned_heap_local (lv);
                     if (is_rc && !owned_rc && !p.is_out) {
@@ -3176,7 +3182,8 @@ namespace Planc {
                     unowned var ism = resolve_implicit_static_method (c.callee);
                     if (ism != null) {
                         if (ism.is_async || ism.is_varargs || ism.is_ctor || ism.is_dtor) return false;
-                        bool ism_thr = ism.can_throw && (cur_fn != null && cur_fn.can_throw && !cur_fn.is_bang_err && !ism.is_bang_err);
+                        bool ism_thr = ism.can_throw && !ism.is_bang_err
+                            && (eh_check_domains.length > 0 || (cur_fn != null && cur_fn.can_throw && !cur_fn.is_bang_err));
                         if (ism.can_throw && !ism_thr) return false;
                         if (ism.params.length < c.args.length || ism.params.length > 12) return false;
                         if (ism.return_type != ValaType.VOID && !is_supported_type (program, ism.return_type, ism.return_type_name))
@@ -3195,7 +3202,8 @@ namespace Planc {
                     unowned var m = resolve_implicit_this_method (c.callee, out ocd);
                     if (m == null || m.is_async || m.is_varargs || m.is_ctor || m.is_dtor)
                         return false;
-                    bool m_thr = m.can_throw && (cur_fn != null && cur_fn.can_throw && !cur_fn.is_bang_err && !m.is_bang_err);
+                    bool m_thr = m.can_throw && !m.is_bang_err
+                        && (eh_check_domains.length > 0 || (cur_fn != null && cur_fn.can_throw && !cur_fn.is_bang_err));
                     if (m.can_throw && !m_thr)
                         return false;
                     if (m.params.length < 1 + c.args.length || m.params.length > 12) return false;
