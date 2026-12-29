@@ -380,7 +380,8 @@ namespace Planc {
                 }
                 if (col_tn == "") {
                     int gov = -1; int goff = -1; bool gthis = false; int gdoff = -1; int gloff = -1;
-                    resolve_ga_target (ix.target, out gov, out goff, out gthis, out gdoff, out gloff, out col_tn);
+                    if (!resolve_ga_target (ix.target, out gov, out goff, out gthis, out gdoff, out gloff, out col_tn))
+                        check_ga_chain (ix.target, out gdoff, out gloff, out col_tn);
                 }
                 if (col_tn != "") {
                     string b = strip_q (col_tn);
@@ -896,7 +897,8 @@ namespace Planc {
             }
             if (col_tn == "" && include_ga) {
                 int gov_i = -1; int goff_i = -1; bool gthis_i = false; int gdoff_i = -1; int gloff_i = -1; string getn_i = "";
-                if (resolve_ga_target (ix.target, out gov_i, out goff_i, out gthis_i, out gdoff_i, out gloff_i, out getn_i))
+                if (resolve_ga_target (ix.target, out gov_i, out goff_i, out gthis_i, out gdoff_i, out gloff_i, out getn_i)
+                    || check_ga_chain (ix.target, out gdoff_i, out gloff_i, out getn_i))
                     col_tn = getn_i;
             }
             if (col_tn == "") {
@@ -2580,7 +2582,8 @@ namespace Planc {
                     && !(is_ref_array_tname (program, aet) && cur_owner_class == "GenericArray__string" && cur_fn_name.has_suffix ("__add")))
                     return check_expr_supported (ix.index);
                 int gov = -1; int goff = -1; bool gthis = false; int gdoff = -1; int gloff = -1; string getn = "";
-                if (resolve_ga_target (ix.target, out gov, out goff, out gthis, out gdoff, out gloff, out getn))
+                if (resolve_ga_target (ix.target, out gov, out goff, out gthis, out gdoff, out gloff, out getn)
+                    || check_ga_chain (ix.target, out gdoff, out gloff, out getn))
                     return check_expr_supported (ix.index);
                 int slov = -1; int sloff = -1; bool slstr = false; bool slhstr = false; bool slthis = false;
                 if (resolve_len_field_target (ix.target, out slov, out sloff, out slstr, out slhstr, out slthis) && slstr)
@@ -3384,7 +3387,8 @@ namespace Planc {
                     return check_expr_supported (ia.index) && check_expr_supported (ia.value);
                 }
                 int gov = -1; int goff = -1; bool gthis = false; int gdoff = -1; int gloff = -1; string getn = "";
-                if (resolve_ga_target (ia.target, out gov, out goff, out gthis, out gdoff, out gloff, out getn)) {
+                if (resolve_ga_target (ia.target, out gov, out goff, out gthis, out gdoff, out gloff, out getn)
+                    || check_ga_chain (ia.target, out gdoff, out gloff, out getn)) {
                     if (is_ref_array_tname (program, getn))
                         return ia.op == "=" && is_assignable_ref_rhs (ia.value)
                             && check_expr_supported (ia.index) && check_expr_supported (ia.value);
@@ -4516,14 +4520,20 @@ namespace Planc {
             if (e is IndexExpr) {
                 var ix = (IndexExpr) e;
                 int gov = -1; int goff = -1; bool gthis = false; int gdoff = -1; int gloff = -1; string getn = "";
-                if (resolve_ga_target (ix.target, out gov, out goff, out gthis, out gdoff, out gloff, out getn)) {
-                    int ga_v = gov;
-                    touch_vreg (gov);
-                    if (goff >= 0) {
-                        ga_v = new_vreg ();
-                        emit_ir (new IRInst () {
-                            op = IROp.FLD_LOAD, dst = ga_v, lhs = gov, imm = goff, bounds_check = !gthis
-                        });
+                bool ga_dir = resolve_ga_target (ix.target, out gov, out goff, out gthis, out gdoff, out gloff, out getn);
+                if (ga_dir || check_ga_chain (ix.target, out gdoff, out gloff, out getn)) {
+                    int ga_v = -1;
+                    if (ga_dir) {
+                        ga_v = gov;
+                        touch_vreg (gov);
+                        if (goff >= 0) {
+                            ga_v = new_vreg ();
+                            emit_ir (new IRInst () {
+                                op = IROp.FLD_LOAD, dst = ga_v, lhs = gov, imm = goff, bounds_check = !gthis
+                            });
+                        }
+                    } else {
+                        ga_v = emit_ga_chain (ix.target, out gdoff, out gloff, out getn);
                     }
                     emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = ga_v });
                     int iv_g = lower_expr (ix.index);
@@ -4763,33 +4773,39 @@ namespace Planc {
                         var mt = (MemberAccessExpr) ma.target;
                         if (mt.target is TypeCheckExpr) {
                             var tc_l = (TypeCheckExpr) mt.target;
-                            int tv_cl = lower_expr (mt.target);
                             unowned var tcd_l = program.find_class (strip_q (tc_l.target_type_name));
                             ClassField? fld_cl = null;
                             int off_cl = class_field_offset_bytes (tcd_l, mt.member, out fld_cl);
-                            int lv_cl = new_vreg ();
-                            emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = lv_cl, lhs = tv_cl, imm = off_cl, bounds_check = true });
-                            emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = lv_cl });
-                            bool lh_cl = (fld_cl != null && fld_cl.field_type == ValaType.STRING && is_hstr_tn (fld_cl.type_name));
-                            int d_cl = new_vreg ();
-                            emit_ir (new IRInst () { op = IROp.ARR_LEN, dst = d_cl, lhs = lv_cl, is_32bit = lh_cl, is_unsigned = lh_cl });
-                            return d_cl;
+                            if (off_cl >= 0 && fld_cl != null && fld_cl.fixed_len <= 0
+                                && (fld_cl.field_type == ValaType.ARRAY || fld_cl.field_type == ValaType.STRING)) {
+                                int tv_cl = lower_expr (mt.target);
+                                int lv_cl = new_vreg ();
+                                emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = lv_cl, lhs = tv_cl, imm = off_cl, bounds_check = true });
+                                emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = lv_cl });
+                                bool lh_cl = (fld_cl.field_type == ValaType.STRING && is_hstr_tn (fld_cl.type_name));
+                                int d_cl = new_vreg ();
+                                emit_ir (new IRInst () { op = IROp.ARR_LEN, dst = d_cl, lhs = lv_cl, is_32bit = lh_cl, is_unsigned = lh_cl });
+                                return d_cl;
+                            }
                         }
                         int fov_l = -1; int foff_l = -1; string fcls_l = ""; bool fthis_l = false;
                         if (resolve_cls_field_target (mt.target, out fov_l, out foff_l, out fcls_l, out fthis_l)) {
-                            touch_vreg (fov_l);
-                            int fv_l = new_vreg ();
-                            emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = fv_l, lhs = fov_l, imm = foff_l, bounds_check = !fthis_l });
                             unowned var fcd_l = program.find_class (fcls_l);
                             ClassField? fld_l = null;
                             int off_l = class_field_offset_bytes (fcd_l, mt.member, out fld_l);
-                            int lv_l = new_vreg ();
-                            emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = lv_l, lhs = fv_l, imm = off_l, bounds_check = true });
-                            emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = lv_l });
-                            bool lh_l = (fld_l != null && fld_l.field_type == ValaType.STRING && is_hstr_tn (fld_l.type_name));
-                            int d_l = new_vreg ();
-                            emit_ir (new IRInst () { op = IROp.ARR_LEN, dst = d_l, lhs = lv_l, is_32bit = lh_l, is_unsigned = lh_l });
-                            return d_l;
+                            if (off_l >= 0 && fld_l != null && fld_l.fixed_len <= 0
+                                && (fld_l.field_type == ValaType.ARRAY || fld_l.field_type == ValaType.STRING)) {
+                                touch_vreg (fov_l);
+                                int fv_l = new_vreg ();
+                                emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = fv_l, lhs = fov_l, imm = foff_l, bounds_check = !fthis_l });
+                                int lv_l = new_vreg ();
+                                emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = lv_l, lhs = fv_l, imm = off_l, bounds_check = true });
+                                emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = lv_l });
+                                bool lh_l = (fld_l.field_type == ValaType.STRING && is_hstr_tn (fld_l.type_name));
+                                int d_l = new_vreg ();
+                                emit_ir (new IRInst () { op = IROp.ARR_LEN, dst = d_l, lhs = lv_l, is_32bit = lh_l, is_unsigned = lh_l });
+                                return d_l;
+                            }
                         }
                     }
                 }
@@ -7297,14 +7313,20 @@ namespace Planc {
             if (s is IndexAssignStatement) {
                 var ia = (IndexAssignStatement) s;
                 int gov = -1; int goff = -1; bool gthis = false; int gdoff = -1; int gloff = -1; string getn = "";
-                if (resolve_ga_target (ia.target, out gov, out goff, out gthis, out gdoff, out gloff, out getn)) {
-                    int ga_v = gov;
-                    touch_vreg (gov);
-                    if (goff >= 0) {
-                        ga_v = new_vreg ();
-                        emit_ir (new IRInst () {
-                            op = IROp.FLD_LOAD, dst = ga_v, lhs = gov, imm = goff, bounds_check = !gthis
-                        });
+                bool ga_dir = resolve_ga_target (ia.target, out gov, out goff, out gthis, out gdoff, out gloff, out getn);
+                if (ga_dir || check_ga_chain (ia.target, out gdoff, out gloff, out getn)) {
+                    int ga_v = -1;
+                    if (ga_dir) {
+                        ga_v = gov;
+                        touch_vreg (gov);
+                        if (goff >= 0) {
+                            ga_v = new_vreg ();
+                            emit_ir (new IRInst () {
+                                op = IROp.FLD_LOAD, dst = ga_v, lhs = gov, imm = goff, bounds_check = !gthis
+                            });
+                        }
+                    } else {
+                        ga_v = emit_ga_chain (ia.target, out gdoff, out gloff, out getn);
                     }
                     emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = ga_v });
                     int iv_g = lower_expr (ia.index);
