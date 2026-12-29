@@ -777,6 +777,107 @@ namespace Planc {
             return is_supported_type (program, df.field_type, elem_tn);
         }
 
+        private bool check_ga_chain (Expr? tgt, out int data_off, out int len_off, out string elem_tn) {
+            data_off = -1;
+            len_off = -1;
+            elem_tn = "";
+            var names = new GenericArray<string> ();
+            Expr? cur = tgt;
+            while (cur is MemberAccessExpr) {
+                var ma = (MemberAccessExpr) cur;
+                names.add (ma.member);
+                cur = ma.target;
+            }
+            if (!(cur is VarRef) || names.length == 0) return false;
+            string root_name = ((VarRef) cur).name;
+            string cname = "";
+            int rvi = lookup_var (root_name);
+            if (rvi >= 0) {
+                if (var_types[rvi] != ValaType.CLASS) return false;
+                cname = strip_q (var_tnames[rvi]);
+            } else {
+                if (cur_owner_class == "" || lookup_var ("this") < 0) return false;
+                unowned var ocd0 = program.find_class (cur_owner_class);
+                if (ocd0 == null || ocd0.is_compact) return false;
+                ClassField? fld0 = null;
+                if (class_field_offset_bytes (ocd0, root_name, out fld0) < 0 || fld0 == null
+                    || fld0.fixed_len > 0 || fld0.field_type != ValaType.CLASS)
+                    return false;
+                cname = strip_q (fld0.type_name);
+            }
+            for (int i = names.length - 1; i >= 0; i--) {
+                unowned var ocd = program.find_class (cname);
+                if (ocd == null || ocd.is_compact) return false;
+                ClassField? fld = null;
+                if (class_field_offset_bytes (ocd, names[i], out fld) < 0 || fld == null
+                    || fld.fixed_len > 0 || fld.field_type != ValaType.CLASS)
+                    return false;
+                cname = strip_q (fld.type_name);
+            }
+            if (!cname.has_prefix ("GenericArray__")) return false;
+            unowned var cd = program.find_class (cname);
+            if (cd == null) return false;
+            ClassField? df = null;
+            ClassField? lf = null;
+            data_off = class_field_offset_bytes (cd, "data", out df);
+            len_off = class_field_offset_bytes (cd, "length", out lf);
+            if (data_off < 0 || len_off < 0 || df == null || df.field_type != ValaType.ARRAY)
+                return false;
+            elem_tn = df.type_name;
+            return is_supported_type (program, df.field_type, elem_tn);
+        }
+
+        private int emit_ga_chain (Expr? tgt, out int data_off, out int len_off, out string elem_tn) {
+            data_off = -1;
+            len_off = -1;
+            elem_tn = "";
+            var names = new GenericArray<string> ();
+            Expr? cur = tgt;
+            while (cur is MemberAccessExpr) {
+                var ma = (MemberAccessExpr) cur;
+                names.add (ma.member);
+                cur = ma.target;
+            }
+            string root_name = ((VarRef) cur).name;
+            string cname = "";
+            int cur_v = -1;
+            bool cur_is_this = false;
+            int rvi = lookup_var (root_name);
+            if (rvi >= 0) {
+                cur_v = var_vregs[rvi];
+                touch_vreg (cur_v);
+                cname = strip_q (var_tnames[rvi]);
+                cur_is_this = (root_name == "this");
+            } else {
+                int this_vi = lookup_var ("this");
+                int this_v = var_vregs[this_vi];
+                touch_vreg (this_v);
+                unowned var ocd0 = program.find_class (cur_owner_class);
+                ClassField? fld0 = null;
+                int off0 = class_field_offset_bytes (ocd0, root_name, out fld0);
+                cur_v = new_vreg ();
+                emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = cur_v, lhs = this_v, imm = off0, bounds_check = false });
+                cname = strip_q (fld0.type_name);
+            }
+            for (int i = names.length - 1; i >= 0; i--) {
+                unowned var ocd = program.find_class (cname);
+                ClassField? fld = null;
+                int off = class_field_offset_bytes (ocd, names[i], out fld);
+                int next_v = new_vreg ();
+                emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = next_v, lhs = cur_v, imm = off, bounds_check = !cur_is_this });
+                cur_v = next_v;
+                cur_is_this = false;
+                cname = strip_q (fld.type_name);
+            }
+            unowned var cd = program.find_class (cname);
+            ClassField? df = null;
+            ClassField? lf = null;
+            data_off = class_field_offset_bytes (cd, "data", out df);
+            len_off = class_field_offset_bytes (cd, "length", out lf);
+            elem_tn = df.type_name;
+            return cur_v;
+        }
+
         private bool infer_index_elem_type (IndexExpr ix, out ValaType vt, out string tn, bool include_ga = false) {
             vt = ValaType.INT;
             tn = "int64";
@@ -3469,7 +3570,8 @@ namespace Planc {
                 }
                 if (col_tn == "") {
                     int gov = -1; int goff = -1; bool gthis = false; int gdoff = -1; int gloff = -1;
-                    resolve_ga_target (fe.collection, out gov, out goff, out gthis, out gdoff, out gloff, out col_tn);
+                    if (!resolve_ga_target (fe.collection, out gov, out goff, out gthis, out gdoff, out gloff, out col_tn))
+                        check_ga_chain (fe.collection, out gdoff, out gloff, out col_tn);
                 }
                 if (col_tn == "") return false;
                 if (!fe.infer_type && !is_supported_type (program, fe.elem_type, fe.elem_type_name))
@@ -7744,12 +7846,16 @@ namespace Planc {
                 }
                 if (arr_v < 0) {
                     int gov = -1; int goff = -1; bool gthis = false; int gdoff = -1; int gloff = -1;
-                    resolve_ga_target (fe.collection, out gov, out goff, out gthis, out gdoff, out gloff, out col_tn);
-                    int ga_v = gov;
-                    touch_vreg (gov);
-                    if (goff >= 0) {
-                        ga_v = new_vreg ();
-                        emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = ga_v, lhs = gov, imm = goff, bounds_check = !gthis });
+                    int ga_v = -1;
+                    if (resolve_ga_target (fe.collection, out gov, out goff, out gthis, out gdoff, out gloff, out col_tn)) {
+                        ga_v = gov;
+                        touch_vreg (gov);
+                        if (goff >= 0) {
+                            ga_v = new_vreg ();
+                            emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = ga_v, lhs = gov, imm = goff, bounds_check = !gthis });
+                        }
+                    } else {
+                        ga_v = emit_ga_chain (fe.collection, out gdoff, out gloff, out col_tn);
                     }
                     emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = ga_v });
                     len_v = new_vreg ();
