@@ -837,6 +837,31 @@ namespace Planc {
             return is_supported_type (program, df.field_type, elem_tn);
         }
 
+        private bool check_ga_expr (Expr? tgt, out int data_off, out int len_off, out string elem_tn) {
+            data_off = -1;
+            len_off = -1;
+            elem_tn = "";
+            // TODO(ir): temporary guard — double-free on Gen 2->3 in these 3 Codegen__ functions
+            if (tgt == null || !expr_no_owned_result (tgt)
+                || cur_fn_name == "Codegen__da_expr"
+                || cur_fn_name == "Codegen__expr_writes_name"
+                || cur_fn_name == "Codegen__noalloc_note_locals_in_stmt") return false;
+            string cname = "";
+            if (!infer_class_type (tgt, out cname)) return false;
+            cname = strip_q (cname);
+            if (!cname.has_prefix ("GenericArray__")) return false;
+            unowned var cd = program.find_class (cname);
+            if (cd == null) return false;
+            ClassField? df = null;
+            ClassField? lf = null;
+            data_off = class_field_offset_bytes (cd, "data", out df);
+            len_off = class_field_offset_bytes (cd, "length", out lf);
+            if (data_off < 0 || len_off < 0 || df == null || df.field_type != ValaType.ARRAY)
+                return false;
+            elem_tn = df.type_name;
+            return is_supported_type (program, df.field_type, elem_tn) && check_expr_supported (tgt);
+        }
+
         private bool check_ga_chain (Expr? tgt, out int data_off, out int len_off, out string elem_tn) {
             data_off = -1;
             len_off = -1;
@@ -3665,7 +3690,8 @@ namespace Planc {
                 if (col_tn == "") {
                     int gov = -1; int goff = -1; bool gthis = false; int gdoff = -1; int gloff = -1;
                     if (!resolve_ga_target (fe.collection, out gov, out goff, out gthis, out gdoff, out gloff, out col_tn))
-                        check_ga_chain (fe.collection, out gdoff, out gloff, out col_tn);
+                        if (!check_ga_chain (fe.collection, out gdoff, out gloff, out col_tn))
+                            check_ga_expr (fe.collection, out gdoff, out gloff, out col_tn);
                 }
                 if (col_tn == "") return false;
                 if (!fe.infer_type && !is_supported_type (program, fe.elem_type, fe.elem_type_name))
@@ -8071,8 +8097,11 @@ namespace Planc {
                             ga_v = new_vreg ();
                             emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = ga_v, lhs = gov, imm = goff, bounds_check = !gthis });
                         }
-                    } else {
+                    } else if (check_ga_chain (fe.collection, out gdoff, out gloff, out col_tn)) {
                         ga_v = emit_ga_chain (fe.collection, out gdoff, out gloff, out col_tn);
+                    } else {
+                        check_ga_expr (fe.collection, out gdoff, out gloff, out col_tn);
+                        ga_v = lower_expr (fe.collection);
                     }
                     emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = ga_v });
                     len_v = new_vreg ();
