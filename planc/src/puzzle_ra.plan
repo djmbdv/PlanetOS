@@ -2450,6 +2450,23 @@ namespace Planc {
 
         private bool is_tpl_int_part (Expr pt) {
             if (pt is IntLiteral) return true;
+            if (pt is IncDecExpr) {
+                var inc = (IncDecExpr) pt;
+                if (inc.target is VarRef) {
+                    string vn_i = ((VarRef) inc.target).name;
+                    int vi_i = lookup_var (vn_i);
+                    if (vi_i >= 0) return var_types[vi_i] == ValaType.INT;
+                    if (cur_owner_class != "") {
+                        unowned var ocd_i = program.find_class (cur_owner_class);
+                        ClassField? fld_i = null;
+                        if (ocd_i != null && class_field_offset_bytes (ocd_i, vn_i, out fld_i) >= 0 && fld_i != null && fld_i.fixed_len <= 0)
+                            return fld_i.field_type == ValaType.INT;
+                    }
+                    int gi_i = lookup_scalar_global (vn_i);
+                    return gi_i >= 0 && global_types[gi_i] == ValaType.INT;
+                }
+                return false;
+            }
             if (pt is VarRef) {
                 string vn = ((VarRef) pt).name;
                 int vi = lookup_var (vn);
@@ -3599,7 +3616,9 @@ namespace Planc {
                 }
                 if (d.is_unowned && (vt == ValaType.ARRAY || vt == ValaType.CLASS)) {
                     bool unown_temp = (d.init is CallExpr || d.init is MethodCallExpr);
-                    if (d.init != null && !(d.init is VarRef || d.init is MemberAccessExpr || d.init is IndexExpr || d.init is NullLiteral || (unown_temp && program_uses_heap)))
+                    bool unown_expr = (d.init is TernaryExpr || d.init is CoalesceExpr || d.init is TypeCheckExpr)
+                        && (expr_no_owned_result (d.init) || is_owned_ref_rhs (d.init));
+                    if (d.init != null && !(d.init is VarRef || d.init is MemberAccessExpr || d.init is IndexExpr || d.init is NullLiteral || (unown_temp && program_uses_heap) || (unown_expr && program_uses_heap)))
                         return false;
                 }
                 // An owned array local owns one reference released in the epilogue,
@@ -7602,6 +7621,7 @@ namespace Planc {
                 bool eff_unowned = d.is_unowned;
                 if (eff_unowned && (is_arr || is_cls || is_str_v) && program_uses_heap
                     && ((d.init is CallExpr || d.init is MethodCallExpr)
+                        || ((d.init is TernaryExpr || d.init is CoalesceExpr || d.init is TypeCheckExpr) && is_owned_ref_rhs (d.init))
                         || (cur_fn != null && stmts_assign_var (cur_fn.body, d.name))))
                     eff_unowned = false;
                 int v = new_vreg (is_arr, is_u, is_u32, is_fp, is_f32);
