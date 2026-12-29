@@ -1195,6 +1195,10 @@ namespace Planc {
                 return expr_is_str_kind (e, out h) && !h;
             }
             if (e is SliceExpr || e is TemplateExpr) return true;
+            if (e is TypeCheckExpr) {
+                var tc = (TypeCheckExpr) e;
+                return (tc.op == "cast" || tc.op == "as" || tc.op == "nonnull") && is_owned_ref_rhs (tc.operand);
+            }
             if (e is CallExpr) {
                 bool ch = false;
                 if (expr_is_str_kind (e, out ch)) return !ch;
@@ -1226,7 +1230,21 @@ namespace Planc {
         }
 
         private bool is_assignable_ref_rhs (Expr? e) {
-            return is_safe_ref_rhs (e) || is_owned_ref_rhs (e);
+            if (is_safe_ref_rhs (e) || is_owned_ref_rhs (e))
+                return true;
+            if (e is TypeCheckExpr) {
+                var tc = (TypeCheckExpr) e;
+                return (tc.op == "cast" || tc.op == "as" || tc.op == "nonnull") && is_assignable_ref_rhs (tc.operand);
+            }
+            if (e is TernaryExpr) {
+                var te = (TernaryExpr) e;
+                return is_assignable_ref_rhs (te.then_expr) && is_assignable_ref_rhs (te.else_expr);
+            }
+            if (e is CoalesceExpr) {
+                var ce = (CoalesceExpr) e;
+                return is_assignable_ref_rhs (ce.left) && is_assignable_ref_rhs (ce.right);
+            }
+            return false;
         }
 
         private string ref_store_op (Expr? e) {
