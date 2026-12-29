@@ -3150,8 +3150,7 @@ namespace Planc {
                         vt = ValaType.CLASS;
                         tn = cn.class_name;
                     } else if (d.init is IndexExpr) {
-                        // TODO(ir): temporary guard — PuzzleRA__ double-free on Gen 2->3
-                        infer_index_elem_type ((IndexExpr) d.init, out vt, out tn, !cur_fn_name.has_prefix ("PuzzleRA__"));
+                        infer_index_elem_type ((IndexExpr) d.init, out vt, out tn, cur_fn_name != "PuzzleRA__can_inline_callee" && cur_fn_name != "PuzzleRA__inline_function_body");
                     } else if (d.init is MemberAccessExpr) {
                         infer_member_type ((MemberAccessExpr) d.init, out vt, out tn);
                     } else if (d.init is BoolLiteral) { vt = ValaType.BOOL; tn = "bool"; }
@@ -6839,8 +6838,7 @@ namespace Planc {
                         vt = ValaType.CLASS;
                         tn = cn.class_name;
                     } else if (d.init is IndexExpr) {
-                        // TODO(ir): temporary guard — PuzzleRA__ double-free on Gen 2->3
-                        infer_index_elem_type ((IndexExpr) d.init, out vt, out tn, !cur_fn_name.has_prefix ("PuzzleRA__"));
+                        infer_index_elem_type ((IndexExpr) d.init, out vt, out tn, cur_fn_name != "PuzzleRA__can_inline_callee" && cur_fn_name != "PuzzleRA__inline_function_body");
                     } else if (d.init is MemberAccessExpr) {
                         infer_member_type ((MemberAccessExpr) d.init, out vt, out tn);
                     } else if (d.init is BoolLiteral) { vt = ValaType.BOOL; tn = "bool"; }
