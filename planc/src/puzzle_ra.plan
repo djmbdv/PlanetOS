@@ -444,6 +444,12 @@ namespace Planc {
             }
             if (e is MemberAccessExpr) {
                 var ma = (MemberAccessExpr) e;
+                bool sg_sr = false;
+                int sg_s = lookup_static_member_global (ma.target, ma.member, out sg_sr);
+                if (sg_s >= 0 && sg_sr && global_types[sg_s] == ValaType.STRING) {
+                    is_hstr = is_hstr_tn (global_type_names[sg_s]);
+                    return true;
+                }
                 if (ma.target is VarRef) {
                     int vi = lookup_var (((VarRef) ma.target).name);
                     if (vi >= 0 && var_types[vi] == ValaType.STRUCT) {
@@ -752,6 +758,13 @@ namespace Planc {
             }
             if (e is MemberAccessExpr) {
                 var ma = (MemberAccessExpr) e;
+                bool sg_cr = false;
+                int sg_c = lookup_static_member_global (ma.target, ma.member, out sg_cr);
+                if (sg_c >= 0 && sg_cr && global_types[sg_c] == ValaType.CLASS) {
+                    string gcn = strip_q (global_type_names[sg_c]);
+                    unowned var gcd = program.find_class (gcn);
+                    if (gcd != null && !gcd.is_compact) { cls_name = gcn; return true; }
+                }
                 string bcls = "";
                 if (!infer_class_type (ma.target, out bcls)) return false;
                 unowned var bcd = program.find_class (bcls);
@@ -781,6 +794,13 @@ namespace Planc {
             if (ma.member == "length") return true;
             int64 ev = 0;
             if (resolve_enum_const (ma.target, ma.member, out ev)) return true;
+            bool sg_mr = false;
+            int sg_m = lookup_static_member_global (ma.target, ma.member, out sg_mr);
+            if (sg_m >= 0) {
+                vt = global_types[sg_m];
+                tn = global_type_names[sg_m];
+                return true;
+            }
             string cls_tn = "";
             if (ma.target is VarRef) {
                 int vi = lookup_var (((VarRef) ma.target).name);
