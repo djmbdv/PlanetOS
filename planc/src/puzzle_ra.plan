@@ -3053,10 +3053,24 @@ namespace Planc {
             }
             if (e is CoalesceExpr) {
                 var ce = (CoalesceExpr) e;
-                return check_expr_supported (ce.left)
-                    && check_expr_supported (ce.right)
-                    && expr_no_owned_result (ce.left)
-                    && expr_no_owned_result (ce.right);
+                if (check_expr_supported (ce.left) && check_expr_supported (ce.right)) {
+                    if (expr_no_owned_result (ce.left) && expr_no_owned_result (ce.right))
+                        return true;
+                    bool lh_c = false; bool rh_c = false;
+                    if (program_uses_heap) {
+                        if (expr_is_str_kind (ce.left, out lh_c) && !lh_c
+                            && expr_is_str_kind (ce.right, out rh_c) && !rh_c)
+                            return true;
+                        string lc_c = ""; string rc_c = "";
+                        bool l_is_cls = infer_class_type (ce.left, out lc_c);
+                        bool r_is_cls = infer_class_type (ce.right, out rc_c);
+                        if ((l_is_cls || ce.left is NullLiteral)
+                            && (r_is_cls || ce.right is NullLiteral)
+                            && (l_is_cls || r_is_cls))
+                            return true;
+                    }
+                }
+                return false;
             }
             if (e is ClassNewExpr) {
                 return class_new_supported ((ClassNewExpr) e);
@@ -5724,7 +5738,34 @@ namespace Planc {
             }
             if (e is CoalesceExpr) {
                 var ce = (CoalesceExpr) e;
+                bool l_own = !expr_no_owned_result (ce.left);
+                bool r_own = !expr_no_owned_result (ce.right);
+                bool ce_own_ref = false;
+                if (program_uses_heap && (l_own || r_own)) {
+                    bool lh_c = false; bool rh_c = false;
+                    if (expr_is_str_kind (ce.left, out lh_c) && !lh_c
+                        && expr_is_str_kind (ce.right, out rh_c) && !rh_c) {
+                        ce_own_ref = true;
+                    } else {
+                        string lc_c = ""; string rc_c = "";
+                        bool l_is_cls = infer_class_type (ce.left, out lc_c);
+                        bool r_is_cls = infer_class_type (ce.right, out rc_c);
+                        if ((l_is_cls || ce.left is NullLiteral)
+                            && (r_is_cls || ce.right is NullLiteral)
+                            && (l_is_cls || r_is_cls))
+                            ce_own_ref = true;
+                    }
+                }
                 int d = new_vreg ();
+                if (ce_own_ref) {
+                    ref_locals.add (d);
+                    var b0_c = blocks[0].insts;
+                    var z_c = new IRInst () { op = IROp.MOV_IMM, dst = d, imm = 0 };
+                    b0_c.add (z_c);
+                    for (int bi_c = b0_c.length - 1; bi_c > 0; bi_c--)
+                        b0_c[bi_c] = b0_c[bi_c - 1];
+                    b0_c[0] = z_c;
+                }
                 int lv = lower_expr (ce.left);
                 int bb_rhs = new_bb ();
                 int bb_nonnull = new_bb ();
@@ -5735,12 +5776,18 @@ namespace Planc {
                 blocks[cur_bb].succs.add (bb_nonnull);
                 blocks[cur_bb].succs.add (bb_rhs);
                 cur_bb = bb_nonnull;
-                emit_ir (new IRInst () { op = IROp.MOV, dst = d, lhs = lv });
+                if (ce_own_ref)
+                    emit_ir (new IRInst () { op = IROp.REF_ASSIGN, dst = d, lhs = lv, sop = l_own ? "=move" : "=ref" });
+                else
+                    emit_ir (new IRInst () { op = IROp.MOV, dst = d, lhs = lv });
                 emit_ir (new IRInst () { op = IROp.JMP, target_bb = bb_join });
                 blocks[cur_bb].succs.add (bb_join);
                 cur_bb = bb_rhs;
                 int rv = lower_expr (ce.right);
-                emit_ir (new IRInst () { op = IROp.MOV, dst = d, lhs = rv });
+                if (ce_own_ref)
+                    emit_ir (new IRInst () { op = IROp.REF_ASSIGN, dst = d, lhs = rv, sop = r_own ? "=move" : "=ref" });
+                else
+                    emit_ir (new IRInst () { op = IROp.MOV, dst = d, lhs = rv });
                 emit_ir (new IRInst () { op = IROp.JMP, target_bb = bb_join });
                 blocks[cur_bb].succs.add (bb_join);
                 cur_bb = bb_join;
