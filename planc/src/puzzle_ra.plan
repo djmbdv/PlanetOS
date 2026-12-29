@@ -3568,6 +3568,8 @@ namespace Planc {
                     }
                     if (lookup_scalar_global (a.name) >= 0)
                         return check_expr_supported (a.value);
+                    if (lookup_ref_global (a.name) >= 0 && is_assignable_ref_rhs (a.value))
+                        return check_expr_supported (a.value);
                     return false;
                 }
                 // Allow reassigning owned string/hstring/class locals via safe ARC REF_ASSIGN.
@@ -7578,6 +7580,11 @@ namespace Planc {
                         }
                         emit_ir (new IRInst () { op = IROp.GLB_STORE, lhs = rv, imm = gi });
                     }
+                    int rgi = (gi < 0) ? lookup_ref_global (a.name) : -1;
+                    if (rgi >= 0) {
+                        int rv_r = lower_expr (a.value);
+                        emit_ir (new IRInst () { op = IROp.GLB_STORE, lhs = rv_r, imm = rgi, sop = ref_store_op (a.value) });
+                    }
                     return;
                 }
                 int v = var_vregs[vi];
@@ -10718,6 +10725,20 @@ namespace Planc {
                                 }
                             }
                             emitter.lea_rax_space (global_offsets[gi], global_spaces[gi]);
+                            if (ins.sop == "=ref" || ins.sop == "=move") {
+                                emitter.push_reg (Reg.RAX);
+                                emitter.push_reg (sv);
+                                if (ins.sop == "=ref") {
+                                    emit_mov_rr (Reg.RDI, sv);
+                                    emitter.call_rel32 ("__planc_ref");
+                                }
+                                emitter.pop_reg (Reg.R11); // new val
+                                emitter.pop_reg (Reg.R10); // global addr
+                                emit_load_disp (Reg.RDI, Reg.R10, 0);
+                                emit_store_disp (Reg.R10, 0, Reg.R11);
+                                emitter.call_rel32 ("__planc_unref");
+                                break;
+                            }
                             // mov [rax], sv
                             emit_rex (true, sv, Reg.RAX);
                             code.u8 (0x89); code.u8 ((uint8) (0x00 | (((int) sv & 7) << 3)));
