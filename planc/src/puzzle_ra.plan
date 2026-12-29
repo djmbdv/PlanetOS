@@ -3222,7 +3222,8 @@ namespace Planc {
                 unowned var m = find_class_method (cd, mc.method_name);
                 if (m == null || m.is_static || m.is_async || m.is_varargs || m.is_ctor || m.is_dtor)
                     return false;
-                bool m_thr = m.can_throw && (cur_fn != null && cur_fn.can_throw && !cur_fn.is_bang_err && !m.is_bang_err);
+                bool m_thr = m.can_throw && !m.is_bang_err
+                    && (eh_check_domains.length > 0 || (cur_fn != null && cur_fn.can_throw && !cur_fn.is_bang_err));
                 if (m.can_throw && !m_thr)
                     return false;
                 if (m.params.length < 1 + mc.args.length || m.params.length > 12) return false;
