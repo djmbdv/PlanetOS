@@ -3540,8 +3540,9 @@ namespace Planc {
                     if (!program_uses_heap) return false;
                     if (d.init != null) {
                         bool owned_init = (d.init is CallExpr || d.init is MethodCallExpr || d.init is ClassNewExpr);
-                        bool borrow_init = (d.init is VarRef || d.init is NullLiteral || d.init is TypeCheckExpr || d.init is IndexExpr || d.init is MemberAccessExpr);
+                        bool borrow_init = (d.init is VarRef || d.init is NullLiteral || d.init is TypeCheckExpr || d.init is IndexExpr || d.init is MemberAccessExpr || d.init is TernaryExpr || d.init is CoalesceExpr);
                         if (!owned_init && !borrow_init) return false;
+                        if (d.init is TernaryExpr && (cur_fn_name.has_prefix ("Parser__") || cur_fn_name.has_prefix ("Codegen__"))) return false;
                     }
                 }
                 var_names.add (d.name);
