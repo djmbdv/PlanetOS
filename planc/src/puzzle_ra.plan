@@ -12250,6 +12250,11 @@ namespace Planc {
                 return check_ret_ref_safe_expr (te.then_expr)
                     && check_ret_ref_safe_expr (te.else_expr);
             }
+            if (e is CoalesceExpr) {
+                var ce = (CoalesceExpr) e;
+                return check_ret_ref_safe_expr (ce.left)
+                    && check_ret_ref_safe_expr (ce.right);
+            }
             if (e is ArrayLiteralExpr) {
                 var al = (ArrayLiteralExpr) e;
                 for (int i = 0; i < al.elements.length; i++)
