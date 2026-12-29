@@ -3400,6 +3400,17 @@ namespace Planc {
                         } else {
                             vt = ValaType.INT; tn = "int64";
                         }
+                    } else if (d.init is TernaryExpr || d.init is CoalesceExpr) {
+                        bool th = false; string tc_i = "";
+                        if (expr_is_str_kind (d.init, out th)) {
+                            vt = ValaType.STRING;
+                            tn = th ? "hstring" : "string";
+                        } else if (infer_class_type (d.init, out tc_i)) {
+                            vt = ValaType.CLASS;
+                            tn = tc_i;
+                        } else {
+                            vt = ValaType.INT; tn = "int64";
+                        }
                     } else { vt = ValaType.INT; tn = "int64"; }
                 }
                 if (d.is_unowned && (vt == ValaType.ARRAY || vt == ValaType.CLASS)) {
@@ -7208,6 +7219,17 @@ namespace Planc {
                         } else {
                             vt = ValaType.INT; tn = "int64";
                         }
+                    } else if (d.init is TernaryExpr || d.init is CoalesceExpr) {
+                        bool th = false; string tc_i = "";
+                        if (expr_is_str_kind (d.init, out th)) {
+                            vt = ValaType.STRING;
+                            tn = th ? "hstring" : "string";
+                        } else if (infer_class_type (d.init, out tc_i)) {
+                            vt = ValaType.CLASS;
+                            tn = tc_i;
+                        } else {
+                            vt = ValaType.INT; tn = "int64";
+                        }
                     } else { vt = ValaType.INT; tn = "int64"; }
                 }
                 bool is_arr = (vt == ValaType.ARRAY) || (d.init is ArrayNewExpr);
@@ -7251,7 +7273,7 @@ namespace Planc {
                         b0[bi] = b0[bi - 1];
                     b0[0] = z_ins;
                 }
-                if (is_str_v && !eff_unowned && (d.init == null || d.init is VarRef || d.init is TypeCheckExpr || d.init is BinaryExpr || d.init is StringLiteral || d.init is NullLiteral || d.init is CallExpr || d.init is MethodCallExpr || d.init is IndexExpr || d.init is MemberAccessExpr || d.init is TemplateExpr || d.init is SliceExpr)) {
+                if (is_str_v && !eff_unowned && (d.init == null || d.init is VarRef || d.init is TypeCheckExpr || d.init is BinaryExpr || d.init is StringLiteral || d.init is NullLiteral || d.init is CallExpr || d.init is MethodCallExpr || d.init is IndexExpr || d.init is MemberAccessExpr || d.init is TemplateExpr || d.init is SliceExpr || d.init is TernaryExpr || d.init is CoalesceExpr)) {
                     ref_locals.add (v);
                     var b0 = blocks[0].insts;
                     var z_ins = new IRInst () { op = IROp.MOV_IMM, dst = v, imm = 0 };
@@ -7325,8 +7347,8 @@ namespace Planc {
                     if (is_fp) {
                         iv = coerce_vreg (iv, true, is_f32);
                         emit_ir (new IRInst () { op = IROp.MOV, dst = v, lhs = iv });
-                    } else if ((is_cls && !eff_unowned && (d.init is VarRef || d.init is NullLiteral || d.init is TypeCheckExpr || d.init is IndexExpr || d.init is MemberAccessExpr))
-                               || (is_str_v && !eff_unowned && (d.init is IndexExpr || d.init is VarRef || d.init is MemberAccessExpr))) {
+                    } else if ((is_cls && !eff_unowned && (d.init is VarRef || d.init is NullLiteral || d.init is TypeCheckExpr || d.init is IndexExpr || d.init is MemberAccessExpr || d.init is TernaryExpr || d.init is CoalesceExpr))
+                               || (is_str_v && !eff_unowned && (d.init is IndexExpr || d.init is VarRef || d.init is MemberAccessExpr || d.init is TernaryExpr || d.init is CoalesceExpr))) {
                         emit_ir (new IRInst () { op = IROp.REF_ASSIGN, dst = v, lhs = iv });
                     } else if ((is_cls && !eff_unowned)
                                && (d.init is CallExpr || d.init is MethodCallExpr || d.init is ClassNewExpr)) {
