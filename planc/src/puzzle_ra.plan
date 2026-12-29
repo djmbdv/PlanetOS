@@ -3706,7 +3706,8 @@ namespace Planc {
             }
             if (s is IndexAssignStatement) {
                 var ia = (IndexAssignStatement) s;
-                if (ia.op != "=" && ia.op != "+" && ia.op != "-" && ia.op != "+=" && ia.op != "-=") return false;
+                bool is_bit_op = (ia.op == "|" || ia.op == "&" || ia.op == "^" || ia.op == "|=" || ia.op == "&=" || ia.op == "^=");
+                if (ia.op != "=" && ia.op != "+" && ia.op != "-" && ia.op != "+=" && ia.op != "-=" && !is_bit_op) return false;
                 if (ia.target is VarRef) {
                     int vi = lookup_var (((VarRef) ia.target).name);
                     if (vi >= 0 && var_types[vi] == ValaType.ARRAY) {
@@ -3716,6 +3717,7 @@ namespace Planc {
                         return check_expr_supported (ia.index) && check_expr_supported (ia.value);
                     }
                 }
+                if (is_bit_op) return false;
                 int aov = -1; int aoff = -1; string aet = ""; bool athis = false;
                 if (resolve_arr_field_target (ia.target, out aov, out aoff, out aet, out athis)) {
                     if (is_ref_array_tname (program, aet))
@@ -3755,6 +3757,10 @@ namespace Planc {
                 if (p.value is VarRef || p.value is MemberAccessExpr) {
                     bool ph = false;
                     if (expr_is_str_kind (p.value, out ph) && !ph && check_expr_supported (p.value)) return true;
+                }
+                if (program_uses_heap && p.value is BinaryExpr && ((BinaryExpr) p.value).op == "+") {
+                    bool ph_b = false;
+                    if (expr_is_str_kind (p.value, out ph_b) && !ph_b && check_expr_supported (p.value)) return true;
                 }
                 if (p.value is TemplateExpr) {
                     var te = (TemplateExpr) p.value;
@@ -8024,6 +8030,23 @@ namespace Planc {
                 if (vreg_arr_fp[av] > 0)
                     vv = coerce_vreg (vv, true, vreg_arr_fp[av] == 1);
                 bool bc = !bce_is_safe (av, ia.index);
+                if (ia.op == "|" || ia.op == "&" || ia.op == "^" || ia.op == "|=" || ia.op == "&=" || ia.op == "^=") {
+                    string bop = (ia.op == "|" || ia.op == "|=") ? "|" : ((ia.op == "&" || ia.op == "&=") ? "&" : "^");
+                    int cur_v = new_vreg ();
+                    emit_ir (new IRInst () {
+                        op = IROp.ARR_LOAD, dst = cur_v, lhs = av, rhs = iv,
+                        bounds_check = bc
+                    });
+                    int res_v = new_vreg ();
+                    emit_ir (new IRInst () {
+                        op = IROp.BIN, sop = bop, dst = res_v, lhs = cur_v, rhs = vv
+                    });
+                    emit_ir (new IRInst () {
+                        op = IROp.ARR_STORE, dst = av, lhs = iv, rhs = res_v,
+                        sop = "=", bounds_check = false
+                    });
+                    return;
+                }
                 string iop = is_ref_array_tname (program, var_tnames[vi]) ? ref_store_op (ia.value)
                     : ((ia.op == "+") ? "+=" : ((ia.op == "-") ? "-=" : ia.op));
                 emit_ir (new IRInst () {
@@ -8167,6 +8190,12 @@ namespace Planc {
                 } else if (p.value is VarRef || p.value is MemberAccessExpr) {
                     int sv = lower_expr (p.value);
                     emit_ir (new IRInst () { op = IROp.PRINT_STR_VAR, lhs = sv });
+                } else if (program_uses_heap && p.value is BinaryExpr && ((BinaryExpr) p.value).op == "+") {
+                    int sv = lower_expr (p.value);
+                    emit_ir (new IRInst () { op = IROp.PRINT_STR_VAR, lhs = sv });
+                    var u_p = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_unref", bounds_check = false, aux1 = -1 };
+                    u_p.args.add (sv);
+                    emit_ir (u_p);
                 } else if (p.value is TemplateExpr) {
                     var te = (TemplateExpr) p.value;
                     for (int i = 0; i < te.parts.length; i++) {
