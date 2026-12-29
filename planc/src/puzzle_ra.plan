@@ -1238,6 +1238,11 @@ namespace Planc {
                 && fld.fixed_len <= 0 && fld.field_type == ValaType.STRING;
         }
 
+        private bool is_ref_str_field_read (ClassField fld) {
+            return program_uses_heap && !fld.is_static && !fld.is_weak
+                && fld.fixed_len <= 0 && fld.field_type == ValaType.STRING;
+        }
+
         private bool is_ref_cls_field (ClassField fld) {
             if (!program_uses_heap || fld.is_static || fld.is_weak || fld.fixed_len > 0 || fld.field_type != ValaType.CLASS)
                 return false;
@@ -2745,7 +2750,7 @@ namespace Planc {
                     if (ocd != null) {
                         ClassField? fld = null;
                         if (class_field_offset_bytes (ocd, vr.name, out fld) >= 0
-                            && fld != null && (is_scalar_field (fld) || is_ref_str_field (fld) || is_ref_cls_field (fld)
+                            && fld != null && (is_scalar_field (fld) || is_ref_str_field_read (fld) || is_ref_cls_field (fld)
                                 || (fld.fixed_len <= 0 && fld.field_type == ValaType.STRUCT && IRStruct.is_supported (program, fld.type_name))))
                             return true;
                         unowned var gm_vr = find_class_method (ocd, "get_" + vr.name);
@@ -2761,6 +2766,9 @@ namespace Planc {
                     unowned var cd_bc = program.find_const (cur_owner_class, vr.name);
                     if (cd_bc != null && (cd_bc.const_type == ValaType.INT || cd_bc.const_type == ValaType.BOOL)
                         && cd_bc.init_expr == null)
+                        return true;
+                    unowned var ed_vr = program.find_enum (cur_owner_class);
+                    if (ed_vr != null && ed_vr.find_member (vr.name) != null)
                         return true;
                 }
                 if (lookup_scalar_global (vr.name) >= 0) return true;
@@ -2923,6 +2931,18 @@ namespace Planc {
                             if (class_field_offset_bytes (cd, ma.member, out fld) >= 0
                                 && fld != null && (is_scalar_field (fld) || is_ref_str_field (fld) || is_ref_cls_field (fld)))
                                 return true;
+                        }
+                    }
+                    if (vi < 0) {
+                        int rgi_m = lookup_ref_global (((VarRef) ma.target).name);
+                        if (rgi_m >= 0 && global_types[rgi_m] == ValaType.CLASS) {
+                            unowned var gcd_m = program.find_class (strip_q (global_type_names[rgi_m]));
+                            if (gcd_m != null && !gcd_m.is_compact) {
+                                ClassField? gfld_m = null;
+                                if (class_field_offset_bytes (gcd_m, ma.member, out gfld_m) >= 0
+                                    && gfld_m != null && (is_scalar_field (gfld_m) || is_ref_str_field_read (gfld_m) || is_ref_cls_field (gfld_m)))
+                                    return true;
+                            }
                         }
                     }
                 }
@@ -4253,6 +4273,17 @@ namespace Planc {
                 }
                 if (cur_owner_class != "") {
                     unowned var ocd = program.find_class (cur_owner_class);
+                    if (ocd == null) {
+                        unowned var ed_vr = program.find_enum (cur_owner_class);
+                        if (ed_vr != null) {
+                            unowned var em_vr = ed_vr.find_member (vname);
+                            if (em_vr != null) {
+                                int ed_v = new_vreg ();
+                                emit_ir (new IRInst () { op = IROp.MOV_IMM, dst = ed_v, imm = em_vr.value });
+                                return ed_v;
+                            }
+                        }
+                    }
                     ClassField? fld = null;
                     int off = (ocd != null) ? class_field_offset_bytes (ocd, vname, out fld) : -1;
                     if (off >= 0 && fld != null) {
@@ -5370,28 +5401,38 @@ namespace Planc {
                 }
                 string tname = ((VarRef) ma.target).name;
                 int vi = lookup_var (tname);
-                int tv = var_vregs[vi];
-                touch_vreg (tv);
-                if (is_byref_param (vi)) {
-                    int tv_d = new_vreg (var_types[vi] == ValaType.ARRAY, false);
-                    emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = tv_d, lhs = tv, imm = 0, bounds_check = false });
-                    tv = tv_d;
+                int tv = -1;
+                string cd_name = "";
+                if (vi >= 0) {
+                    tv = var_vregs[vi];
+                    cd_name = var_tnames[vi];
+                    touch_vreg (tv);
+                    if (is_byref_param (vi)) {
+                        int tv_d = new_vreg (var_types[vi] == ValaType.ARRAY, false);
+                        emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = tv_d, lhs = tv, imm = 0, bounds_check = false });
+                        tv = tv_d;
+                    }
+                    if (ma.member == "length" && (var_types[vi] == ValaType.ARRAY || var_types[vi] == ValaType.STRING)) {
+                        int d = new_vreg ();
+                        bool is_h = (var_types[vi] == ValaType.STRING && is_hstr_tn (var_tnames[vi]));
+                        if (var_types[vi] == ValaType.STRING)
+                            emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = tv });
+                        emit_ir (new IRInst () { op = IROp.ARR_LEN, dst = d, lhs = tv, is_32bit = is_h, is_unsigned = is_h });
+                        return d;
+                    }
+                    if (var_types[vi] == ValaType.ERROR) {
+                        int eoff = (ma.member == "message") ? 16 : ((ma.member == "domain") ? 24 : 32);
+                        int d_e = new_vreg ();
+                        emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = d_e, lhs = tv, imm = eoff, bounds_check = false });
+                        return d_e;
+                    }
+                } else {
+                    int rgi_m = lookup_ref_global (tname);
+                    tv = new_vreg ();
+                    cd_name = strip_q (global_type_names[rgi_m]);
+                    emit_ir (new IRInst () { op = IROp.GLB_LOAD, dst = tv, imm = rgi_m });
                 }
-                if (ma.member == "length" && (var_types[vi] == ValaType.ARRAY || var_types[vi] == ValaType.STRING)) {
-                    int d = new_vreg ();
-                    bool is_h = (var_types[vi] == ValaType.STRING && is_hstr_tn (var_tnames[vi]));
-                    if (var_types[vi] == ValaType.STRING)
-                        emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = tv });
-                    emit_ir (new IRInst () { op = IROp.ARR_LEN, dst = d, lhs = tv, is_32bit = is_h, is_unsigned = is_h });
-                    return d;
-                }
-                if (var_types[vi] == ValaType.ERROR) {
-                    int eoff = (ma.member == "message") ? 16 : ((ma.member == "domain") ? 24 : 32);
-                    int d_e = new_vreg ();
-                    emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = d_e, lhs = tv, imm = eoff, bounds_check = false });
-                    return d_e;
-                }
-                unowned var cd = program.find_class (var_tnames[vi]);
+                unowned var cd = program.find_class (cd_name);
                 ClassField? fld = null;
                 int off = class_field_offset_bytes (cd, ma.member, out fld);
                 if (off < 0 && cd != null) {
