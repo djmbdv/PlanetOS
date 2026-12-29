@@ -1336,7 +1336,7 @@ namespace Planc {
                     fn_o = resolve_implicit_this_method (((CallExpr) e).callee, out _oco);
                 }
                 // TODO(ir): temporary guard — Codegen__sb_check_expr double-free on Gen 2->3
-                if (fn_o != null && (fn_o.return_type == ValaType.CLASS || fn_o.return_type == ValaType.ARRAY) && cur_fn_name != "Codegen__sb_check_expr")
+                if (fn_o != null && !fn_o.return_unowned && (fn_o.return_type == ValaType.CLASS || fn_o.return_type == ValaType.ARRAY) && cur_fn_name != "Codegen__sb_check_expr")
                     return true;
                 return false;
             }
@@ -1360,7 +1360,7 @@ namespace Planc {
                         }
                     }
                 }
-                if (m_o != null && (m_o.return_type == ValaType.CLASS || m_o.return_type == ValaType.ARRAY))
+                if (m_o != null && !m_o.return_unowned && (m_o.return_type == ValaType.CLASS || m_o.return_type == ValaType.ARRAY))
                     return true;
             }
             return false;
@@ -1369,6 +1369,25 @@ namespace Planc {
         private bool is_assignable_ref_rhs (Expr? e) {
             if (is_safe_ref_rhs (e) || is_owned_ref_rhs (e))
                 return true;
+            if (e is CallExpr) {
+                unowned var fn_a = program.find (((CallExpr) e).callee);
+                if (fn_a == null) fn_a = resolve_implicit_static_method (((CallExpr) e).callee);
+                if (fn_a == null) {
+                    unowned ClassDecl? _oca = null;
+                    fn_a = resolve_implicit_this_method (((CallExpr) e).callee, out _oca);
+                }
+                if (fn_a != null && fn_a.return_unowned) return true;
+            }
+            if (e is MethodCallExpr) {
+                var mc_a = (MethodCallExpr) e;
+                unowned Function? m_a = resolve_static_method (mc_a.target, mc_a.method_name);
+                string mcls_a = "";
+                if (m_a == null && infer_class_type (mc_a.target, out mcls_a)) {
+                    unowned var mcd_a = program.find_class (mcls_a);
+                    if (mcd_a != null) m_a = find_class_method (mcd_a, mc_a.method_name);
+                }
+                if (m_a != null && m_a.return_unowned) return true;
+            }
             if (e is TypeCheckExpr) {
                 var tc = (TypeCheckExpr) e;
                 return (tc.op == "cast" || tc.op == "as" || tc.op == "nonnull") && is_assignable_ref_rhs (tc.operand);
