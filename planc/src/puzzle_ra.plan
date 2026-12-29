@@ -10087,7 +10087,7 @@ namespace Planc {
                                 if (vreg_phys[ins.dst] < 0)
                                     emit_movsd_rbp_x (spill_disp (vreg_spill[ins.dst]), dx);
                             } else {
-                                Reg dst = (vreg_phys[ins.dst] >= 0) ? phys_to_reg (vreg_phys[ins.dst]) : Reg.RAX;
+                                Reg dst = (vreg_phys[ins.dst] >= 0) ? phys_to_reg (vreg_phys[ins.dst]) : Reg.R11;
                                 emit_load_disp (dst, obj, (int32) ins.imm);
                                 write_vreg_from (ins.dst, dst);
                             }
