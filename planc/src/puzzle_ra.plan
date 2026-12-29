@@ -2619,8 +2619,27 @@ namespace Planc {
                     int lov = -1; int loff = -1; bool lstr = false; bool lhstr = false; bool lthis = false;
                     if (resolve_len_field_target (ma.target, out lov, out loff, out lstr, out lhstr, out lthis))
                         return true;
+                    if (ma.target is IndexExpr) {
+                        ValaType iet_l = ValaType.NULL; string ietn_l = "";
+                        if (infer_index_elem_type ((IndexExpr) ma.target, out iet_l, out ietn_l, true)
+                            && (iet_l == ValaType.ARRAY || iet_l == ValaType.STRING)
+                            && check_expr_supported (ma.target))
+                            return true;
+                    }
                     if (ma.target is MemberAccessExpr) {
                         var mt = (MemberAccessExpr) ma.target;
+                        if (mt.target is MemberAccessExpr) {
+                            string mc_l = "";
+                            if (infer_class_type (mt.target, out mc_l)) {
+                                unowned var mcd_l = program.find_class (mc_l);
+                                ClassField? fld_ml = null;
+                                if (mcd_l != null && !mcd_l.is_compact && class_field_offset_bytes (mcd_l, mt.member, out fld_ml) >= 0
+                                    && fld_ml != null && fld_ml.fixed_len <= 0
+                                    && (fld_ml.field_type == ValaType.ARRAY || fld_ml.field_type == ValaType.STRING)
+                                    && check_expr_supported (mt.target))
+                                    return true;
+                            }
+                        }
                         if (mt.target is TypeCheckExpr) {
                             var tc_l = (TypeCheckExpr) mt.target;
                             if ((tc_l.op == "cast" || tc_l.op == "as") && tc_l.bind_name == ""
@@ -4770,8 +4789,39 @@ namespace Planc {
                         emit_ir (new IRInst () { op = IROp.ARR_LEN, dst = d, lhs = lv, is_32bit = lhstr, is_unsigned = lhstr });
                         return d;
                     }
+                    if (ma.target is IndexExpr) {
+                        ValaType iet_l = ValaType.NULL; string ietn_l = "";
+                        if (infer_index_elem_type ((IndexExpr) ma.target, out iet_l, out ietn_l, true)
+                            && (iet_l == ValaType.ARRAY || iet_l == ValaType.STRING)) {
+                            int lv_ix = lower_expr (ma.target);
+                            emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = lv_ix });
+                            bool lh_ix = (iet_l == ValaType.STRING && is_hstr_tn (ietn_l));
+                            int d_ix = new_vreg ();
+                            emit_ir (new IRInst () { op = IROp.ARR_LEN, dst = d_ix, lhs = lv_ix, is_32bit = lh_ix, is_unsigned = lh_ix });
+                            return d_ix;
+                        }
+                    }
                     if (ma.target is MemberAccessExpr) {
                         var mt = (MemberAccessExpr) ma.target;
+                        if (mt.target is MemberAccessExpr) {
+                            string mc_l = "";
+                            if (infer_class_type (mt.target, out mc_l)) {
+                                unowned var mcd_l = program.find_class (mc_l);
+                                ClassField? fld_ml = null;
+                                int off_ml = class_field_offset_bytes (mcd_l, mt.member, out fld_ml);
+                                if (off_ml >= 0 && fld_ml != null && fld_ml.fixed_len <= 0
+                                    && (fld_ml.field_type == ValaType.ARRAY || fld_ml.field_type == ValaType.STRING)) {
+                                    int tv_ml = lower_expr (mt.target);
+                                    int lv_ml = new_vreg ();
+                                    emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = lv_ml, lhs = tv_ml, imm = off_ml, bounds_check = true });
+                                    emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = lv_ml });
+                                    bool lh_ml = (fld_ml.field_type == ValaType.STRING && is_hstr_tn (fld_ml.type_name));
+                                    int d_ml = new_vreg ();
+                                    emit_ir (new IRInst () { op = IROp.ARR_LEN, dst = d_ml, lhs = lv_ml, is_32bit = lh_ml, is_unsigned = lh_ml });
+                                    return d_ml;
+                                }
+                            }
+                        }
                         if (mt.target is TypeCheckExpr) {
                             var tc_l = (TypeCheckExpr) mt.target;
                             unowned var tcd_l = program.find_class (strip_q (tc_l.target_type_name));
