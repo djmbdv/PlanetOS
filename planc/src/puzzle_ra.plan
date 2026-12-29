@@ -77,6 +77,14 @@ namespace Planc {
         public const int EXTRA_STR_TO_INT = 16;
         public const int EXTRA_STR_SLICE = 32;
         public const int EXTRA_INT_TO_STR = 64;
+        public const int EXTRA_HOST_EPRINT = 128;
+        public const int EXTRA_HOST_CHMOD = 256;
+        public const int EXTRA_HOST_CPU_COUNT = 512;
+        public const int EXTRA_HOST_MONOTONIC_MS = 1024;
+        public const int EXTRA_HOST_IMMORTALIZE = 2048;
+        public const int EXTRA_HOST_THREAD_JOIN = 4096;
+        public const int EXTRA_HOST_SPIN_LOCK = 8192;
+        public const int EXTRA_HOST_SPIN_UNLOCK = 16384;
         public int used_extra = 0;
         // Set when a function indexes an array whose element layout could not
         // be established: the caller then keeps that function on the AST
@@ -2700,6 +2708,17 @@ namespace Planc {
             return true;
         }
 
+        private static bool is_simple_host_intrinsic (string name) {
+            return name == "__planc_host_eprint"
+                || name == "__planc_host_chmod"
+                || name == "__planc_host_cpu_count"
+                || name == "__planc_host_monotonic_ms"
+                || name == "__planc_host_immortalize"
+                || name == "__planc_host_thread_join"
+                || name == "__planc_host_spin_lock"
+                || name == "__planc_host_spin_unlock";
+        }
+
         private bool check_expr_supported_node (Expr? e) {
             if (e == null) return true;
             if (e is IntLiteral || e is FloatLiteral || e is BoolLiteral || e is NullLiteral || e is StringLiteral) return true;
@@ -3110,6 +3129,14 @@ namespace Planc {
                 var c = (CallExpr) e;
                 if (c.args.length > 12) return false;
                 unowned var fn = program.find (c.callee);
+                if (fn == null && is_simple_host_intrinsic (c.callee) && c.args.length <= 2) {
+                    for (int i = 0; i < c.args.length; i++) {
+                        if (!check_expr_supported (c.args[i])
+                            || (expr_has_owned_alloc (c.args[i]) && !expr_no_owned_result (c.args[i])))
+                            return false;
+                    }
+                    return true;
+                }
                 if (fn == null) {
                     unowned var ism = resolve_implicit_static_method (c.callee);
                     if (ism != null) {
@@ -5717,6 +5744,23 @@ namespace Planc {
             if (e is CallExpr) {
                 var c = (CallExpr) e;
                 unowned var callee_f = program.find (c.callee);
+                if (callee_f == null && is_simple_host_intrinsic (c.callee)) {
+                    string rt_sym = c.callee;
+                    if (c.callee == "__planc_host_eprint") { used_extra |= EXTRA_HOST_EPRINT; rt_sym = "__planc_eprint"; }
+                    else if (c.callee == "__planc_host_chmod") { used_extra |= EXTRA_HOST_CHMOD; rt_sym = "__planc_chmod"; }
+                    else if (c.callee == "__planc_host_cpu_count") { used_extra |= EXTRA_HOST_CPU_COUNT; rt_sym = "__planc_cpu_count"; }
+                    else if (c.callee == "__planc_host_monotonic_ms") { used_extra |= EXTRA_HOST_MONOTONIC_MS; rt_sym = "__planc_monotonic_ms"; }
+                    else if (c.callee == "__planc_host_immortalize") { used_extra |= EXTRA_HOST_IMMORTALIZE; rt_sym = "__planc_immortalize"; }
+                    else if (c.callee == "__planc_host_thread_join") { used_extra |= EXTRA_HOST_THREAD_JOIN; rt_sym = "__planc_thread_join"; }
+                    else if (c.callee == "__planc_host_spin_lock") { used_extra |= EXTRA_HOST_SPIN_LOCK; rt_sym = "__planc_spin_lock"; }
+                    else if (c.callee == "__planc_host_spin_unlock") { used_extra |= EXTRA_HOST_SPIN_UNLOCK; rt_sym = "__planc_spin_unlock"; }
+                    int hd = new_vreg ();
+                    var h_ins = new IRInst () { op = IROp.CALL, dst = hd, str_val = rt_sym, bounds_check = false, aux1 = -1 };
+                    for (int i = 0; i < c.args.length; i++)
+                        h_ins.args.add (lower_expr (c.args[i]));
+                    emit_ir (h_ins);
+                    return hd;
+                }
                 if (callee_f == null) {
                     unowned var ism = resolve_implicit_static_method (c.callee);
                     if (ism != null) {

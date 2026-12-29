@@ -10065,6 +10065,14 @@ namespace Planc {
                     if ((p_extra & PuzzleRA.EXTRA_STR_TO_INT) != 0) need_str_to_int = true;
                     if ((p_extra & PuzzleRA.EXTRA_STR_SLICE) != 0) need_str_slice = true;
                     if ((p_extra & PuzzleRA.EXTRA_INT_TO_STR) != 0) need_int_to_str = true;
+                    if ((p_extra & PuzzleRA.EXTRA_HOST_EPRINT) != 0) need_eprint = true;
+                    if ((p_extra & PuzzleRA.EXTRA_HOST_CHMOD) != 0) need_chmod = true;
+                    if ((p_extra & PuzzleRA.EXTRA_HOST_CPU_COUNT) != 0) need_cpu_count = true;
+                    if ((p_extra & PuzzleRA.EXTRA_HOST_MONOTONIC_MS) != 0) need_monotonic_ms = true;
+                    if ((p_extra & PuzzleRA.EXTRA_HOST_IMMORTALIZE) != 0) need_immortalize = true;
+                    if ((p_extra & PuzzleRA.EXTRA_HOST_THREAD_JOIN) != 0) need_thread_join = true;
+                    if ((p_extra & PuzzleRA.EXTRA_HOST_SPIN_LOCK) != 0) need_spin_lock = true;
+                    if ((p_extra & PuzzleRA.EXTRA_HOST_SPIN_UNLOCK) != 0) need_spin_unlock = true;
                     return;
                 }
             }
