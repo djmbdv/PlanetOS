@@ -646,6 +646,55 @@ namespace Planc {
                 }
                 return false;
             }
+            if (e is ClassNewExpr) {
+                string cn = strip_q (((ClassNewExpr) e).class_name);
+                unowned var cd = program.find_class (cn);
+                if (cd != null && !cd.is_compact) { cls_name = cn; return true; }
+                return false;
+            }
+            if (e is CallExpr) {
+                string cal = ((CallExpr) e).callee;
+                unowned var fn_c = program.find (cal);
+                if (fn_c == null) fn_c = resolve_implicit_static_method (cal);
+                if (fn_c == null) {
+                    unowned ClassDecl? _oc_c = null;
+                    fn_c = resolve_implicit_this_method (cal, out _oc_c);
+                }
+                if (fn_c != null && fn_c.return_type == ValaType.CLASS && fn_c.return_type_name != "") {
+                    string cn = strip_q (fn_c.return_type_name);
+                    unowned var cd = program.find_class (cn);
+                    if (cd != null && !cd.is_compact) { cls_name = cn; return true; }
+                }
+                return false;
+            }
+            if (e is MethodCallExpr) {
+                var mc_c = (MethodCallExpr) e;
+                unowned Function? m_c = resolve_static_method (mc_c.target, mc_c.method_name);
+                if (m_c == null) {
+                    string mcls_c = "";
+                    if (infer_class_type (mc_c.target, out mcls_c)) {
+                        unowned var mcd_c = program.find_class (mcls_c);
+                        if (mcd_c != null && !mcd_c.is_compact)
+                            m_c = find_class_method (mcd_c, mc_c.method_name);
+                    }
+                }
+                if (m_c != null && m_c.return_type == ValaType.CLASS && m_c.return_type_name != "") {
+                    string cn = strip_q (m_c.return_type_name);
+                    unowned var cd = program.find_class (cn);
+                    if (cd != null && !cd.is_compact) { cls_name = cn; return true; }
+                }
+                return false;
+            }
+            if (e is TernaryExpr) {
+                var te_c = (TernaryExpr) e;
+                if (infer_class_type (te_c.then_expr, out cls_name)) return true;
+                return infer_class_type (te_c.else_expr, out cls_name);
+            }
+            if (e is CoalesceExpr) {
+                var ce_c = (CoalesceExpr) e;
+                if (infer_class_type (ce_c.left, out cls_name)) return true;
+                return infer_class_type (ce_c.right, out cls_name);
+            }
             if (e is MemberAccessExpr) {
                 var ma = (MemberAccessExpr) e;
                 string bcls = "";
@@ -657,6 +706,15 @@ namespace Planc {
                     string fcn = strip_q (fld.type_name);
                     unowned var fcd = program.find_class (fcn);
                     if (fcd != null && !fcd.is_compact) { cls_name = fcn; return true; }
+                }
+                if (bcd != null && !bcd.is_compact && fld == null) {
+                    unowned var gm_c = find_class_method (bcd, "get_" + ma.member);
+                    if (gm_c != null && !gm_c.is_static && gm_c.params.length == 1
+                        && gm_c.return_type == ValaType.CLASS && gm_c.return_type_name != "") {
+                        string gcn = strip_q (gm_c.return_type_name);
+                        unowned var gcd = program.find_class (gcn);
+                        if (gcd != null && !gcd.is_compact) { cls_name = gcn; return true; }
+                    }
                 }
             }
             return false;
