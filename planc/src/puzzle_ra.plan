@@ -253,6 +253,33 @@ namespace Planc {
             return -1;
         }
 
+        private int lookup_static_member_global (Expr? tgt, string member, out bool is_ref) {
+            is_ref = false;
+            if (tgt == null || !(tgt is VarRef)) return -1;
+            string tname = ((VarRef) tgt).name;
+            if (lookup_var (tname) >= 0) return -1;
+            unowned var cd = program.find_class (tname);
+            if (cd == null) return -1;
+            string qname = cd.name + "." + member;
+            for (int i = 0; i < global_names.length; i++) {
+                if (global_names[i] == qname) {
+                    var gt = global_types[i];
+                    if ((gt == ValaType.INT || gt == ValaType.BOOL || gt == ValaType.FLOAT || gt == ValaType.DOUBLE)
+                        && is_supported_type (program, gt, global_type_names[i])) {
+                        is_ref = false;
+                        return i;
+                    }
+                    if (program_uses_heap && (gt == ValaType.CLASS || gt == ValaType.STRING || gt == ValaType.ARRAY)
+                        && is_supported_type (program, gt, global_type_names[i])) {
+                        is_ref = true;
+                        return i;
+                    }
+                    return -1;
+                }
+            }
+            return -1;
+        }
+
         private int new_bb () {
             int id = blocks.length;
             blocks.add (new IRBlock (id));
@@ -2765,6 +2792,9 @@ namespace Planc {
                 int64 ev = 0;
                 if (resolve_enum_const (ma.target, ma.member, out ev))
                     return true;
+                int sg_m = -1; bool sg_mr = false;
+                sg_m = lookup_static_member_global (ma.target, ma.member, out sg_mr);
+                if (sg_m >= 0) return true;
                 if (ma.member == "length") {
                     string lcls_g = "";
                     if (infer_class_type (ma.target, out lcls_g)) {
@@ -4967,6 +4997,30 @@ namespace Planc {
                         emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = d_m, lhs = sv_m, imm = moff, is_unsigned = m_u, is_32bit = m_u32, bounds_check = false });
                         return d_m;
                     }
+                }
+                int sg_ml = -1; bool sg_mlr = false;
+                sg_ml = lookup_static_member_global (ma.target, ma.member, out sg_mlr);
+                if (sg_ml >= 0) {
+                    string gtn = global_type_names[sg_ml];
+                    var gt = global_types[sg_ml];
+                    if (sg_mlr) {
+                        bool garr = (gt == ValaType.ARRAY);
+                        int d_sg = new_vreg (garr, false);
+                        if (garr) {
+                            set_elem_kind (d_sg, ElemLayout.kind (gtn));
+                            vreg_arr_fp[d_sg] = arr_fp_of_name (gtn);
+                        }
+                        emit_ir (new IRInst () { op = IROp.GLB_LOAD, dst = d_sg, imm = sg_ml });
+                        return d_sg;
+                    }
+                    bool gfp = (gt == ValaType.FLOAT || gt == ValaType.DOUBLE);
+                    bool gf32 = (gt == ValaType.FLOAT);
+                    bool gu32 = (gtn == "uint32" || gtn == "uint");
+                    int d_sg = new_vreg (false, is_unsigned_name (gtn), gu32, gfp, gf32);
+                    emit_ir (new IRInst () { op = IROp.GLB_LOAD, dst = d_sg, imm = sg_ml, is_unsigned = is_unsigned_name (gtn), is_32bit = gu32 || gf32 });
+                    if (!gfp && narrow_sop_for (gtn) != "")
+                        emit_narrow_or_mov (d_sg, d_sg, gtn);
+                    return d_sg;
                 }
                 if (ma.member == "length") {
                     string lcls_gl = "";
