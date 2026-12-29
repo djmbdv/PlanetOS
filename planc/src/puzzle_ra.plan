@@ -666,6 +666,34 @@ namespace Planc {
             return tn;
         }
 
+        private bool infer_struct_call_type (Expr? e, out string sname) {
+            sname = "";
+            if (e == null) return false;
+            unowned Function? fn_s = null;
+            if (e is CallExpr) {
+                string cal = ((CallExpr) e).callee;
+                fn_s = program.find (cal);
+                if (fn_s == null) fn_s = resolve_implicit_static_method (cal);
+                if (fn_s == null) {
+                    unowned ClassDecl? _oc_s = null;
+                    fn_s = resolve_implicit_this_method (cal, out _oc_s);
+                }
+            } else if (e is MethodCallExpr) {
+                var mc = (MethodCallExpr) e;
+                fn_s = resolve_static_method (mc.target, mc.method_name);
+                string mcls_s = "";
+                if (fn_s == null && infer_class_type (mc.target, out mcls_s)) {
+                    unowned var mcd_s = program.find_class (mcls_s);
+                    if (mcd_s != null) fn_s = find_class_method (mcd_s, mc.method_name);
+                }
+            }
+            if (fn_s != null && fn_s.return_type == ValaType.STRUCT && fn_s.return_type_name != "") {
+                string sn = strip_q (fn_s.return_type_name);
+                if (IRStruct.is_supported (program, sn)) { sname = sn; return true; }
+            }
+            return false;
+        }
+
         private bool infer_class_type (Expr? e, out string cls_name) {
             cls_name = "";
             if (e == null) return false;
@@ -3030,6 +3058,14 @@ namespace Planc {
                         ClassField? fld_cm2 = null;
                         if (ccd_m != null && !ccd_m.is_compact && class_field_offset_bytes (ccd_m, ma.member, out fld_cm2) >= 0
                             && fld_cm2 != null && is_scalar_field (fld_cm2))
+                            return true;
+                    }
+                    string scls_m = "";
+                    if (infer_struct_call_type (ma.target, out scls_m) && check_expr_supported (ma.target)) {
+                        unowned var sd_sm = program.find_struct (scls_m);
+                        unowned StructField? sf_sm = null;
+                        if (sd_sm != null && IRStruct.field_byte_offset (program, sd_sm, ma.member, out sf_sm) >= 0
+                            && sf_sm != null && IRStruct.is_scalar_field (sf_sm))
                             return true;
                     }
                 }
@@ -5460,6 +5496,36 @@ namespace Planc {
                                 emit_ir (u_cl2);
                             }
                             return d_cl2;
+                        }
+                    }
+                    string scls_l = "";
+                    if (infer_struct_call_type (ma.target, out scls_l)) {
+                        unowned var sd_sl = program.find_struct (scls_l);
+                        unowned StructField? sf_sl = null;
+                        int soff_sl = IRStruct.field_byte_offset (program, sd_sl, ma.member, out sf_sl);
+                        if (soff_sl >= 0 && sf_sl != null && IRStruct.is_scalar_field (sf_sl)) {
+                            int tv_sl = lower_expr (ma.target);
+                            bool sfp_sl = (sf_sl.field_type == ValaType.FLOAT || sf_sl.field_type == ValaType.DOUBLE);
+                            bool sf32_sl = (sf_sl.field_type == ValaType.FLOAT);
+                            bool su_sl = is_unsigned_name (sf_sl.type_name);
+                            bool su32_sl = (sf_sl.type_name == "uint32" || sf_sl.type_name == "uint");
+                            int d_sl = new_vreg (false, su_sl, su32_sl, sfp_sl, sf32_sl);
+                            emit_ir (new IRInst () {
+                                op = IROp.FLD_LOAD, dst = d_sl, lhs = tv_sl, imm = soff_sl,
+                                is_unsigned = su_sl, is_32bit = su32_sl || sf32_sl, bounds_check = false
+                            });
+                            if (program_uses_heap && IRStruct.has_refs (program, scls_l)) {
+                                var roffs_sl = new GenericArray<int> ();
+                                IRStruct.ref_field_offsets (program, scls_l, roffs_sl);
+                                for (int ri_sl = 0; ri_sl < roffs_sl.length; ri_sl++) {
+                                    int rfv_sl = new_vreg ();
+                                    emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = rfv_sl, lhs = tv_sl, imm = roffs_sl[ri_sl], bounds_check = false });
+                                    var u_sl = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_unref", bounds_check = false, aux1 = -1 };
+                                    u_sl.args.add (rfv_sl);
+                                    emit_ir (u_sl);
+                                }
+                            }
+                            return d_sl;
                         }
                     }
                 }
