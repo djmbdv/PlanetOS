@@ -3150,8 +3150,8 @@ namespace Planc {
                         vt = ValaType.CLASS;
                         tn = cn.class_name;
                     } else if (d.init is IndexExpr) {
-                        // TODO(ir): temporary guard — PuzzleRA__ (double-free) & Codegen__ (segfault) on Gen 2->3
-                        infer_index_elem_type ((IndexExpr) d.init, out vt, out tn, !cur_fn_name.has_prefix ("PuzzleRA__") && !cur_fn_name.has_prefix ("Codegen__"));
+                        // TODO(ir): temporary guard — PuzzleRA__ double-free on Gen 2->3
+                        infer_index_elem_type ((IndexExpr) d.init, out vt, out tn, !cur_fn_name.has_prefix ("PuzzleRA__"));
                     } else if (d.init is MemberAccessExpr) {
                         infer_member_type ((MemberAccessExpr) d.init, out vt, out tn);
                     } else if (d.init is BoolLiteral) { vt = ValaType.BOOL; tn = "bool"; }
@@ -3261,9 +3261,7 @@ namespace Planc {
                     } else { vt = ValaType.INT; tn = "int64"; }
                 }
                 if (d.is_unowned && (vt == ValaType.ARRAY || vt == ValaType.CLASS)) {
-                    // TODO(ir): temporary guard — Codegen__n..z hits segfault in codegen on Gen 2->3
-                    bool unown_temp = (d.init is CallExpr || d.init is MethodCallExpr)
-                        && (!cur_fn_name.has_prefix ("Codegen__") || cur_fn_name.substring (9, 1)[0] < 'n');
+                    bool unown_temp = (d.init is CallExpr || d.init is MethodCallExpr);
                     if (d.init != null && !(d.init is VarRef || d.init is MemberAccessExpr || d.init is IndexExpr || d.init is NullLiteral || (unown_temp && program_uses_heap)))
                         return false;
                 }
@@ -6841,8 +6839,8 @@ namespace Planc {
                         vt = ValaType.CLASS;
                         tn = cn.class_name;
                     } else if (d.init is IndexExpr) {
-                        // TODO(ir): temporary guard — PuzzleRA__ (double-free) & Codegen__ (segfault) on Gen 2->3
-                        infer_index_elem_type ((IndexExpr) d.init, out vt, out tn, !cur_fn_name.has_prefix ("PuzzleRA__") && !cur_fn_name.has_prefix ("Codegen__"));
+                        // TODO(ir): temporary guard — PuzzleRA__ double-free on Gen 2->3
+                        infer_index_elem_type ((IndexExpr) d.init, out vt, out tn, !cur_fn_name.has_prefix ("PuzzleRA__"));
                     } else if (d.init is MemberAccessExpr) {
                         infer_member_type ((MemberAccessExpr) d.init, out vt, out tn);
                     } else if (d.init is BoolLiteral) { vt = ValaType.BOOL; tn = "bool"; }
