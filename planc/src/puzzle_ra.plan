@@ -2677,7 +2677,7 @@ namespace Planc {
                         if (mcd != null) m = find_class_method (mcd, mc.method_name);
                     }
                 }
-                if (m == null || !is_scalar_ret_type (m.return_type)) return false;
+                if (m == null || (!is_scalar_ret_type (m.return_type) && !m.return_unowned)) return false;
                 if (!expr_no_owned_result (mc.target)) return false;
                 for (int i = 0; i < mc.args.length; i++)
                     if (!expr_no_owned_result (mc.args[i])) return false;
@@ -5366,6 +5366,39 @@ namespace Planc {
                             is_32bit = fu32_m || ff32_m, bounds_check = true
                         });
                         return d;
+                    }
+                    unowned var gm_fm = (fcd_m != null) ? find_class_method (fcd_m, "get_" + ma.member) : null;
+                    if (gm_fm != null && !gm_fm.is_static && !gm_fm.can_throw && !gm_fm.is_async && gm_fm.params.length == 1) {
+                        bool gu32_fm = (gm_fm.return_type == ValaType.INT) && (gm_fm.return_type_name == "uint32" || gm_fm.return_type_name == "uint");
+                        bool gfp_fm = (gm_fm.return_type == ValaType.FLOAT || gm_fm.return_type == ValaType.DOUBLE);
+                        bool gf32_fm = (gm_fm.return_type == ValaType.FLOAT);
+                        bool garr_fm = (gm_fm.return_type == ValaType.ARRAY);
+                        bool gref_fm = (gm_fm.return_type == ValaType.CLASS || gm_fm.return_type == ValaType.STRING || garr_fm);
+                        int d_gfm = new_vreg (garr_fm, is_unsigned_name (gm_fm.return_type_name), gu32_fm, gfp_fm, gf32_fm);
+                        if (garr_fm) {
+                            set_elem_kind (d_gfm, ElemLayout.kind (gm_fm.return_type_name));
+                            vreg_arr_fp[d_gfm] = arr_fp_of_name (gm_fm.return_type_name);
+                        }
+                        if (gref_fm && program_uses_heap) {
+                            if (garr_fm) arr_locals.add (d_gfm);
+                            else ref_locals.add (d_gfm);
+                            var b0_fm = blocks[0].insts;
+                            var z_fm = new IRInst () { op = IROp.MOV_IMM, dst = d_gfm, imm = 0 };
+                            b0_fm.add (z_fm);
+                            for (int bi_fm = b0_fm.length - 1; bi_fm > 0; bi_fm--)
+                                b0_fm[bi_fm] = b0_fm[bi_fm - 1];
+                            b0_fm[0] = z_fm;
+                            int t_gfm = new_vreg (garr_fm, is_unsigned_name (gm_fm.return_type_name), gu32_fm, gfp_fm, gf32_fm);
+                            var g_ins_fm = new IRInst () { op = IROp.CALL, dst = t_gfm, str_val = gm_fm.name, bounds_check = true, aux1 = -1 };
+                            g_ins_fm.args.add (fv);
+                            emit_ir (g_ins_fm);
+                            emit_ir (new IRInst () { op = IROp.REF_ASSIGN, dst = d_gfm, lhs = t_gfm, sop = "=move" });
+                            return d_gfm;
+                        }
+                        var g_ins_fm = new IRInst () { op = IROp.CALL, dst = d_gfm, str_val = gm_fm.name, bounds_check = true, aux1 = -1 };
+                        g_ins_fm.args.add (fv);
+                        emit_ir (g_ins_fm);
+                        return d_gfm;
                     }
                 }
                 if (ma.target is MemberAccessExpr) {
