@@ -735,7 +735,7 @@ namespace Planc {
             unowned var cd = program.find_class (cls_tn);
             ClassField? fld = null;
             if (cd != null && class_field_offset_bytes (cd, ma.member, out fld) >= 0 && fld != null
-                && (is_scalar_field (fld) || fld.field_type == ValaType.STRING)) {
+                && (is_scalar_field (fld) || fld.field_type == ValaType.STRING || fld.field_type == ValaType.CLASS || fld.field_type == ValaType.ARRAY)) {
                 vt = fld.field_type;
                 tn = (fld.type_name != "") ? fld.type_name : ((vt == ValaType.STRING) ? "string" : ((vt == ValaType.BOOL) ? "bool" : ((vt == ValaType.FLOAT) ? "float" : ((vt == ValaType.DOUBLE) ? "double" : "int64"))));
                 return true;
