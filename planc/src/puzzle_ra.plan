@@ -237,6 +237,21 @@ namespace Planc {
             return -1;
         }
 
+        private int lookup_ref_global (string name) {
+            if (!program_uses_heap) return -1;
+            string qname = (cur_owner_class != "") ? (cur_owner_class + "__" + name) : "";
+            for (int i = 0; i < global_names.length; i++) {
+                if (global_names[i] == name || (qname != "" && global_names[i] == qname)) {
+                    var gt = global_types[i];
+                    if ((gt == ValaType.CLASS || gt == ValaType.STRING || gt == ValaType.ARRAY)
+                        && is_supported_type (program, gt, global_type_names[i]))
+                        return i;
+                    return -1;
+                }
+            }
+            return -1;
+        }
+
         private int new_bb () {
             int id = blocks.length;
             blocks.add (new IRBlock (id));
@@ -363,6 +378,11 @@ namespace Planc {
                         is_hstr = is_hstr_tn (gm_sk.return_type_name);
                         return true;
                     }
+                }
+                int rgi_s = lookup_ref_global (vn);
+                if (rgi_s >= 0 && global_types[rgi_s] == ValaType.STRING) {
+                    is_hstr = is_hstr_tn (global_type_names[rgi_s]);
+                    return true;
                 }
                 return false;
             }
@@ -624,6 +644,12 @@ namespace Planc {
                         unowned var fcd = program.find_class (fcn);
                         if (fcd != null && !fcd.is_compact) { cls_name = fcn; return true; }
                     }
+                }
+                int rgi_c = (vi < 0) ? lookup_ref_global (vn) : -1;
+                if (rgi_c >= 0 && global_types[rgi_c] == ValaType.CLASS) {
+                    string gcn = strip_q (global_type_names[rgi_c]);
+                    unowned var gcd = program.find_class (gcn);
+                    if (gcd != null && !gcd.is_compact) { cls_name = gcn; return true; }
                 }
                 return false;
             }
@@ -2671,6 +2697,7 @@ namespace Planc {
                         return true;
                 }
                 if (lookup_scalar_global (vr.name) >= 0) return true;
+                if (lookup_ref_global (vr.name) >= 0) return true;
                 return false;
             }
             if (e is UnaryExpr) {
@@ -4113,6 +4140,19 @@ namespace Planc {
                     emit_ir (new IRInst () { op = IROp.GLB_LOAD, dst = d, imm = gi, is_unsigned = is_unsigned_name (gtn), is_32bit = gu32 || gf32 });
                     if (!gfp && narrow_sop_for (gtn) != "")
                         emit_narrow_or_mov (d, d, gtn);
+                    return d;
+                }
+                int rgi = lookup_ref_global (vname);
+                if (rgi >= 0 && (cur_owner_class == "" || lookup_var ("this") < 0)) {
+                    string gtn = global_type_names[rgi];
+                    var gt = global_types[rgi];
+                    bool garr = (gt == ValaType.ARRAY);
+                    int d = new_vreg (garr, false);
+                    if (garr) {
+                        set_elem_kind (d, ElemLayout.kind (gtn));
+                        vreg_arr_fp[d] = arr_fp_of_name (gtn);
+                    }
+                    emit_ir (new IRInst () { op = IROp.GLB_LOAD, dst = d, imm = rgi });
                     return d;
                 }
                 if (cur_owner_class != "") {
