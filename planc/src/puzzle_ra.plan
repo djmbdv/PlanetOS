@@ -6980,6 +6980,46 @@ namespace Planc {
             return true;
         }
 
+        private bool stmts_assign_var (GenericArray<Statement>? list, string vname) {
+            if (list == null) return false;
+            for (int i = 0; i < list.length; i++) {
+                if (stmt_assigns_var (list[i], vname)) return true;
+            }
+            return false;
+        }
+
+        private bool stmt_assigns_var (Statement? s, string vname) {
+            if (s == null) return false;
+            if (s is AssignStatement) return ((AssignStatement) s).name == vname;
+            if (s is BlockStatement) return stmts_assign_var (((BlockStatement) s).statements, vname);
+            if (s is IfStatement) {
+                var ifs = (IfStatement) s;
+                return stmt_assigns_var (ifs.then_body, vname) || stmt_assigns_var (ifs.else_body, vname);
+            }
+            if (s is WhileStatement) return stmt_assigns_var (((WhileStatement) s).body, vname);
+            if (s is ForStatement) {
+                var fs = (ForStatement) s;
+                return stmt_assigns_var (fs.body, vname) || stmt_assigns_var (fs.step, vname);
+            }
+            if (s is ForeachStatement) return stmt_assigns_var (((ForeachStatement) s).body, vname);
+            if (s is SwitchStatement) {
+                var sw = (SwitchStatement) s;
+                for (int i = 0; i < sw.cases.length; i++) {
+                    if (stmts_assign_var (sw.cases[i].body, vname)) return true;
+                }
+                return false;
+            }
+            if (s is TryStatement) {
+                var tr = (TryStatement) s;
+                if (stmts_assign_var (tr.try_body, vname) || stmts_assign_var (tr.finally_body, vname)) return true;
+                for (int i = 0; i < tr.catches.length; i++) {
+                    if (stmts_assign_var (tr.catches[i].body, vname)) return true;
+                }
+                return false;
+            }
+            return false;
+        }
+
         private void lower_stmt (Statement? s) {
             if (s == null) return;
             if (s is BlockStatement) {
@@ -7136,7 +7176,8 @@ namespace Planc {
                 bool is_f32 = (vt == ValaType.FLOAT);
                 bool eff_unowned = d.is_unowned;
                 if (eff_unowned && (is_arr || is_cls || is_str_v) && program_uses_heap
-                    && (d.init is CallExpr || d.init is MethodCallExpr))
+                    && ((d.init is CallExpr || d.init is MethodCallExpr)
+                        || (cur_fn != null && stmts_assign_var (cur_fn.body, d.name))))
                     eff_unowned = false;
                 int v = new_vreg (is_arr, is_u, is_u32, is_fp, is_f32);
                 if (is_arr && !eff_unowned) {
