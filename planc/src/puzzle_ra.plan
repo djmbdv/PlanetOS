@@ -3630,7 +3630,17 @@ namespace Planc {
                     } else if (d.init is VarRef) {
                         int svi = lookup_var (((VarRef) d.init).name);
                         if (svi >= 0) { vt = var_types[svi]; tn = var_tnames[svi]; }
-                        else { vt = ValaType.INT; tn = "int64"; }
+                        else {
+                            bool f_inf = false;
+                            if (cur_owner_class != "") {
+                                unowned var ocd_v = program.find_class (cur_owner_class);
+                                ClassField? fld_v = null;
+                                if (ocd_v != null && class_field_offset_bytes (ocd_v, ((VarRef) d.init).name, out fld_v) >= 0 && fld_v != null) {
+                                    vt = fld_v.field_type; tn = fld_v.type_name; f_inf = true;
+                                }
+                            }
+                            if (!f_inf) { vt = ValaType.INT; tn = "int64"; }
+                        }
                     } else if (d.init is CallExpr) {
                         unowned var cf = program.find (((CallExpr) d.init).callee);
                         if (cf == null) cf = resolve_implicit_static_method (((CallExpr) d.init).callee);
@@ -7831,7 +7841,17 @@ namespace Planc {
                     } else if (d.init is VarRef) {
                         int svi = lookup_var (((VarRef) d.init).name);
                         if (svi >= 0) { vt = var_types[svi]; tn = var_tnames[svi]; }
-                        else { vt = ValaType.INT; tn = "int64"; }
+                        else {
+                            bool f_inf = false;
+                            if (cur_owner_class != "") {
+                                unowned var ocd_v = program.find_class (cur_owner_class);
+                                ClassField? fld_v = null;
+                                if (ocd_v != null && class_field_offset_bytes (ocd_v, ((VarRef) d.init).name, out fld_v) >= 0 && fld_v != null) {
+                                    vt = fld_v.field_type; tn = fld_v.type_name; f_inf = true;
+                                }
+                            }
+                            if (!f_inf) { vt = ValaType.INT; tn = "int64"; }
+                        }
                     } else if (d.init is CallExpr) {
                         unowned var cf = program.find (((CallExpr) d.init).callee);
                         if (cf == null) cf = resolve_implicit_static_method (((CallExpr) d.init).callee);
