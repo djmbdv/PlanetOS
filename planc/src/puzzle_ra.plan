@@ -3366,10 +3366,20 @@ namespace Planc {
                 var inc = (IncDecExpr) e;
                 if (inc.target is VarRef) {
                     int vi = lookup_var (((VarRef) inc.target).name);
-                    if (vi >= 0 && var_types[vi] == ValaType.INT && !is_byref_param (vi)) return true;
+                    if (vi >= 0 && var_types[vi] == ValaType.INT) return true;
                     if (vi < 0) {
                         int gi_inc = lookup_scalar_global (((VarRef) inc.target).name);
                         if (gi_inc >= 0 && global_types[gi_inc] == ValaType.INT) return true;
+                    }
+                }
+                if (inc.target is IndexExpr) {
+                    var ix_inc = (IndexExpr) inc.target;
+                    if (ix_inc.target is VarRef) {
+                        int avi_inc = lookup_var (((VarRef) ix_inc.target).name);
+                        if (avi_inc >= 0 && var_types[avi_inc] == ValaType.ARRAY
+                            && !is_ref_array_tname (program, var_tnames[avi_inc])
+                            && arr_fp_of_name (var_tnames[avi_inc]) == 0)
+                            return check_expr_supported (ix_inc.index);
                     }
                 }
                 int fov = -1; int foff = -1; string ftn = ""; bool fthis = false;
@@ -4234,7 +4244,56 @@ namespace Planc {
         }
 
         private int lower_inc_dec (IncDecExpr inc, bool need_result) {
+            if (inc.target is IndexExpr) {
+                var ix_inc = (IndexExpr) inc.target;
+                int avi_inc = lookup_var (((VarRef) ix_inc.target).name);
+                int av_inc = var_vregs[avi_inc];
+                if (is_byref_param (avi_inc)) {
+                    int av_d = new_vreg (true, false);
+                    set_elem_kind (av_d, ElemLayout.kind (var_tnames[avi_inc]));
+                    vreg_arr_fp[av_d] = 0;
+                    emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = av_d, lhs = av_inc, imm = 0, bounds_check = false });
+                    av_inc = av_d;
+                }
+                int iv_inc = lower_expr (ix_inc.index);
+                bool bc_inc = !bce_is_safe (av_inc, ix_inc.index);
+                int old_a = new_vreg ();
+                emit_ir (new IRInst () { op = IROp.ARR_LOAD, dst = old_a, lhs = av_inc, rhs = iv_inc, bounds_check = bc_inc });
+                int new_a = new_vreg ();
+                emit_ir (new IRInst () {
+                    op = IROp.BIN_IMM, dst = new_a, sop = (inc.op == "++") ? "+" : "-",
+                    lhs = old_a, imm = 1
+                });
+                emit_ir (new IRInst () { op = IROp.ARR_STORE, dst = av_inc, lhs = iv_inc, rhs = new_a, sop = "=", bounds_check = false });
+                return (need_result && !inc.is_prefix) ? old_a : new_a;
+            }
             int vi = (inc.target is VarRef) ? lookup_var (((VarRef) inc.target).name) : -1;
+            if (vi >= 0 && is_byref_param (vi)) {
+                int pv = var_vregs[vi];
+                string ptn = var_tnames[vi];
+                bool pu = is_unsigned_name (ptn);
+                bool pu32 = (ptn == "uint32" || ptn == "uint");
+                touch_vreg (pv);
+                int old_p = new_vreg (false, pu, pu32);
+                emit_ir (new IRInst () {
+                    op = IROp.FLD_LOAD, dst = old_p, lhs = pv, imm = 0,
+                    is_unsigned = pu, is_32bit = pu32, bounds_check = false
+                });
+                int new_p = new_vreg (false, pu, pu32);
+                emit_ir (new IRInst () {
+                    op = IROp.BIN_IMM, dst = new_p, sop = (inc.op == "++") ? "+" : "-",
+                    lhs = old_p, imm = 1, is_unsigned = pu, is_32bit = pu32
+                });
+                if (narrow_sop_for (ptn) != "") {
+                    int n_p = new_vreg (false, pu, pu32);
+                    emit_narrow_or_mov (n_p, new_p, ptn);
+                    new_p = n_p;
+                }
+                emit_ir (new IRInst () {
+                    op = IROp.FLD_STORE, dst = pv, lhs = new_p, imm = 0, sop = "=", bounds_check = false
+                });
+                return (need_result && !inc.is_prefix) ? old_p : new_p;
+            }
             if (vi < 0) {
                 int gi_inc = (inc.target is VarRef) ? lookup_scalar_global (((VarRef) inc.target).name) : -1;
                 if (gi_inc >= 0) {
