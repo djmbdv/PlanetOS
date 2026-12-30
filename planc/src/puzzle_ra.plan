@@ -3566,7 +3566,10 @@ namespace Planc {
                 string tn = d.decl_type_name;
                 if (d.infer_type) {
                     if (d.init == null) return false;
-                    if (d.init is ArrayNewExpr) {
+                    if (d.init is StructLiteral) {
+                        vt = ValaType.STRUCT;
+                        tn = ((StructLiteral) d.init).struct_name;
+                    } else if (d.init is ArrayNewExpr) {
                         var ane = (ArrayNewExpr) d.init;
                         vt = ValaType.ARRAY;
                         tn = ane.elem_type_name;
@@ -3771,7 +3774,7 @@ namespace Planc {
             }
             if (s is FieldAssignStatement) {
                 var fa = (FieldAssignStatement) s;
-                if (fa.op != "=" && fa.op != "+=" && fa.op != "-=") return false;
+                if (fa.op != "=" && fa.op != "+" && fa.op != "-" && fa.op != "+=" && fa.op != "-=") return false;
                 string fcls = "";
                 if (fa.target is VarRef) {
                     int vi = lookup_var (((VarRef) fa.target).name);
@@ -8125,7 +8128,8 @@ namespace Planc {
                         int vv_fa = lower_expr (fa.value);
                         if (sf_fa != null && (sf_fa.field_type == ValaType.FLOAT || sf_fa.field_type == ValaType.DOUBLE))
                             vv_fa = coerce_vreg (vv_fa, true, sf_fa.field_type == ValaType.FLOAT);
-                        string fa_sop = (sf_fa != null && sf_fa.field_type == ValaType.STRING) ? ref_store_op (fa.value) : fa.op;
+                        string fa_sop = (sf_fa != null && sf_fa.field_type == ValaType.STRING) ? ref_store_op (fa.value)
+                            : ((fa.op == "+") ? "+=" : ((fa.op == "-") ? "-=" : fa.op));
                         emit_ir (new IRInst () {
                             op = IROp.FLD_STORE, dst = var_vregs[vi], lhs = vv_fa, imm = off_fa,
                             sop = fa_sop, bounds_check = false
@@ -8157,7 +8161,8 @@ namespace Planc {
                 int vv = lower_expr (fa.value);
                 if (fld != null && (fld.field_type == ValaType.FLOAT || fld.field_type == ValaType.DOUBLE))
                     vv = coerce_vreg (vv, true, fld.field_type == ValaType.FLOAT);
-                string store_op = (fld != null && (is_ref_str_field (fld) || is_ref_cls_field (fld) || is_ref_arr_field (fld))) ? ref_store_op (fa.value) : fa.op;
+                string store_op = (fld != null && (is_ref_str_field (fld) || is_ref_cls_field (fld) || is_ref_arr_field (fld))) ? ref_store_op (fa.value)
+                    : ((fa.op == "+") ? "+=" : ((fa.op == "-") ? "-=" : fa.op));
                 emit_ir (new IRInst () {
                     op = IROp.FLD_STORE, dst = tv, lhs = vv, imm = off,
                     sop = store_op, bounds_check = !is_this
@@ -11176,6 +11181,18 @@ namespace Planc {
                             } else if (ins.sop == "=") {
                                 emit_store_disp (obj, disp, val);
                             } else {
+                                if (obj == Reg.RAX) {
+                                    emit_mov_rr (Reg.R10, Reg.RAX);
+                                    obj = Reg.R10;
+                                }
+                                if (val == Reg.RAX) {
+                                    if (obj == Reg.R11) {
+                                        emit_mov_rr (Reg.R10, Reg.R11);
+                                        obj = Reg.R10;
+                                    }
+                                    emit_mov_rr (Reg.R11, Reg.RAX);
+                                    val = Reg.R11;
+                                }
                                 emit_load_disp (Reg.RAX, obj, disp);
                                 // add/sub rax, val
                                 emit_rex (true, val, Reg.RAX);
