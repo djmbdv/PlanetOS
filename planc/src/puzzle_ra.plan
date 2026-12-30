@@ -2356,10 +2356,41 @@ namespace Planc {
             return false;
         }
 
+        private bool resolve_scalar_fld_byref (Expr? arg, ValaType expected_t, out int obj_v, out int foff, out bool is_this) {
+            obj_v = -1; foff = -1; is_this = false;
+            if (!(arg is MemberAccessExpr)) return false;
+            var ma = (MemberAccessExpr) arg;
+            string cls_tn = "";
+            if (ma.target is VarRef) {
+                string tname = ((VarRef) ma.target).name;
+                int vi = lookup_var (tname);
+                if (vi >= 0 && var_types[vi] == ValaType.CLASS) {
+                    cls_tn = var_tnames[vi];
+                    obj_v = var_vregs[vi];
+                    is_this = (tname == "this");
+                }
+            }
+            if (cls_tn == "") return false;
+            unowned var cd = program.find_class (cls_tn);
+            ClassField? fld = null;
+            if (cd != null && !cd.is_compact) {
+                int off = class_field_offset_bytes (cd, ma.member, out fld);
+                if (off >= 0 && fld != null && is_scalar_field (fld) && fld.field_type == expected_t) {
+                    foff = off;
+                    return true;
+                }
+            }
+            return false;
+        }
+
         private bool byref_arg_supported (Param p, Expr arg) {
             bool is_sc = (p.param_type == ValaType.INT || p.param_type == ValaType.BOOL || p.param_type == ValaType.ENUM);
             bool is_rc = program_uses_heap && (p.param_type == ValaType.STRING || p.param_type == ValaType.CLASS || p.param_type == ValaType.ARRAY);
             if (!is_sc && !is_rc) return false;
+            if (is_sc && arg is MemberAccessExpr) {
+                int _ov = -1; int _fo = -1; bool _th = false;
+                return resolve_scalar_fld_byref (arg, p.param_type, out _ov, out _fo, out _th);
+            }
             if (!(arg is VarRef)) return false;
             int vi = lookup_var (((VarRef) arg).name);
             if (vi < 0 || var_types[vi] != p.param_type) return false;
@@ -2378,6 +2409,31 @@ namespace Planc {
             for (int i = 0; i < args.length; i++) {
                 var p = prms[p_offset + i];
                 if (p.is_ref || p.is_out) {
+                    if (args[i] is MemberAccessExpr) {
+                        int fov = -1; int foff = -1; bool fthis = false;
+                        resolve_scalar_fld_byref (args[i], p.param_type, out fov, out foff, out fthis);
+                        touch_vreg (fov);
+                        if (!fthis) emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = fov });
+                        stack_arr_bytes += 8;
+                        int addr_off_f = stack_arr_bytes;
+                        int av_f = new_vreg ();
+                        emit_ir (new IRInst () { op = IROp.ADDR_LOCAL, dst = av_f, target_bb = addr_off_f });
+                        if (p.is_ref) {
+                            int cv_f = new_vreg ();
+                            emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = cv_f, lhs = fov, imm = foff, bounds_check = false });
+                            emit_ir (new IRInst () { op = IROp.FLD_STORE, dst = av_f, lhs = cv_f, imm = 0, sop = "=", bounds_check = false });
+                        } else {
+                            int zv_f = new_vreg ();
+                            emit_ir (new IRInst () { op = IROp.MOV_IMM, dst = zv_f, imm = 0 });
+                            emit_ir (new IRInst () { op = IROp.FLD_STORE, dst = av_f, lhs = zv_f, imm = 0, sop = "=", bounds_check = false });
+                        }
+                        call_args.add (av_f);
+                        wb_vars.add (fov);
+                        wb_addrs.add (av_f);
+                        wb_tnames.add (p.type_name);
+                        wb_modes.add (10000 + foff);
+                        continue;
+                    }
                     int vi = lookup_var (((VarRef) args[i]).name);
                     int lv = var_vregs[vi];
                     if (is_byref_param (vi)) {
@@ -2420,6 +2476,16 @@ namespace Planc {
                                              GenericArray<int> wb_modes) {
             for (int i = 0; i < wb_vars.length; i++) {
                 int mode = wb_modes[i];
+                if (mode >= 10000) {
+                    int tmp_f = new_vreg ();
+                    emit_ir (new IRInst () {
+                        op = IROp.FLD_LOAD, dst = tmp_f, lhs = wb_addrs[i], imm = 0, bounds_check = false
+                    });
+                    emit_ir (new IRInst () {
+                        op = IROp.FLD_STORE, dst = wb_vars[i], lhs = tmp_f, imm = mode - 10000, sop = "=", bounds_check = false
+                    });
+                    continue;
+                }
                 if (mode != 0) {
                     int tmp = new_vreg ();
                     emit_ir (new IRInst () {
