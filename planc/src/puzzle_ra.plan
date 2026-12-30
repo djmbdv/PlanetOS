@@ -3147,7 +3147,7 @@ namespace Planc {
             }
             if (e is MethodCallExpr) {
                 var mc = (MethodCallExpr) e;
-                if (mc.is_base_call || mc.args.length > 11) return false;
+                if (mc.is_base_call || mc.args.length > 15) return false;
                 // TODO(ir): Lexer__scan_number_literal double-frees on Gen 3->4 (likely StructLiteral text = to_string ())
                 if (mc.method_name == "to_string" && mc.args.length == 0 && mc.target != null && program_uses_heap && is_tpl_int_part (mc.target) && cur_fn_name != "Lexer__scan_number_literal") {
                     if (check_expr_supported (mc.target)) return true;
@@ -3212,8 +3212,9 @@ namespace Planc {
                 }
                 unowned var sm = resolve_static_method (mc.target, mc.method_name);
                 if (sm != null && !sm.is_async && !sm.is_varargs && !sm.is_ctor && !sm.is_dtor) {
-                    bool sm_thr = sm.can_throw && (cur_fn != null && cur_fn.can_throw && !cur_fn.is_bang_err && !sm.is_bang_err);
-                    if ((!sm.can_throw || sm_thr) && sm.params.length >= mc.args.length && sm.params.length <= 12
+                    bool sm_thr = sm.can_throw && !sm.is_bang_err
+                        && (eh_check_domains.length > 0 || (cur_fn != null && cur_fn.can_throw && !cur_fn.is_bang_err));
+                    if ((!sm.can_throw || sm_thr) && sm.params.length >= mc.args.length && sm.params.length <= 16
                         && (sm.return_type == ValaType.VOID || is_supported_type (program, sm.return_type, sm.return_type_name))) {
                         bool ok_sa = true;
                         for (int i = 0; i < mc.args.length; i++) {
@@ -3325,7 +3326,7 @@ namespace Planc {
                         }
                         return default_params_ok (ism.params, c.args.length);
                     }
-                    if (c.args.length > 11) return false;
+                    if (c.args.length > 15) return false;
                     unowned ClassDecl? ocd = null;
                     unowned var m = resolve_implicit_this_method (c.callee, out ocd);
                     if (m == null || m.is_async || m.is_varargs || m.is_ctor || m.is_dtor)
@@ -3699,6 +3700,8 @@ namespace Planc {
                         }
                         unowned var mcd = (mcls != "") ? program.find_class (mcls) : null;
                         unowned var mf = (mcd != null) ? find_class_method (mcd, mc.method_name) : null;
+                        // TODO(ir): Codegen__gen_binary segfaults on Gen 3->4 (DivReciprocal.lookup)
+                        if (mf == null && cur_fn_name != "Codegen__gen_binary") mf = resolve_static_method (mc.target, mc.method_name);
                         // TODO(ir): temporary guard — Parser__parse_primary double-frees on Gen 3->4
                         if (vt == ValaType.BOOL || vt == ValaType.STRING) {
                         } else if (mf != null && mf.return_type == ValaType.CLASS) {
@@ -7908,6 +7911,8 @@ namespace Planc {
                         }
                         unowned var mcd = (mcls != "") ? program.find_class (mcls) : null;
                         unowned var mf = (mcd != null) ? find_class_method (mcd, mc.method_name) : null;
+                        // TODO(ir): Codegen__gen_binary segfaults on Gen 3->4 (DivReciprocal.lookup)
+                        if (mf == null && cur_fn_name != "Codegen__gen_binary") mf = resolve_static_method (mc.target, mc.method_name);
                         // TODO(ir): temporary guard — Parser__parse_primary double-frees on Gen 3->4
                         if (vt == ValaType.BOOL || vt == ValaType.STRING) {
                         } else if (mf != null && mf.return_type == ValaType.CLASS) {
