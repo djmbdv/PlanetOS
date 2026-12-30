@@ -3823,6 +3823,10 @@ namespace Planc {
                     if (fa.op != "=" || !is_assignable_ref_rhs (fa.value)) return false;
                     return check_expr_supported (fa.value);
                 }
+                if (fld.is_unowned && !fld.is_static && !fld.is_weak && fld.fixed_len <= 0 && fld.field_type == ValaType.STRING) {
+                    if (fa.op != "=" || !expr_no_owned_result (fa.value)) return false;
+                    return check_expr_supported (fa.value);
+                }
                 if (!is_scalar_field (fld))
                     return false;
                 return check_expr_supported (fa.value);
@@ -8255,7 +8259,8 @@ namespace Planc {
                 int vv = lower_expr (fa.value);
                 if (fld != null && (fld.field_type == ValaType.FLOAT || fld.field_type == ValaType.DOUBLE))
                     vv = coerce_vreg (vv, true, fld.field_type == ValaType.FLOAT);
-                string store_op = (fld != null && (is_ref_str_field (fld) || is_ref_cls_field (fld) || is_ref_arr_field (fld))) ? ref_store_op (fa.value)
+                string store_op = (fld != null && (is_ref_str_field (fld) || is_ref_cls_field (fld) || is_ref_arr_field (fld)
+                        || (fld.is_unowned && !fld.is_static && !fld.is_weak && fld.fixed_len <= 0 && fld.field_type == ValaType.STRING))) ? ref_store_op (fa.value)
                     : ((fa.op == "+") ? "+=" : ((fa.op == "-") ? "-=" : fa.op));
                 emit_ir (new IRInst () {
                     op = IROp.FLD_STORE, dst = tv, lhs = vv, imm = off,
