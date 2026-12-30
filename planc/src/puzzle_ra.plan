@@ -2767,7 +2767,7 @@ namespace Planc {
         private bool class_new_supported (ClassNewExpr cn) {
             if (!program_uses_heap || cn.class_name == "Mutex" || cn.class_name.has_prefix ("Channel__"))
                 return false;
-            if (cn.ctor_name != "" || cn.args.length > 5)
+            if (cn.ctor_name != "" || cn.args.length > 16)
                 return false;
             unowned var cd = program.find_class (cn.class_name);
             // TODO(ir): temporary guard — PuzzleRA__emit_parallel_arg_moves (GenericArray__int) segfaults on Gen 4->5
@@ -2781,7 +2781,7 @@ namespace Planc {
             if (ctor_fn != null) {
                 if (ctor_fn.is_async || ctor_fn.can_throw || ctor_fn.is_varargs)
                     return false;
-                if (ctor_fn.params.length < 1 + cn.args.length || ctor_fn.params.length - 1 > 5)
+                if (ctor_fn.params.length < 1 + cn.args.length || ctor_fn.params.length - 1 > 16)
                     return false;
                 for (int i = 0; i < cn.args.length; i++) {
                     var p = ctor_fn.params[1 + i];
