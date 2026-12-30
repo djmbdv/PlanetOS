@@ -3393,7 +3393,8 @@ namespace Planc {
                     if (pt is StringLiteral) continue;
                     bool ph = false;
                     if (expr_is_str_kind (pt, out ph)) {
-                        if (ph || !expr_no_owned_result (pt) || !check_expr_supported (pt)) return false;
+                        if (ph || !check_expr_supported (pt)) return false;
+                        if (!expr_no_owned_result (pt) && !(program_uses_heap && is_owned_ref_rhs (pt))) return false;
                     } else if (is_tpl_int_part (pt) && check_expr_supported (pt)) {
                         continue;
                     } else {
@@ -6300,6 +6301,7 @@ namespace Planc {
                     bool ph = false;
                     if (pt is StringLiteral || expr_is_str_kind (pt, out ph)) {
                         pv = lower_expr (pt);
+                        p_owned = program_uses_heap && expr_has_owned_alloc (pt) && is_owned_ref_rhs (pt);
                     } else {
                         int iv = lower_expr (pt);
                         pv = new_vreg ();
