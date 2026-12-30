@@ -129,6 +129,7 @@ namespace Planc {
         private GenericArray<int> borrowed_locals = new GenericArray<int> ();
         private GenericArray<int> struct_ref_stack_offs = new GenericArray<int> ();
         private GenericArray<int> struct_ref_field_offs = new GenericArray<int> ();
+        private GenericArray<string> view_names = new GenericArray<string> ();
         private int stack_arr_bytes = 0;
         private int cur_frame_bytes = 0;
         private int cur_xmm_save_bytes = 0;
@@ -2356,6 +2357,14 @@ namespace Planc {
             return false;
         }
 
+        private bool is_view_var (Expr? e) {
+            if (!(e is VarRef)) return false;
+            string n = ((VarRef) e).name;
+            for (int i = view_names.length - 1; i >= 0; i--)
+                if (view_names[i] == n) return true;
+            return false;
+        }
+
         private bool resolve_scalar_fld_byref (Expr? arg, ValaType expected_t, out int obj_v, out int foff, out bool is_this) {
             obj_v = -1; foff = -1; is_this = false;
             if (!(arg is MemberAccessExpr)) return false;
@@ -4158,6 +4167,30 @@ namespace Planc {
                     if (!dok) return false;
                 }
                 return true;
+            }
+            if (s is ViewStatement) {
+                var vs = (ViewStatement) s;
+                if (!vs.target_is_array || is_ref_array_tname (program, vs.target_type_name))
+                    return false;
+                if (!(vs.source_expr is VarRef)) return false;
+                int svi = lookup_var (((VarRef) vs.source_expr).name);
+                if (svi < 0 || var_types[svi] != ValaType.ARRAY || is_ref_array_tname (program, var_tnames[svi]))
+                    return false;
+                if (vs.offset_expr != null && !check_expr_supported (vs.offset_expr))
+                    return false;
+                int mark_v = var_names.length;
+                check_block_depth++;
+                var_names.add (vs.var_name);
+                var_vregs.add (0);
+                var_types.add (ValaType.ARRAY);
+                var_tnames.add (vs.target_type_name);
+                bool ok_v = check_stmt_supported (vs.body);
+                check_block_depth--;
+                var_names.length = mark_v;
+                var_vregs.length = mark_v;
+                var_types.length = mark_v;
+                var_tnames.length = mark_v;
+                return ok_v;
             }
             if (s is ForeachStatement) {
                 var fe = (ForeachStatement) s;
@@ -8548,7 +8581,7 @@ namespace Planc {
                 int vv = lower_expr (ia.value);
                 if (vreg_arr_fp[av] > 0)
                     vv = coerce_vreg (vv, true, vreg_arr_fp[av] == 1);
-                bool bc = !bce_is_safe (av, ia.index);
+                bool bc = !bce_is_safe (av, ia.index) && !is_view_var (ia.target);
                 if (ia.op == "|" || ia.op == "&" || ia.op == "^" || ia.op == "|=" || ia.op == "&=" || ia.op == "^=") {
                     string bop = (ia.op == "|" || ia.op == "|=") ? "|" : ((ia.op == "&" || ia.op == "&=") ? "&" : "^");
                     int cur_v = new_vreg ();
@@ -9017,6 +9050,30 @@ namespace Planc {
                 }
                 break_bbs.length = break_bbs.length - 1;
                 cur_bb = bb_end;
+                return;
+            }
+            if (s is ViewStatement) {
+                var vs = (ViewStatement) s;
+                int src_v = lower_expr (vs.source_expr);
+                int v_ptr = new_vreg (true, false);
+                set_elem_kind (v_ptr, ElemLayout.kind (vs.target_type_name));
+                vreg_arr_fp[v_ptr] = arr_fp_of_name (vs.target_type_name);
+                if (vs.offset_expr != null) {
+                    int off_v = lower_expr ((Expr) vs.offset_expr);
+                    emit_ir (new IRInst () { op = IROp.BIN, sop = "+", dst = v_ptr, lhs = src_v, rhs = off_v });
+                } else {
+                    emit_ir (new IRInst () { op = IROp.MOV, dst = v_ptr, lhs = src_v });
+                }
+                int vmark_l = var_names.length;
+                int view_mark_n = view_names.length;
+                view_names.add (vs.var_name);
+                var_names.add (vs.var_name);
+                var_vregs.add (v_ptr);
+                var_types.add (ValaType.ARRAY);
+                var_tnames.add (vs.target_type_name);
+                lower_stmt (vs.body);
+                view_names.length = view_mark_n;
+                pop_vars_lower (vmark_l);
                 return;
             }
             if (s is ForeachStatement) {
