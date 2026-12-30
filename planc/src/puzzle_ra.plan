@@ -953,11 +953,9 @@ namespace Planc {
             data_off = -1;
             len_off = -1;
             elem_tn = "";
-            // TODO(ir): temporary guard — double-free on Gen 2->3 in these 3 Codegen__ functions
+            // TODO(ir): temporary guard — Codegen__da_expr segfaults on Gen 3->4
             if (tgt == null || !expr_no_owned_result (tgt)
-                || cur_fn_name == "Codegen__da_expr"
-                || cur_fn_name == "Codegen__expr_writes_name"
-                || cur_fn_name == "Codegen__noalloc_note_locals_in_stmt") return false;
+                || cur_fn_name == "Codegen__da_expr") return false;
             string cname = "";
             if (!infer_class_type (tgt, out cname)) return false;
             cname = strip_q (cname);
