@@ -387,6 +387,18 @@ namespace Planc {
             return tn == "hstring" || tn == "hstring?";
         }
 
+        private static bool is_bool_cmp_expr (Expr? e) {
+            if (e is BoolLiteral) return true;
+            if (e is UnaryExpr && ((UnaryExpr) e).op == "!") return true;
+            if (e is TypeCheckExpr && ((TypeCheckExpr) e).op == "is") return true;
+            if (e is BinaryExpr) {
+                string op = ((BinaryExpr) e).op;
+                return op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">="
+                    || op == "&&" || op == "||";
+            }
+            return false;
+        }
+
         private bool expr_is_str_kind (Expr? e, out bool is_hstr) {
             is_hstr = false;
             if (e == null) return false;
@@ -3449,6 +3461,8 @@ namespace Planc {
                             && (e_is_cls || te.else_expr is NullLiteral)
                             && (t_is_cls || e_is_cls))
                             return true;
+                        if (is_bool_cmp_expr (te.then_expr) && is_bool_cmp_expr (te.else_expr))
+                            return true;
                     }
                 }
                 return false;
@@ -4061,7 +4075,17 @@ namespace Planc {
                     int gov = -1; int goff = -1; bool gthis = false; int gdoff = -1; int gloff = -1;
                     if (!resolve_ga_target (fe.collection, out gov, out goff, out gthis, out gdoff, out gloff, out col_tn))
                         if (!check_ga_chain (fe.collection, out gdoff, out gloff, out col_tn))
-                            check_ga_expr (fe.collection, out gdoff, out gloff, out col_tn);
+                            if (!check_ga_expr (fe.collection, out gdoff, out gloff, out col_tn)
+                                && program_uses_heap && fe.collection is MethodCallExpr) {
+                                var mc_fe = (MethodCallExpr) fe.collection;
+                                if (mc_fe.method_name == "split" && mc_fe.args.length == 1 && mc_fe.target != null
+                                    && check_expr_supported (mc_fe)) {
+                                    bool th_sp = false; bool ah_sp = false;
+                                    if (expr_is_str_kind (mc_fe.target, out th_sp) && !th_sp
+                                        && expr_is_str_kind (mc_fe.args[0], out ah_sp) && !ah_sp)
+                                        col_tn = "string[]";
+                                }
+                            }
                 }
                 if (col_tn == "") return false;
                 if (!fe.infer_type && !is_supported_type (program, fe.elem_type, fe.elem_type_name))
@@ -8892,18 +8916,34 @@ namespace Planc {
                         }
                     } else if (check_ga_chain (fe.collection, out gdoff, out gloff, out col_tn)) {
                         ga_v = emit_ga_chain (fe.collection, out gdoff, out gloff, out col_tn);
-                    } else {
-                        check_ga_expr (fe.collection, out gdoff, out gloff, out col_tn);
+                    } else if (check_ga_expr (fe.collection, out gdoff, out gloff, out col_tn)) {
                         ga_v = lower_expr (fe.collection);
+                    } else {
+                        int tmp_arr = lower_expr (fe.collection);
+                        col_tn = "string[]";
+                        arr_v = new_vreg (true, false);
+                        set_elem_kind (arr_v, ElemLayout.SLOT);
+                        vreg_arr_fp[arr_v] = false;
+                        arr_locals.add (arr_v);
+                        var b0_fe = blocks[0].insts;
+                        var z_fe = new IRInst () { op = IROp.MOV_IMM, dst = arr_v, imm = 0 };
+                        b0_fe.add (z_fe);
+                        for (int bi_fe = b0_fe.length - 1; bi_fe > 0; bi_fe--)
+                            b0_fe[bi_fe] = b0_fe[bi_fe - 1];
+                        b0_fe[0] = z_fe;
+                        emit_ir (new IRInst () { op = IROp.MOV, dst = arr_v, lhs = tmp_arr });
+                        emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = arr_v });
                     }
-                    emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = ga_v });
-                    len_v = new_vreg ();
-                    emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = len_v, lhs = ga_v, imm = gloff, bounds_check = false });
-                    arr_v = new_vreg (true, false);
-                    set_elem_kind (arr_v, ElemLayout.kind (col_tn));
-                    vreg_arr_fp[arr_v] = arr_fp_of_name (col_tn);
-                    emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = arr_v, lhs = ga_v, imm = gdoff, bounds_check = false });
-                    emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = arr_v });
+                    if (arr_v < 0) {
+                        emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = ga_v });
+                        len_v = new_vreg ();
+                        emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = len_v, lhs = ga_v, imm = gloff, bounds_check = false });
+                        arr_v = new_vreg (true, false);
+                        set_elem_kind (arr_v, ElemLayout.kind (col_tn));
+                        vreg_arr_fp[arr_v] = arr_fp_of_name (col_tn);
+                        emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = arr_v, lhs = ga_v, imm = gdoff, bounds_check = false });
+                        emit_ir (new IRInst () { op = IROp.NULL_CHECK, lhs = arr_v });
+                    }
                 }
                 if (len_v < 0) {
                     len_v = new_vreg ();
