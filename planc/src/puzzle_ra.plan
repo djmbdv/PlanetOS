@@ -3157,7 +3157,7 @@ namespace Planc {
             }
             if (e is MethodCallExpr) {
                 var mc = (MethodCallExpr) e;
-                if (mc.is_base_call || mc.args.length > 15) return false;
+                if (mc.is_base_call || mc.args.length > 23) return false;
                 // TODO(ir): Lexer__scan_number_literal double-frees on Gen 3->4 (likely StructLiteral text = to_string ())
                 if (mc.method_name == "to_string" && mc.args.length == 0 && mc.target != null && program_uses_heap && is_tpl_int_part (mc.target) && cur_fn_name != "Lexer__scan_number_literal") {
                     if (check_expr_supported (mc.target)) return true;
@@ -3224,7 +3224,7 @@ namespace Planc {
                 if (sm != null && !sm.is_async && !sm.is_varargs && !sm.is_ctor && !sm.is_dtor) {
                     bool sm_thr = sm.can_throw && !sm.is_bang_err
                         && (eh_check_domains.length > 0 || (cur_fn != null && cur_fn.can_throw && !cur_fn.is_bang_err));
-                    if ((!sm.can_throw || sm_thr) && sm.params.length >= mc.args.length && sm.params.length <= 16
+                    if ((!sm.can_throw || sm_thr) && sm.params.length >= mc.args.length && sm.params.length <= 24
                         && (sm.return_type == ValaType.VOID || is_supported_type (program, sm.return_type, sm.return_type_name))) {
                         bool ok_sa = true;
                         for (int i = 0; i < mc.args.length; i++) {
@@ -3307,7 +3307,7 @@ namespace Planc {
             }
             if (e is CallExpr) {
                 var c = (CallExpr) e;
-                if (c.args.length > 15) return false;
+                if (c.args.length > 23) return false;
                 unowned var fn = program.find (c.callee);
                 if (fn == null && is_simple_host_intrinsic (c.callee) && c.args.length <= 2) {
                     for (int i = 0; i < c.args.length; i++) {
@@ -3324,7 +3324,7 @@ namespace Planc {
                         bool ism_thr = ism.can_throw && !ism.is_bang_err
                             && (eh_check_domains.length > 0 || (cur_fn != null && cur_fn.can_throw && !cur_fn.is_bang_err));
                         if (ism.can_throw && !ism_thr) return false;
-                        if (ism.params.length < c.args.length || ism.params.length > 16) return false;
+                        if (ism.params.length < c.args.length || ism.params.length > 24) return false;
                         if (ism.return_type != ValaType.VOID && !is_supported_type (program, ism.return_type, ism.return_type_name))
                             return false;
                         for (int i = 0; i < c.args.length; i++) {
@@ -3336,7 +3336,7 @@ namespace Planc {
                         }
                         return default_params_ok (ism.params, c.args.length);
                     }
-                    if (c.args.length > 15) return false;
+                    if (c.args.length > 23) return false;
                     unowned ClassDecl? ocd = null;
                     unowned var m = resolve_implicit_this_method (c.callee, out ocd);
                     if (m == null || m.is_async || m.is_varargs || m.is_ctor || m.is_dtor)
@@ -3345,7 +3345,7 @@ namespace Planc {
                         && (eh_check_domains.length > 0 || (cur_fn != null && cur_fn.can_throw && !cur_fn.is_bang_err));
                     if (m.can_throw && !m_thr)
                         return false;
-                    if (m.params.length < 1 + c.args.length || m.params.length > 16) return false;
+                    if (m.params.length < 1 + c.args.length || m.params.length > 24) return false;
                     if (m.return_type != ValaType.VOID && !is_supported_type (program, m.return_type, m.return_type_name))
                         return false;
                     for (int i = 0; i < c.args.length; i++) {
@@ -3360,7 +3360,7 @@ namespace Planc {
                 bool fn_thr = fn.can_throw && !fn.is_bang_err
                     && (eh_check_domains.length > 0 || (cur_fn != null && cur_fn.can_throw && !cur_fn.is_bang_err));
                 if (fn.is_async || (fn.can_throw && !fn_thr) || fn.is_varargs) return false;
-                if (fn.params.length < c.args.length || fn.params.length > 16) return false;
+                if (fn.params.length < c.args.length || fn.params.length > 24) return false;
                 if (fn.return_type != ValaType.VOID && !is_supported_type (program, fn.return_type, fn.return_type_name))
                     return false;
                 for (int i = 0; i < fn.params.length && i < c.args.length; i++) {
