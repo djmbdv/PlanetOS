@@ -3414,8 +3414,9 @@ namespace Planc {
                 if ((tc.op == "is" || tc.op == "as" || tc.op == "cast")
                     && tc.bind_name == "" && tc.target_type == ValaType.CLASS && tc.target_type_name != "") {
                     unowned var tcd = program.find_class (strip_q (tc.target_type_name));
+                    bool cast_new_ok = (tc.op == "cast" && program_uses_heap && tc.operand is ClassNewExpr);
                     if (tcd != null && !tcd.is_compact && tcd.vtable_rodata_offset >= 0
-                        && expr_no_owned_result (tc.operand) && check_expr_supported (tc.operand))
+                        && (expr_no_owned_result (tc.operand) || cast_new_ok) && check_expr_supported (tc.operand))
                         return true;
                 }
                 return tc.op == "cast"
