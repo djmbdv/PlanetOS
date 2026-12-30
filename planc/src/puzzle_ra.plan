@@ -2452,8 +2452,9 @@ namespace Planc {
             if (cd != null && !cd.is_compact) {
                 unowned var cm = find_class_method (cd, mname);
                 if (cm != null && cm.is_static
-                    && cm.return_type != ValaType.STRING && cm.return_type != ValaType.ARRAY
-                    && cm.return_type != ValaType.CLASS)
+                    && (program_uses_heap
+                        || (cm.return_type != ValaType.STRING && cm.return_type != ValaType.ARRAY
+                            && cm.return_type != ValaType.CLASS)))
                     return cm;
             }
             return null;
