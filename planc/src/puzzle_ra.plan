@@ -2757,6 +2757,29 @@ namespace Planc {
                 || t == ValaType.FLOAT || t == ValaType.DOUBLE;
         }
 
+        private bool is_unowned_call_branch (Expr? e) {
+            if (e is NullLiteral) return true;
+            if (e is CallExpr) {
+                unowned var fn = program.find (((CallExpr) e).callee);
+                if (fn == null) fn = resolve_implicit_static_method (((CallExpr) e).callee);
+                if (fn == null) { unowned ClassDecl? _oc = null; fn = resolve_implicit_this_method (((CallExpr) e).callee, out _oc); }
+                return fn != null && fn.return_unowned;
+            }
+            if (e is MethodCallExpr) {
+                var mc = (MethodCallExpr) e;
+                unowned Function? m = resolve_static_method (mc.target, mc.method_name);
+                if (m == null) {
+                    string mcls = "";
+                    if (infer_class_type (mc.target, out mcls)) {
+                        unowned var mcd = program.find_class (mcls);
+                        if (mcd != null) m = find_class_method (mcd, mc.method_name);
+                    }
+                }
+                return m != null && m.return_unowned;
+            }
+            return false;
+        }
+
         private bool expr_no_owned_result (Expr? e) {
             if (!expr_has_owned_alloc (e)) return true;
             if (e == null || check_depth >= MAX_EXPR_DEPTH) return false;
@@ -3843,8 +3866,12 @@ namespace Planc {
                 }
                 if (d.is_unowned && (vt == ValaType.ARRAY || vt == ValaType.CLASS)) {
                     bool unown_temp = (d.init is CallExpr || d.init is MethodCallExpr);
+                    bool unown_tern = (d.init is TernaryExpr)
+                        && (cur_fn_name == "Codegen__find_prop_getter" || cur_fn_name == "Codegen__find_prop_setter")
+                        && is_unowned_call_branch (((TernaryExpr) d.init).then_expr)
+                        && is_unowned_call_branch (((TernaryExpr) d.init).else_expr);
                     bool unown_expr = (d.init is TernaryExpr || d.init is CoalesceExpr || d.init is TypeCheckExpr)
-                        && (expr_no_owned_result (d.init) || is_owned_ref_rhs (d.init));
+                        && (expr_no_owned_result (d.init) || is_owned_ref_rhs (d.init) || unown_tern);
                     if (d.init != null && !(d.init is VarRef || d.init is MemberAccessExpr || d.init is IndexExpr || d.init is NullLiteral || (unown_temp && program_uses_heap) || (unown_expr && program_uses_heap)))
                         return false;
                 }
@@ -6635,8 +6662,8 @@ namespace Planc {
                 var te = (TernaryExpr) e;
                 bool dfp = expr_has_fp_cmp (te.then_expr) || expr_has_fp_cmp (te.else_expr);
                 bool th_t = false; bool eh_t = false;
-                bool t_own = !expr_no_owned_result (te.then_expr);
-                bool e_own = !expr_no_owned_result (te.else_expr);
+                bool t_own = !expr_no_owned_result (te.then_expr) && !is_unowned_call_branch (te.then_expr);
+                bool e_own = !expr_no_owned_result (te.else_expr) && !is_unowned_call_branch (te.else_expr);
                 bool te_own_ref = false;
                 if (program_uses_heap && (t_own || e_own)) {
                     if (expr_is_str_kind (te.then_expr, out th_t) && !th_t
