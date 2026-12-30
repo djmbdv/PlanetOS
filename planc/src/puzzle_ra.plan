@@ -3887,6 +3887,10 @@ namespace Planc {
                 }
                 return false;
             }
+            if (s is ExitStatement) {
+                var ex = (ExitStatement) s;
+                return check_expr_supported (ex.value);
+            }
             if (s is IfStatement) {
                 var ifs = (IfStatement) s;
                 if (!check_expr_supported (ifs.condition)) return false;
@@ -8453,6 +8457,12 @@ namespace Planc {
                 }
                 return;
             }
+            if (s is ExitStatement) {
+                var ex = (ExitStatement) s;
+                int ev = lower_expr (ex.value);
+                emit_ir (new IRInst () { op = IROp.EXIT, lhs = ev });
+                return;
+            }
             if (s is IfStatement) {
                 var ifs = (IfStatement) s;
                 if (ifs.else_body == null && ifs.condition is BinaryExpr) {
@@ -9063,7 +9073,7 @@ namespace Planc {
             if (insts.length == 0) return false;
             var op = insts[insts.length - 1].op;
             return op == IROp.JMP || op == IROp.RET || op == IROp.RET_VOID || op == IROp.THROW_ERR
-                || op == IROp.TRE_JUMP || op == IROp.TAIL_CALL;
+                || op == IROp.TRE_JUMP || op == IROp.TAIL_CALL || op == IROp.EXIT;
         }
 
         private bool stmt_has_assoc_tre (Statement? s) {
@@ -9213,7 +9223,7 @@ namespace Planc {
                             || ins.op == IROp.TAIL_CALL || ins.op == IROp.RET
                             || ins.op == IROp.RET_VOID || ins.op == IROp.THROW_ERR || ins.op == IROp.TRE_JUMP
                             || ins.op == IROp.ARR_NEW || ins.op == IROp.CLS_NEW || ins.op == IROp.ARR_STACK || ins.op == IROp.ADDR_LOCAL || ins.op == IROp.STRUCT_COPY
-                            || ins.op == IROp.PRINT_STR || ins.op == IROp.PRINT_STR_VAR || ins.op == IROp.PRINT_INT
+                            || ins.op == IROp.PRINT_STR || ins.op == IROp.PRINT_STR_VAR || ins.op == IROp.PRINT_INT || ins.op == IROp.EXIT
                             || ins.op == IROp.STR_EQ || ins.op == IROp.STR_CONV || ins.op == IROp.STR_CONCAT || ins.op == IROp.IS_INSTANCE
                             || ins.op == IROp.REF_ASSIGN || (ins.op == IROp.FLD_STORE && (ins.sop == "=ref" || ins.sop == "=move"))
                             || (ins.op == IROp.ARR_STORE && (ins.sop == "=ref" || ins.sop == "=move"))
@@ -9608,7 +9618,7 @@ namespace Planc {
                     var ins = insts[ii];
                     bool is_call = (ins.op == IROp.CALL || ins.op == IROp.CALL_VTABLE
                                     || ins.op == IROp.ARR_NEW || ins.op == IROp.CLS_NEW
-                                    || ins.op == IROp.PRINT_STR || ins.op == IROp.PRINT_STR_VAR || ins.op == IROp.PRINT_INT
+                                    || ins.op == IROp.PRINT_STR || ins.op == IROp.PRINT_STR_VAR || ins.op == IROp.PRINT_INT || ins.op == IROp.EXIT
                                     || ins.op == IROp.STR_EQ || ins.op == IROp.STR_CONV || ins.op == IROp.STR_CONCAT || ins.op == IROp.IS_INSTANCE
                                     || ins.op == IROp.REF_ASSIGN || (ins.op == IROp.FLD_STORE && (ins.sop == "=ref" || ins.sop == "=move"))
                                     || (ins.op == IROp.ARR_STORE && (ins.sop == "=ref" || ins.sop == "=move")));
@@ -11000,6 +11010,17 @@ namespace Planc {
                         case IROp.BOUNDS_PANIC: {
                             used_bounds_panic = true;
                             emitter.branch (BranchKind.JMP, bounds_panic_label);
+                            break;
+                        }
+                        case IROp.EXIT: {
+                            Reg rv = read_vreg (ins.lhs, Reg.RDI);
+                            if (rv != Reg.RDI) emit_mov_rr (Reg.RDI, rv);
+                            if (emitter.target_windows) {
+                                emitter.emit_win32_exit_edi ();
+                            } else {
+                                emitter.mov_eax (60);
+                                emitter.syscall ();
+                            }
                             break;
                         }
                         case IROp.ERR_TAKE: {
