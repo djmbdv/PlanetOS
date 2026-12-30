@@ -933,6 +933,15 @@ namespace Planc {
                 tn = (fld.type_name != "") ? fld.type_name : ((vt == ValaType.STRING) ? "string" : ((vt == ValaType.BOOL) ? "bool" : ((vt == ValaType.FLOAT) ? "float" : ((vt == ValaType.DOUBLE) ? "double" : "int64"))));
                 return true;
             }
+            if (cd != null && !cd.is_compact) {
+                unowned var gm_im = find_class_method (cd, "get_" + ma.member);
+                if (gm_im != null && !gm_im.is_static && !gm_im.can_throw && !gm_im.is_async
+                    && gm_im.params.length == 1 && gm_im.return_type != ValaType.VOID) {
+                    vt = gm_im.return_type;
+                    tn = (gm_im.return_type_name != "") ? gm_im.return_type_name : ((vt == ValaType.STRING) ? "string" : ((vt == ValaType.BOOL) ? "bool" : "int64"));
+                    return true;
+                }
+            }
             return false;
         }
 
