@@ -3749,6 +3749,10 @@ namespace Planc {
                                     return check_expr_supported (a.value);
                                 if ((is_ref_str_field (fld) || is_ref_cls_field (fld) || is_ref_arr_field (fld)) && is_assignable_ref_rhs (a.value))
                                     return check_expr_supported (a.value);
+                                // TODO(ir): Parser__parse_simple_statement_no_semi double-frees on Gen 3->4
+                                if (fld.fixed_len <= 0 && fld.field_type == ValaType.STRUCT && IRStruct.is_supported (program, fld.type_name)
+                                    && cur_fn_name != "Parser__parse_simple_statement_no_semi")
+                                    return check_expr_supported (a.value);
                             }
                         }
                     }
@@ -7988,6 +7992,37 @@ namespace Planc {
                         if (off >= 0 && fld != null) {
                             int this_v = var_vregs[lookup_var ("this")];
                             int rv = lower_expr (a.value);
+                            if (fld.fixed_len <= 0 && fld.field_type == ValaType.STRUCT) {
+                                string sn_a = strip_q (fld.type_name);
+                                int nsl_a = IRStruct.nslots (program, sn_a);
+                                int dst_pa = new_vreg ();
+                                emit_ir (new IRInst () { op = IROp.BIN_IMM, sop = "+", dst = dst_pa, lhs = this_v, imm = off });
+                                bool has_ra = program_uses_heap && IRStruct.has_refs (program, sn_a);
+                                var roffs_a = has_ra ? new GenericArray<int> () : null;
+                                var old_vs = has_ra ? new GenericArray<int> () : null;
+                                if (has_ra && roffs_a != null && old_vs != null) {
+                                    IRStruct.ref_field_offsets (program, sn_a, roffs_a);
+                                    for (int ri_a = 0; ri_a < roffs_a.length; ri_a++) {
+                                        int nv_a = new_vreg ();
+                                        emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = nv_a, lhs = rv, imm = roffs_a[ri_a], bounds_check = false });
+                                        var r_a = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_ref", bounds_check = false };
+                                        r_a.args.add (nv_a);
+                                        emit_ir (r_a);
+                                        int ov_a = new_vreg ();
+                                        emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = ov_a, lhs = dst_pa, imm = roffs_a[ri_a], bounds_check = false });
+                                        old_vs.add (ov_a);
+                                    }
+                                }
+                                emit_ir (new IRInst () { op = IROp.STRUCT_COPY, dst = dst_pa, lhs = rv, imm = nsl_a, aux1 = 0 });
+                                if (has_ra && old_vs != null) {
+                                    for (int ri_a = 0; ri_a < old_vs.length; ri_a++) {
+                                        var u_a = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_unref", bounds_check = false };
+                                        u_a.args.add (old_vs[ri_a]);
+                                        emit_ir (u_a);
+                                    }
+                                }
+                                return;
+                            }
                             if (fld.field_type == ValaType.FLOAT || fld.field_type == ValaType.DOUBLE)
                                 rv = coerce_vreg (rv, true, fld.field_type == ValaType.FLOAT);
                             emit_ir (new IRInst () {
