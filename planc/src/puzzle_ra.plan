@@ -3293,7 +3293,7 @@ namespace Planc {
                     && (eh_check_domains.length > 0 || (cur_fn != null && cur_fn.can_throw && !cur_fn.is_bang_err));
                 if (m.can_throw && !m_thr)
                     return false;
-                if (m.params.length < 1 + mc.args.length || m.params.length > 12) return false;
+                if (m.params.length < 1 + mc.args.length || m.params.length > 24) return false;
                 if (m.return_type != ValaType.VOID && !is_supported_type (program, m.return_type, m.return_type_name))
                     return false;
                 for (int i = 0; i < mc.args.length; i++) {
