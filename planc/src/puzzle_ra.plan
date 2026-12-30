@@ -3663,9 +3663,12 @@ namespace Planc {
                         }
                         unowned var mcd = (mcls != "") ? program.find_class (mcls) : null;
                         unowned var mf = (mcd != null) ? find_class_method (mcd, mc.method_name) : null;
+                        // TODO(ir): temporary guard — Parser__parse_primary double-frees on Gen 3->4
                         if (vt == ValaType.BOOL || vt == ValaType.STRING) {
                         } else if (mf != null && mf.return_type == ValaType.CLASS) {
                             vt = ValaType.CLASS; tn = mf.return_type_name;
+                        } else if (mf != null && mf.return_type == ValaType.STRUCT && cur_fn_name != "Parser__parse_primary") {
+                            vt = ValaType.STRUCT; tn = mf.return_type_name;
                         } else if (mf != null && mf.return_type == ValaType.ARRAY) {
                             vt = ValaType.ARRAY; tn = mf.return_type_name;
                         } else if (mf != null && mf.return_type == ValaType.STRING) {
@@ -7829,9 +7832,12 @@ namespace Planc {
                         }
                         unowned var mcd = (mcls != "") ? program.find_class (mcls) : null;
                         unowned var mf = (mcd != null) ? find_class_method (mcd, mc.method_name) : null;
+                        // TODO(ir): temporary guard — Parser__parse_primary double-frees on Gen 3->4
                         if (vt == ValaType.BOOL || vt == ValaType.STRING) {
                         } else if (mf != null && mf.return_type == ValaType.CLASS) {
                             vt = ValaType.CLASS; tn = mf.return_type_name;
+                        } else if (mf != null && mf.return_type == ValaType.STRUCT && cur_fn_name != "Parser__parse_primary") {
+                            vt = ValaType.STRUCT; tn = mf.return_type_name;
                         } else if (mf != null && mf.return_type == ValaType.ARRAY) {
                             vt = ValaType.ARRAY; tn = mf.return_type_name;
                         } else if (mf != null && mf.return_type == ValaType.STRING) {
@@ -7885,7 +7891,7 @@ namespace Planc {
                 bool is_u = is_unsigned_name (tn);
                 bool is_u32 = !is_arr && !is_cls && !is_str_v && (tn == "uint32" || tn == "uint");
                 int pre_iv = -1;
-                if (d.infer_type && !is_arr && !is_cls && d.init != null) {
+                if (d.infer_type && !is_arr && !is_cls && vt != ValaType.STRUCT && d.init != null) {
                     pre_iv = lower_expr (d.init);
                     if (vreg_is_fp[pre_iv]) {
                         bool f32 = vreg_is_f32[pre_iv];
@@ -10600,6 +10606,13 @@ namespace Planc {
                 emit_movups_rbp_x (-(frame_bytes + 16 * (i + 1)), callee_xmm_list[i]);
             for (int i = 0; i < callee_list.length; i++)
                 emitter.push_reg (callee_list[i]);
+            if (struct_ref_stack_offs.length > 0) {
+                emitter.xor_eax ();
+                for (int si_z = 0; si_z < struct_ref_stack_offs.length; si_z++) {
+                    int sdisp_z = -(cur_frame_bytes + cur_xmm_save_bytes + struct_ref_stack_offs[si_z]) + struct_ref_field_offs[si_z];
+                    emit_store_rbp (sdisp_z, Reg.RAX);
+                }
+            }
 
             // Move incoming parameters from ABI regs into their assigned locations (cycle-safe)
             int np = f.params.length;
