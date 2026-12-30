@@ -4092,6 +4092,7 @@ namespace Planc {
                     return true;
                 }
                 if (!(ts.message is StringLiteral || ts.message is VarRef || ts.message is MemberAccessExpr
+                      || ts.message is CallExpr || ts.message is MethodCallExpr || ts.message is IndexExpr
                       || (ts.message is BinaryExpr && ((BinaryExpr) ts.message).op == "+")))
                     return false;
                 return expr_is_str_kind (ts.message, out mh) && !mh && check_expr_supported (ts.message);
@@ -4467,7 +4468,7 @@ namespace Planc {
                                 set_elem_kind (d_gm, ElemLayout.kind (gm_v.return_type_name));
                                 vreg_arr_fp[d_gm] = arr_fp_of_name (gm_v.return_type_name);
                             }
-                            if (gref_g && program_uses_heap) {
+                            if (gref_g && !gm_v.return_unowned && program_uses_heap) {
                                 if (garr_g) arr_locals.add (d_gm);
                                 else ref_locals.add (d_gm);
                                 var b0_g = blocks[0].insts;
@@ -5447,7 +5448,7 @@ namespace Planc {
                             set_elem_kind (d_gfm, ElemLayout.kind (gm_fm.return_type_name));
                             vreg_arr_fp[d_gfm] = arr_fp_of_name (gm_fm.return_type_name);
                         }
-                        if (gref_fm && program_uses_heap) {
+                        if (gref_fm && !gm_fm.return_unowned && program_uses_heap) {
                             if (garr_fm) arr_locals.add (d_gfm);
                             else ref_locals.add (d_gfm);
                             var b0_fm = blocks[0].insts;
@@ -5489,7 +5490,7 @@ namespace Planc {
                                     set_elem_kind (d_gml, ElemLayout.kind (gm_ml.return_type_name));
                                     vreg_arr_fp[d_gml] = arr_fp_of_name (gm_ml.return_type_name);
                                 }
-                                if (gref_ml && program_uses_heap) {
+                                if (gref_ml && !gm_ml.return_unowned && program_uses_heap) {
                                     if (garr_ml) arr_locals.add (d_gml);
                                     else ref_locals.add (d_gml);
                                     var b0_ml = blocks[0].insts;
@@ -5681,7 +5682,7 @@ namespace Planc {
                             set_elem_kind (d_go, ElemLayout.kind (gm_o.return_type_name));
                             vreg_arr_fp[d_go] = arr_fp_of_name (gm_o.return_type_name);
                         }
-                        if (gref_o && program_uses_heap) {
+                        if (gref_o && !gm_o.return_unowned && program_uses_heap) {
                             if (garr_o) arr_locals.add (d_go);
                             else ref_locals.add (d_go);
                             var b0_o = blocks[0].insts;
@@ -8890,7 +8891,7 @@ namespace Planc {
                     }
                 } else {
                     msg_v = lower_expr (ts.message);
-                    msg_is_owned = (ts.message is BinaryExpr);
+                    msg_is_owned = (ts.message is BinaryExpr) || is_owned_ref_rhs (ts.message);
                 }
                 if (!msg_is_owned) {
                     var ref_ins = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_ref", bounds_check = false };
