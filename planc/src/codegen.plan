@@ -10076,6 +10076,7 @@ namespace Planc {
                     if ((p_extra & PuzzleRA.EXTRA_HOST_BYTES_TO_STR) != 0) need_bytes_to_str = true;
                     if ((p_extra & PuzzleRA.EXTRA_HOST_READ_FILE) != 0) need_read_file = true;
                     if ((p_extra & PuzzleRA.EXTRA_HOST_WRITE_FILE) != 0) need_write_file = true;
+                    if ((p_extra & PuzzleRA.EXTRA_STR_SPLIT) != 0) { need_alloc = true; need_str_split = true; }
                     return;
                 }
             }

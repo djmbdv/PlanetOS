@@ -88,6 +88,7 @@ namespace Planc {
         public const int EXTRA_HOST_BYTES_TO_STR = 32768;
         public const int EXTRA_HOST_READ_FILE = 65536;
         public const int EXTRA_HOST_WRITE_FILE = 131072;
+        public const int EXTRA_STR_SPLIT = 262144;
         public int used_extra = 0;
         // Set when a function indexes an array whose element layout could not
         // be established: the caller then keeps that function on the AST
@@ -3159,6 +3160,15 @@ namespace Planc {
                         return true;
                     return false;
                 }
+                if (mc.method_name == "split" && mc.args.length == 1 && mc.target != null && program_uses_heap) {
+                    bool th = false;
+                    bool ah = false;
+                    if (expr_is_str_kind (mc.target, out th) && !th
+                        && expr_is_str_kind (mc.args[0], out ah) && !ah
+                        && expr_no_owned_result (mc.target) && expr_no_owned_result (mc.args[0])
+                        && check_expr_supported (mc.target) && check_expr_supported (mc.args[0]))
+                        return true;
+                }
                 if (mc.method_name == "substring" && (mc.args.length == 1 || mc.args.length == 2) && mc.target != null) {
                     bool th = false;
                     if (expr_is_str_kind (mc.target, out th) && !th
@@ -5926,6 +5936,26 @@ namespace Planc {
                         emit_ir (u_p);
                     }
                     return d_p;
+                }
+                if (mc.method_name == "split" && mc.args.length == 1 && mc.target != null && program_uses_heap) {
+                    bool th_sp = false; bool ah_sp = false;
+                    if (expr_is_str_kind (mc.target, out th_sp) && !th_sp
+                        && expr_is_str_kind (mc.args[0], out ah_sp) && !ah_sp) {
+                        int sv_sp = lower_expr (mc.target);
+                        int av_sp = lower_expr (mc.args[0]);
+                        int mv_sp = new_vreg ();
+                        emit_ir (new IRInst () { op = IROp.MOV_IMM, dst = mv_sp, imm = 0 });
+                        int d_sp = new_vreg (true, false);
+                        set_elem_kind (d_sp, ElemLayout.SLOT);
+                        vreg_arr_fp[d_sp] = false;
+                        used_extra |= EXTRA_STR_SPLIT;
+                        var sp_ins = new IRInst () { op = IROp.CALL, dst = d_sp, str_val = "__planc_str_split", bounds_check = false, aux1 = -1 };
+                        sp_ins.args.add (sv_sp);
+                        sp_ins.args.add (av_sp);
+                        sp_ins.args.add (mv_sp);
+                        emit_ir (sp_ins);
+                        return d_sp;
+                    }
                 }
                 if (mc.method_name == "substring" && (mc.args.length == 1 || mc.args.length == 2) && mc.target != null) {
                     bool th = false;
