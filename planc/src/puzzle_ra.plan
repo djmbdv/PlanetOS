@@ -565,6 +565,10 @@ namespace Planc {
             }
             if (e is MethodCallExpr) {
                 var mc_s = (MethodCallExpr) e;
+                if (mc_s.method_name == "to_string" && mc_s.args.length == 0 && mc_s.target != null && is_tpl_int_part (mc_s.target)) {
+                    is_hstr = false;
+                    return true;
+                }
                 if (mc_s.method_name == "substring" && (mc_s.args.length == 1 || mc_s.args.length == 2) && mc_s.target != null) {
                     bool _th = false;
                     if (expr_is_str_kind (mc_s.target, out _th) && !_th) {
@@ -3122,6 +3126,11 @@ namespace Planc {
             if (e is MethodCallExpr) {
                 var mc = (MethodCallExpr) e;
                 if (mc.is_base_call || mc.args.length > 11) return false;
+                // TODO(ir): Lexer__scan_number_literal double-frees on Gen 3->4 (likely StructLiteral text = to_string ())
+                if (mc.method_name == "to_string" && mc.args.length == 0 && mc.target != null && program_uses_heap && is_tpl_int_part (mc.target) && cur_fn_name != "Lexer__scan_number_literal") {
+                    if (check_expr_supported (mc.target)) return true;
+                    return false;
+                }
                 if (mc.method_name == "parse" && mc.args.length == 1 && mc.target is VarRef
                     && (((VarRef) mc.target).name == "int" || ((VarRef) mc.target).name == "int64")) {
                     bool ah = false;
@@ -5783,6 +5792,15 @@ namespace Planc {
                         emit_ir (ic_ins);
                         return d_ic;
                     }
+                }
+                if (mc.method_name == "to_string" && mc.args.length == 0 && mc.target != null && program_uses_heap && is_tpl_int_part (mc.target)) {
+                    int iv_ts = lower_expr ((!) mc.target);
+                    int d_ts = new_vreg ();
+                    used_extra |= EXTRA_INT_TO_STR;
+                    var ts_ins = new IRInst () { op = IROp.CALL, dst = d_ts, str_val = "__planc_int_to_str", bounds_check = false };
+                    ts_ins.args.add (iv_ts);
+                    emit_ir (ts_ins);
+                    return d_ts;
                 }
                 if (mc.method_name == "parse" && mc.args.length == 1 && mc.target is VarRef
                     && (((VarRef) mc.target).name == "int" || ((VarRef) mc.target).name == "int64")) {
