@@ -86,6 +86,8 @@ namespace Planc {
         public const int EXTRA_HOST_SPIN_LOCK = 8192;
         public const int EXTRA_HOST_SPIN_UNLOCK = 16384;
         public const int EXTRA_HOST_BYTES_TO_STR = 32768;
+        public const int EXTRA_HOST_READ_FILE = 65536;
+        public const int EXTRA_HOST_WRITE_FILE = 131072;
         public int used_extra = 0;
         // Set when a function indexes an array whose element layout could not
         // be established: the caller then keeps that function on the AST
@@ -618,6 +620,10 @@ namespace Planc {
                 }
                 if (fn != null && fn.return_type == ValaType.STRING) {
                     is_hstr = is_hstr_tn (fn.return_type_name);
+                    return true;
+                }
+                if (fn == null && ((CallExpr) e).callee == "__planc_host_read_file") {
+                    is_hstr = false;
                     return true;
                 }
                 return false;
@@ -2805,7 +2811,9 @@ namespace Planc {
                 || name == "__planc_host_thread_join"
                 || name == "__planc_host_spin_lock"
                 || name == "__planc_host_spin_unlock"
-                || name == "__planc_host_bytes_to_str";
+                || name == "__planc_host_bytes_to_str"
+                || name == "__planc_host_read_file"
+                || name == "__planc_host_write_file";
         }
 
         private bool check_expr_supported_node (Expr? e) {
@@ -6122,8 +6130,11 @@ namespace Planc {
                     else if (c.callee == "__planc_host_spin_lock") { used_extra |= EXTRA_HOST_SPIN_LOCK; rt_sym = "__planc_spin_lock"; }
                     else if (c.callee == "__planc_host_spin_unlock") { used_extra |= EXTRA_HOST_SPIN_UNLOCK; rt_sym = "__planc_spin_unlock"; }
                     else if (c.callee == "__planc_host_bytes_to_str") { used_extra |= EXTRA_HOST_BYTES_TO_STR; rt_sym = "__planc_bytes_to_str"; }
+                    else if (c.callee == "__planc_host_read_file") { used_extra |= EXTRA_HOST_READ_FILE; rt_sym = "__planc_read_file"; }
+                    else if (c.callee == "__planc_host_write_file") { used_extra |= EXTRA_HOST_WRITE_FILE; rt_sym = "__planc_write_file"; }
+                    int h_aux = (c.callee == "__planc_host_read_file" || c.callee == "__planc_host_write_file") ? -2 : -1;
                     int hd = new_vreg ();
-                    var h_ins = new IRInst () { op = IROp.CALL, dst = hd, str_val = rt_sym, bounds_check = false, aux1 = -1 };
+                    var h_ins = new IRInst () { op = IROp.CALL, dst = hd, str_val = rt_sym, bounds_check = false, aux1 = h_aux };
                     for (int i = 0; i < c.args.length; i++)
                         h_ins.args.add (lower_expr (c.args[i]));
                     emit_ir (h_ins);
