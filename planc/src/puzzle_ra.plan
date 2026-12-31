@@ -3538,7 +3538,8 @@ namespace Planc {
             if (e is TypeCheckExpr) {
                 var tc = (TypeCheckExpr) e;
                 if (tc.op == "nonnull" && tc.bind_name == "")
-                    return expr_no_owned_result (tc.operand) && check_expr_supported (tc.operand);
+                    return (expr_no_owned_result (tc.operand) || is_unowned_call_branch (tc.operand))
+                        && check_expr_supported (tc.operand);
                 if ((tc.op == "is" || tc.op == "as" || tc.op == "cast")
                     && tc.bind_name == "" && tc.target_type == ValaType.CLASS && tc.target_type_name != "") {
                     unowned var tcd = program.find_class (strip_q (tc.target_type_name));
