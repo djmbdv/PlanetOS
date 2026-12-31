@@ -3927,7 +3927,8 @@ namespace Planc {
                         bool owned_init = (d.init is CallExpr || d.init is MethodCallExpr || d.init is ClassNewExpr);
                         bool borrow_init = (d.init is VarRef || d.init is NullLiteral || d.init is TypeCheckExpr || d.init is IndexExpr || d.init is MemberAccessExpr || d.init is TernaryExpr || d.init is CoalesceExpr);
                         if (!owned_init && !borrow_init) return false;
-                        if (d.init is TernaryExpr && (cur_fn_name.has_prefix ("Parser__") || cur_fn_name.has_prefix ("Codegen__")) && cur_fn_name != "Parser__parse_mul") return false;
+                        // TODO(ir): Codegen__gen_builtin_method_call segfaults on Gen 3->4 (TernaryExpr CLASS local)
+                        if (d.init is TernaryExpr && cur_fn_name == "Codegen__gen_builtin_method_call") return false;
                     }
                 }
                 var_names.add (d.name);
