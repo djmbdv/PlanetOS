@@ -3752,6 +3752,12 @@ namespace Planc {
                                     vt = fld_v.field_type; tn = fld_v.type_name; f_inf = true;
                                 }
                             }
+                            if (!f_inf) {
+                                int rgi_v = lookup_ref_global (((VarRef) d.init).name);
+                                if (rgi_v >= 0) {
+                                    vt = global_types[rgi_v]; tn = global_type_names[rgi_v]; f_inf = true;
+                                }
+                            }
                             if (!f_inf) { vt = ValaType.INT; tn = "int64"; }
                         }
                     } else if (d.init is CallExpr) {
@@ -7997,6 +8003,12 @@ namespace Planc {
                                 ClassField? fld_v = null;
                                 if (ocd_v != null && class_field_offset_bytes (ocd_v, ((VarRef) d.init).name, out fld_v) >= 0 && fld_v != null) {
                                     vt = fld_v.field_type; tn = fld_v.type_name; f_inf = true;
+                                }
+                            }
+                            if (!f_inf) {
+                                int rgi_v = lookup_ref_global (((VarRef) d.init).name);
+                                if (rgi_v >= 0) {
+                                    vt = global_types[rgi_v]; tn = global_type_names[rgi_v]; f_inf = true;
                                 }
                             }
                             if (!f_inf) { vt = ValaType.INT; tn = "int64"; }
