@@ -89,6 +89,7 @@ namespace Planc {
         public const int EXTRA_HOST_READ_FILE = 65536;
         public const int EXTRA_HOST_WRITE_FILE = 131072;
         public const int EXTRA_STR_SPLIT = 262144;
+        public const int EXTRA_HOST_THREAD_SPAWN = 524288;
         public int used_extra = 0;
         // Set when a function indexes an array whose element layout could not
         // be established: the caller then keeps that function on the AST
@@ -2934,7 +2935,8 @@ namespace Planc {
                 || name == "__planc_host_spin_unlock"
                 || name == "__planc_host_bytes_to_str"
                 || name == "__planc_host_read_file"
-                || name == "__planc_host_write_file";
+                || name == "__planc_host_write_file"
+                || name == "__planc_host_thread_spawn";
         }
 
         private bool check_expr_supported_node (Expr? e) {
@@ -6419,6 +6421,7 @@ namespace Planc {
                     else if (c.callee == "__planc_host_bytes_to_str") { used_extra |= EXTRA_HOST_BYTES_TO_STR; rt_sym = "__planc_bytes_to_str"; }
                     else if (c.callee == "__planc_host_read_file") { used_extra |= EXTRA_HOST_READ_FILE; rt_sym = "__planc_read_file"; }
                     else if (c.callee == "__planc_host_write_file") { used_extra |= EXTRA_HOST_WRITE_FILE; rt_sym = "__planc_write_file"; }
+                    else if (c.callee == "__planc_host_thread_spawn") { used_extra |= EXTRA_HOST_THREAD_SPAWN; rt_sym = "__planc_thread_spawn"; }
                     int h_aux = (c.callee == "__planc_host_read_file" || c.callee == "__planc_host_write_file") ? -2 : -1;
                     int hd = new_vreg ();
                     var h_ins = new IRInst () { op = IROp.CALL, dst = hd, str_val = rt_sym, bounds_check = false, aux1 = h_aux };
