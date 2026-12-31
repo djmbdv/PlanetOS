@@ -3056,8 +3056,7 @@ namespace Planc {
                     }
                 }
                 int aov = -1; int aoff = -1; string aet = ""; bool athis = false;
-                if (resolve_arr_field_target (ix.target, out aov, out aoff, out aet, out athis)
-                    && !(is_ref_array_tname (program, aet) && cur_owner_class == "GenericArray__string" && cur_fn_name.has_suffix ("__add")))
+                if (resolve_arr_field_target (ix.target, out aov, out aoff, out aet, out athis))
                     return check_expr_supported (ix.index);
                 int gov = -1; int goff = -1; bool gthis = false; int gdoff = -1; int gloff = -1; string getn = "";
                 if (resolve_ga_target (ix.target, out gov, out goff, out gthis, out gdoff, out gloff, out getn)
@@ -3754,11 +3753,11 @@ namespace Planc {
                     } else if (d.init is ArrayNewExpr) {
                         var ane = (ArrayNewExpr) d.init;
                         vt = ValaType.ARRAY;
-                        tn = ane.elem_type_name;
+                        tn = (ane.elem_type_name != "") ? ane.elem_type_name : ane.elem_type.label ();
                     } else if (d.init is ArrayLiteralExpr) {
                         var ale = (ArrayLiteralExpr) d.init;
                         vt = ValaType.ARRAY;
-                        tn = ale.elem_type_name;
+                        tn = (ale.elem_type_name != "") ? ale.elem_type_name : ale.elem_type.label ();
                     } else if (d.init is ClassNewExpr) {
                         var cn = (ClassNewExpr) d.init;
                         vt = ValaType.CLASS;
@@ -8063,11 +8062,11 @@ namespace Planc {
                     } else if (d.init is ArrayNewExpr) {
                         var ane = (ArrayNewExpr) d.init;
                         vt = ValaType.ARRAY;
-                        tn = ane.elem_type_name;
+                        tn = (ane.elem_type_name != "") ? ane.elem_type_name : ane.elem_type.label ();
                     } else if (d.init is ArrayLiteralExpr) {
                         var ale = (ArrayLiteralExpr) d.init;
                         vt = ValaType.ARRAY;
-                        tn = ale.elem_type_name;
+                        tn = (ale.elem_type_name != "") ? ale.elem_type_name : ale.elem_type.label ();
                     } else if (d.init is ClassNewExpr) {
                         var cn = (ClassNewExpr) d.init;
                         vt = ValaType.CLASS;
