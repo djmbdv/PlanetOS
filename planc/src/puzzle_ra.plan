@@ -449,6 +449,11 @@ namespace Planc {
                     int vi = lookup_var (((VarRef) ix.target).name);
                     if (vi >= 0 && var_types[vi] == ValaType.ARRAY)
                         col_tn = var_tnames[vi];
+                    else if (vi < 0) {
+                        int rgi_sk = lookup_ref_global (((VarRef) ix.target).name);
+                        if (rgi_sk >= 0 && global_types[rgi_sk] == ValaType.ARRAY)
+                            col_tn = global_type_names[rgi_sk];
+                    }
                 }
                 if (col_tn == "") {
                     int aov = -1; int aoff = -1; bool athis = false;
@@ -3905,8 +3910,11 @@ namespace Planc {
                     bool unown_tern = (d.init is TernaryExpr)
                         && is_unowned_call_branch (((TernaryExpr) d.init).then_expr)
                         && is_unowned_call_branch (((TernaryExpr) d.init).else_expr);
+                    bool unown_nn = (d.init is TypeCheckExpr)
+                        && ((TypeCheckExpr) d.init).op == "nonnull"
+                        && is_unowned_call_branch (((TypeCheckExpr) d.init).operand);
                     bool unown_expr = (d.init is TernaryExpr || d.init is CoalesceExpr || d.init is TypeCheckExpr)
-                        && (expr_no_owned_result (d.init) || is_owned_ref_rhs (d.init) || unown_tern);
+                        && (expr_no_owned_result (d.init) || is_owned_ref_rhs (d.init) || unown_tern || unown_nn);
                     if (d.init != null && !(d.init is VarRef || d.init is MemberAccessExpr || d.init is IndexExpr || d.init is NullLiteral || (unown_temp && program_uses_heap) || (unown_expr && program_uses_heap)))
                         return false;
                 }
