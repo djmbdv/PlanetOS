@@ -1004,9 +1004,7 @@ namespace Planc {
             data_off = -1;
             len_off = -1;
             elem_tn = "";
-            // TODO(ir): temporary guard — Codegen__da_expr segfaults on Gen 3->4
-            if (tgt == null || !expr_no_owned_result (tgt)
-                || cur_fn_name == "Codegen__da_expr") return false;
+            if (tgt == null || !expr_no_owned_result (tgt)) return false;
             string cname = "";
             if (!infer_class_type (tgt, out cname)) return false;
             cname = strip_q (cname);
@@ -1384,8 +1382,7 @@ namespace Planc {
                     unowned ClassDecl? _oco = null;
                     fn_o = resolve_implicit_this_method (((CallExpr) e).callee, out _oco);
                 }
-                // TODO(ir): temporary guard — Codegen__sb_check_expr double-free on Gen 2->3
-                if (fn_o != null && !fn_o.return_unowned && (fn_o.return_type == ValaType.CLASS || fn_o.return_type == ValaType.ARRAY) && cur_fn_name != "Codegen__sb_check_expr")
+                if (fn_o != null && !fn_o.return_unowned && (fn_o.return_type == ValaType.CLASS || fn_o.return_type == ValaType.ARRAY))
                     return true;
                 return false;
             }
@@ -2886,9 +2883,7 @@ namespace Planc {
             if (cn.ctor_name != "" || cn.args.length > 16)
                 return false;
             unowned var cd = program.find_class (cn.class_name);
-            // TODO(ir): temporary guard — PuzzleRA__emit_parallel_arg_moves (GenericArray__int) segfaults on Gen 4->5
-            if (cd == null || cd.is_compact || cd.is_abstract || cd.vtable_rodata_offset < 0
-                || (cd.needs_finalizer && cn.class_name == "GenericArray__int" && cur_fn_name == "PuzzleRA__emit_parallel_arg_moves"))
+            if (cd == null || cd.is_compact || cd.is_abstract || cd.vtable_rodata_offset < 0)
                 return false;
             bool slots_ok = false;
             class_total_field_slots (cd, out slots_ok);
@@ -2905,7 +2900,7 @@ namespace Planc {
                         return false;
                 }
                 for (int i = cn.args.length; i < ctor_fn.params.length - 1; i++) {
-                    // TODO(ir): temporary guard — Lexer__scan_verbatim_body / scan_string_body double-free on Gen 2->3
+                    // TODO(ir): Lexer__scan_string_body fails with unterminated string on diag.plan:148
                     if (cn.class_name == "StringBuilder" && (cur_fn_name == "Lexer__scan_verbatim_body" || cur_fn_name == "Lexer__scan_string_body")) return false;
                     var pd = ctor_fn.params[1 + i];
                     if (pd.is_ref || pd.is_out || pd.default_value == null
@@ -3275,8 +3270,7 @@ namespace Planc {
             if (e is MethodCallExpr) {
                 var mc = (MethodCallExpr) e;
                 if (mc.is_base_call || mc.args.length > 47) return false;
-                // TODO(ir): Lexer__scan_number_literal double-frees on Gen 3->4 (likely StructLiteral text = to_string ())
-                if (mc.method_name == "to_string" && mc.args.length == 0 && mc.target != null && program_uses_heap && is_tpl_int_part (mc.target) && cur_fn_name != "Lexer__scan_number_literal") {
+                if (mc.method_name == "to_string" && mc.args.length == 0 && mc.target != null && program_uses_heap && is_tpl_int_part (mc.target)) {
                     if (check_expr_supported (mc.target)) return true;
                     return false;
                 }
@@ -3348,9 +3342,7 @@ namespace Planc {
                         bool ok_sa = true;
                         for (int i = 0; i < mc.args.length; i++) {
                             var p = sm.params[i];
-                            // TODO(ir): Optimizer__optimize segfaults on -O2 --threads>=2 (likely mt_opt_owners/mt_opt_prog)
                             bool is_te_arg = (mc.method_name == "thread_spawn" && i == 0
-                                && cur_fn_name != "Optimizer__optimize"
                                 && p.param_type == ValaType.STRUCT && p.type_name == "ThreadEntry"
                                 && mc.args[i] is VarRef && lookup_var (((VarRef) mc.args[i]).name) < 0);
                             if (is_te_arg) {
@@ -3763,8 +3755,7 @@ namespace Planc {
                         vt = ValaType.CLASS;
                         tn = cn.class_name;
                     } else if (d.init is IndexExpr) {
-                        // TODO(ir): temporary guard — Codegen__check_* frees Reg__is_extended.params[0] in --threads=1 (hidden by immortalize in --threads=8)
-                        // TODO(ir): temporary guard — PuzzleRA__resolve_static_method triggers --threads=1 bounds panic on Gen 2->3
+                        // TODO(ir): PuzzleRA__resolve_static_method / can_inline_callee / inline_function_body trigger --threads=1 -O2 bounds panic
                         infer_index_elem_type ((IndexExpr) d.init, out vt, out tn, cur_fn_name != "PuzzleRA__resolve_static_method" && cur_fn_name != "PuzzleRA__can_inline_callee" && cur_fn_name != "PuzzleRA__inline_function_body");
                     } else if (d.init is MemberAccessExpr) {
                         infer_member_type ((MemberAccessExpr) d.init, out vt, out tn);
@@ -3850,13 +3841,11 @@ namespace Planc {
                         }
                         unowned var mcd = (mcls != "") ? program.find_class (mcls) : null;
                         unowned var mf = (mcd != null) ? find_class_method (mcd, mc.method_name) : null;
-                        // TODO(ir): Codegen__gen_binary segfaults on Gen 3->4 (DivReciprocal.lookup)
-                        if (mf == null && cur_fn_name != "Codegen__gen_binary") mf = resolve_static_method (mc.target, mc.method_name);
-                        // TODO(ir): temporary guard — Parser__parse_primary double-frees on Gen 3->4
+                        if (mf == null) mf = resolve_static_method (mc.target, mc.method_name);
                         if (vt == ValaType.BOOL || vt == ValaType.STRING) {
                         } else if (mf != null && mf.return_type == ValaType.CLASS) {
                             vt = ValaType.CLASS; tn = mf.return_type_name;
-                        } else if (mf != null && mf.return_type == ValaType.STRUCT && cur_fn_name != "Parser__parse_primary") {
+                        } else if (mf != null && mf.return_type == ValaType.STRUCT) {
                             vt = ValaType.STRUCT; tn = mf.return_type_name;
                         } else if (mf != null && mf.return_type == ValaType.ARRAY) {
                             vt = ValaType.ARRAY; tn = mf.return_type_name;
@@ -3937,8 +3926,6 @@ namespace Planc {
                         bool owned_init = (d.init is CallExpr || d.init is MethodCallExpr || d.init is ClassNewExpr);
                         bool borrow_init = (d.init is VarRef || d.init is NullLiteral || d.init is TypeCheckExpr || d.init is IndexExpr || d.init is MemberAccessExpr || d.init is TernaryExpr || d.init is CoalesceExpr);
                         if (!owned_init && !borrow_init) return false;
-                        // TODO(ir): Codegen__gen_builtin_method_call segfaults on Gen 3->4 (TernaryExpr CLASS local)
-                        if (d.init is TernaryExpr && cur_fn_name == "Codegen__gen_builtin_method_call") return false;
                     }
                 }
                 var_names.add (d.name);
@@ -3960,9 +3947,7 @@ namespace Planc {
                                     return check_expr_supported (a.value);
                                 if ((is_ref_str_field (fld) || is_ref_cls_field (fld) || is_ref_arr_field (fld)) && is_assignable_ref_rhs (a.value))
                                     return check_expr_supported (a.value);
-                                // TODO(ir): Parser__parse_simple_statement_no_semi double-frees on Gen 3->4
-                                if (fld.fixed_len <= 0 && fld.field_type == ValaType.STRUCT && IRStruct.is_supported (program, fld.type_name)
-                                    && cur_fn_name != "Parser__parse_simple_statement_no_semi")
+                                if (fld.fixed_len <= 0 && fld.field_type == ValaType.STRUCT && IRStruct.is_supported (program, fld.type_name))
                                     return check_expr_supported (a.value);
                             }
                         }
@@ -8071,8 +8056,7 @@ namespace Planc {
                         vt = ValaType.CLASS;
                         tn = cn.class_name;
                     } else if (d.init is IndexExpr) {
-                        // TODO(ir): temporary guard — Codegen__check_* frees Reg__is_extended.params[0] in --threads=1 (hidden by immortalize in --threads=8)
-                        // TODO(ir): temporary guard — PuzzleRA__resolve_static_method triggers --threads=1 bounds panic on Gen 2->3
+                        // TODO(ir): PuzzleRA__resolve_static_method / can_inline_callee / inline_function_body trigger --threads=1 -O2 bounds panic
                         infer_index_elem_type ((IndexExpr) d.init, out vt, out tn, cur_fn_name != "PuzzleRA__resolve_static_method" && cur_fn_name != "PuzzleRA__can_inline_callee" && cur_fn_name != "PuzzleRA__inline_function_body");
                     } else if (d.init is MemberAccessExpr) {
                         infer_member_type ((MemberAccessExpr) d.init, out vt, out tn);
@@ -8156,13 +8140,11 @@ namespace Planc {
                         }
                         unowned var mcd = (mcls != "") ? program.find_class (mcls) : null;
                         unowned var mf = (mcd != null) ? find_class_method (mcd, mc.method_name) : null;
-                        // TODO(ir): Codegen__gen_binary segfaults on Gen 3->4 (DivReciprocal.lookup)
-                        if (mf == null && cur_fn_name != "Codegen__gen_binary") mf = resolve_static_method (mc.target, mc.method_name);
-                        // TODO(ir): temporary guard — Parser__parse_primary double-frees on Gen 3->4
+                        if (mf == null) mf = resolve_static_method (mc.target, mc.method_name);
                         if (vt == ValaType.BOOL || vt == ValaType.STRING) {
                         } else if (mf != null && mf.return_type == ValaType.CLASS) {
                             vt = ValaType.CLASS; tn = mf.return_type_name;
-                        } else if (mf != null && mf.return_type == ValaType.STRUCT && cur_fn_name != "Parser__parse_primary") {
+                        } else if (mf != null && mf.return_type == ValaType.STRUCT) {
                             vt = ValaType.STRUCT; tn = mf.return_type_name;
                         } else if (mf != null && mf.return_type == ValaType.ARRAY) {
                             vt = ValaType.ARRAY; tn = mf.return_type_name;
