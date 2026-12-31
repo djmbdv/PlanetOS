@@ -2974,7 +2974,7 @@ namespace Planc {
                         ClassField? fld = null;
                         if (class_field_offset_bytes (ocd, vr.name, out fld) >= 0
                             && fld != null && (is_scalar_field (fld) || is_ref_str_field_read (fld) || is_ref_cls_field (fld)
-                                || (is_ref_arr_field (fld) && cur_fn_name == "Buffer__to_string")
+                                || is_ref_arr_field (fld)
                                 || (fld.fixed_len <= 0 && fld.field_type == ValaType.STRUCT && IRStruct.is_supported (program, fld.type_name))))
                             return true;
                         unowned var gm_vr = find_class_method (ocd, "get_" + vr.name);
@@ -8312,7 +8312,8 @@ namespace Planc {
                         iv = coerce_vreg (iv, true, is_f32);
                         emit_ir (new IRInst () { op = IROp.MOV, dst = v, lhs = iv });
                     } else if ((is_cls && !eff_unowned && (d.init is VarRef || d.init is NullLiteral || d.init is TypeCheckExpr || d.init is IndexExpr || d.init is MemberAccessExpr || d.init is TernaryExpr || d.init is CoalesceExpr))
-                               || (is_str_v && !eff_unowned && (d.init is IndexExpr || d.init is VarRef || d.init is MemberAccessExpr || d.init is TernaryExpr || d.init is CoalesceExpr))) {
+                               || (is_str_v && !eff_unowned && (d.init is IndexExpr || d.init is VarRef || d.init is MemberAccessExpr || d.init is TernaryExpr || d.init is CoalesceExpr))
+                               || (is_arr && !eff_unowned && (d.init is VarRef))) {
                         emit_ir (new IRInst () { op = IROp.REF_ASSIGN, dst = v, lhs = iv });
                     } else if ((is_cls && !eff_unowned)
                                && (d.init is CallExpr || d.init is MethodCallExpr || d.init is ClassNewExpr)) {
