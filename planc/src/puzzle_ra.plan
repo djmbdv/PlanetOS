@@ -3300,9 +3300,11 @@ namespace Planc {
                 if ((mc.method_name == "has_prefix" || mc.method_name == "has_suffix" || mc.method_name == "ascii_casecmp") && mc.args.length == 1 && mc.target != null) {
                     bool th = false;
                     bool ah = false;
+                    bool t_ok = expr_no_owned_result (mc.target)
+                        || (program_uses_heap && (mc.target is CallExpr || mc.target is MethodCallExpr));
                     if (expr_is_str_kind (mc.target, out th) && !th
                         && expr_is_str_kind (mc.args[0], out ah) && !ah
-                        && expr_no_owned_result (mc.target) && expr_no_owned_result (mc.args[0])
+                        && t_ok && expr_no_owned_result (mc.args[0])
                         && check_expr_supported (mc.target) && check_expr_supported (mc.args[0]))
                         return true;
                 }
@@ -6228,6 +6230,7 @@ namespace Planc {
                     bool ah = false;
                     if (expr_is_str_kind (mc.target, out th) && !th
                         && expr_is_str_kind (mc.args[0], out ah) && !ah) {
+                        bool t_unref = program_uses_heap && !expr_no_owned_result (mc.target);
                         int tv_s = lower_expr ((!) mc.target);
                         int av_s = lower_expr (mc.args[0]);
                         int d_s = new_vreg ();
@@ -6249,6 +6252,15 @@ namespace Planc {
                         p_ins.args.add (tv_s);
                         p_ins.args.add (av_s);
                         emit_ir (p_ins);
+                        if (t_unref) {
+                            var u_ins = new IRInst () {
+                                op = IROp.CALL, dst = -1,
+                                str_val = "__planc_unref",
+                                bounds_check = false
+                            };
+                            u_ins.args.add (tv_s);
+                            emit_ir (u_ins);
+                        }
                         return d_s;
                     }
                 }
@@ -12971,7 +12983,9 @@ namespace Planc {
                                     emit_movq_gpr_xmm (sc, sx);
                                     vv = sc;
                                 } else {
-                                    vv = read_vreg (ins.rhs, Reg.RAX);
+                                    Reg sc_v = (av != Reg.RAX && iv != Reg.RAX) ? Reg.RAX
+                                        : ((av != Reg.R10 && iv != Reg.R10) ? Reg.R10 : Reg.R11);
+                                    vv = read_vreg (ins.rhs, sc_v);
                                 }
                                 if (st_kind == ElemLayout.U8 || st_kind == ElemLayout.I8)
                                     emit_store_sib_byte (av, iv, 16, vv);
@@ -12984,7 +12998,9 @@ namespace Planc {
                             } else if (ins.sop == "=ref" || ins.sop == "=move") {
                                 emitter.push_reg (av);
                                 emitter.push_reg (iv);
-                                Reg vv = read_vreg (ins.rhs, Reg.RAX);
+                                Reg sc_v = (av != Reg.RAX && iv != Reg.RAX) ? Reg.RAX
+                                    : ((av != Reg.R10 && iv != Reg.R10) ? Reg.R10 : Reg.R11);
+                                Reg vv = read_vreg (ins.rhs, sc_v);
                                 if (vv != Reg.RAX) emit_mov_rr (Reg.RAX, vv);
                                 emitter.pop_reg (Reg.RCX); // iv
                                 emitter.pop_reg (Reg.R10); // av
@@ -13010,7 +13026,9 @@ namespace Planc {
                                 // Note: if rhs was in RAX, move to R10? No, R10 is av!
                                 // Spill-safe: load elem into RAX only if rhs != RAX, else use R10/spill.
                                 // Simpler: compute new value in RAX? Wait: if rhs is RAX, add [sib], rax directly!
-                                Reg vv = read_vreg (ins.rhs, Reg.RAX);
+                                Reg sc_v = (av != Reg.RAX && iv != Reg.RAX) ? Reg.RAX
+                                    : ((av != Reg.R10 && iv != Reg.R10) ? Reg.R10 : Reg.R11);
+                                Reg vv = read_vreg (ins.rhs, sc_v);
                                 if (ins.sop == "+=" || ins.sop == "-=") {
                                     bool is_sub = (ins.sop == "-=");
                                     bool is_byte = (st_kind == ElemLayout.U8 || st_kind == ElemLayout.I8);
