@@ -131,6 +131,8 @@ namespace Planc {
         private GenericArray<int> struct_ref_stack_offs = new GenericArray<int> ();
         private GenericArray<int> struct_ref_field_offs = new GenericArray<int> ();
         private GenericArray<string> view_names = new GenericArray<string> ();
+        private GenericArray<string> pending_thunk_syms = new GenericArray<string> ();
+        private GenericArray<string> pending_thunk_targets = new GenericArray<string> ();
         private int stack_arr_bytes = 0;
         private int cur_frame_bytes = 0;
         private int cur_xmm_save_bytes = 0;
@@ -3329,9 +3331,23 @@ namespace Planc {
                         bool ok_sa = true;
                         for (int i = 0; i < mc.args.length; i++) {
                             var p = sm.params[i];
+                            // TODO(ir): Optimizer__optimize segfaults on -O2 --threads>=2 (likely mt_opt_owners/mt_opt_prog)
+                            bool is_te_arg = (mc.method_name == "thread_spawn" && i == 0
+                                && cur_fn_name != "Optimizer__optimize"
+                                && p.param_type == ValaType.STRUCT && p.type_name == "ThreadEntry"
+                                && mc.args[i] is VarRef && lookup_var (((VarRef) mc.args[i]).name) < 0);
+                            if (is_te_arg) {
+                                unowned var tf_te = program.find (((VarRef) mc.args[i]).name);
+                                if (tf_te == null && cur_owner_class != "") {
+                                    unowned var ocd_te = program.find_class (cur_owner_class);
+                                    if (ocd_te != null) tf_te = find_class_method (ocd_te, ((VarRef) mc.args[i]).name);
+                                }
+                                is_te_arg = (tf_te != null && (tf_te.owner_class == "" || tf_te.is_static)
+                                    && tf_te.params.length == 1 && tf_te.return_type == ValaType.VOID);
+                            }
                             bool ok_p = (p.is_ref || p.is_out)
                                 ? byref_arg_supported (p, mc.args[i])
-                                : (is_supported_type (program, p.param_type, p.type_name) && check_expr_supported (mc.args[i]));
+                                : (is_te_arg || (is_supported_type (program, p.param_type, p.type_name) && check_expr_supported (mc.args[i])));
                             if (!ok_p) {
                                 ok_sa = false;
                                 break;
@@ -4619,6 +4635,35 @@ namespace Planc {
                 }
             }
             return false;
+        }
+
+        private int lower_thread_entry_arg (VarRef vr_d) {
+            unowned var tf_d = program.find (vr_d.name);
+            if (tf_d == null && cur_owner_class != "") {
+                unowned var ocd_d = program.find_class (cur_owner_class);
+                if (ocd_d != null) tf_d = find_class_method (ocd_d, vr_d.name);
+            }
+            string tgt_sym = (tf_d != null) ? tf_d.name : vr_d.name;
+            string th_sym = @"__planc_irthunk_$(cur_fn_name)_$(tgt_sym)";
+            bool seen_th = false;
+            for (int ti = 0; ti < pending_thunk_syms.length; ti++) {
+                if (pending_thunk_syms[ti] == th_sym) { seen_th = true; break; }
+            }
+            if (!seen_th) {
+                pending_thunk_syms.add (th_sym);
+                pending_thunk_targets.add (tgt_sym);
+            }
+            stack_arr_bytes += 16;
+            int off_d = stack_arr_bytes;
+            int base_d = new_vreg ();
+            emit_ir (new IRInst () { op = IROp.ADDR_LOCAL, dst = base_d, target_bb = off_d });
+            int fn_v = new_vreg ();
+            emit_ir (new IRInst () { op = IROp.LOAD_FN_ADDR, dst = fn_v, str_val = th_sym });
+            emit_ir (new IRInst () { op = IROp.FLD_STORE, dst = base_d, lhs = fn_v, imm = 0, sop = "=", bounds_check = false });
+            int z_d = new_vreg ();
+            emit_ir (new IRInst () { op = IROp.MOV_IMM, dst = z_d, imm = 0 });
+            emit_ir (new IRInst () { op = IROp.FLD_STORE, dst = base_d, lhs = z_d, imm = 8, sop = "=", bounds_check = false });
+            return base_d;
         }
 
         private int lower_expr (Expr e) {
@@ -6215,8 +6260,14 @@ namespace Planc {
                         emit_ir (s_ins);
                         finish_call_byref_args (wb_v, wb_a, wb_t, wb_md);
                     } else {
-                        for (int i = 0; i < mc.args.length; i++)
-                            s_ins.args.add (lower_expr (mc.args[i]));
+                        for (int i = 0; i < mc.args.length; i++) {
+                            if (mc.method_name == "thread_spawn" && i == 0
+                                && sm.params.length > 0 && sm.params[0].type_name == "ThreadEntry"
+                                && mc.args[0] is VarRef && lookup_var (((VarRef) mc.args[0]).name) < 0)
+                                s_ins.args.add (lower_thread_entry_arg ((VarRef) mc.args[0]));
+                            else
+                                s_ins.args.add (lower_expr (mc.args[i]));
+                        }
                         emit_default_args (sm.params, mc.args.length, s_ins.args);
                         emit_ir (s_ins);
                     }
@@ -11406,6 +11457,11 @@ namespace Planc {
                             emitter.branch (BranchKind.JMP, bounds_panic_label);
                             break;
                         }
+                        case IROp.LOAD_FN_ADDR: {
+                            emitter.lea_rax_fn (ins.str_val);
+                            write_vreg_from (ins.dst, Reg.RAX);
+                            break;
+                        }
                         case IROp.EXIT: {
                             Reg rv = read_vreg (ins.lhs, Reg.RDI);
                             if (rv != Reg.RDI) emit_mov_rr (Reg.RDI, rv);
@@ -13572,6 +13628,17 @@ namespace Planc {
             IROpt.optimize_blocks (ra.blocks, ra.next_vreg);
             ra.solve_puzzles (1);
             ra.emit_machine_code (f, symbols);
+            for (int ti_e = 0; ti_e < ra.pending_thunk_syms.length; ti_e++) {
+                string tsym = ra.pending_thunk_syms[ti_e];
+                string ttgt = ra.pending_thunk_targets[ti_e];
+                int tstart = emitter.here ();
+                ra.emit_mov_rr (Reg.RDI, Reg.RSI);
+                emitter.sub_rsp (8);
+                emitter.call_rel32 (ttgt);
+                emitter.add_rsp (8);
+                emitter.ret ();
+                symbols.add (new Symbol (tsym, tstart, emitter.here () - tstart));
+            }
             return true;
         }
 
@@ -13649,6 +13716,17 @@ namespace Planc {
             IROpt.optimize_blocks (ra.blocks, ra.next_vreg);
             ra.solve_puzzles (1);
             ra.emit_machine_code (f, symbols);
+            for (int ti_e = 0; ti_e < ra.pending_thunk_syms.length; ti_e++) {
+                string tsym = ra.pending_thunk_syms[ti_e];
+                string ttgt = ra.pending_thunk_targets[ti_e];
+                int tstart = emitter.here ();
+                ra.emit_mov_rr (Reg.RDI, Reg.RSI);
+                emitter.sub_rsp (8);
+                emitter.call_rel32 (ttgt);
+                emitter.add_rsp (8);
+                emitter.ret ();
+                symbols.add (new Symbol (tsym, tstart, emitter.here () - tstart));
+            }
             return true;
         }
 
@@ -13923,6 +14001,17 @@ namespace Planc {
             IROpt.optimize_blocks (ra.blocks, ra.next_vreg);
             ra.solve_puzzles (f.params.length);
             ra.emit_machine_code (f, symbols);
+            for (int ti_e = 0; ti_e < ra.pending_thunk_syms.length; ti_e++) {
+                string tsym = ra.pending_thunk_syms[ti_e];
+                string ttgt = ra.pending_thunk_targets[ti_e];
+                int tstart = emitter.here ();
+                ra.emit_mov_rr (Reg.RDI, Reg.RSI);
+                emitter.sub_rsp (8);
+                emitter.call_rel32 (ttgt);
+                emitter.add_rsp (8);
+                emitter.ret ();
+                symbols.add (new Symbol (tsym, tstart, emitter.here () - tstart));
+            }
             used_write_str = ra.used_write_str;
             used_write_int = ra.used_write_int;
             used_bounds_panic = ra.used_bounds_panic;

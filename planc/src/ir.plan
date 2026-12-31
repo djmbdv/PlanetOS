@@ -60,7 +60,8 @@ namespace Planc {
         ADDR_LOCAL,
         ERR_TAKE,
         STRUCT_COPY,
-        EXIT
+        EXIT,
+        LOAD_FN_ADDR
     }
 
     public class IRInst : Object {
