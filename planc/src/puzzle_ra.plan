@@ -3233,7 +3233,7 @@ namespace Planc {
                         unowned var ccd_m = program.find_class (ccls_m);
                         ClassField? fld_cm2 = null;
                         if (ccd_m != null && !ccd_m.is_compact && class_field_offset_bytes (ccd_m, ma.member, out fld_cm2) >= 0
-                            && fld_cm2 != null && is_scalar_field (fld_cm2))
+                            && fld_cm2 != null && (is_scalar_field (fld_cm2) || (program_uses_heap && is_ref_str_field_read (fld_cm2))))
                             return true;
                     }
                     string scls_m = "";
@@ -5912,7 +5912,7 @@ namespace Planc {
                         unowned var ccd_l = program.find_class (ccls_l);
                         ClassField? fld_cl2 = null;
                         int off_cl2 = class_field_offset_bytes (ccd_l, ma.member, out fld_cl2);
-                        if (off_cl2 >= 0 && fld_cl2 != null && is_scalar_field (fld_cl2)) {
+                        if (off_cl2 >= 0 && fld_cl2 != null && (is_scalar_field (fld_cl2) || (program_uses_heap && is_ref_str_field_read (fld_cl2)))) {
                             unowned Function? fn_t = null;
                             if (ma.target is CallExpr) {
                                 var ce_t = (CallExpr) ma.target;
@@ -5942,6 +5942,11 @@ namespace Planc {
                                 is_32bit = fu32_cl2 || ff32_cl2, bounds_check = true
                             });
                             if (program_uses_heap && fn_t != null && !fn_t.return_unowned) {
+                                if (is_ref_str_field_read (fld_cl2)) {
+                                    var r_cl2 = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_ref", bounds_check = false, aux1 = -1 };
+                                    r_cl2.args.add (d_cl2);
+                                    emit_ir (r_cl2);
+                                }
                                 var u_cl2 = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_unref", bounds_check = false, aux1 = -1 };
                                 u_cl2.args.add (tv_cl2);
                                 emit_ir (u_cl2);
