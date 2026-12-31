@@ -857,7 +857,13 @@ namespace Planc {
             tn = "int64";
             if (ma.member == "length") return true;
             int64 ev = 0;
-            if (resolve_enum_const (ma.target, ma.member, out ev)) return true;
+            if (resolve_enum_const (ma.target, ma.member, out ev)) {
+                if (ma.target is VarRef) {
+                    string en_m = ((VarRef) ma.target).name;
+                    if (program.find_enum (en_m) != null) { vt = ValaType.ENUM; tn = en_m; }
+                }
+                return true;
+            }
             bool sg_mr = false;
             int sg_m = lookup_static_member_global (ma.target, ma.member, out sg_mr);
             if (sg_m >= 0) {
@@ -3861,10 +3867,15 @@ namespace Planc {
                     } else if (d.init is TypeCheckExpr) {
                         var tc = (TypeCheckExpr) d.init;
                         if (tc.op == "cast" || tc.op == "as") { vt = tc.target_type; tn = tc.target_type_name; }
-                        else if (tc.op == "nonnull" && tc.operand is VarRef) {
-                            int svi_n = lookup_var (((VarRef) tc.operand).name);
-                            if (svi_n >= 0) { vt = var_types[svi_n]; tn = var_tnames[svi_n]; }
-                            else { vt = ValaType.INT; tn = "int64"; }
+                        else if (tc.op == "nonnull") {
+                            string tcn_n = "";
+                            if (tc.operand is VarRef) {
+                                int svi_n = lookup_var (((VarRef) tc.operand).name);
+                                if (svi_n >= 0) { vt = var_types[svi_n]; tn = var_tnames[svi_n]; }
+                                else { vt = ValaType.INT; tn = "int64"; }
+                            } else if (infer_class_type (tc.operand, out tcn_n)) {
+                                vt = ValaType.CLASS; tn = tcn_n;
+                            } else { vt = ValaType.INT; tn = "int64"; }
                         } else { vt = ValaType.INT; tn = "int64"; }
                     } else if (d.init is TemplateExpr || d.init is SliceExpr) {
                         vt = ValaType.STRING; tn = "string";
@@ -8145,10 +8156,15 @@ namespace Planc {
                     } else if (d.init is TypeCheckExpr) {
                         var tc = (TypeCheckExpr) d.init;
                         if (tc.op == "cast" || tc.op == "as") { vt = tc.target_type; tn = tc.target_type_name; }
-                        else if (tc.op == "nonnull" && tc.operand is VarRef) {
-                            int svi_n = lookup_var (((VarRef) tc.operand).name);
-                            if (svi_n >= 0) { vt = var_types[svi_n]; tn = var_tnames[svi_n]; }
-                            else { vt = ValaType.INT; tn = "int64"; }
+                        else if (tc.op == "nonnull") {
+                            string tcn_n = "";
+                            if (tc.operand is VarRef) {
+                                int svi_n = lookup_var (((VarRef) tc.operand).name);
+                                if (svi_n >= 0) { vt = var_types[svi_n]; tn = var_tnames[svi_n]; }
+                                else { vt = ValaType.INT; tn = "int64"; }
+                            } else if (infer_class_type (tc.operand, out tcn_n)) {
+                                vt = ValaType.CLASS; tn = tcn_n;
+                            } else { vt = ValaType.INT; tn = "int64"; }
                         } else { vt = ValaType.INT; tn = "int64"; }
                     } else if (d.init is TemplateExpr || d.init is SliceExpr) {
                         vt = ValaType.STRING; tn = "string";
