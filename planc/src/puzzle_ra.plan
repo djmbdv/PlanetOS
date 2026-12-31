@@ -2893,7 +2893,11 @@ namespace Planc {
             bool slots_ok = false;
             class_total_field_slots (cd, out slots_ok);
             if (!slots_ok) return false;
-            unowned Function? ctor_fn = cd.ctor;
+            unowned Function? ctor_fn = (cn.ctor_name != "")
+                ? cd.find_own_named_ctor (cn.ctor_name)
+                : cd.ctor;
+            if (cn.ctor_name != "" && ctor_fn == null)
+                return false;
             if (ctor_fn != null) {
                 if (ctor_fn.is_async || ctor_fn.can_throw || ctor_fn.is_varargs)
                     return false;
@@ -4021,6 +4025,8 @@ namespace Planc {
                     if (fa.op != "=" || !expr_no_owned_result (fa.value)) return false;
                     return check_expr_supported (fa.value);
                 }
+                if (fld.fixed_len <= 0 && fld.field_type == ValaType.STRUCT && IRStruct.is_supported (program, fld.type_name) && fa.op == "=")
+                    return check_expr_supported (fa.value);
                 if (!is_scalar_field (fld))
                     return false;
                 return check_expr_supported (fa.value);
@@ -6882,16 +6888,19 @@ namespace Planc {
                     init_ins.args.add (d);
                     emit_ir (init_ins);
                 }
-                if (cd.ctor != null) {
+                unowned Function? c_fn = (cn.ctor_name != "")
+                    ? cd.find_own_named_ctor (cn.ctor_name)
+                    : cd.ctor;
+                if (c_fn != null) {
                     var c_ins = new IRInst () {
-                        op = IROp.CALL, dst = -1, str_val = cd.ctor.name,
+                        op = IROp.CALL, dst = -1, str_val = c_fn.name,
                         bounds_check = false
                     };
                     c_ins.args.add (d);
                     for (int i = 0; i < cn.args.length; i++)
                         c_ins.args.add (lower_expr (cn.args[i]));
-                    for (int i = cn.args.length; i < cd.ctor.params.length - 1; i++)
-                        c_ins.args.add (lower_expr ((Expr) cd.ctor.params[1 + i].default_value));
+                    for (int i = cn.args.length; i < c_fn.params.length - 1; i++)
+                        c_ins.args.add (lower_expr ((Expr) c_fn.params[1 + i].default_value));
                     emit_ir (c_ins);
                 }
                 for (int i = 0; i < cn.init_names.length; i++) {
@@ -8585,6 +8594,37 @@ namespace Planc {
                 ClassField? fld = null;
                 int off = class_field_offset_bytes (cd, fa.field_name, out fld);
                 int vv = lower_expr (fa.value);
+                if (fld != null && fld.fixed_len <= 0 && fld.field_type == ValaType.STRUCT) {
+                    string sn_fa = strip_q (fld.type_name);
+                    int nsl_fa = IRStruct.nslots (program, sn_fa);
+                    int dst_pfa = new_vreg ();
+                    emit_ir (new IRInst () { op = IROp.BIN_IMM, sop = "+", dst = dst_pfa, lhs = tv, imm = off });
+                    bool has_rfa = program_uses_heap && IRStruct.has_refs (program, sn_fa);
+                    var roffs_fa = has_rfa ? new GenericArray<int> () : null;
+                    var old_vs_fa = has_rfa ? new GenericArray<int> () : null;
+                    if (has_rfa && roffs_fa != null && old_vs_fa != null) {
+                        IRStruct.ref_field_offsets (program, sn_fa, roffs_fa);
+                        for (int ri_fa = 0; ri_fa < roffs_fa.length; ri_fa++) {
+                            int nv_fa = new_vreg ();
+                            emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = nv_fa, lhs = vv, imm = roffs_fa[ri_fa], bounds_check = false });
+                            var r_fa = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_ref", bounds_check = false };
+                            r_fa.args.add (nv_fa);
+                            emit_ir (r_fa);
+                            int ov_fa = new_vreg ();
+                            emit_ir (new IRInst () { op = IROp.FLD_LOAD, dst = ov_fa, lhs = dst_pfa, imm = roffs_fa[ri_fa], bounds_check = false });
+                            old_vs_fa.add (ov_fa);
+                        }
+                    }
+                    emit_ir (new IRInst () { op = IROp.STRUCT_COPY, dst = dst_pfa, lhs = vv, imm = nsl_fa, aux1 = 0 });
+                    if (has_rfa && old_vs_fa != null) {
+                        for (int ri_fa = 0; ri_fa < old_vs_fa.length; ri_fa++) {
+                            var u_fa = new IRInst () { op = IROp.CALL, dst = -1, str_val = "__planc_unref", bounds_check = false };
+                            u_fa.args.add (old_vs_fa[ri_fa]);
+                            emit_ir (u_fa);
+                        }
+                    }
+                    return;
+                }
                 if (fld != null && (fld.field_type == ValaType.FLOAT || fld.field_type == ValaType.DOUBLE))
                     vv = coerce_vreg (vv, true, fld.field_type == ValaType.FLOAT);
                 string store_op = (fld != null && (is_ref_str_field (fld) || is_ref_cls_field (fld) || is_ref_arr_field (fld)
