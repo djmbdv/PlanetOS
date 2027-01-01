@@ -3761,8 +3761,8 @@ namespace Planc {
                         vt = ValaType.CLASS;
                         tn = cn.class_name;
                     } else if (d.init is IndexExpr) {
-                        // TODO(ir): PuzzleRA__resolve_static_method / can_inline_callee / inline_function_body trigger --threads=1 -O2 bounds panic
-                        infer_index_elem_type ((IndexExpr) d.init, out vt, out tn, cur_fn_name != "PuzzleRA__resolve_static_method" && cur_fn_name != "PuzzleRA__can_inline_callee" && cur_fn_name != "PuzzleRA__inline_function_body");
+                        // TODO(ir): PuzzleRA__resolve_static_method segfaults on G3->G4(1T)
+                        infer_index_elem_type ((IndexExpr) d.init, out vt, out tn, cur_fn_name != "PuzzleRA__resolve_static_method");
                     } else if (d.init is MemberAccessExpr) {
                         infer_member_type ((MemberAccessExpr) d.init, out vt, out tn);
                     } else if (d.init is BoolLiteral) { vt = ValaType.BOOL; tn = "bool"; }
@@ -4012,8 +4012,15 @@ namespace Planc {
                 unowned var cd = program.find_class (fcls);
                 if (cd == null || cd.is_compact) return false;
                 ClassField? fld = null;
-                if (class_field_offset_bytes (cd, fa.field_name, out fld) < 0 || fld == null)
+                if (class_field_offset_bytes (cd, fa.field_name, out fld) < 0 || fld == null) {
+                    unowned var sm_fa = find_class_method (cd, "set_" + fa.field_name);
+                    if (sm_fa != null && !sm_fa.is_static && !sm_fa.can_throw && !sm_fa.is_async
+                        && sm_fa.params.length == 2 && fa.op == "="
+                        && is_supported_type (program, sm_fa.params[1].param_type, sm_fa.params[1].type_name)
+                        && (sm_fa.params[1].param_type == ValaType.INT || sm_fa.params[1].param_type == ValaType.BOOL || sm_fa.params[1].param_type == ValaType.ENUM || sm_fa.params[1].param_type == ValaType.FLOAT || sm_fa.params[1].param_type == ValaType.DOUBLE))
+                        return check_expr_supported (fa.value);
                     return false;
+                }
                 if (is_ref_str_field (fld) || is_ref_cls_field (fld) || is_ref_arr_field (fld)) {
                     if (fa.op != "=" || !is_assignable_ref_rhs (fa.value)) return false;
                     return check_expr_supported (fa.value);
@@ -8070,8 +8077,8 @@ namespace Planc {
                         vt = ValaType.CLASS;
                         tn = cn.class_name;
                     } else if (d.init is IndexExpr) {
-                        // TODO(ir): PuzzleRA__resolve_static_method / can_inline_callee / inline_function_body trigger --threads=1 -O2 bounds panic
-                        infer_index_elem_type ((IndexExpr) d.init, out vt, out tn, cur_fn_name != "PuzzleRA__resolve_static_method" && cur_fn_name != "PuzzleRA__can_inline_callee" && cur_fn_name != "PuzzleRA__inline_function_body");
+                        // TODO(ir): PuzzleRA__resolve_static_method segfaults on G3->G4(1T)
+                        infer_index_elem_type ((IndexExpr) d.init, out vt, out tn, cur_fn_name != "PuzzleRA__resolve_static_method");
                     } else if (d.init is MemberAccessExpr) {
                         infer_member_type ((MemberAccessExpr) d.init, out vt, out tn);
                     } else if (d.init is BoolLiteral) { vt = ValaType.BOOL; tn = "bool"; }
@@ -8590,6 +8597,20 @@ namespace Planc {
                 unowned var cd = program.find_class (fcls);
                 ClassField? fld = null;
                 int off = class_field_offset_bytes (cd, fa.field_name, out fld);
+                if (off < 0 || fld == null) {
+                    unowned var sm_fa = find_class_method (cd, "set_" + fa.field_name);
+                    int vv_s = lower_expr (fa.value);
+                    if (sm_fa != null && (sm_fa.params[1].param_type == ValaType.FLOAT || sm_fa.params[1].param_type == ValaType.DOUBLE))
+                        vv_s = coerce_vreg (vv_s, true, sm_fa.params[1].param_type == ValaType.FLOAT);
+                    var s_ins = new IRInst () {
+                        op = IROp.CALL, dst = -1, str_val = sm_fa.name,
+                        bounds_check = !is_this
+                    };
+                    s_ins.args.add (tv);
+                    s_ins.args.add (vv_s);
+                    emit_ir (s_ins);
+                    return;
+                }
                 int vv = lower_expr (fa.value);
                 if (fld != null && fld.fixed_len <= 0 && fld.field_type == ValaType.STRUCT) {
                     string sn_fa = strip_q (fld.type_name);
