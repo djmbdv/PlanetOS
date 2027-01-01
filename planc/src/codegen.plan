@@ -6413,9 +6413,7 @@ namespace Planc {
                 while (bound.length > saved)
                     bound.remove_index (bound.length - 1);
             } else {
-                walk_expr_children (e, (ch) => {
-                    collect_expr_free_vars (ch, bound, free_vars);
-                });
+                walk_expr_children (e, 1, bound, free_vars);
             }
         }
 
@@ -8558,90 +8556,99 @@ namespace Planc {
             }
         }
 
-        private delegate void ExprVisitor (Expr? e);
+        private void visit_expr_child (Expr? ch, int kind,
+                                       GenericArray<string>? bound,
+                                       GenericArray<string>? free_vars) {
+            if (kind == 0)
+                cleanup_expr_temps (ch);
+            else if (bound != null && free_vars != null)
+                collect_expr_free_vars (ch, bound, free_vars);
+        }
 
-        private void walk_expr_children (Expr e, ExprVisitor fn) {
+        private void walk_expr_children (Expr e, int kind,
+                                         GenericArray<string>? bound,
+                                         GenericArray<string>? free_vars) {
             if (e is UnaryExpr) {
-                fn (((UnaryExpr) e).operand);
+                visit_expr_child (((UnaryExpr) e).operand, kind, bound, free_vars);
             } else if (e is SizeofExpr) {
                 var sz = (SizeofExpr) e;
                 if (sz.operand != null)
-                    fn (sz.operand);
+                    visit_expr_child (sz.operand, kind, bound, free_vars);
             } else if (e is VaArgExpr) {
-                fn (((VaArgExpr) e).target);
+                visit_expr_child (((VaArgExpr) e).target, kind, bound, free_vars);
             } else if (e is BinaryExpr) {
                 var b = (BinaryExpr) e;
-                fn (b.left);
-                fn (b.right);
+                visit_expr_child (b.left, kind, bound, free_vars);
+                visit_expr_child (b.right, kind, bound, free_vars);
             } else if (e is MemberAccessExpr) {
-                fn (((MemberAccessExpr) e).target);
+                visit_expr_child (((MemberAccessExpr) e).target, kind, bound, free_vars);
             } else if (e is IndexExpr) {
                 var ix = (IndexExpr) e;
-                fn (ix.target);
-                fn (ix.index);
+                visit_expr_child (ix.target, kind, bound, free_vars);
+                visit_expr_child (ix.index, kind, bound, free_vars);
             } else if (e is AddrOfExpr) {
-                fn (((AddrOfExpr) e).target);
+                visit_expr_child (((AddrOfExpr) e).target, kind, bound, free_vars);
             } else if (e is DerefExpr) {
-                fn (((DerefExpr) e).target);
+                visit_expr_child (((DerefExpr) e).target, kind, bound, free_vars);
             } else if (e is ArrayNewExpr) {
-                fn (((ArrayNewExpr) e).length_expr);
+                visit_expr_child (((ArrayNewExpr) e).length_expr, kind, bound, free_vars);
             } else if (e is ArrayNew2Expr) {
                 var an2 = (ArrayNew2Expr) e;
-                fn (an2.dim0);
-                fn (an2.dim1);
+                visit_expr_child (an2.dim0, kind, bound, free_vars);
+                visit_expr_child (an2.dim1, kind, bound, free_vars);
             } else if (e is LengthDimExpr) {
                 var ld = (LengthDimExpr) e;
-                fn (ld.target);
-                fn (ld.dim);
+                visit_expr_child (ld.target, kind, bound, free_vars);
+                visit_expr_child (ld.dim, kind, bound, free_vars);
             } else if (e is ArrayLiteralExpr) {
                 foreach (var el in ((ArrayLiteralExpr) e).elements)
-                    fn (el);
+                    visit_expr_child (el, kind, bound, free_vars);
             } else if (e is TemplateExpr) {
                 foreach (var part in ((TemplateExpr) e).parts)
-                    fn (part);
+                    visit_expr_child (part, kind, bound, free_vars);
             } else if (e is StructLiteral) {
                 foreach (var fv in ((StructLiteral) e).field_values)
-                    fn (fv);
+                    visit_expr_child (fv, kind, bound, free_vars);
             } else if (e is TupleExpr) {
                 foreach (var el in ((TupleExpr) e).elements)
-                    fn (el);
+                    visit_expr_child (el, kind, bound, free_vars);
             } else if (e is CallExpr) {
                 foreach (var a in ((CallExpr) e).args)
-                    fn (a);
+                    visit_expr_child (a, kind, bound, free_vars);
             } else if (e is ClassNewExpr) {
                 var cn = (ClassNewExpr) e;
                 foreach (var a in cn.args)
-                    fn (a);
+                    visit_expr_child (a, kind, bound, free_vars);
                 foreach (var iv in cn.init_values)
-                    fn (iv);
+                    visit_expr_child (iv, kind, bound, free_vars);
             } else if (e is MethodCallExpr) {
                 var mc = (MethodCallExpr) e;
                 if (mc.target != null)
-                    fn (mc.target);
+                    visit_expr_child (mc.target, kind, bound, free_vars);
                 foreach (var a in mc.args)
-                    fn (a);
+                    visit_expr_child (a, kind, bound, free_vars);
             } else if (e is TypeCheckExpr) {
-                fn (((TypeCheckExpr) e).operand);
+                visit_expr_child (((TypeCheckExpr) e).operand, kind, bound, free_vars);
             } else if (e is SliceExpr) {
                 var se = (SliceExpr) e;
-                fn (se.target);
-                fn (se.start);
-                fn (se.end);
+                visit_expr_child (se.target, kind, bound, free_vars);
+                visit_expr_child (se.start, kind, bound, free_vars);
+                visit_expr_child (se.end, kind, bound, free_vars);
             } else if (e is TernaryExpr) {
                 var te = (TernaryExpr) e;
-                fn (te.condition);
-                fn (te.then_expr);
-                fn (te.else_expr);
+                visit_expr_child (te.condition, kind, bound, free_vars);
+                visit_expr_child (te.then_expr, kind, bound, free_vars);
+                visit_expr_child (te.else_expr, kind, bound, free_vars);
             } else if (e is CoalesceExpr) {
                 var ce = (CoalesceExpr) e;
-                fn (ce.left);
-                fn (ce.right);
+                visit_expr_child (ce.left, kind, bound, free_vars);
+                visit_expr_child (ce.right, kind, bound, free_vars);
             } else if (e is IncDecExpr) {
-                fn (((IncDecExpr) e).target);
+                visit_expr_child (((IncDecExpr) e).target, kind, bound, free_vars);
             } else if (e is YieldExpr) {
                 var ye = (YieldExpr) e;
                 if (ye.value != null)
-                    fn (ye.value);
+                    visit_expr_child (ye.value, kind, bound, free_vars);
             }
         }
 
@@ -14676,7 +14683,7 @@ namespace Planc {
         private void cleanup_expr_temps (Expr? e) {
             if (!program_uses_heap || e == null)
                 return;
-            walk_expr_children (e, cleanup_expr_temps);
+            walk_expr_children (e, 0, null, null);
             if (e.ref_temp_slot >= 0) {
                 emitter.load_local (e.ref_temp_slot);
                 emitter.mov_rdi_rax ();

@@ -2415,7 +2415,8 @@ namespace Planc {
         private bool byref_arg_supported (Param p, Expr arg) {
             bool is_sc = (p.param_type == ValaType.INT || p.param_type == ValaType.BOOL || p.param_type == ValaType.ENUM);
             bool is_rc = program_uses_heap && (p.param_type == ValaType.STRING || p.param_type == ValaType.CLASS || p.param_type == ValaType.ARRAY);
-            if (!is_sc && !is_rc) return false;
+            bool is_st = (p.is_ref && p.param_type == ValaType.STRUCT && IRStruct.is_supported_pod (program, p.type_name));
+            if (!is_sc && !is_rc && !is_st) return false;
             if (is_sc && arg is MemberAccessExpr) {
                 int _ov = -1; int _fo = -1; bool _th = false;
                 return resolve_scalar_fld_byref (arg, p.param_type, out _ov, out _fo, out _th);
@@ -2465,7 +2466,7 @@ namespace Planc {
                     }
                     int vi = lookup_var (((VarRef) args[i]).name);
                     int lv = var_vregs[vi];
-                    if (is_byref_param (vi)) {
+                    if (is_byref_param (vi) || (p.is_ref && p.param_type == ValaType.STRUCT)) {
                         touch_vreg (lv);
                         call_args.add (lv);
                         continue;
@@ -3983,6 +3984,13 @@ namespace Planc {
             if (s is FieldAssignStatement) {
                 var fa = (FieldAssignStatement) s;
                 if (fa.op != "=" && fa.op != "+" && fa.op != "-" && fa.op != "+=" && fa.op != "-=") return false;
+                bool sg_fa_ref = false;
+                int sg_fa = lookup_static_member_global (fa.target, fa.field_name, out sg_fa_ref);
+                if (sg_fa >= 0) {
+                    if (sg_fa_ref)
+                        return fa.op == "=" && is_assignable_ref_rhs (fa.value) && check_expr_supported (fa.value);
+                    return check_expr_supported (fa.value);
+                }
                 string fcls = "";
                 if (fa.target is VarRef) {
                     int vi = lookup_var (((VarRef) fa.target).name);
@@ -6186,7 +6194,7 @@ namespace Planc {
                         emit_ir (new IRInst () { op = IROp.MOV_IMM, dst = mv_sp, imm = 0 });
                         int d_sp = new_vreg (true, false);
                         set_elem_kind (d_sp, ElemLayout.SLOT);
-                        vreg_arr_fp[d_sp] = false;
+                        vreg_arr_fp[d_sp] = 0;
                         used_extra |= EXTRA_STR_SPLIT;
                         var sp_ins = new IRInst () { op = IROp.CALL, dst = d_sp, str_val = "__planc_str_split", bounds_check = false, aux1 = -1 };
                         sp_ins.args.add (sv_sp);
@@ -8552,6 +8560,20 @@ namespace Planc {
             }
             if (s is FieldAssignStatement) {
                 var fa = (FieldAssignStatement) s;
+                bool sg_fa_ref = false;
+                int sg_fa = lookup_static_member_global (fa.target, fa.field_name, out sg_fa_ref);
+                if (sg_fa >= 0) {
+                    int rv_sg = lower_expr (fa.value);
+                    if (sg_fa_ref) {
+                        emit_ir (new IRInst () { op = IROp.GLB_STORE, lhs = rv_sg, imm = sg_fa, sop = ref_store_op (fa.value) });
+                    } else {
+                        var gt_sg = global_types[sg_fa];
+                        if (gt_sg == ValaType.FLOAT || gt_sg == ValaType.DOUBLE)
+                            rv_sg = coerce_vreg (rv_sg, true, gt_sg == ValaType.FLOAT);
+                        emit_ir (new IRInst () { op = IROp.GLB_STORE, lhs = rv_sg, imm = sg_fa });
+                    }
+                    return;
+                }
                 int tv = -1;
                 string fcls = "";
                 bool is_this = false;
@@ -9302,7 +9324,7 @@ namespace Planc {
                         col_tn = "string[]";
                         arr_v = new_vreg (true, false);
                         set_elem_kind (arr_v, ElemLayout.SLOT);
-                        vreg_arr_fp[arr_v] = false;
+                        vreg_arr_fp[arr_v] = 0;
                         arr_locals.add (arr_v);
                         var b0_fe = blocks[0].insts;
                         var z_fe = new IRInst () { op = IROp.MOV_IMM, dst = arr_v, imm = 0 };
@@ -10247,6 +10269,16 @@ namespace Planc {
                         uint32 no_ax = ~(1u << 0);
                         if (ins.op == IROp.GLB_STORE && ins.lhs >= 0 && !vreg_is_fp[ins.lhs])
                             allowed_mask[ins.lhs] &= no_ax;
+                        for (int w = 0; w < words; w++) {
+                            uint64 m = cur_live[w];
+                            while (m != 0) {
+                                int u = w * 64 + ctz64 (m);
+                                if (!vreg_is_fp[u]) allowed_mask[u] &= no_ax;
+                                m &= m - 1;
+                            }
+                        }
+                    } else if (ins.op == IROp.ARR_STORE) {
+                        uint32 no_ax = ~1u;
                         for (int w = 0; w < words; w++) {
                             uint64 m = cur_live[w];
                             while (m != 0) {
