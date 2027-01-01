@@ -2885,7 +2885,7 @@ namespace Planc {
         private bool class_new_supported (ClassNewExpr cn) {
             if (!program_uses_heap || cn.class_name == "Mutex" || cn.class_name.has_prefix ("Channel__"))
                 return false;
-            if (cn.ctor_name != "" || cn.args.length > 16)
+            if (cn.args.length > 16)
                 return false;
             unowned var cd = program.find_class (cn.class_name);
             if (cd == null || cd.is_compact || cd.is_abstract || cd.vtable_rodata_offset < 0)
