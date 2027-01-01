@@ -2909,8 +2909,6 @@ namespace Planc {
                         return false;
                 }
                 for (int i = cn.args.length; i < ctor_fn.params.length - 1; i++) {
-                    // TODO(ir): Lexer__scan_string_body fails with unterminated string on diag.plan:148
-                    if (cn.class_name == "StringBuilder" && cur_fn_name == "Lexer__scan_string_body") return false;
                     var pd = ctor_fn.params[1 + i];
                     if (pd.is_ref || pd.is_out || pd.default_value == null
                         || !is_supported_type (program, pd.param_type, pd.type_name)
@@ -8954,9 +8952,10 @@ namespace Planc {
                         var ab = (BinaryExpr) asg.value;
                         if ((ab.op == "+" || ab.op == "-") && ab.left is VarRef
                             && ((VarRef) ab.left).name == asg.name && ab.right is IntLiteral) {
-                            int tv = lookup_var (asg.name);
+                            int vi = lookup_var (asg.name);
                             int64 k = ((IntLiteral) ab.right).value;
-                            if (tv >= 0 && !vreg_is_arr[tv] && k >= int32.MIN && k <= int32.MAX) {
+                            if (vi >= 0 && !vreg_is_arr[var_vregs[vi]] && !vreg_is_fp[var_vregs[vi]] && k >= int32.MIN && k <= int32.MAX) {
+                                int tv = var_vregs[vi];
                                 int cv = lower_expr (ifs.condition);
                                 int delta = cv;
                                 if (k != 1) {
