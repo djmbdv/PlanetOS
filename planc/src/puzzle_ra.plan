@@ -3761,8 +3761,7 @@ namespace Planc {
                         vt = ValaType.CLASS;
                         tn = cn.class_name;
                     } else if (d.init is IndexExpr) {
-                        // TODO(ir): PuzzleRA__resolve_static_method segfaults on G3->G4(1T)
-                        infer_index_elem_type ((IndexExpr) d.init, out vt, out tn, cur_fn_name != "PuzzleRA__resolve_static_method");
+                        infer_index_elem_type ((IndexExpr) d.init, out vt, out tn, true);
                     } else if (d.init is MemberAccessExpr) {
                         infer_member_type ((MemberAccessExpr) d.init, out vt, out tn);
                     } else if (d.init is BoolLiteral) { vt = ValaType.BOOL; tn = "bool"; }
@@ -8077,8 +8076,7 @@ namespace Planc {
                         vt = ValaType.CLASS;
                         tn = cn.class_name;
                     } else if (d.init is IndexExpr) {
-                        // TODO(ir): PuzzleRA__resolve_static_method segfaults on G3->G4(1T)
-                        infer_index_elem_type ((IndexExpr) d.init, out vt, out tn, cur_fn_name != "PuzzleRA__resolve_static_method");
+                        infer_index_elem_type ((IndexExpr) d.init, out vt, out tn, true);
                     } else if (d.init is MemberAccessExpr) {
                         infer_member_type ((MemberAccessExpr) d.init, out vt, out tn);
                     } else if (d.init is BoolLiteral) { vt = ValaType.BOOL; tn = "bool"; }
@@ -8237,7 +8235,7 @@ namespace Planc {
                 bool is_f32 = (vt == ValaType.FLOAT);
                 bool eff_unowned = d.is_unowned;
                 if (eff_unowned && (is_arr || is_cls || is_str_v) && program_uses_heap
-                    && ((d.init is CallExpr || d.init is MethodCallExpr)
+                    && (((d.init is CallExpr || d.init is MethodCallExpr) && !is_unowned_call_branch (d.init))
                         || ((d.init is TernaryExpr || d.init is CoalesceExpr || d.init is TypeCheckExpr) && is_owned_ref_rhs (d.init))
                         || (cur_fn != null && stmts_assign_var (cur_fn.body, d.name))))
                     eff_unowned = false;
