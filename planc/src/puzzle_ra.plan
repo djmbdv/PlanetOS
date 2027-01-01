@@ -2910,7 +2910,7 @@ namespace Planc {
                 }
                 for (int i = cn.args.length; i < ctor_fn.params.length - 1; i++) {
                     // TODO(ir): Lexer__scan_string_body fails with unterminated string on diag.plan:148
-                    if (cn.class_name == "StringBuilder" && (cur_fn_name == "Lexer__scan_verbatim_body" || cur_fn_name == "Lexer__scan_string_body")) return false;
+                    if (cn.class_name == "StringBuilder" && cur_fn_name == "Lexer__scan_string_body") return false;
                     var pd = ctor_fn.params[1 + i];
                     if (pd.is_ref || pd.is_out || pd.default_value == null
                         || !is_supported_type (program, pd.param_type, pd.type_name)
